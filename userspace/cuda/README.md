@@ -68,7 +68,6 @@ crash-focused debug helpers (`570.144/scripts/`) and the original
 userspace/cuda/
 ├── README.md                 this file (index + status)
 ├── READ-ME-FIRST.md          reading guide for agents/debuggers
-├── WORKING-HERE.md           coordination note for parallel agents
 ├── docs/                     public analysis documents
 ├── tools/                    reusable, version-agnostic tooling
 │   ├── cudatool.py           ELF/export/FDE/wrapper/version-delta toolkit

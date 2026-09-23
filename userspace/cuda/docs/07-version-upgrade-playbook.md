@@ -12,8 +12,9 @@ keeps the name map and interface knowledge accumulating.
 * Work in a new version directory `userspace/cuda/<version>/` — never
   overwrite an analysed version. Copy the structure from `570.144/`
   (`scripts/`, `ghidra/`, `annotations/`) and create `run/`.
-* Update `WORKING-HERE.md` so parallel agents know which tree is being
-  analysed.
+* Announce the new tree in the project handoff so parallel agents know which
+  tree is being analysed (the per-area coordination file used during the
+  first pass was local scratch and has been removed).
 
 ## 1. Cheap triage (minutes)
 

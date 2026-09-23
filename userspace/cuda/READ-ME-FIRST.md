@@ -110,7 +110,6 @@ decompiler does *not* recover (types, indirect targets).
 userspace/cuda/
 ├── READ-ME-FIRST.md                 ← you are here
 ├── README.md                        index + honest status
-├── WORKING-HERE.md                  coordination rules (run/ is shared scratch)
 ├── docs/01..07                      public analysis (tracked)
 ├── tools/                           reusable tooling (tracked)
 ├── LOCAL-SOURCES.md               local source map (gitignored)
