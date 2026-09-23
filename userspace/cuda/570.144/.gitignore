@@ -11,8 +11,16 @@ run/*.txt
 run/*.asm
 run/*.json
 run/*.log
+run/*.out
 
-# Ghidra projects
+# Ghidra projects (single-function and full-analysis)
 run/*.rep/
 run/*.gpr
 run/ghidra-*/
+run/ghidra-full/
+
+# Full-corpus analysis outputs (index TSVs, decompiled buckets, project copies)
+run/analysis/
+
+# Analysis driver logs
+run/analysis-*.log
