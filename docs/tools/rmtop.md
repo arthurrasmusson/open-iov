@@ -1,5 +1,10 @@
 # rmtop - GPU htop Equivalent
 
+> **Status: planned / not implemented.** There is no `tools/rmtop/` directory
+> or build target today. The implemented RM-API tooling is the `rmq` subset
+> (`tools/rmq/`, the host RM-API oracle); treat this page as a design sketch,
+> not a user guide. See [tools/README.md](README.md).
+
 ## Overview
 `rmtop` is an interactive, ncurses-based real-time GPU monitoring dashboard. Like `htop` but for NVIDIA GPUs, providing live visualization of engine utilization, memory, channels, power, thermals, and GSP-RM telemetry.
 

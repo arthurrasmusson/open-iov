@@ -1,5 +1,10 @@
 # rmtool - RM API Swiss Army Knife
 
+> **Status: planned / not implemented.** There is no `tools/rmtool/` directory
+> or build target today. The implemented RM-API tooling is the `rmq` subset
+> (`tools/rmq/`, the host RM-API oracle); treat this page as a design sketch,
+> not a user guide. See [tools/README.md](README.md).
+
 ## Overview
 `rmtool` is a comprehensive userspace utility for interacting with the NVIDIA Resource Manager (RM) API. It provides direct access to RM internal state, engine control, memory management, and performance telemetry. Built on top of driver components studied through reverse engineering and
 decompilation (referenced by component).

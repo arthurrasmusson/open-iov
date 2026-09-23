@@ -11,6 +11,7 @@
 ### Core Analysis
 - [GSP 570.144W Firmware Analysis](GSP-570.144W-Firmware-Analysis.md) - Firmware decompilation and address record
 - [Address Reference](Address-Reference.md) - Firmware-side address tables
+- [CUDA Userspace Driver](CUDA-Userspace-Driver.md) - `libcuda.so` deep dive: layer model, guest interface, forwarding status, crash-path lesson and lookup tooling
 - [RPC Message Format](RPC-Message-Format.md) - Legacy mailbox wire format (superseded)
 - [BAR Emulation Specification](BAR-Emulation-Specification.md) - BAR_TRAP RPC analysis (superseded)
 - [WPR Management](WPR-Management.md) - WPR handler analysis (superseded)

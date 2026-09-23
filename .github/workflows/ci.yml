@@ -173,6 +173,9 @@ jobs:
             echo "Found: $f"
           done
 
+      - name: Check documentation links
+        run: python3 scripts/check-docs-links.py
+
       - name: Validate markdown syntax
         run: |
           cd wiki
