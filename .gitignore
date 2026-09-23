@@ -116,13 +116,18 @@ tools/debug/nv2080_ctrl
 vgcore.*
 userspace/tests/test_vgpu_userspace
 
-# Maintainer notes: study index (never commit)
+# Local-only material (never commit).
 ARCHAEOLOGY.md
-
-# Local analysis notes adjacent to public analysis (never commit).
-# Public analysis refers to them by name only.
-**/LOCAL-ANALYSIS.md
 **/PRIVATE-*.md
+
+# CUDA analysis area: `userspace/cuda/*/run/` is the per-version scratch
+# tree: extracted vendor binaries, Ghidra projects, decompiled corpora and
+# annotated corpora - all vendor-derived or huge, so the whole tree is
+# excluded regardless of extension.
+userspace/cuda/run/
+userspace/cuda/*/run/
+# per-area coordination scratch (local only)
+userspace/cuda/WORKING-HERE.md
 
 # generated at runtime by tools/guest-diag/vmcycle.sh
 tools/guest-diag/launch_qemu_rootport.run.sh
