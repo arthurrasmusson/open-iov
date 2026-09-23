@@ -56,7 +56,7 @@
 set -euo pipefail
 
 OPEN_IOV_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PATCH_DIR="$OPEN_IOV_ROOT/patches/nvidia"
+PATCH_DIR="$OPEN_IOV_ROOT/legacy-patches/nvidia"
 NVIDIA_DIR="$OPEN_IOV_ROOT/nvidia-open-gpu-kernel-modules"
 NVIDIA_REPO="https://github.com/NVIDIA/open-gpu-kernel-modules.git"
 NVIDIA_TAG="${NVIDIA_TAG:-610.57.04}"

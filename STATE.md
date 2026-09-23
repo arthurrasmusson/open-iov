@@ -82,7 +82,7 @@ regression → unit test → CUDA validation (`docs/DEBUGGING.md` §5 checklist)
 ## Reproducibility notes
 
 - NVIDIA base: `open-gpu-kernel-modules` tag **610.57.04** + patch series
-  in `patches/nvidia/` (re-brands version string to 570.144 to match the
+  in `legacy-patches/nvidia/` (re-brands version string to 570.144 to match the
   GSP firmware ABI; adds the vGPU VFIO interface headers + symbol exports).
 - GSP firmware: `nvidia/tu102/gsp/gsp-570.144.bin` from
   [linux-firmware.git](https://github.com/NVIDIA/linux-firmware)

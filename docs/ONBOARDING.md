@@ -53,7 +53,7 @@ open-iov/
 ├── legacy-driver-guest/     # historical guest-side driver (reference only, NOT built)
 ├── firmware/57X-GSP/570.144/    # GSP blob + analysis scripts (per-version dirs)
 ├── nvidia-open-gpu-kernel-modules/ # NVIDIA OpenRM source (patched, builds nvidia.ko)
-├── patches/nvidia/          # our delta vs upstream OpenRM tag
+├── legacy-patches/nvidia/          # our delta vs upstream OpenRM tag
 ├── scripts/                 # stack_manager.sh (THE tool), vgpu_vm.py (THE harness), helpers
 ├── tools/                   # guest monitor, failure analyzer, benchmarks, ghidra
 ├── config/                  # declarative YAML: hardware/, versions/

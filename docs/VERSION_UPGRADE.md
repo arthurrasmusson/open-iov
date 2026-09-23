@@ -92,7 +92,7 @@ versions safely.
 
 ## 6. Rebuild host + guest against the new anchor
 
-1. Point `patches/nvidia/` at the new OpenRM tag (rebase our delta; verify
+1. Point `legacy-patches/nvidia/` at the new OpenRM tag (rebase our delta; verify
    `modinfo nvidia.ko | grep depends` still shows `open-iov-vfio`).
 2. `./scripts/stack_manager.sh build-all` (kernel → nvidia → userspace).
 3. Install the new host firmware to `/lib/firmware/`
