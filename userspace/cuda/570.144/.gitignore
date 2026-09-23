@@ -1,0 +1,18 @@
+# Extracted vendor binaries (analysis inputs, never committed)
+run/*.so
+run/*.so.*
+run/libcuda*
+run/*.bin
+run/*.run
+
+# Decompiled / disassembled output
+run/*.c
+run/*.txt
+run/*.asm
+run/*.json
+run/*.log
+
+# Ghidra projects
+run/*.rep/
+run/*.gpr
+run/ghidra-*/
