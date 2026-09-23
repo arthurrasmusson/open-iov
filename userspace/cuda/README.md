@@ -70,8 +70,11 @@ userspace/cuda/
 ├── READ-ME-FIRST.md          reading guide for agents/debuggers
 ├── docs/                     public analysis documents
 ├── tools/                    reusable, version-agnostic tooling
-│   ├── cudatool.py           ELF/export/FDE/wrapper/version-delta toolkit
+│   ├── cudatool.py           ELF/export/FDE/wrapper/delta/fdematch toolkit
 │   ├── callwalk.py           callgraph callee/caller/path walker
+│   ├── name_candidates.py    propose impl names for wrapper callees
+│   ├── subsystem_digest.py   per-subsystem call-tree digest
+│   ├── diff_corpus.py        diff two decompiled corpus indexes
 │   ├── annotate_corpus.py    annotate + rename the decompiled corpus
 │   ├── ghidra_full_analysis.sh
 │   ├── ghidra_export_index.sh

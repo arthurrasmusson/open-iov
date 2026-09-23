@@ -1302,3 +1302,42 @@
 0x4676f0	cudaEngineContextCreateHook	verified
 0x481360	rmEngineContextAlloc	verified
 0x453cc0	cudaEngineContextCleanup	verified
+# --- engine-record path verified in the 2026-09 type-recovery pass (see docs/05 section 3.7) ---
+0x450ff0	cudaDeviceBuildEngineRecords	verified
+0x462770	cudaRmGetEngines	verified
+0x44a170	cudaDeviceSupportsClass	verified
+0x458040	cudaDeviceAbiTableInit	verified
+0x44ac20	cudaDeviceInitCaps	verified
+#
+# --- wrapper callees verified in the 2026-09 name-candidate pass ---
+# Method: tools/name_candidates.py; per-entry evidence and confidence in
+# name-candidates.tsv; roles/evidence also recorded in subsystems.tsv.
+0x1a36d0	impl_cuCtxGetApiVersion	wrapper-callee
+0x1a4900	impl_cuArrayGetMemoryRequirements	wrapper-callee
+0x1a5410	impl_cuArrayGetPlane	wrapper-callee
+0x1a5820	impl_cuDevicePrimaryCtxGetState	wrapper-callee
+0x1a6150	impl_cuDeviceRegisterAsyncNotification	wrapper-callee
+0x1a6430	impl_cuCtxAttach	wrapper-callee
+0x1a66f0	impl_cuCtxGetCurrent	wrapper-callee
+0x1a6850	impl_cuCtxGetDevice	wrapper-callee
+0x1a6960	impl_cuCtxGetFlags	wrapper-callee
+0x1a6af0	impl_cuFlushGPUDirectRDMAWrites	wrapper-callee
+0x1a6c50	impl_cuCtxGetExecAffinity	wrapper-callee
+0x1a7320	impl_cuDeviceGetLuid	wrapper-callee
+0x1ae3d0	impl_cuDeviceComputeCapability	wrapper-callee
+0x1ae550	impl_cuDeviceGetProperties	wrapper-callee
+0x1ae780	impl_cuDeviceGetAttribute	wrapper-callee
+0x1be900	impl_cuCtxDestroy	wrapper-callee
+0x1da450	impl_cuMemFree	wrapper-callee
+0x1da880	impl_cuMemFreeHost	wrapper-callee
+0x1e9ab0	impl_cuModuleLoad	wrapper-callee
+0x1e9d80	impl_cuModuleLoadData	wrapper-callee
+0x2891d0	impl_cuEventDestroy	wrapper-callee
+0x2a6bf0	impl_cuGraphDebugDotPrint	wrapper-callee
+0x2ce4e0	impl_cuLinkCreate	wrapper-callee
+0x2f9f00	impl_cuModuleGetGlobal	wrapper-callee
+0x3c9250	impl_cuMemFreeAsync	wrapper-callee
+0x400ec0	impl_cuMemAlloc	wrapper-callee
+0x402a30	impl_cuMemGetAddressRange	wrapper-callee
+0xd11d90	impl_cuStreamBeginCapture	wrapper-callee
+0xd668f0	impl_cuLibraryGetUnifiedFunction	wrapper-callee

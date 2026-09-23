@@ -2,7 +2,7 @@
 
 One-page decision summary for how a guest's CUDA work gets executed in
 Open-IOV. Companion to `docs/04-virtualization-and-emulation.md` (design
-principles) and to the project implementation docs (`docs/refactored-architecture.md`,
+principles) and to the project implementation docs (`docs/03-architecture/06-host-module-and-hybrid-model.md`,
 `docs/04-implementation/02-practical-challenges-and-adversarial-interop.md`).
 
 ## 1. The options
