@@ -1,5 +1,12 @@
 # Address Reference
 
+> **Retained firmware-side address record.** The tables below list addresses
+> inside the GSP 570.144W firmware image (the firmware-side record), not host
+> implementation details. Current architecture:
+> [`../docs/03-architecture/03-gsp-and-gsp-rm.md`](../docs/03-architecture/03-gsp-and-gsp-rm.md)
+> and [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md).
+> Decompiled files live under `firmware/57X-GSP/570.144/decompiled/`.
+
 ## Firmware Base
 | Symbol | Address | Description |
 |--------|---------|-------------|
@@ -183,7 +190,8 @@
 | 0x05CB23D8 | BAR map | BAR mapping |
 
 ## Decompiled Output Files
-All files in: `$OPEN_IOV_ROOT/firmware/570-GSP/decompiled/`
+The decompiled analysis output is not distributed; the file names below record
+what the analysis produced (one decompiled function per firmware address).
 
 | Category | Files |
 |----------|-------|

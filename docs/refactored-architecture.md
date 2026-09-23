@@ -1,5 +1,11 @@
 # Open-IOV vGPU-IO Architecture
 
+> **Status: superseded (historical).** Part of the pre-2026-09-23 docs; kept
+> as a record. Current entry point: [docs/README.md](README.md). Architecture
+> replacement:
+> [03-architecture/01](03-architecture/01-system-overview.md) and
+> [03-architecture/06](03-architecture/06-host-module-and-hybrid-model.md).
+
 > **Status**: Living document. Updated 2026-09-22 post host-stability fix.
 > **Supersedes**: Previous refactored-architecture.md (v1.0).
 

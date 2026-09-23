@@ -1,5 +1,10 @@
 # Open-IOV vGPU-IO Portable Architecture Design
 
+> **Status: superseded (historical).** Part of the pre-2026-09-23 docs; kept
+> as a record. Current entry point: [docs/README.md](README.md). Portability
+> replacement:
+> [06-portability/hardware-software-matrix.md](06-portability/hardware-software-matrix.md).
+
 ## Design Goals
 
 ### 1. Driver Version Portability

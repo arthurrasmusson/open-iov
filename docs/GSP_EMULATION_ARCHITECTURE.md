@@ -1,5 +1,14 @@
 # Open-IOV GSP Emulation Engine — Architecture
 
+> **Status: superseded (historical).** Part of the pre-2026-09-23 docs; kept
+> as a record. Current entry point: [docs/README.md](README.md). Architecture
+> replacement:
+> [03-architecture/01](03-architecture/01-system-overview.md) and
+> [03-architecture/06](03-architecture/06-host-module-and-hybrid-model.md);
+> the transport section in particular is superseded by the msgq
+> documentation in
+> [03-architecture/03](03-architecture/03-gsp-and-gsp-rm.md).
+
 > **Audience**: developers working on `kernel/gsp_emulation.c`, `kernel/gsp_rpc_client.c`,
 > `kernel/bar_emulation.c`, or debugging guest driver bring-up.
 >

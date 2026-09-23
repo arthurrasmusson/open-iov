@@ -1,5 +1,11 @@
 # Open-IOV Debugging Guide
 
+> **Status: superseded (historical).** Part of the pre-2026-09-23 docs; kept
+> as a record. Current entry point: [docs/README.md](README.md). Debugging
+> replacement:
+> [05-operations/02-debugging-and-maintenance-workflows.md](05-operations/02-debugging-and-maintenance-workflows.md);
+> the §3–§4 case studies here remain useful.
+
 > Battle-tested procedures for bringing up the vGPU stack, diagnosing guest
 > driver failures, and validating a fully working setup. Built from real
 > debugging sessions (including the 2026-09-21 EPT-livelock hunt).

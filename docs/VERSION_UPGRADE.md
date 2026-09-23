@@ -1,5 +1,12 @@
 # Open-IOV Version Upgrade Guide
 
+> **Status: superseded (historical).** Part of the pre-2026-09-23 docs; kept
+> as a record. Current entry point: [docs/README.md](README.md).
+> Version-upgrade replacements:
+> [06-portability/hardware-software-matrix.md](06-portability/hardware-software-matrix.md)
+> and
+> [05-operations/02-debugging-and-maintenance-workflows.md](05-operations/02-debugging-and-maintenance-workflows.md).
+
 > How to support a new NVIDIA driver version (e.g. moving from 570.144 to a
 > 610-series release) end-to-end: firmware acquisition → reverse engineering →
 > config → host driver → guest validation. The goal is that a version bump is

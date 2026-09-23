@@ -1,5 +1,15 @@
 # Open-IOV vGPU-IO Development Workflow & Tools Guide
 
+> **Historical document — do not follow as written (2026-09-21).** This guide
+> predates the current workflow: it contains the old nvidia-first load order,
+> reboot advice, and LFS instructions that no longer apply (LFS was removed;
+> firmware and decompiled artifacts are local/gitignored). The current
+> workflow is
+> [`../scripts/stack_manager.sh`](../scripts/stack_manager.sh),
+> [`07-developers/onboarding-and-standards.md`](07-developers/onboarding-and-standards.md)
+> and
+> [`02-getting-started/01-install-and-first-run.md`](02-getting-started/01-install-and-first-run.md).
+
 ## Overview
 
 This document describes the complete development workflow, tooling, and shell integration for working on the Open-IOV vGPU-IO project. It covers everything from firmware reverse engineering to QEMU guest debugging.

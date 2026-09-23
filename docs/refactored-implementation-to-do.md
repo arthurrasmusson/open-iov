@@ -1,5 +1,12 @@
 # Open-IOV vGPU-IO Refactored Implementation TODO List
 
+> **Status: superseded (historical).** Part of the pre-2026-09-23 docs; kept
+> as a record. Current entry point: [docs/README.md](README.md). For the
+> current architecture and work list see
+> [03-architecture/01](03-architecture/01-system-overview.md),
+> [03-architecture/06](03-architecture/06-host-module-and-hybrid-model.md) and
+> [04-implementation/01](04-implementation/01-known-knowns-and-unknowns.md).
+
 ## Overview
 This document tracks the granular implementation steps to refactor Open-IOV from guest-side emulation to **host-side GSP emulation**, enabling unmodified guest NVIDIA drivers to run with full functionality.
 

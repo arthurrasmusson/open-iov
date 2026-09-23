@@ -1,5 +1,10 @@
 # Open-IOV Performance Testing & A/B Methodology
 
+> **Status: superseded (historical).** Part of the pre-2026-09-23 docs; kept
+> as a record. Current entry point: [docs/README.md](README.md). Performance
+> replacement:
+> [05-operations/01-performance-correctness-security.md](05-operations/01-performance-correctness-security.md).
+
 > How we measure vGPU performance against bare metal, interpret the results,
 > and keep overhead on the critical path honest. **Run correctness first**
 > (`docs/DEBUGGING.md` §5) — numbers from a half-working stack are noise.

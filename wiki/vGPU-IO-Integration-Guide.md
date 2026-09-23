@@ -1,5 +1,12 @@
 # vGPU-IO Integration Guide
 
+> **Historical document — superseded.** This earlier integration design
+> predates the current stack and is retained for reference only. Canonical
+> documentation:
+> getting started [`../docs/02-getting-started/`](../docs/02-getting-started/),
+> host module [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md),
+> developer standards [`../docs/07-developers/`](../docs/07-developers/).
+
 ## Overview
 This guide covers implementing a Linux kernel driver for vGPU-IO using the GSP 570.144W firmware RPC interface.
 

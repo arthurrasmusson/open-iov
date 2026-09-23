@@ -92,7 +92,7 @@ licensed and version-durable — so it is the component we are building.
 
 | Milestone | Depends on |
 |---|---|
-| CUDA execution in a guest (rung 3) | Open-IOV forwarding work |
+| CUDA execution in a guest (rung 3) | Rung 2 (runtime start) being green first — it is not yet: `cuCtxCreate` returns `rc=999` because the emulated engine list lacks the async copy engine (`COPY14`) — and then Open-IOV forwarding work. The interface contract is documented under [`../../userspace/cuda/README.md`](../../userspace/cuda/README.md) (start at [`../../userspace/cuda/READ-ME-FIRST.md`](../../userspace/cuda/READ-ME-FIRST.md)) |
 | Two-VM coexistence (inference + agent) with isolation | Open-IOV multi-tenancy + platform MAC |
 | Xen/OpenXT or Qubes Air variant | Open-IOV transport backends |
 | Attested boot-to-inference chain | TrenchBoot integration |
@@ -150,5 +150,6 @@ publish findings and fixes, and we will credit you.
   us (model server, KV cache, agent harness).
 * **Everyone**: run the ladder on your hardware and send the evidence.
 
-Contact and participation channels are listed in the repository README. We
-would rather have a hundred partners than a hundred forks.
+Contact and participation channels are listed in
+[`../README.md` §6 "How to get involved"](../README.md#6-how-to-get-involved).
+We would rather have a hundred partners than a hundred forks.

@@ -1,5 +1,13 @@
 # GSP Error Codes
 
+> **Historical document — superseded.** The GSP-specific POSIX-style names in
+> this page are historical labels from early reverse engineering, not wire
+> statuses. The emulation uses NVIDIA `NV_STATUS` values: `NV_OK` `0`,
+> `NV_ERR_NOT_SUPPORTED` `0x56`, `NV_ERR_INVALID_PARAMETER` `0x3B`. Canonical
+> reference:
+> [`../docs/09-reference/glossary-and-faq.md`](../docs/09-reference/glossary-and-faq.md)
+> and the kernel's `NV_STATUS` usage (`../kernel/`).
+
 ## Standard POSIX Errors (Negative Return Values)
 
 | Code | Hex | Name | Description |

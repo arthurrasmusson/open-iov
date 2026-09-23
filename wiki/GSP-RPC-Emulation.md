@@ -1,5 +1,11 @@
 # GSP vGPU RPC Emulation
 
+> **Historical document — superseded.** This page describes an earlier
+> emulation-mode design and is retained for reference only. The project does
+> **not** use NVIDIA's proprietary vGPU stack. Canonical documentation:
+> [`../docs/03-architecture/03-gsp-and-gsp-rm.md`](../docs/03-architecture/03-gsp-and-gsp-rm.md)
+> and [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md).
+
 ## Overview
 
 Open-IOV includes **emulation mode** that allows operation with unmodified consumer/OpenRM GSP firmware by emulating missing vGPU RPC handlers locally in kernel and userspace.

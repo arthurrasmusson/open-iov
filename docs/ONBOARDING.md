@@ -1,5 +1,10 @@
 # Open-IOV Developer Onboarding
 
+> **Status: superseded (historical).** Part of the pre-2026-09-23 docs; kept
+> as a record. Current entry point: [docs/README.md](README.md). Onboarding
+> replacement:
+> [07-developers/onboarding-and-standards.md](07-developers/onboarding-and-standards.md).
+
 > Welcome. This guide gets you from zero to a productive contributor in ~30
 > minutes: what the project is, how the repo is laid out, how to build and
 > test, and the standards we hold the code to.

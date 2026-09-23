@@ -1,3 +1,5 @@
+> **Status: superseded (2026-09-21).** For current state see docs/04-implementation/01-known-knowns-and-unknowns.md and the project handoff. Kept as a historical record.
+
 # Open-IOV Project State
 
 *Last updated: 2026-09-21 (PM)*
