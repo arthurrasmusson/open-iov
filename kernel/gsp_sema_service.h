@@ -12,5 +12,6 @@
 
 int  gsp_sema_service_start(void);
 void gsp_sema_service_stop(void);
+int  gsp_sema_service_probe(u64 gpu_va, u32 count);
 
 #endif /* _GSP_SEMA_SERVICE_H_ */
