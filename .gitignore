@@ -119,6 +119,11 @@ userspace/tests/test_vgpu_userspace
 # Maintainer notes: study index (never commit)
 ARCHAEOLOGY.md
 
+# Local analysis notes adjacent to public analysis (never commit).
+# Public analysis refers to them by name only.
+**/LOCAL-ANALYSIS.md
+**/PRIVATE-*.md
+
 # generated at runtime by tools/guest-diag/vmcycle.sh
 tools/guest-diag/launch_qemu_rootport.run.sh
 
