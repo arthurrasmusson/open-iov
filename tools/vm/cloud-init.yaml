@@ -1,0 +1,26 @@
+#cloud-config
+users:
+  - name: ubuntu
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    lock_passwd: false
+    passwd: $6$rounds=4096$ubuntu$ubuntu
+    ssh_authorized_keys: []
+
+package_update: true
+package_upgrade: true
+packages:
+  - linux-headers-generic
+  - build-essential
+  - dkms
+  - git
+  - wget
+  - curl
+  - vim
+  - pciutils
+  - lshw
+
+runcmd:
+  - echo "ubuntu:ubuntu" | chpasswd
+  - systemctl enable ssh
+  - systemctl start ssh

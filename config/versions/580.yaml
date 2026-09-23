@@ -1,0 +1,31 @@
+# NVIDIA Driver 580 Version Configuration
+version:
+  name: "580"
+  major: 580
+  minor: 0
+  patch: 0
+  description: "NVIDIA 580.x driver series (future)"
+  kernel_module: "nvidia.ko"
+  firmware:
+    gsp_version: "580.XX"
+    path: "/lib/firmware/nvidia/gb100/gsp/"
+  features:
+    vgpu_vfio: true
+    migration: true
+    scheduling: true
+    notifications: true
+    wpr: true
+    mdev: true
+  interfaces:
+    vgpu_vfio_ops: "nvidia_vgpu_vfio_ops"
+    mdev_parent_ops: "nv_vgpu_mdev_parent_ops"
+  symbols:
+    - nvidia_vgpu_vfio_get_ops
+    - nvidia_vgpu_vfio_set_ops
+    - nv_vgpu_mdev_register_parent
+    - nv_vgpu_mdev_unregister_parent
+    - nv_vgpu_gsp_init
+    - nv_vgpu_gsp_cleanup
+  compat:
+    cuda_version: "12.6"
+    vulkan_version: "1.4"

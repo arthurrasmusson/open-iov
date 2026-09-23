@@ -1,0 +1,6 @@
+0x044dc30e  stack_size=?  pattern=compressed_prologue
+0x04654186  stack_size=?  pattern=compressed_prologue
+0x0477ed34  stack_size=?  pattern=compressed_prologue
+0x04865d64  stack_size=?  pattern=compressed_prologue
+0x048ac212  stack_size=?  pattern=compressed_prologue
+0x04a317aa  stack_size=?  pattern=compressed_prologue

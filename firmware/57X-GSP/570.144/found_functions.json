@@ -1,0 +1,32 @@
+[
+  {
+    "address": "0x044dc30e",
+    "offset": 5096206,
+    "pattern": "compressed_prologue"
+  },
+  {
+    "address": "0x04654186",
+    "offset": 6635910,
+    "pattern": "compressed_prologue"
+  },
+  {
+    "address": "0x0477ed34",
+    "offset": 7859508,
+    "pattern": "compressed_prologue"
+  },
+  {
+    "address": "0x04865d64",
+    "offset": 8805732,
+    "pattern": "compressed_prologue"
+  },
+  {
+    "address": "0x048ac212",
+    "offset": 9093650,
+    "pattern": "compressed_prologue"
+  },
+  {
+    "address": "0x04a317aa",
+    "offset": 10688426,
+    "pattern": "compressed_prologue"
+  }
+]
