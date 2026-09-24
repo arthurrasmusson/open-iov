@@ -157,7 +157,14 @@ static u32 svc_map_hash[SEMA_MAP_MAX * 2];
  * (debug injection) and that must not be evicted by the learned cache, which
  * is content-addressed and gets thrashed by the lookup stream.
  */
-#define SVC_PIN_SLOTS		8192
+#define SVC_PIN_SLOTS		32768
+/*
+ * Linear-probe window for the pin table. The table is now the primary
+ * VA->PA store (push-buffer regions and bridged client mappings add
+ * thousands of pages at a time), so a short window would silently drop
+ * inserts and mis-resolve lookups once it is half full.
+ */
+#define SVC_PIN_PROBE		32
 
 struct svc_pin {
 	u64 va_page;
@@ -965,7 +972,7 @@ static int svc_pin_lookup(u64 va, u64 *pa, int *ap)
 	u32 h = (u32)((page >> SEMA_PAGE_SHIFT) * 2654435761u) & mask;
 	u32 probe;
 
-	for (probe = 0; probe < 8; probe++) {
+	for (probe = 0; probe < SVC_PIN_PROBE; probe++) {
 		struct svc_pin *p = &svc.pin[(h + probe) & mask];
 
 		if (!p->va_page)
@@ -986,7 +993,7 @@ static void svc_pin_store(u64 va, u64 pa, int ap)
 	u32 h = (u32)((page >> SEMA_PAGE_SHIFT) * 2654435761u) & mask;
 	u32 probe;
 
-	for (probe = 0; probe < 8; probe++) {
+	for (probe = 0; probe < SVC_PIN_PROBE; probe++) {
 		struct svc_pin *p = &svc.pin[(h + probe) & mask];
 
 		if (!p->va_page || p->va_page == page) {
