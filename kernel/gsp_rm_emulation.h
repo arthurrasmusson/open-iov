@@ -195,6 +195,9 @@ struct gsp_rm_emu {
 int  gsp_rm_emu_init(struct nv_vgpu_device *vgpu, struct gsp_emu_context *ctx);
 void gsp_rm_emu_fini(struct gsp_emu_context *ctx);
 int  gsp_rm_post_channel_event(struct nv_vgpu_device *vgpu, u32 h_src);
+int  gsp_rm_force_post(struct nv_vgpu_device *vgpu, u32 idx);
+int  gsp_rm_post_all_events(struct nv_vgpu_device *vgpu);
+int  gsp_rm_dump_state(struct nv_vgpu_device *vgpu);
 int  gsp_rm_scan_guest_ram(struct nv_vgpu_device *vgpu, u64 needle,
 			   u64 start, u64 end, u32 max_hits);
 int  gsp_rm_scan_guest_ram_seq(struct nv_vgpu_device *vgpu, const u32 *pat,
