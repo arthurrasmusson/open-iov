@@ -971,6 +971,13 @@ struct tu104_gr_static_info {
  * Driver computes numGpcs from floorsweepingMasks.gpcMask - zero kills
  * krcWatchdogInit ("numGpcs > 0" assert -> RmInitAdapter bails). */
 #define TU104_CTRL_STATIC_KGR_GET_FLOORSWEEPING_MASKS	0x20800a26
+
+/* Missing RM_CONTROL commands observed in guest driver (570.144) */
+#define TU104_CTRL_INTERNAL_MEMSYS_L2_INVALIDATE_EVICT	0x20800a6c
+#define TU104_CTRL_INTERNAL_GR_GET_FECS_TRACE_HW_ENABLE	0x20800a38
+
+/* NV0073 (SYSTEM) interface */
+#define TU104_CTRL_SYSTEM_MAP_SHARED_DATA		0x730151
 #define TU104_GR_MAX_GPC		12
 #define TU104_GR_MAX_TPC_PER_GPC_COUNT	10
 
