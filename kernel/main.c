@@ -2248,6 +2248,23 @@ module_param_cb(sema_probe, &nv_vgpu_sema_probe_ops, NULL, 0200);
 MODULE_PARM_DESC(sema_probe, "Dump sema-service map + slot values for a GPU VA");
 
 /*
+ * Debug: dump the semaphore service's channel table (GPFIFO/USERD state and
+ * the two NvNotification slots each channel exposes):
+ *   echo 1 > .../parameters/chan_dump
+ */
+static int nv_vgpu_chan_dump_set(const char *val, const struct kernel_param *kp)
+{
+	return gsp_sema_service_dump_channels();
+}
+
+static const struct kernel_param_ops nv_vgpu_chan_dump_ops = {
+	.set = nv_vgpu_chan_dump_set,
+};
+
+module_param_cb(chan_dump, &nv_vgpu_chan_dump_ops, NULL, 0200);
+MODULE_PARM_DESC(chan_dump, "Dump the sema service channel table (any value)");
+
+/*
  * Debug: inject a verified {GPU VA -> guest PA} translation into the
  * semaphore service (used when the client's mapping cannot be discovered
  * from guest structures):

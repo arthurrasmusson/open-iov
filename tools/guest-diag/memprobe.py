@@ -156,7 +156,7 @@ def main():
             limit = 8
             for i, a in enumerate(sys.argv[3:]):
                 if a == "--min": lo = int(sys.argv[4 + i], 16)
-                if a == "--max": hi = int(sys.argv[5 + i], 16)
+                if a == "--max": hi = int(sys.argv[4 + i], 16)
                 if a == "--limit": limit = int(sys.argv[4 + i])
             res = find_trackers(pid, fd, lo, hi, limit)
             for p, sub, last, cur, sem, mem in res:
