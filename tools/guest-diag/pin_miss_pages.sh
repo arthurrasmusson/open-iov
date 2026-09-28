@@ -43,7 +43,7 @@ for ((i = 1; i <= MAXMIN * 4; i++)); do
         *" $page "*) continue ;;
         esac
         line=$(EXEC "sudo python3 /tmp/pmapall.py $pid $page 1" |
-            grep -aE '^0x[0-9a-f]+,0x[0-9a-f]+$' | head -1)
+            grep -aE "^$page,0x[0-9a-f]+$" | head -1)
         if [ -n "$line" ]; then
             echo "$line,0x1000,1" | sudo tee /sys/module/open_iov_vfio/parameters/sema_map_add >/dev/null
             echo "[$((i * 15))s] pinned $line (pid $pid)"
