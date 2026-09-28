@@ -57,6 +57,7 @@ void gsp_sema_service_vaspace_del(u32 h_vaspace);
 int  gsp_sema_service_start(void);
 void gsp_sema_service_stop(void);
 int  gsp_sema_service_probe(u64 gpu_va, u32 count);
+int  gsp_sema_service_walk_probe(u64 gpu_va);
 int  gsp_sema_service_dump_channels(void);
 int  gsp_sema_service_add_map(u64 gpu_va, u64 pa, u64 len, u32 ap);
 void gsp_sema_service_doorbell(u32 token);

@@ -3428,6 +3428,76 @@ int gsp_sema_service_probe(u64 gpu_va, u32 count)
 }
 
 /*
+ * Diagnostic: run the page-table walks directly for one VA (pin/lat/map
+ * bypassed), with per-level tracing. Answers "are the written page tables
+ * walkable?" independently of the discovered VA->PA pair map, which is the
+ * only way to tell whether the GPU page tables in vidmem actually work.
+ */
+static struct completion walk_probe_done;
+static u64 walk_probe_va;
+static bool walk_probe_pending;
+
+static void svc_handle_walk_probe(struct nv_vgpu_device *vgpu)
+{
+	u64 va;
+	int i;
+
+	if (!walk_probe_pending)
+		return;
+
+	va = walk_probe_va & ~(u64)(SEMA_PAGE_SIZE - 1);
+	pr_info("sema-walk-probe: va=0x%llx discovered pdb=0x%llx ap=%d entries=%u found=%u\n",
+		va, svc_pd_base, svc_pd_ap, svc_pd_entries, svc_pd_found);
+
+	for (i = 0; i < SVC_MAX_VASPACES; i++) {
+		u64 addr = 0;
+		int ap = SVC_APERTURE_SYS;
+		int rc;
+
+		if (!svc.vas[i].valid)
+			continue;
+		pr_info("sema-walk-probe: vas[%d] h=0x%x pdb=0x%llx ent=%u ap=%d\n",
+			i, svc.vas[i].h_vaspace, svc.vas[i].pdb,
+			svc.vas[i].entries, svc.vas[i].ap);
+		rc = svc_gmmu_walk(vgpu, svc.vas[i].pdb,
+				   svc.vas[i].entries, va, svc.vas[i].ap,
+				   &addr, &ap, true);
+		pr_info("sema-walk-probe:   rc=%d pa=0x%llx aperture=%s\n",
+			rc, addr,
+			ap == SVC_APERTURE_FB ? "vidmem" : "ram");
+	}
+
+	{
+		u64 addr = 0;
+		int ap = SVC_APERTURE_SYS;
+		int rc = svc_walk_discovered(vgpu, va, &addr, &ap);
+
+		pr_info("sema-walk-probe: discovered rc=%d pa=0x%llx aperture=%s\n",
+			rc, addr,
+			ap == SVC_APERTURE_FB ? "vidmem" : "ram");
+	}
+
+	walk_probe_pending = false;
+	complete(&walk_probe_done);
+}
+
+int gsp_sema_service_walk_probe(u64 gpu_va)
+{
+	if (!svc.task)
+		return -ENODEV;
+
+	init_completion(&walk_probe_done);
+	walk_probe_va = gpu_va;
+	walk_probe_pending = true;
+
+	if (!wait_for_completion_timeout(&walk_probe_done, 3 * HZ)) {
+		walk_probe_pending = false;
+		return -ETIMEDOUT;
+	}
+	return 0;
+}
+
+/*
  * Diagnostic dump of the service's channel table: GPFIFO/USERD state, the
  * pending-entry expectation and the two NvNotification slots the client polls
  * (status + info32). Runs in the service thread (guest-DMA reads need a
@@ -3615,6 +3685,7 @@ static int svc_thread(void *arg)
 		}
 
 		svc_handle_probe(vgpu);
+		svc_handle_walk_probe(vgpu);
 		svc_handle_map_add();
 		svc_handle_chan_dump(vgpu);
 

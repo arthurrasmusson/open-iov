@@ -2248,6 +2248,27 @@ module_param_cb(sema_probe, &nv_vgpu_sema_probe_ops, NULL, 0200);
 MODULE_PARM_DESC(sema_probe, "Dump sema-service map + slot values for a GPU VA");
 
 /*
+ * Debug: run the page-table walks for a GPU VA with per-level tracing,
+ * bypassing the pin/lat/pair map (see gsp_sema_service_walk_probe):
+ *   echo 0x20400f000 > .../parameters/walk_probe
+ */
+static int nv_vgpu_walk_probe_set(const char *val, const struct kernel_param *kp)
+{
+	u64 va = 0;
+
+	if (kstrtoull(val, 0, &va))
+		return -EINVAL;
+	return gsp_sema_service_walk_probe(va);
+}
+
+static const struct kernel_param_ops nv_vgpu_walk_probe_ops = {
+	.set = nv_vgpu_walk_probe_set,
+};
+
+module_param_cb(walk_probe, &nv_vgpu_walk_probe_ops, NULL, 0200);
+MODULE_PARM_DESC(walk_probe, "Trace the page-table walks for a GPU VA (hex)");
+
+/*
  * Debug: dump the semaphore service's channel table (GPFIFO/USERD state and
  * the two NvNotification slots each channel exposes):
  *   echo 1 > .../parameters/chan_dump
