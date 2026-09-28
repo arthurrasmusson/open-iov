@@ -270,6 +270,13 @@ struct sema_svc {
 	u64			fast_passes;
 	u64			fast_pass_applied;
 	u64			fast_hold_until;
+	/*
+	 * A VA->PA injection (or a batch of them) invalidates the "nothing to
+	 * apply" assumption the fast sweep backs off on: releases that missed
+	 * translation may be applicable now. Keep the fast sweep armed for a
+	 * few seconds after any injection.
+	 */
+	u64			fast_force_until;
 
 	/*
 	 * Completion hint window: after a channel completes work the client is
@@ -2019,13 +2026,88 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 /* ------------------------------------------------------------------ */
 
 /*
+ * Deferred releases.
+ *
+ * A release group can be visible in guest RAM long before its target VA has a
+ * trusted translation: the page may be scanned before the client mapping is
+ * pinned, or before the pair scan learns the VA. Dropping such a release and
+ * waiting for the next full sweep costs minutes; instead remember the
+ * (VA, payload) and retry it on every service pass. As soon as a pin or a
+ * learned pair makes the VA translatable the release lands, which is exactly
+ * what a client waiting on that semaphore needs.
+ */
+#define SVC_PENDING_MAX		512
+struct svc_pending_release {
+	u64 va;
+	u32 payload;
+	u32 op;		/* 0 = RELEASE, 1 = REDUCTION (add payload) */
+};
+
+static struct svc_pending_release svc_pending[SVC_PENDING_MAX];
+static u32 svc_pending_n;
+static u32 svc_pending_next;
+
+static void svc_pending_add(u64 va, u32 payload, u32 op)
+{
+	u32 i;
+
+	if (!payload)
+		return;
+	for (i = 0; i < svc_pending_n; i++)
+		if (svc_pending[i].va == va &&
+		    svc_pending[i].payload >= payload)
+			return;
+	if (svc_pending_n < SVC_PENDING_MAX) {
+		i = svc_pending_n++;
+	} else {
+		i = svc_pending_next++ % SVC_PENDING_MAX;
+	}
+	svc_pending[i].va = va;
+	svc_pending[i].payload = payload;
+	svc_pending[i].op = op;
+}
+
+static void svc_apply_pending(struct nv_vgpu_device *vgpu)
+{
+	u32 i = 0;
+
+	while (i < svc_pending_n) {
+		struct svc_pending_release *p = &svc_pending[i];
+		u32 cur = 0;
+
+		if (svc_sem_read(vgpu, p->va, &cur)) {
+			i++;	/* translation still missing: keep waiting */
+			continue;
+		}
+		if (p->payload <= cur) {
+			svc_pending[i] = svc_pending[--svc_pending_n];
+			continue;
+		}
+		if (p->payload - cur > 0x100000) {
+			svc_pending[i] = svc_pending[--svc_pending_n];
+			continue;
+		}
+		if (!svc_sem_write(vgpu, p->va,
+				   p->op ? cur + p->payload : p->payload)) {
+			svc.releases_applied++;
+			svc.post_hint_until = jiffies + 10 * HZ;
+			pr_info("sema-svc: deferred release va=0x%llx payload=%u (was cur=%u)\n",
+				p->va, p->payload, cur);
+			svc_pending[i] = svc_pending[--svc_pending_n];
+			continue;
+		}
+		i++;	/* unresolved: try again next pass */
+	}
+}
+
+/*
  * Look for CE semaphore-release method groups inside mapped pages:
  *
  *   [INC_METHOD header (addr>>2 == 0x240, count == 3)]
  *   [upper 32 bits of semaphore VA]
  *   [lower 32 bits of semaphore VA]
  *   [payload]
- *   [... LAUNCH_DMA ...]
+ *   [method stream continues]
  *
  * Apply by writing payload to the semaphore slot, but only in order
  * (current == payload - 1) so that UVM's tracker never sees a jump.
@@ -2058,15 +2140,29 @@ static u32 svc_apply_page_data(struct nv_vgpu_device *vgpu, const u8 *buf,
 		memcpy(&lo, buf + off + 8, 4);
 		memcpy(&payload, buf + off + 12, 4);
 
-		/* Require the trailing LAUNCH_DMA group: dramatically reduces
-		 * false positives when scanning unrelated memory. */
+		/*
+		 * The word after the release must look like the continuation of
+		 * a method stream: the CE LAUNCH_DMA this group normally
+		 * precedes, or another INC_METHOD header. Compute/GR pushes put
+		 * arbitrary methods after a release (channel setup, GPFIFO
+		 * updates), so requiring LAUNCH_DMA alone silently drops their
+		 * releases - the client tracker semaphores those pushes release
+		 * are exactly the ones clients wait on. Random
+		 * {0x20038090, hi, lo, payload} runs in unrelated data almost
+		 * never satisfy either shape.
+		 */
 		if (off + 20 <= SEMA_PAGE_SIZE) {
 			u32 dma;
 
 			memcpy(&dma, buf + off + 16, 4);
 			if (((dma >> 16) & 0xff) != CE_DMA_HDR_COUNT ||
-			    (dma & 0xff) != CE_DMA_HDR_ADDR)
-				continue;
+			    (dma & 0xff) != CE_DMA_HDR_ADDR) {
+				u32 type = (dma >> 29) & 0x7;
+				u32 cnt = (dma >> 16) & 0xfff;
+
+				if (type < 1 || type > 4 || !cnt || cnt > 16)
+					continue;
+			}
 		} else {
 			continue;
 		}
@@ -2083,6 +2179,7 @@ static u32 svc_apply_page_data(struct nv_vgpu_device *vgpu, const u8 *buf,
 		cur32 = 0;
 		if (svc_sem_read(vgpu, va, &cur32)) {
 			svc.releases_missed++;
+			svc_pending_add(va, payload, 0);
 			if (svc.releases_missed_log < 16 &&
 			    va != svc.last_miss_va) {
 				svc.last_miss_va = va;
@@ -2251,10 +2348,12 @@ static void svc_apply_sweep_slice(struct nv_vgpu_device *vgpu)
 	/*
 	 * Back off after a full pass that applied nothing: a stalled channel
 	 * with no applicable release in RAM would otherwise keep a 6 GB pass
-	 * running forever.
+	 * running forever. A recent VA->PA injection clears the hold: the
+	 * translation landscape changed, so the sweep can apply something now.
 	 */
 	if (start == 0) {
-		if (time_before(jiffies, (unsigned long)svc.fast_hold_until))
+		if (time_before(jiffies, (unsigned long)svc.fast_hold_until) &&
+		    time_after(jiffies, (unsigned long)svc.fast_force_until))
 			return;
 		svc.fast_pass_applied = svc.releases_applied;
 	}
@@ -2892,8 +2991,17 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 
 		if (!ch->userd_ok) {
 			if (svc_chan_userd(vgpu, ch, rrc ? 0 : ring_pa,
-					   rrc ? -1 : ring_ap, &put, &get))
+					   rrc ? -1 : ring_ap, &put, &get)) {
+				/*
+				 * The channel's work cannot be run (USERD not
+				 * found): its pushes stay pending, so the release
+				 * it carries will never be applied by the pump.
+				 * Treat as stalled so the content sweep looks for
+				 * the releases in RAM.
+				 */
+				stalled = true;
 				continue;
+			}
 		} else {
 			if (svc_read_ap(vgpu, ch->userd_pa + SVC_USERD_GP_PUT,
 					ch->userd_as, &put, sizeof(put)))
@@ -2926,8 +3034,10 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 			u64 va, idx = ch->last_get;
 			u32 len, e0, e1, g;
 
-			if (rrc)
-				break;	/* cannot read the ring at all */
+			if (rrc) {
+				stalled = true;	/* ring unreadable: sweep RAM */
+				break;
+			}
 
 			if (svc_read_va(vgpu,
 					ch->gpfifo_va +
@@ -3216,6 +3326,12 @@ static void svc_handle_map_add(void)
 		svc_pin_store(map_add_va + off, map_add_pa + off, ap);
 		svc_lat_store(map_add_va + off, map_add_pa + off, ap);
 	}
+	/*
+	 * Releases that missed translation before this injection may be
+	 * applicable now: keep the fast full-RAM sweep armed for a few
+	 * seconds so they land without waiting for an unrelated stall.
+	 */
+	svc.fast_force_until = jiffies + 10 * HZ;
 	pr_info("sema-svc: injected mapping va=0x%llx -> pa=0x%llx len=0x%llx (%s)\n",
 		map_add_va, map_add_pa, map_add_len,
 		ap == SVC_APERTURE_FB ? "vidmem" : "sysmem");
@@ -3288,6 +3404,21 @@ static int svc_thread(void *arg)
 		 */
 		svc.doorbell_pending = false;
 		svc_pump_channels(vgpu);
+
+		/*
+		 * Releases whose target VA was not translatable when the scan
+		 * saw them: retry every pass, so a pin or a learned pair applies
+		 * them immediately instead of on the next full sweep.
+		 */
+		svc_apply_pending(vgpu);
+
+		/*
+		 * A fresh VA->PA injection changes which releases are
+		 * applicable: run the fast sliced sweep while the forced window
+		 * is open (the pump's stall path also uses it).
+		 */
+		if (time_before(jiffies, (unsigned long)svc.fast_force_until))
+			svc_apply_sweep_slice(vgpu);
 
 		/*
 		 * Push-buffer base discovery: a chunked walk of guest RAM
