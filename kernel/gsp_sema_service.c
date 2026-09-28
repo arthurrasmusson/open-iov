@@ -2779,13 +2779,15 @@ static int svc_chan_entry0(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 
 bool gsp_sema_gr_rings = true;
 
+static unsigned long svc_gr_ring_tried;	/* ranks that got a diagnostic line */
+
 static void svc_gr_ring_autopin(struct nv_vgpu_device *vgpu,
 				struct svc_channel *ch)
 {
-	u64 pa;
-	int ap = SVC_APERTURE_SYS;
+	u64 base, pa, pin_pa, va = 0;
+	int pin_ap = SVC_APERTURE_SYS;
 	u8 e[SVC_GPFIFO_ENTRY_SIZE];
-	u32 e0, e1, va, len, put = 0, get = 0;
+	u32 e0 = 0, e1 = 0, len = 0, put = 0, get = 0, max_ce = 0;
 	unsigned long flags;
 	int k;
 
@@ -2795,52 +2797,69 @@ static void svc_gr_ring_autopin(struct nv_vgpu_device *vgpu,
 		return;
 	if (test_bit(ch->gr_index, &svc_gr_ring_done))
 		return;
-	if (!svc_pin_lookup(ch->gpfifo_va, &pa, &ap)) {
-		/* Already translated (bridge/manual pin): nothing to do. */
+
+	/*
+	 * Recompute the CE region size on every attempt. An early attempt can
+	 * run before all CE channels are registered; a latched-too-early base
+	 * would point at the wrong chunk forever.
+	 */
+	spin_lock_irqsave(&svc.chan_lock, flags);
+	for (k = 0; k < SVC_MAX_CHANNELS; k++)
+		if (svc.chan[k].valid && svc.chan[k].engine_type &&
+		    svc.chan[k].ce_index + 1 > max_ce)
+			max_ce = svc.chan[k].ce_index + 1;
+	spin_unlock_irqrestore(&svc.chan_lock, flags);
+	if (!max_ce)
+		return;	/* wait until the CE channels are known */
+
+	base = SVC_CE_RING_FB_BASE + SVC_CE_RING_FB_STRIDE * max_ce;
+	pa = base + SVC_GR_RING_STRIDE * ch->gr_index;
+
+	/*
+	 * Validate the candidate chunk before trusting anything else: an
+	 * existing pin may come from a convention guess that is wrong for
+	 * this window (observed: a bogus vidmem offset for a GR ring VA,
+	 * which made the old "already translated" shortcut skip the ring
+	 * with a wrong USERD forever).
+	 */
+	if (!svc_read_ap(vgpu, pa, SVC_APERTURE_FB, e, sizeof(e))) {
+		memcpy(&e0, e, 4);
+		memcpy(&e1, e + 4, 4);
+		va = ((u64)(e1 & 0xff) << 32) | (u64)(e0 & 0xfffffffc);
+		len = ((e1 >> 10) & 0x1fffff) << 2;
+		if (!(va & 0xfffff) && va >= SEMA_VA_LO && va < SEMA_VA_HI &&
+		    len >= 4 && len <= 0x10000 &&
+		    !svc_userd_probe(vgpu, pa + SVC_GR_USERD_OFF,
+				     SVC_APERTURE_FB, ch->gpfifo_entries,
+				     &put, &get)) {
+			svc_pin_store(ch->gpfifo_va, pa, SVC_APERTURE_FB);
+			svc_lat_store(ch->gpfifo_va, pa, SVC_APERTURE_FB);
+			ch->userd_pa = pa + SVC_GR_USERD_OFF;
+			ch->userd_as = SVC_APERTURE_FB;
+			ch->userd_ok = true;
+			svc_gr_ring_base = base;
+			set_bit(ch->gr_index, &svc_gr_ring_done);
+			svc_ring_n++;
+			pr_info("sema-chan: auto-pinned GR ring h=0x%x rank=%u va=0x%llx -> fb 0x%llx (entry0 va=0x%llx len=%u put=%u get=%u)\n",
+				ch->h_object, ch->gr_index, ch->gpfifo_va, pa,
+				va, len, put, get);
+			return;
+		}
+	}
+
+	/*
+	 * The candidate chunk did not validate. If another source already
+	 * translates this ring VA (bridge or manual pin), trust it.
+	 */
+	if (!svc_pin_lookup(ch->gpfifo_va, &pin_pa, &pin_ap)) {
 		set_bit(ch->gr_index, &svc_gr_ring_done);
 		svc_ring_n++;
 		return;
 	}
 
-	if (!svc_gr_ring_base) {
-		u32 max_ce = 0;
-
-		spin_lock_irqsave(&svc.chan_lock, flags);
-		for (k = 0; k < SVC_MAX_CHANNELS; k++)
-			if (svc.chan[k].valid && svc.chan[k].engine_type &&
-			    svc.chan[k].ce_index + 1 > max_ce)
-				max_ce = svc.chan[k].ce_index + 1;
-		spin_unlock_irqrestore(&svc.chan_lock, flags);
-		if (!max_ce)
-			return;	/* wait until the CE channels are known */
-		svc_gr_ring_base = SVC_CE_RING_FB_BASE +
-				   SVC_CE_RING_FB_STRIDE * max_ce;
-	}
-
-	pa = svc_gr_ring_base + SVC_GR_RING_STRIDE * ch->gr_index;
-	if (svc_read_ap(vgpu, pa, SVC_APERTURE_FB, e, sizeof(e)))
-		return;
-	memcpy(&e0, e, 4);
-	memcpy(&e1, e + 4, 4);
-	va = ((u64)(e1 & 0xff) << 32) | (u64)(e0 & 0xfffffffc);
-	len = ((e1 >> 10) & 0x1fffff) << 2;
-	if ((va & 0xfffff) || va < SEMA_VA_LO || va >= SEMA_VA_HI ||
-	    len < 4 || len > 0x10000)
-		return;
-	if (svc_userd_probe(vgpu, pa + SVC_GR_USERD_OFF, SVC_APERTURE_FB,
-			    ch->gpfifo_entries, &put, &get))
-		return;
-
-	svc_pin_store(ch->gpfifo_va, pa, SVC_APERTURE_FB);
-	svc_lat_store(ch->gpfifo_va, pa, SVC_APERTURE_FB);
-	ch->userd_pa = pa + SVC_GR_USERD_OFF;
-	ch->userd_as = SVC_APERTURE_FB;
-	ch->userd_ok = true;
-	set_bit(ch->gr_index, &svc_gr_ring_done);
-	svc_ring_n++;
-	pr_info("sema-chan: auto-pinned GR ring h=0x%x rank=%u va=0x%llx -> fb 0x%llx (entry0 va=0x%llx len=%u put=%u get=%u)\n",
-		ch->h_object, ch->gr_index, ch->gpfifo_va, pa, va, len, put,
-		get);
+	if (!test_and_set_bit(ch->gr_index, &svc_gr_ring_tried))
+		pr_info("sema-chan: GR ring h=0x%x rank=%u not at fb 0x%llx yet (entry e0=0x%x e1=0x%x va=0x%llx len=%u)\n",
+			ch->h_object, ch->gr_index, pa, e0, e1, va, len);
 }
 
 static void svc_ring_autopin(struct nv_vgpu_device *vgpu,
