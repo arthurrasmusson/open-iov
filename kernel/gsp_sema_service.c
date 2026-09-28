@@ -3486,9 +3486,14 @@ static void svc_handle_map_add(void)
 
 		if (!ch->valid || !ch->gpfifo_entries)
 			continue;
+		/*
+		 * Clamp the rewind at 0: wrapping below zero (get=0 -> entries
+		 * - N) makes the pump read ring slots past the producer that
+		 * hold stale entries, so replay only recently consumed slots
+		 * or from the start of the ring, never around the wrap.
+		 */
 		get = ch->last_get;
-		ch->last_get = (get >= SVC_PIN_REWIND) ? get - SVC_PIN_REWIND :
-			       ch->gpfifo_entries - (SVC_PIN_REWIND - get);
+		ch->last_get = (get >= SVC_PIN_REWIND) ? get - SVC_PIN_REWIND : 0;
 	}
 	spin_unlock_irqrestore(&svc.chan_lock, flags);
 
