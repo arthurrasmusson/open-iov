@@ -15,7 +15,9 @@
  *   gcc -O1 -o /tmp/cdt cuda_drv_test.c -ldl
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <dlfcn.h>
 #include <stdint.h>
 
@@ -24,9 +26,30 @@ typedef int CUdevice;
 typedef void *CUcontext;
 typedef uint64_t CUdeviceptr;
 
+/* On failure: print cuGetErrorName/String and, when CDT_HOLD=<seconds> is
+ * set, keep the process alive so the live state (trackers, RM error record)
+ * can be inspected with gdb after cuCtxCreate has given up. */
+static void fail_info(CUresult r)
+{
+    const char *(*errname)(CUresult, const char **) = dlsym(RTLD_DEFAULT, "cuGetErrorName");
+    const char *(*errstr)(CUresult, const char **) = dlsym(RTLD_DEFAULT, "cuGetErrorString");
+    const char *s = NULL;
+    const char *hold = getenv("CDT_HOLD");
+
+    if (errname && errname(r, &s) == 0 && s)
+        printf("cuGetErrorName: %s\n", s);
+    if (errstr && errstr(r, &s) == 0 && s)
+        printf("cuGetErrorString: %s\n", s);
+    if (hold && atoi(hold) > 0) {
+        printf("CDT_HOLD: sleeping %d s for inspection\n", atoi(hold));
+        fflush(stdout);
+        sleep((unsigned)atoi(hold));
+    }
+}
+
 #define CHECK(expr) do { \
     CUresult r = (expr); \
-    if (r) { printf("%-24s FAILED rc=%d\n", #expr, r); return 1; } \
+    if (r) { printf("%-24s FAILED rc=%d\n", #expr, r); fail_info(r); return 1; } \
     printf("%-24s OK\n", #expr); \
 } while (0)
 
