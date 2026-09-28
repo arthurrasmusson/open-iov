@@ -61,4 +61,11 @@ int  gsp_sema_service_dump_channels(void);
 int  gsp_sema_service_add_map(u64 gpu_va, u64 pa, u64 len, u32 ap);
 void gsp_sema_service_doorbell(u32 token);
 
+/*
+ * Discover and pin GR (compute) channel rings after the CE region of the
+ * channel video-memory allocation. Set false to leave GR rings untranslated
+ * (the pump then only runs the CE channels).
+ */
+extern bool gsp_sema_gr_rings;
+
 #endif /* _GSP_SEMA_SERVICE_H_ */
