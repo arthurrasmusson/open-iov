@@ -314,6 +314,7 @@ struct sema_svc {
 	u64			ring_ops;		/* op runs from ring-decoded pushes */
 	u64			lda_log;		/* LAUNCH_DMA inventory budget */
 	u64			entry_log;		/* per-push summary budget */
+	u64			ops_denied;		/* work refused: implausible stream */
 	u64			releases_seen;
 	u64			releases_applied;
 	u64			releases_missed;	/* no VA->PA entry */
@@ -1460,10 +1461,10 @@ static void svc_rebuild(struct nv_vgpu_device *vgpu)
 		svc.releases_stale, svc.releases_jumped,
 		svc.walks_ok, svc.walks_ok + svc.walks_miss, svc.lat_hits,
 		svc_scan_cursor);
-	pr_info("sema-svc:   pages=%llu pushes=%llu pending=%llu nomap=%llu memset=%llu/%llu/%llu ringops=%llu\n",
+	pr_info("sema-svc:   pages=%llu pushes=%llu pending=%llu nomap=%llu memset=%llu/%llu/%llu ringops=%llu denied=%llu\n",
 		svc.pages_decoded, svc.pushes_seen, svc.pushes_pending,
 		svc.pushes_nomap, svc.memsets_done, svc.memsets_nomap,
-		svc.memsets_fail, svc.ring_ops);
+		svc.memsets_fail, svc.ring_ops, svc.ops_denied);
 	pr_info("sema-svc:   gpfifo done=%llu nomap=%llu vidmem_writes=%llu ring_auto=%u pb=%u/%u\n",
 		svc.gpfifo_entries_done, svc.gpfifo_nomap,
 		svc.vidmem_writes, svc_ring_n, svc_pb_n, svc_pb_passes);
@@ -1731,6 +1732,29 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 	u32 n_ops = 0;
 	u32 ops_runs = 0;
 	u32 off = 0;
+
+	/*
+	 * A false VA->PA pair (the discovered map is content-scanned) can
+	 * point a ring entry's push VA at an unrelated page - observed:
+	 * GSP firmware pages decoded as a 12700-byte "method stream" whose
+	 * fills would have been executed into vidmem. Work may only run
+	 * when the buffer starts like a push (first method: op=INC_METHOD,
+	 * addr 0, sane count). Releases from such a page still apply, so a
+	 * genuinely shifted stream is not lost.
+	 */
+	if (allow_ops) {
+		u32 hdr = 0, op = 0, count = 0;
+
+		if (len >= 8)
+			memcpy(&hdr, buf, 4);
+		op = (hdr >> 29) & 0x7;
+		count = (hdr >> 16) & 0xfff;
+		if (op != 1 || !count || count > 64 ||
+		    4 + count * 4 > len || ((hdr & 0x1fff) << 2) != 0) {
+			svc.ops_denied++;
+			allow_ops = false;
+		}
+	}
 
 	memset(&st, 0, sizeof(st));
 	svc.pages_decoded++;
