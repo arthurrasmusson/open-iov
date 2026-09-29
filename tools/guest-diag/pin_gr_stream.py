@@ -134,6 +134,9 @@ def main():
                 if text.startswith("#sem"):
                     _mirror(text)
                     continue
+                if text.startswith("#pb"):
+                    _mirror(text)
+                    continue
                 m = re.match(r"^(0x[0-9a-f]+),(0x[0-9a-f]+)(?:,(\d+))?$", text)
                 if m:
                     runs.append((int(m.group(1), 16), int(m.group(2), 16),

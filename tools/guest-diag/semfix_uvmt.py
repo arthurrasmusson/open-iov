@@ -63,6 +63,8 @@ class Stream:
         self.off = 0
         self.sems = []
         self.pids = []
+        self.pbs = []
+        self.new_pbs = []
 
     def poll(self):
         try:
@@ -77,6 +79,7 @@ class Stream:
         except OSError:
             return [], []
         new_sems, new_pids = [], []
+        self.new_pbs = []
         for line in data.splitlines():
             if line.startswith("#sem"):
                 m = re.search(r"0x([0-9a-fA-F]+)", line)
@@ -85,6 +88,13 @@ class Stream:
                     if v not in self.sems:
                         self.sems.append(v)
                         new_sems.append(v)
+            elif line.startswith("#pb"):
+                m = re.search(r"0x([0-9a-fA-F]+)", line)
+                if m:
+                    v = int(m.group(1), 16)
+                    if v not in self.pbs:
+                        self.pbs.append(v)
+                        self.new_pbs.append(v)
             elif line.startswith("#pid"):
                 m = re.search(r"(\d+)", line)
                 if m:
@@ -265,6 +275,9 @@ def main():
         for p in new_pids:
             log("stream: client pid %d" % p)
             last_pid = p
+        for pb in getattr(stream, "new_pbs", []):
+            log("stream: new pushbuffer 0x%x" % pb)
+            pbs.add(pb)
         sems.update(stream.sems)
 
         # The guest-agent trace read is slow under client load; use it only
