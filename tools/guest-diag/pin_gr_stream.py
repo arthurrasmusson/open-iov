@@ -45,8 +45,11 @@ def install_and_start():
         b64 = subprocess.run(["base64", "-w0"], stdin=f,
                              capture_output=True, text=True).stdout
     cmd = ("echo '%s' | base64 -d > /tmp/guest_pin_stream.py; "
-           "[ -f /tmp/guest_pin_stream.pid ] && sudo kill "
-           "$(cat /tmp/guest_pin_stream.pid) 2>/dev/null; "
+           "if [ -f /tmp/guest_pin_stream.pid ]; then "
+           "p=$(cat /tmp/guest_pin_stream.pid 2>/dev/null); "
+           "[ -n \"$p\" ] && grep -q guest_pin_stream "
+           "/proc/$p/cmdline 2>/dev/null && sudo kill $p 2>/dev/null; "
+           "fi; "
            "sudo rm -f /tmp/guest_pin_stream.pid; "
            "sudo setsid nohup python3 /tmp/guest_pin_stream.py %d %d %s %s %s "
            ">/tmp/guest_pin_stream.log 2>&1 & sleep 2; "
