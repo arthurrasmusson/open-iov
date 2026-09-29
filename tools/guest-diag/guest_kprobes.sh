@@ -56,7 +56,10 @@ add_probe uvmt uvm_gpu_tracking_semaphore_update_completed_value 'sem=%di val=+1
 add_probe uvch __uvm_push_begin_acquire_on_channel_with_info 'ch=%di'
 add_probe uvbp uvm_pushbuffer_begin_push 'pb=%di'
 add_probe uvpbf uvm_pushbuffer_create 'pb=%si'
+# uvm_tracker_entry_t { uvm_channel_t *channel; NvU64 value; } - the exact
+# (channel, value) the client's tracker wait is blocked on.
+add_probe uvtw uvm_tracker_wait_for_entry 'chan=+0(%di):u64 value=+8(%di):u64'
 
 echo 1 > "$TR/events/kprobes/enable" 2>/dev/null || true
 echo "--- installed probes ---"
-grep -E 'uvmt|uvch|uvbp|uvpbf' "$TR/kprobe_events" 2>/dev/null || echo "(none)"
+grep -E 'uvmt|uvch|uvbp|uvpbf|uvtw' "$TR/kprobe_events" 2>/dev/null || echo "(none)"
