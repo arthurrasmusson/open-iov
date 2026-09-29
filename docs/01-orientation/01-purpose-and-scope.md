@@ -133,11 +133,11 @@ document:
   transport, the resource-manager emulation surface the guest driver needs to
   probe and enumerate, guest `nvidia.ko` and `nvidia-smi`, and CUDA user-space
   startup through `cuInit` / `cuDeviceGet`.
-* **Needs improvement**: engine topology and reply fidelity first — context
-  creation returns `rc=999` (`CUDA_ERROR_UNKNOWN`) because the emulated engine
-  list lacks the async copy engine (`COPY14`) and some consumed reply fields
-  are still generic fallbacks — then GPU work forwarding (the reason CUDA
-  kernels do not yet run), the memory/page-table model, Windows guest support,
+* **Needs improvement**: reply fidelity and completion translation first —
+  context creation currently ends in a forced `rc=999` on a completion wait,
+  and some consumed reply fields are still generic fallbacks — then GPU work
+  forwarding (the reason CUDA kernels do not yet run; the backend is chosen),
+  the memory/page-table model, Windows guest support,
   non-KVM hypervisors, and performance instrumentation. Each of these is
   tracked with explicit "known-unknowns" in
   [`../04-implementation/01-known-knowns-and-unknowns.md`](../04-implementation/01-known-knowns-and-unknowns.md);
