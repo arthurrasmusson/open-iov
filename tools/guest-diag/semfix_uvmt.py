@@ -109,21 +109,21 @@ def uvmt_state(q, sem):
     cpu_va + idx*4 (its GPU alias is gpu_va + idx*4, the VA the releasing push
     writes).
     """
-    vals = q.read64(sem, 12)
+    vals = q.read64(sem, 12, cache=False)
     if len(vals) < 2 or not is_kern(vals[0]):
         return None
-    pv = q.read64(vals[0])
+    pv = q.read64(vals[0], cache=False)
     if not pv or not is_kern(pv[0]):
         return None
     mem = pv[0]
-    vas = q.read64(mem + 0x10, 16)
+    vas = q.read64(mem + 0x10, 16, cache=False)
     cpu = next((v for v in vas if is_kern(v)), None)
     gpu = [v for v in vas if is_gpu(v)]
     idx = vals[1] & 0xffff
     payload = None
     word_pa = None
     if cpu is not None:
-        w = q.read64(cpu + idx * 4)
+        w = q.read64(cpu + idx * 4, cache=False)
         payload = w[0] if w else None
         word_pa = q.gva2gpa(cpu + idx * 4)
     word_va = (gpu[0] + idx * 4) if gpu else None
