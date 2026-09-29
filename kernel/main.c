@@ -2441,6 +2441,15 @@ module_param_named(sema_fake_rel, gsp_sema_fake_rel, bool, 0644);
 MODULE_PARM_DESC(sema_fake_rel, "Acknowledge unreadable CE releases directly (default 0)");
 
 /*
+ * Skip executing the pushed work (CE memsets/copies) while still applying the
+ * semaphore releases. The client only observes releases; skipping the shadow
+ * writes removes the per-push execution cost that dominates the context-init
+ * latency budget.
+ */
+module_param_named(sema_skip_ops, gsp_sema_skip_ops, bool, 0644);
+MODULE_PARM_DESC(sema_skip_ops, "Apply releases without executing pushed memsets (default 0)");
+
+/*
  * Grace window (ms) an untranslatable GR entry stays pending before the pump
  * consumes it as stale, so a late push-buffer pin can still make it readable.
  */
