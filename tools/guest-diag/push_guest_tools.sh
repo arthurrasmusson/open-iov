@@ -33,6 +33,7 @@ push_b64 "$HERE/sem_counters.py" /tmp/sem_counters.py
 push_b64 "$HERE/sem_slots.py"   /tmp/sem_slots.py
 push_b64 "$HERE/read_va.py"     /tmp/read_va.py
 push_b64 "$HERE/guest_pmap.py"  /tmp/guest_pmap.py
+push_b64 "$HERE/track_waits.sh" /tmp/track_waits.sh
 
 echo "[*] compiling in guest..."
 "$VMEXEC" exec "gcc -O1 -w -o /tmp/ptio /tmp/ptio.c && \
