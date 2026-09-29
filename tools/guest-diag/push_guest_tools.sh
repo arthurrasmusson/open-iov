@@ -36,6 +36,7 @@ push_b64 "$HERE/guest_pmap.py"  /tmp/guest_pmap.py
 push_b64 "$HERE/guest_pmap_win.py" /tmp/guest_pmap_win.py
 push_b64 "$HERE/guest_pin_stream.py" /tmp/guest_pin_stream.py
 push_b64 "$HERE/track_waits.sh" /tmp/track_waits.sh
+push_b64 "$HERE/stack_sampler.sh" /tmp/stack_sampler.sh
 push_b64 "$HERE/guest_kprobes.sh" /tmp/kprobes.sh
 
 echo "[*] compiling in guest..."
