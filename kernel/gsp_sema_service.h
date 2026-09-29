@@ -77,4 +77,12 @@ extern bool gsp_sema_gr_rings;
  */
 extern bool gsp_sema_fake_rel;
 
+/*
+ * Grace window (ms) an untranslatable GR GPFIFO entry is left pending before
+ * the pump consumes it as stale. The GR push pages are pinned from guest
+ * truth a moment after the channels appear; the window lets those pins land
+ * so the releases inside the pushes are applied.
+ */
+extern unsigned gsp_sema_gr_grace_ms;
+
 #endif /* _GSP_SEMA_SERVICE_H_ */

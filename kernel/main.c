@@ -2441,6 +2441,13 @@ module_param_named(sema_fake_rel, gsp_sema_fake_rel, bool, 0644);
 MODULE_PARM_DESC(sema_fake_rel, "Acknowledge unreadable CE releases directly (default 0)");
 
 /*
+ * Grace window (ms) an untranslatable GR entry stays pending before the pump
+ * consumes it as stale, so a late push-buffer pin can still make it readable.
+ */
+module_param_named(sema_gr_grace_ms, gsp_sema_gr_grace_ms, uint, 0644);
+MODULE_PARM_DESC(sema_gr_grace_ms, "GR pending-entry grace window in ms (default 8000)");
+
+/*
  * Debug: inject a verified {GPU VA -> guest PA} translation into the
  * semaphore service (used when the client's mapping cannot be discovered
  * from guest structures):
