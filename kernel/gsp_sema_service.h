@@ -70,4 +70,11 @@ void gsp_sema_service_doorbell(u32 token);
  */
 extern bool gsp_sema_gr_rings;
 
+/*
+ * Acknowledge tracking-semaphore releases from CE pushes the pump could not
+ * read: write the expected payload into the channel's pool semaphore so the
+ * driver's wait clears immediately instead of after the content sweep.
+ */
+extern bool gsp_sema_fake_rel;
+
 #endif /* _GSP_SEMA_SERVICE_H_ */

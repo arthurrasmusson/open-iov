@@ -2432,6 +2432,15 @@ module_param_named(sema_gr_rings, gsp_sema_gr_rings, bool, 0644);
 MODULE_PARM_DESC(sema_gr_rings, "Auto-discover+pin GR channel rings (default 1)");
 
 /*
+ * Acknowledge releases from unreadable CE pushes directly (tracking-semaphore
+ * fallback). The push's data writes are lost either way when the content
+ * rescue cannot find the page; writing the expected payload keeps the
+ * driver's progress waits from timing out on the rescue latency.
+ */
+module_param_named(sema_fake_rel, gsp_sema_fake_rel, bool, 0644);
+MODULE_PARM_DESC(sema_fake_rel, "Acknowledge unreadable CE releases directly (default 0)");
+
+/*
  * Debug: inject a verified {GPU VA -> guest PA} translation into the
  * semaphore service (used when the client's mapping cannot be discovered
  * from guest structures):
