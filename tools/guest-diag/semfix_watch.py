@@ -145,7 +145,8 @@ def guest_trace():
     Read *before* clearing: the create-time probes fire once per client and
     would be wiped by a clear that races them.
     """
-    inner = ("grep -E \"uvmt|uvch|uvbp|uvpbf\" /sys/kernel/tracing/trace "
+    inner = ("tail -c 131072 /sys/kernel/tracing/trace "
+             "| grep -E \"uvmt|uvch|uvbp|uvpbf\" "
              "| tail -400")
     if not os.environ.get("KEEP_TRACE"):
         inner += "; echo > /sys/kernel/tracing/trace"

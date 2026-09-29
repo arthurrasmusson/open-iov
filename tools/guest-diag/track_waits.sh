@@ -16,6 +16,7 @@ PAGE_VA="${PAGE_VA:-0x20400f000}"
 COUNT="${COUNT:-20}"
 STRIDE="${STRIDE:-16}"
 OFFSET="${OFFSET:-0xec0}"
+PUSH="${PUSH:-1}"
 
 : > /tmp/trk.log
 : > /tmp/cnt.log
@@ -58,14 +59,16 @@ for i in $(seq 1 "$N"); do
             | grep -vE "^\[|Reading symbols|^0x[0-9a-f]+ in |warning:" >> /tmp/trk.log
     fi
 
-    {
-        echo "=== $TS push pages ==="
-        python3 /tmp/guest_pmap.py "$PID" 0x201000000 0x203400000 0x203400020 2>&1
-        for va in 0x201000000 0x203400000 0x203400020; do
-            echo "--- $va"
-            timeout 5 python3 /tmp/read_va.py "$PID" "$va" 64 --u32 2>&1
-        done
-    } >> /tmp/push.log
+    if [ "$PUSH" = "1" ]; then
+        {
+            echo "=== $TS push pages ==="
+            python3 /tmp/guest_pmap.py "$PID" 0x201000000 0x203400000 0x203400020 2>&1
+            for va in 0x201000000 0x203400000 0x203400020; do
+                echo "--- $va"
+                timeout 5 python3 /tmp/read_va.py "$PID" "$va" 64 --u32 2>&1
+            done
+        } >> /tmp/push.log
+    fi
 
     sleep "$SLEEP"
 done

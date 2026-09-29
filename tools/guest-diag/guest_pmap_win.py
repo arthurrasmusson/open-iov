@@ -16,7 +16,7 @@ hi = int(sys.argv[3], 16)
 maxp = int(sys.argv[4]) if len(sys.argv) > 4 else 20000
 pa_max = int(sys.argv[5], 16) if len(sys.argv) > 5 else 0
 
-BATCH = 512
+BATCH = 4096
 out = []
 run_va = run_pa = None
 run_n = 0
