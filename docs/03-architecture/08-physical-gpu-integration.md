@@ -167,6 +167,33 @@ per-context scheduling. Tenant policy and fairness are a later layer on top.
   device-ownership lifecycle; the emulation path remains the control plane and
   is reused.
 
+## 9. Interaction sequence (end state)
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant GD as Guest driver
+  participant EMU as GSP-RM emulation - control
+  participant BE as Backend - real GSP client
+  participant GSP as Real GSP firmware
+  participant ENG as Engines
+
+  GD->>EMU: objects, vaspaces, channel creation
+  EMU->>BE: translate to real objects [planned]
+  BE->>GSP: allocate real objects and channels
+  GD->>EMU: work submissions
+  EMU->>BE: decoded and translated push streams
+  BE->>ENG: submit on real channels
+  ENG-->>BE: completions and faults
+  BE->>EMU: relay into guest memory
+  EMU-->>GD: trackers and events advance
+```
+
+The full interaction and scheduling view (queues, interrupts, timing classes,
+multi-tenant policy) is in
+[`10-interaction-and-scheduling.md`](10-interaction-and-scheduling.md); the
+system map is in [`09-full-system-picture.md`](09-full-system-picture.md).
+
 ## See also
 
 - [`06-host-module-and-hybrid-model.md`](06-host-module-and-hybrid-model.md) - the host module, memory model, build contracts
