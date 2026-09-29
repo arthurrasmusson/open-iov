@@ -67,5 +67,10 @@ echo "-:uvsvr" >> "$TR/kprobe_events" 2>/dev/null
 echo 'r:uvsvr uvm_gpu_tracking_semaphore_is_value_completed $retval' >> "$TR/kprobe_events" 2>/dev/null
 
 echo 1 > "$TR/events/kprobes/enable" 2>/dev/null || true
+# The client's spin floods the trace with uvmt/uvsv events; a one-shot uvbp
+# (first push-buffer begin) can be overwritten before the pin scanner reads
+# it. Enlarge the ring and clear it so the first events survive.
+echo 65536 > "$TR/buffer_size_kb" 2>/dev/null || true
+echo > "$TR/trace" 2>/dev/null || true
 echo "--- installed probes ---"
 grep -E 'uvmt|uvch|uvbp|uvpbf|uvtw|uvsv' "$TR/kprobe_events" 2>/dev/null || echo "(none)"
