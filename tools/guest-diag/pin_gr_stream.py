@@ -149,22 +149,59 @@ def main():
 
 
 def _flush(runs, seen):
-    """Inject run lines, return number of pages pinned."""
-    pages = 0
+    """Inject run lines (one batched sudo pass), return number of pages pinned.
+
+    The old implementation spawned one sudo process per run; with ~400 runs
+    that cost ~4 s, which landed the GR pins after the client's context-init
+    deadline. The batch writes all runs in a single shell, retrying only the
+    ones the kernel queue rejected (ENOSPC) individually.
+    """
+    todo = []
     for va, pa, n in runs:
         if seen.get(va) == pa and n == 1:
             continue
+        todo.append((va, pa, n))
+    if not todo:
+        return 0
+
+    def mark(va, pa, n):
         for i in range(n):
             seen[va + i * 0x1000] = pa + i * 0x1000
-        if not inject(va, pa, n * 0x1000):
-            for i in range(n):
-                if inject(va + i * 0x1000, pa + i * 0x1000, 0x1000):
-                    pages += 1
+
+    script = []
+    for va, pa, n in todo:
+        script.append(
+            "printf '0x%x,0x%x,0x%x,1' > %s/sema_map_add 2>/dev/null || "
+            "echo 'FAIL 0x%x 0x%x 0x%x'"
+            % (va, pa, n * 0x1000, PARAM, va, pa, n * 0x1000))
+    failed = set()
+    try:
+        r = subprocess.run(["sudo", "-n", "sh", "-c", "\n".join(script)],
+                           capture_output=True, text=True, timeout=60)
+        for line in r.stdout.splitlines():
+            m = re.match(r"FAIL (0x[0-9a-f]+) (0x[0-9a-f]+) (0x[0-9a-f]+)",
+                         line.strip())
+            if m:
+                failed.add((int(m.group(1), 16), int(m.group(2), 16),
+                            int(m.group(3), 16) // 0x1000))
+    except Exception as e:
+        log("batch inject failed: %s" % e)
+        failed = set(todo)
+
+    pages = 0
+    for va, pa, n in todo:
+        if (va, pa, n) in failed:
             continue
+        mark(va, pa, n)
         pages += n
+    for va, pa, n in failed:
+        for i in range(n):
+            if inject(va + i * 0x1000, pa + i * 0x1000, 0x1000):
+                mark(va + i * 0x1000, pa + i * 0x1000, 1)
+                pages += 1
     if pages:
-        log("pinned %d page(s) in %d run(s)" % (pages, len(runs)))
-        for va, pa, n in runs[:3]:
+        log("pinned %d page(s) in %d run(s)" % (pages, len(todo)))
+        for va, pa, n in todo[:3]:
             log("  va=0x%x -> pa=0x%x (%d)" % (va, pa, n))
     return pages
 
