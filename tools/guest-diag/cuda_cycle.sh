@@ -33,8 +33,8 @@ timeout 30 "$VMEXEC" exec \
     >/dev/null 2>&1
 
 echo "[*] waiting for 20 GR channels"
-for i in $(seq 1 24); do
-    sleep 8
+for i in $(seq 1 90); do
+    sleep 2
     echo 1 | sudo tee /sys/module/open_iov_vfio/parameters/chan_dump >/dev/null
     sleep 1
     n=$(sudo dmesg -T | grep "sema-chan-dump" | grep "eng=0" | wc -l)
