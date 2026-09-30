@@ -2233,7 +2233,7 @@ static int svc_grce_inline_write(struct nv_vgpu_device *vgpu, u64 dst_va,
 	}
 	svc_pin_store(dst_va & ~0xfffULL, pa, ap);
 	pa += dst_va & 0xfff;
-	if (svc.grce_log < 64) {
+	if (svc.grce_log < (gsp_sema_ops_log > 64 ? gsp_sema_ops_log : 64)) {
 		u32 n = bytes >= 8 ? 8 : bytes;
 
 		svc.grce_log++;
