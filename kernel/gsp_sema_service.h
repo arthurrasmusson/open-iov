@@ -84,6 +84,12 @@ extern bool gsp_sema_fake_rel;
 extern bool gsp_sema_skip_ops;
 
 /*
+ * How many executed CE ops to log with full operands (diagnostic bound; the
+ * default keeps a healthy run quiet, raise it to audit a data path).
+ */
+extern unsigned gsp_sema_ops_log;
+
+/*
  * Grace window (ms) an untranslatable GR GPFIFO entry is left pending before
  * the pump consumes it as stale. The GR push pages are pinned from guest
  * truth a moment after the channels appear; the window lets those pins land

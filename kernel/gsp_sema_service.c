@@ -2079,7 +2079,7 @@ static void svc_run_ops(struct nv_vgpu_device *vgpu, struct svc_memset_op *ops,
 			svc.memsets_nomap++;
 		else
 			svc.memsets_fail++;
-		if ((rc == 0 && svc.memsets_done <= 8) ||
+		if ((rc == 0 && svc.memsets_done <= gsp_sema_ops_log) ||
 		    (rc != 0 && svc.memsets_fail + svc.memsets_nomap <= 8))
 			pr_info("sema-svc: %s dst=0x%llx value=0x%llx elem=%u count=%u bytes=%llu phys=%u ap=%u src=0x%llx srcphys=%u srcap=%u rc=%d\n",
 				m->type == 1 ? "memcopy" : "memset",
@@ -3681,6 +3681,9 @@ bool gsp_sema_fake_rel;
  * Off by default; enabled per run through the module parameter.
  */
 bool gsp_sema_skip_ops;
+
+/* Executed-op log cap (see header). */
+unsigned gsp_sema_ops_log = 8;
 
 static unsigned long svc_gr_ring_tried;	/* ranks that got a diagnostic line */
 
