@@ -9,8 +9,9 @@ sudo pkill -f qemu-system-x86_64 2>/dev/null
 # Reap host-side watchers too: a pin_gr_stream/semfix pair left over from the
 # previous boot holds the vsock port and the single QMP socket slot and will
 # silently corrupt the next run (two QMP clients).
-pkill -f "guest-diag/pin_gr_stream.py" 2>/dev/null
-pkill -f "guest-diag/semfix_uvmt.py" 2>/dev/null
+pkill -f "pin_gr_stream" 2>/dev/null
+pkill -f "semfix_uvmt" 2>/dev/null
+pkill -f "guest_pin_stream" 2>/dev/null
 sleep 4
 sudo rm -f /tmp/qemu-guest-agent.sock /tmp/qemu-qmp.sock
 

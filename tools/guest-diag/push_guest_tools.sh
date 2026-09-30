@@ -27,6 +27,8 @@ push_b64 "$REPO/tools/test/cuda_drv_test.c" /tmp/cdt.c
 push_b64 "$HERE/dumpctx.py"     /tmp/dumpctx.py
 push_b64 "$HERE/trkinfo.py"     /tmp/trkinfo.py
 push_b64 "$HERE/bp999.py"       /tmp/bp999.py
+push_b64 "$HERE/bp999v2.py"     /tmp/bp999v2.py
+push_b64 "$HERE/bpwait.py"      /tmp/bpwait.py
 push_b64 "$HERE/ctx999.py"      /tmp/ctx999.py
 push_b64 "$HERE/scanerr.py"     /tmp/scanerr.py
 push_b64 "$HERE/sem_counters.py" /tmp/sem_counters.py

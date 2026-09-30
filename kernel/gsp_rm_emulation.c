@@ -2545,6 +2545,7 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 	u8 *reply;
 	u32 out_status = 0;
 	u32 out_params_size = 0;
+	u64 t0 = ktime_get_ns();
 
 	memcpy(&req, req_data, GSP_RM_CTRL_HDR_SIZE);
 
@@ -2730,7 +2731,7 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 		/* Dump small request params so mapping/alloc controls that
 		 * carry PAs can be identified (rate-limited). */
 		if (req.paramsSize && req.paramsSize <= 96 &&
-		    rm->ctrl_param_dumps < 60) {
+		    rm->ctrl_param_dumps < 400) {
 			rm->ctrl_param_dumps++;
 			nv_vgpu_info(ctx->vgpu,
 				     "GSPRM:   ctrl 0x%x params[0..%u]=%*phN",
@@ -2764,6 +2765,15 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 	memcpy(reply + 12, &out_status, 4);
 	memcpy(reply + 16, &out_params_size, 4);
 	memcpy(reply + 20, &req.flags, 4);
+
+	{
+		u64 dt_us = div_u64(ktime_get_ns() - t0, 1000);
+
+		nv_vgpu_info(ctx->vgpu,
+			     "GSPRM: RM_CONTROL reply cmd=0x%x hClient=0x%x hObject=0x%x in=%u out=%u status=0x%x us=%llu",
+			     req.cmd, req.hClient, req.hObject, req.paramsSize,
+			     out_params_size, out_status, dt_us);
+	}
 
 	if (gsp_rm_send(ctx, GSPRM_RPC_FUNC_GSP_RM_CONTROL, sequence, 0,
 			reply, GSP_RM_CTRL_HDR_SIZE + out_params_size))

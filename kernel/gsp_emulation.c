@@ -302,6 +302,9 @@ static void gsp_emu_poll_boot(struct gsp_emu_context *ctx)
 			gsp_emu_shadow_write32(ctx, GSP_EMU_REG_FALCON_DEBUGINFO, 0);
 			nv_vgpu_info(ctx->vgpu, "GSP-BOOT: cleared CrashCat wayfinder (was 0x%x)",
 				     wfl0);
+		} else if (wfl0) {
+			pr_info_ratelimited("GSP-BOOT: DEBUGINFO nonzero (0x%x), not a wayfinder\n",
+					    wfl0);
 		}
 	}
 
