@@ -121,7 +121,7 @@ def cdt_pid():
             continue
         try:
             with open('/proc/%s/comm' % d) as f:
-                if f.read().strip() == 'cdt':
+                if f.read().strip().startswith('cdt'):
                     return int(d)
         except OSError:
             pass
