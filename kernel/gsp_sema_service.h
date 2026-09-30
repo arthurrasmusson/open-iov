@@ -91,6 +91,12 @@ extern bool gsp_sema_skip_ops;
 extern unsigned gsp_sema_ops_log;
 
 /*
+ * Data-path watch: for copies of exactly this many bytes, log the first 8
+ * source/destination bytes before the copy (0 = off).
+ */
+extern unsigned gsp_sema_copy_watch;
+
+/*
  * Grace window (ms) an untranslatable GR GPFIFO entry is left pending before
  * the pump consumes it as stale. The GR push pages are pinned from guest
  * truth a moment after the channels appear; the window lets those pins land
