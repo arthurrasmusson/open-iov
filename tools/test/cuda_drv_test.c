@@ -135,5 +135,14 @@ int main(void)
     MARK("cuCtxDestroy");
     CHECK(cuCtxDestroy(ctx));
     printf("ALL OK\n");
+    {
+        const char *wait = getenv("CDT_WAIT");
+        if (wait && atoi(wait) > 0) {
+            printf("CDT_WAIT: parked %d s (buf=%p back=%p)\n",
+                   atoi(wait), (void *)buf, (void *)back);
+            fflush(stdout);
+            sleep((unsigned)atoi(wait));
+        }
+    }
     return 0;
 }
