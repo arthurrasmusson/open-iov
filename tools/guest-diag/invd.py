@@ -57,7 +57,7 @@ if dev:
                   (q or 0, (q or 0) & 0xffffffff, (q or 0) >> 32))
             print("  state+0xc54 = 0x%x" % (r32(st + 0xc54) or 0))
 
-f = base + 0x35a4d0
+f = base + 0x25a4d0
 
 
 def lookup(chip, rev):
