@@ -5,8 +5,8 @@
 > maintained outside this repository; the public known-knowns/unknowns document
 > is authoritative here:
 > [`docs/04-implementation/01-known-knowns-and-unknowns.md`](docs/04-implementation/01-known-knowns-and-unknowns.md).
-> The 2026-09-21 snapshot remains in [`STATE.md`](STATE.md) as a historical
-> record.
+> The former 2026-09-21 snapshot (`STATE.md`) is retired; its content remains
+> in the git history.
 
 ## Mission
 
@@ -252,7 +252,6 @@ device.
 - [`docs/03-architecture/08-physical-gpu-integration.md`](docs/03-architecture/08-physical-gpu-integration.md) - chosen execution backend (module-owned GPU + real GSP session)
 - [`docs/03-architecture/09-full-system-picture.md`](docs/03-architecture/09-full-system-picture.md) - visual end-to-end system map with status tags
 - [`docs/03-architecture/10-interaction-and-scheduling.md`](docs/03-architecture/10-interaction-and-scheduling.md) - cross-component interaction, queues, interrupts, scheduling detail
-- [`STATE.md`](STATE.md) - 2026-09-21 historical snapshot
 
 ---
 

@@ -193,9 +193,10 @@ The pre-reboot flat documents have been merged into this tree and removed
   [`04-implementation/02-practical-challenges-and-adversarial-interop.md`](04-implementation/02-practical-challenges-and-adversarial-interop.md)
   and [`06-portability/hardware-software-matrix.md`](06-portability/hardware-software-matrix.md).
 
-What remains historical is the pre-supersession wiki material, `old/ARCHITECTURE.md`,
-and [`../STATE.md`](../STATE.md) (a 2026-09-21 snapshot); their status banners
-name the canonical document.
+What remains historical is the pre-supersession wiki material and
+`old/ARCHITECTURE.md`; their status banners name the canonical document. (The
+former 2026-09-21 `STATE.md` snapshot is retired; its content lives on in the
+git history and its replacements above.)
 
 ## 5. What makes Open-IOV different?
 
