@@ -116,12 +116,15 @@ def new_sems(seen):
 
 
 def cdt_pid():
+    prefixes = tuple(p for p in os.environ.get("CLIENT_PREFIXES",
+                                               "cdt,va").split(",") if p)
     for d in os.listdir('/proc'):
         if not d.isdigit():
             continue
         try:
             with open('/proc/%s/comm' % d) as f:
-                if f.read().strip().startswith('cdt'):
+                name = f.read().strip()
+                if any(name.startswith(p) for p in prefixes):
                     return int(d)
         except OSError:
             pass
