@@ -88,11 +88,12 @@ static void scan_self_for_payload(const char *tag)
         if (perms[0] != 'r' || b <= a || b - a > (512ULL << 20))
             continue;
         /*
-         * Only scan anonymous and device mappings: reading a truncated
-         * file-backed mapping past EOF raises SIGBUS and killed the client
-         * silently before cuMemcpyDtoH.
+         * Only scan anonymous mappings: reading file-backed or device
+         * mappings can SIGBUS (past EOF) or block in a device fault path,
+         * either of which kills/hangs the client before cuMemcpyDtoH. The
+         * device mapping list above still reveals any BAR window.
          */
-        if (path[0] && path[0] != '[' && strncmp(path, "/dev/", 5))
+        if (path[0] && path[0] != '[')
             continue;
         {
             volatile unsigned long long *p;
