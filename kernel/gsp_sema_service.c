@@ -4735,7 +4735,7 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 
 							svc_decode_stream(vgpu, pb,
 									  len, 0,
-									  allow_ops,
+									  allow_ops || injected,
 									  ch->h_object,
 									  ch->engine_type,
 									  va,
