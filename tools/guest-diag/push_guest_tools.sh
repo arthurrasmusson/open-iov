@@ -40,6 +40,7 @@ push_b64 "$HERE/bpz9.py"        /tmp/bpz9.py
 push_b64 "$HERE/bpz10.py"      /tmp/bpz10.py
 push_b64 "$HERE/bpz11.py"      /tmp/bpz11.py
 push_b64 "$HERE/bpz12.py"      /tmp/bpz12.py
+push_b64 "$HERE/bpz13.py"      /tmp/bpz13.py
 push_b64 "$HERE/invd.py"        /tmp/invd.py
 push_b64 "$HERE/bpwait.py"      /tmp/bpwait.py
 push_b64 "$HERE/ctx999.py"      /tmp/ctx999.py
