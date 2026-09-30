@@ -78,6 +78,13 @@ elif [ "$TRACE" = "gdb" ]; then
             ARMED=1
             break
         fi
+        # The launch exec can time out even though nohup gdb started; verify
+        # from the guest side before declaring the arm failed.
+        if timeout 20 "$VMEXEC" exec "pgrep -f 'gdb -p' >/dev/null && echo GDBOK" 2>/dev/null | grep -q GDBOK; then
+            echo "    arm attempt $a: exec timed out but gdb is running; continuing"
+            ARMED=1
+            break
+        fi
         echo "    arm attempt $a failed; retrying"
         sleep 8
     done
