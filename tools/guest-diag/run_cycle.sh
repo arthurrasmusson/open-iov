@@ -47,10 +47,10 @@ sudo dmesg -w > "$OUT/hostdmesg.log" 2>&1 &
 DMESG_PID=$!
 
 echo "[*] starting pin_gr_stream + semfix"
-( setsid nohup env SEMFIX_SKIP_PB=1 SEMFIX_COUNTER_RETRY=10 \
+( setsid nohup env SEMFIX_COUNTER_RETRY=10 \
     python3 "$HERE/pin_gr_stream.py" > "$OUT/pin_gr_stream.log" 2>&1 & )
 sleep 1
-( setsid nohup env SEMFIX_SKIP_PB=1 SEMFIX_COUNTER_RETRY=10 \
+( setsid nohup env SEMFIX_SKIP_PB="${SEMFIX_SKIP_PB:-0}" SEMFIX_COUNTER_RETRY=10 \
     python3 "$HERE/semfix_uvmt.py" 0.5 > "$OUT/semfix.log" 2>&1 & )
 sleep 2
 
