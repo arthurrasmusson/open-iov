@@ -69,9 +69,9 @@ elif [ "$TRACE" = "gdb" ]; then
         [ -n "$PID" ] && break
         sleep 2
     done
-    echo "    cdt pid=$PID; arming bpwait (tracker-gate exit, serial+file)"
+    echo "    cdt pid=$PID; arming ${GDBSCRIPT:-bp999v2.py} (999/719 exit, serial+file)"
     timeout 40 "$VMEXEC" exec \
-        "nohup sh -c \"gdb -p '$PID' -batch -x /tmp/bpwait.py < /dev/null 2>&1 | tee /tmp/bpwait.out > /dev/ttyS0\" >/dev/null 2>&1 & echo ARMED" \
+        "nohup sh -c \"gdb -p '$PID' -batch -x /tmp/${GDBSCRIPT:-bp999v2.py} < /dev/null 2>&1 | tee /tmp/bpwait.out > /dev/ttyS0\" >/dev/null 2>&1 & echo ARMED" \
         >/dev/null 2>&1
 else
     timeout 30 "$VMEXEC" exec \
