@@ -345,6 +345,7 @@ struct sema_svc {
 	u64			lda_log;		/* LAUNCH_DMA inventory budget */
 	u64			copy_watch_log;		/* sema_copy_watch log budget */
 	u64			copy_pat_log;		/* sema_copy_pat log budget */
+	u64			copy_dst_log;		/* sema_copy_dst log budget */
 	u64			push_pat_log;		/* push-content pattern budget */
 	u64			dma_skip_log;		/* unrecognized-DMA budget */
 	u64			grce_log;		/* GRCE inline-write budget */
@@ -2096,6 +2097,32 @@ static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 					db[7]);
 			}
 		}
+	}
+
+	/*
+	 * Destination-keyed watch: dump the source bytes of every copy whose
+	 * destination lies in gsp_sema_copy_dst's page. This reads the
+	 * page-table entries the guest writes into vidmem directly.
+	 */
+	if (gsp_sema_copy_dst &&
+	    (dst & ~0xfffULL) == (gsp_sema_copy_dst & ~0xfffULL) &&
+	    svc.copy_dst_log < 32) {
+		u8 peek[32];
+		u32 n = total < sizeof(peek) ? (u32)total : sizeof(peek);
+
+		memset(peek, 0, sizeof(peek));
+		if (src_aperture == CE_APERTURE_VID) {
+			u8 *base = vgpu->bars[1].vaddr;
+
+			if (base && src + n <= vgpu->bars[1].size)
+				memcpy(peek, base + src, n);
+		} else {
+			svc_read(vgpu, src, peek, n);
+		}
+		svc.copy_dst_log++;
+		pr_info("sema-copy-dst: dst=0x%llx off=0x%llx total=%zu src=0x%llx sap=%u data=%*phN h=0x%x\n",
+			dst, dst & 0xfffULL, total, src, src_aperture,
+			n, peek, svc.cur_ch);
 	}
 
 	for (o = 0; o < total; ) {
@@ -3942,6 +3969,13 @@ unsigned gsp_sema_copy_watch;
  * to find the push that carries a known payload when its size is unknown.
  */
 u64 gsp_sema_copy_pat;
+
+/*
+ * Data-path watch: log copies whose destination falls in this address's
+ * page, dumping the source bytes. Used to read the page-table entries the
+ * guest writes to vidmem (32-byte PD updates) and learn their encoding.
+ */
+u64 gsp_sema_copy_dst;
 
 /*
  * Grace window (ms) an untranslatable CE entry stays pending before the

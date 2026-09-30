@@ -100,6 +100,9 @@ extern unsigned gsp_sema_copy_watch;
 /* Data-path watch: 8-byte value matched in copy src/dst and push bytes. */
 extern u64 gsp_sema_copy_pat;
 
+/* Data-path watch: dump copies landing in this page (source bytes). */
+extern u64 gsp_sema_copy_dst;
+
 /* CE pending-entry grace window in ms before the release fallback fires. */
 extern unsigned gsp_sema_ce_grace_ms;
 
