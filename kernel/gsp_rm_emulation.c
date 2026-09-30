@@ -1460,7 +1460,7 @@ static void gsp_rm_handle_bus_get_pci_bar_info(struct gsp_emu_context *ctx,
 		memcpy(e + 16, &offsets[i], 8);
 	}
 
-	*out_params_size = 8 + count * 24;
+	*out_params_size = 8 + 8 * 24;
 	*out_status = 0;
 
 	nv_vgpu_info(ctx->vgpu, "GSPRM: BUS_GET_PCI_BAR_INFO -> %u BARs (BAR1=%uMB)",
