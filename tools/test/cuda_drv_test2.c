@@ -175,11 +175,13 @@ int main(void)
     MARK("cuMemcpyHtoD");
     CHECK(cuMemcpyHtoD(dptr, buf, sizeof(buf)));
     pause_env("CDT_HP_PAUSE");
-    scan_self_for_payload("after-HtoD");
+    if (getenv("CDT_SCAN"))
+        scan_self_for_payload("after-HtoD");
     memset(back, 0, sizeof(back));
     MARK("cuMemcpyDtoH");
     CHECK(cuMemcpyDtoH(back, dptr, sizeof(buf)));
-    scan_self_for_payload("after-DtoH");
+    if (getenv("CDT_SCAN"))
+        scan_self_for_payload("after-DtoH");
     {
         size_t matched = 0;
         for (i = 0; i < 64; i++)
