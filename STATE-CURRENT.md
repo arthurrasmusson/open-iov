@@ -1,6 +1,6 @@
 # Open-IOV Current State
 
-> **Snapshot: 2026-09-30 18:56.** This is a dated public status page, not live
+> **Snapshot: 2026-09-30 19:09.** This is a dated public status page, not live
 > state; it is refreshed on every progress check. Live working notes are
 > maintained outside this repository; the public known-knowns/unknowns document
 > is authoritative here:
@@ -84,8 +84,10 @@ chain succeeds.
 - Active work: (1) real-release delivery for the runtime init (pin/translation
   work); (2) decode the queued compute-channel pushes into real submissions on
   the physical GPU (the execution backend); then the synchronize/DtoH verify.
-  Work resumed with no-watcher, real-release runtime cycles; an early
-  observation is a compute-channel entry stalling with a failure notifier.
+  Work resumed with no-watcher, real-release runtime cycles (iterating:
+  three cycles so far, each with a fresh module; module rebuilt with an
+  in-flight kernel edit); an early observation is a compute-channel entry
+  stalling with a failure notifier.
 - Observability: a size-keyed copy watch, a VRAM shadow dump/search, and an
   operation log are now module parameters, and the test's output survives
   guest-agent stalls via the serial console.
