@@ -32,6 +32,7 @@
 
 #include "nv-vgpu-vfio-interface.h"
 #include "gsp_phys_gpu.h"
+#include "gsp_phys_booter.h"
 
 #define NV_VERSION_STRING "550.163.01"
 
@@ -1453,6 +1454,12 @@ static int __init nv_vgpu_init(void)
 				ret);
 	}
 
+	/* Test-enabling trigger for the GSP-RM unload RPC; inert unless a
+	 * stage-3d boot ran on a live claim (gsp_phys_boot=1). Removed on
+	 * module exit. Creation failure is non-fatal. */
+	if (gsp_phys_boot_debugfs_init())
+		pr_warn("gsp-resman-vfio: gsp-phys-unload-rpc debugfs trigger unavailable\n");
+
 	pr_info("NVIDIA vGPU VFIO driver loaded (version %s)\n", NVIDIA_VGPU_VFIO_VERSION);
 	/* Start the emulated-GPU progress service: it discovers the guest's
 	 * GPU-VA -> guest-PA map and applies copy-engine semaphore releases so
@@ -1488,6 +1495,7 @@ static void __exit nv_vgpu_exit(void)
 	pr_info("gsp-resman-vfio: nv_vgpu_exit: clearing VFIO ops to break circular dependency\n");
 	g_vgpu_vfio_ops = NULL;
 
+	gsp_phys_boot_debugfs_fini();
 	gsp_phys_gpu_release();
 
 	if (nv_vgpu_driver.device_count > 0) {
