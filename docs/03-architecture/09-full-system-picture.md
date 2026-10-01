@@ -91,7 +91,13 @@ that device and the physical engines is either emulated (control plane) or
 translated (work plane) by one kernel module, with no daemon, no host userspace
 and no modified driver on either side. The distribution `nvidia.ko` remains
 installed and unmodified on the host; it is simply unbound from the GPU while
-the service owns it, and the host's display runs on another GPU.
+the service owns it, and the host's display runs on another GPU. Unbinding is
+not a neutral operation on every platform — the board's power domain can
+power-gate the GPU and hard-freeze the host — so ownership must hold a D0 lock
+over the GPU, its board companions and the root port across the whole
+unbind/rebind window; the hazard and the lock are described in
+[`08-physical-gpu-integration.md`](08-physical-gpu-integration.md) §4.2, and the
+driver must never be unbound without the lock.
 
 ## 2. The control plane: GSP emulation
 
