@@ -17,6 +17,7 @@ open-iov-vfio-y := \
 	firmware_analyzer.o \
 	dynamic_rpc_dispatcher.o \
 	gsp_phys_gpu.o \
+	gsp_phys_boot.o \
 	architecture/architecture.o \
 	version/version.o
 
