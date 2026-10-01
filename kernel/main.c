@@ -1454,11 +1454,12 @@ static int __init nv_vgpu_init(void)
 				ret);
 	}
 
-	/* Test-enabling trigger for the GSP-RM unload RPC; inert unless a
-	 * stage-3d boot ran on a live claim (gsp_phys_boot=1). Removed on
-	 * module exit. Creation failure is non-fatal. */
+	/* Test-enabling trigger for the GSP-RM unload RPC plus the read-only
+	 * state snapshot; inert unless a stage-3d boot ran on a live claim
+	 * (gsp_phys_boot=1). Removed on module exit. Creation failure is
+	 * non-fatal. */
 	if (gsp_phys_boot_debugfs_init())
-		pr_warn("gsp-resman-vfio: gsp-phys-unload-rpc debugfs trigger unavailable\n");
+		pr_warn("gsp-resman-vfio: gsp-phys debugfs files unavailable\n");
 
 	pr_info("NVIDIA vGPU VFIO driver loaded (version %s)\n", NVIDIA_VGPU_VFIO_VERSION);
 	/* Start the emulated-GPU progress service: it discovers the guest's
