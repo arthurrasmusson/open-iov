@@ -20,6 +20,7 @@ open-iov-vfio-y := \
 	gsp_phys_boot.o \
 	gsp_phys_vbios.o \
 	gsp_phys_fwsec.o \
+	gsp_phys_booter.o \
 	architecture/architecture.o \
 	version/version.o
 

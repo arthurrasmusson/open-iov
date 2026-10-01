@@ -22,6 +22,43 @@
 bool gsp_phys_fwsec_enabled(void);
 bool gsp_phys_fwsec_dryrun_enabled(void);
 
+/*
+ * WPR2 state readers shared with the boot stages. WPR2 is up when the HI VAL
+ * field is nonzero; the val accessors apply the register's DRF_VAL shift
+ * (VALID bits live at 31:4). Read-only.
+ */
+bool gsp_phys_fwsec_wpr2_up(void __iomem *bar0);
+u32 gsp_phys_fwsec_wpr2_lo_val(void __iomem *bar0);
+u32 gsp_phys_fwsec_wpr2_hi_val(void __iomem *bar0);
+
+/*
+ * True when NV_FUSE_OPT_SECURE_GSP_DEBUG_DIS says the board is in debug mode
+ * (fuse field 0). The stage-3d Booter Load path is built from the production
+ * booter image and refuses a debug board through this predicate. Read-only
+ * and logs the raw fuse read.
+ */
+bool gsp_phys_fwsec_board_debug(void __iomem *bar0);
+
+/*
+ * Decoded NV_PGC6_BSI_VPR_SECURE_SCRATCH_14 boot-sequence state: the ACR
+ * binary version (bits 23:20), the four handoff bits (27:24, set in sequence
+ * by Booter Load, AHESASC -> Booter Reload, Booter Reload -> ACR Unload and
+ * ACR Unload -> Booter Unload) and the booter binary version (bits 31:28).
+ * Read-only; shared by the stage-3d telemetry log.
+ */
+struct gsp_phys_scratch14 {
+	u32 raw;
+	u8 acr_version;			/* ACR binary version, bits 23:20 */
+	u8 booter_load;			/* BOOTER_LOAD_HANDOFF, bit 24 */
+	u8 ahesasc_booter_reload;	/* AHESASC_BOOTER_RELOAD_HANDOFF, bit 25 */
+	u8 booter_reload_acr_unload;	/* BOOTER_RELOAD_ACR_UNLOAD_HANDOFF, 26 */
+	u8 acr_unload_booter_unload;	/* ACR_UNLOAD_BOOTER_UNLOAD_HANDOFF, 27 */
+	u8 booter_binary_version;	/* BOOTER_BINARY_VERSION, bits 31:28 */
+};
+
+void gsp_phys_fwsec_scratch14_read(void __iomem *bar0,
+				   struct gsp_phys_scratch14 *s);
+
 int gsp_phys_fwsec_run(struct gsp_phys_boot *boot, struct pci_dev *pdev,
 		       void __iomem *bar0);
 
