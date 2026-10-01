@@ -1985,8 +1985,10 @@ static void gsp_phys_nocat_accumulate(u8 rec_type, u64 error_code,
 		    slot->error_code == error_code &&
 		    slot->subsystem == subsystem &&
 		    slot->bugcheck == bugcheck &&
-		    strcmp(slot->source, source) == 0 &&
-		    strcmp(slot->faulting_engine, faulting_engine) == 0) {
+		    strncmp(slot->source, source,
+			    GSP_PHYS_NOCAT_SUMMARY_STR - 1) == 0 &&
+		    strncmp(slot->faulting_engine, faulting_engine,
+			    GSP_PHYS_NOCAT_SUMMARY_STR - 1) == 0) {
 			slot->count++;
 			slot->last_seq = seq;
 			return;
