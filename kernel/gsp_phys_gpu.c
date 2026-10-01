@@ -696,7 +696,7 @@ int gsp_phys_gpu_claim(void)
 		pr_info("gsp-phys: real GSP firmware staged (backend rung 2)\n");
 
 		if (gsp_phys_layout_enabled() &&
-		    gsp_phys_boot_layout_init(&phys.boot, phys.pdev,
+		    gsp_phys_boot_layout_init(&phys.boot, phys.pdev, phys.bar0,
 					      phys.fw_image_size, phys.bar1_len))
 			pr_warn("gsp-phys: boot layout/allocation failed; "
 				"backend stays at rung 2\n");
