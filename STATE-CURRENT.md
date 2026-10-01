@@ -1,6 +1,6 @@
 # Open-IOV Current State
 
-> **Snapshot: 2026-10-01 10:08.** This is a dated public status page, not live
+> **Snapshot: 2026-10-01 10:40.** This is a dated public status page, not live
 > state; it is refreshed on every progress check. Live working notes are
 > maintained outside this repository; the public known-knowns/unknowns document
 > is authoritative here:
@@ -216,13 +216,24 @@ GPU is bound to `open-iov-gsp-phys` and runtime-active; `nvidia` stays unbound
 fresh live cycle needs a power cycle.
 
 **Next steps:** (a) execute the 0x1002 sequencer command buffer in the module
-and log 0x1001 as `stage 3e complete` - the sequencer executor is now
-implemented in the module sources (BAR0 register-write/modify/poll, delay,
-store and core-resume opcodes) and awaits the next live cycle; (b) implement
-the command-queue TX path
-and send `UNLOADING_GUEST_DRIVER` on release so teardown passes the handoff
-gate and the GPU can be handed back without a reboot; (c) reboot (with
-approval, handoff first) when ready to test the next live cycle.
+and log 0x1001 as `stage 3e complete`; (b) send `UNLOADING_GUEST_DRIVER` on
+the command queue so the server shuts down, sets the remaining handoff bit and
+teardown can hand the GPU back without a reboot; (c) prove a request/reply
+round trip with the server. All three are now implemented but not yet loaded:
+the module sources contain the sequencer executor (BAR0 register-write/modify/
+poll, delay, store and core-resume opcodes), a generalized msgq producer
+(multi-element records, checksum/sequence/free-space rules, doorbell) with the
+unload RPC, a reply-matching status-queue reader, and a debugfs probe that
+requests the server's static configuration after init-done. The rebuilt module
+awaits the next supervised live cycle (which requires a power cycle, with
+approval, because the current claimed session cannot be released); the rung
+4a/4b/4c code passed an adversarial wire-format review plus its fixes.
+
+**Prepared for the next cycle (build, not loaded):** `open-iov-vfio.ko` sha256
+`f61308bd…`; the cycle should run `phys_claim_cycle.sh --yes --hold 60
+--cycles 1 --boot --keep`, then exercise `gsp-phys-rm-probe` (static-info
+round trip) and `gsp-phys-unload-rpc` (server shutdown) through the module's
+read-only/debug state files before a clean `rmmod`.
 
 Ending the claimed session (harness notice): `sudo rmmod open_iov_vfio`, then
 `echo auto | sudo tee /sys/bus/pci/devices/0000:01:00.0/power/control` and the
