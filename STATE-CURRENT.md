@@ -122,8 +122,15 @@ chain succeeds.
   image/version/signature sections identified) and the protected-region
   video-memory/boot layout is computed and logged - all without device writes.
   The unbind/rebind hazard is mitigated by the D0 power-domain lock, verified
-  over three supervised cycles; the next stage is the real GSP boot (secure
-  verification, booter, RISC-V start, resource-manager init).
+  over three supervised cycles; the ownership handoff is now also hardened
+  against the distribution driver's udev bind-event power-policy write, and a
+  reusable supervised claim-cycle harness exists
+  (`tools/guest-diag/phys_claim_cycle.sh`). The real-GSP-boot design is
+  complete: exact secure-verification/booter/RISC-V/RM-init sequence, boot
+  artifacts (booter/FMC/SEC2 BL bindata; VBIOS BIT FWSEC blob) and the real
+  FB-size decode (local-memory-range register; the BAR1-aperture approximation
+  is retired). Implementation starts with the real FB size and layout
+  self-checks, then secure verification, then the booter and RISC-V start.
 - Host stability: the host hang class observed on 2026-09-28 (kernel stack
   overflow in a channel snapshot path) is fixed and frame-audited; repeated
   VM load/attach/teardown cycles run without panics or pstore records. A
