@@ -519,9 +519,10 @@ struct gsp_phys_gsp_system_info {
  * (g_os_nvoc.h:217-230; ABI checks gsp_abi_check.c:2126-2136). The header is
  * 8 bytes: `size` is the total table size (header + entry array + name/value
  * blob, entries[] = 16 bytes each) and `numEntries` the number of entries.
- * The submitted payload is gsp_phys_registry_image[] (generated): 36 dword
- * entries (the host driver's default profile plus RmDisableDisplay=1) with
- * the NUL-terminated names and inline dword values after the entry array.
+ * The submitted payload is gsp_phys_registry_image[] (generated): 37 dword
+ * entries (the host driver's default profile plus RmDisableDisplay=1 and
+ * RMDevidCheckIgnore=1) with the NUL-terminated names and inline dword
+ * values after the entry array.
  */
 struct gsp_phys_packed_registry_entry {
 	__le32 name_offset;	/* offset from table base to the NUL-terminated name */
@@ -3100,11 +3101,12 @@ static int gsp_phys_preinit_rpcs(void __iomem *bar0, struct pci_dev *pdev)
 	}
 
 	/*
-	 * Host default registry profile (36 dword entries, 1342 bytes): the
-	 * host driver's default parameter table plus RmDisableDisplay=1. The
-	 * display key makes the GSP-RM display-presence check treat display as
-	 * absent so the display engine is removed during pre-init; the rest
-	 * reproduces the stock host environment. The payload is the generated
+	 * Host default registry profile (37 dword entries, 1377 bytes): the
+	 * host driver's default parameter table plus RmDisableDisplay=1 (the
+	 * GSP-RM display-presence check treats display as absent so the display
+	 * engine is removed during pre-init) and RMDevidCheckIgnore=1 (escape
+	 * for the static-config devid/board check); the rest reproduces the
+	 * stock host environment. The payload is the generated
 	 * PACKED_REGISTRY_TABLE blob (header + entries + names), not aligned
 	 * to 8 bytes; the TX producer zero-pads the staging copy and folds the
 	 * checksum over the padded length, matching the reference checksum.
