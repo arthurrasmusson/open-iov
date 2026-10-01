@@ -719,8 +719,10 @@ int gsp_phys_vbios_parse_fwsec(struct gsp_phys_vbios *img,
 				if (gsp_phys_img_read(img, data_ptr, 4,
 						      &binver) &&
 				    gsp_phys_img_read(img, data_ptr + 4, 1,
-						      &oem))
+						      &oem)) {
 					version = ((u64)binver << 8) | oem;
+					img->version = version;
+				}
 			}
 
 			if (token_id != GSP_PHYS_BIT_TOKEN_FALCON_DATA ||
