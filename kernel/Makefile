@@ -18,6 +18,8 @@ open-iov-vfio-y := \
 	dynamic_rpc_dispatcher.o \
 	gsp_phys_gpu.o \
 	gsp_phys_boot.o \
+	gsp_phys_vbios.o \
+	gsp_phys_fwsec.o \
 	architecture/architecture.o \
 	version/version.o
 
