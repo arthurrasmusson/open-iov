@@ -78,6 +78,7 @@ extern bool gsp_sema_gr_rings;
  * driver's wait clears immediately instead of after the content sweep.
  */
 extern bool gsp_sema_fake_rel;
+extern bool gsp_sema_rel_recover;
 
 /*
  * Master diagnostic switch for the per-push/per-doorbell/per-op tracing

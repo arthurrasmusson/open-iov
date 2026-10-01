@@ -2443,6 +2443,8 @@ MODULE_PARM_DESC(sema_gr_rings, "Auto-discover+pin GR channel rings (default 1)"
  */
 module_param_named(sema_fake_rel, gsp_sema_fake_rel, bool, 0644);
 MODULE_PARM_DESC(sema_fake_rel, "Acknowledge unreadable CE releases directly (default 0)");
+module_param_named(sema_rel_recover, gsp_sema_rel_recover, bool, 0644);
+MODULE_PARM_DESC(sema_rel_recover, "Recover unreadable CE releases after grace + rescue (default 0)");
 
 /*
  * Skip executing the pushed work (CE memsets/copies) while still applying the
