@@ -31,6 +31,7 @@
 #include "ioctl.h"
 
 #include "nv-vgpu-vfio-interface.h"
+#include "gsp_phys_gpu.h"
 
 #define NV_VERSION_STRING "550.163.01"
 
@@ -154,6 +155,8 @@ static rm_vgpu_vfio_ops_t g_rm_vgpu_vfio_ops;
 
 /* mdev parent structure for our physical device */
 static struct mdev_parent *g_mdev_parent = NULL;
+
+static bool gsp_phys_gpu_param;
 
 /* VFIO ops implementation */
 static NV_STATUS nv_vgpu_vfio_probe(struct pci_dev *pdev, NvU32 vgpu_type_id, NvU32 *vgpu_id);
@@ -1443,6 +1446,13 @@ static int __init nv_vgpu_init(void)
 	}
 	pr_info("gsp-resman-vfio: VFIO ops set\n");
 
+	if (gsp_phys_gpu_param) {
+		ret = gsp_phys_gpu_claim();
+		if (ret)
+			pr_warn("gsp-resman-vfio: physical GPU claim failed: %d\n",
+				ret);
+	}
+
 	pr_info("NVIDIA vGPU VFIO driver loaded (version %s)\n", NVIDIA_VGPU_VFIO_VERSION);
 	/* Start the emulated-GPU progress service: it discovers the guest's
 	 * GPU-VA -> guest-PA map and applies copy-engine semaphore releases so
@@ -1477,6 +1487,8 @@ static void __exit nv_vgpu_exit(void)
 	 * to release its references to our module. */
 	pr_info("gsp-resman-vfio: nv_vgpu_exit: clearing VFIO ops to break circular dependency\n");
 	g_vgpu_vfio_ops = NULL;
+
+	gsp_phys_gpu_release();
 
 	if (nv_vgpu_driver.device_count > 0) {
 		struct nv_vgpu_device *vgpu;
@@ -2426,6 +2438,15 @@ static const struct kernel_param_ops nv_vgpu_chan_dump_ops = {
 
 module_param_cb(chan_dump, &nv_vgpu_chan_dump_ops, NULL, 0200);
 MODULE_PARM_DESC(chan_dump, "Dump the sema service channel table (any value)");
+
+/*
+ * Physical GPU ownership for the real-GSP execution backend (bring-up rung
+ * 1: claim). Default off. On claim the distribution driver is unbound from
+ * the physical GPU, this module's pci_driver binds it and the BARs are
+ * mapped. Only set when no VM holds an mdev; release happens on unload.
+ */
+module_param_named(gsp_phys_gpu, gsp_phys_gpu_param, bool, 0644);
+MODULE_PARM_DESC(gsp_phys_gpu, "Claim the physical GPU for the real-GSP backend (default 0)");
 
 /*
  * GR ring discovery: pin the compute channels' rings/USERDs, which follow the
