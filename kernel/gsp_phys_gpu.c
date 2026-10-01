@@ -356,6 +356,7 @@ static void gsp_phys_dump_falcon(void)
 static int gsp_phys_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
 	u32 boot0, boot1;
+	u16 pci_cmd = 0;
 	int ret;
 
 	pr_info("gsp-phys: probe %s\n", pci_name(pdev));
@@ -366,6 +367,20 @@ static int gsp_phys_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		return ret;
 	}
 	phys.enabled = true;
+
+	/*
+	 * Read-only observability for the host->GPU DMA path: the previous
+	 * driver's remove clears PCI_COMMAND_MASTER and this probe does not
+	 * set it (no pci_set_master here on purpose yet), so any GPU-initiated
+	 * sysmem DMA (the FWSEC generic-BL code/data fetch) would never
+	 * complete. Log the command register at claim so the state is
+	 * provable from the cycle log.
+	 */
+	pci_read_config_word(pdev, PCI_COMMAND, &pci_cmd);
+	pr_info("gsp-phys: claim PCI_COMMAND=0x%04x [bus_master=%s mem=%s io=%s] dev->is_busmaster=%u\n",
+		pci_cmd, pci_cmd & PCI_COMMAND_MASTER ? "on" : "OFF",
+		pci_cmd & PCI_COMMAND_MEMORY ? "on" : "off",
+		pci_cmd & PCI_COMMAND_IO ? "on" : "off", pdev->is_busmaster);
 
 	ret = pci_request_regions(pdev, "open-iov-gsp-phys");
 	if (ret) {
