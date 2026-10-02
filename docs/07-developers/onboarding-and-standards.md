@@ -112,7 +112,7 @@ The following rules each come from a real bug and are enforced in review:
 * `open-iov-vfio.ko` is **standalone**: no `MODULE_SOFTDEP`/dependency on
   `nvidia` — `nvidia.ko` imports our symbols, not the other way around.
 * VM access in tooling goes through `scripts/vgpu_vm.py`; do not invoke
-  ``/QEMU directly.
+  QEMU directly.
 * Scripts never reboot or otherwise change system state without explicit
   operator action (project hard rule).
 * Do not widen an API's hardware assumptions silently: if a function needs

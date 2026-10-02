@@ -88,7 +88,7 @@ any other VFIO device.
 ./scripts/stack_manager.sh qemu          # reference raw-QEMU guest with the mdev
 ```
 
-Or integrate with your own stack (libvirt, ``, Xen, ...): attach the mdev
+Or integrate with your own stack (libvirt, Xen, ...): attach the mdev
 device to the guest exactly as you would any VFIO device:
 
 ```xml

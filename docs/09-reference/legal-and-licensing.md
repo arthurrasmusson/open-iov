@@ -2,6 +2,10 @@
 
 > What is licensed how, what we may redistribute, and how we stay clean while
 > doing adversarial interoperability.
+>
+> The complete component and license inventory is the SBOM:
+> [`../../SBOM.md`](../../SBOM.md) (machine-readable:
+> [`../../sbom/open-iov-0.1.0.cdx.json`](../../sbom/open-iov-0.1.0.cdx.json)).
 
 ## 1. The project's licenses
 

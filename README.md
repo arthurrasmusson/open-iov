@@ -30,6 +30,7 @@ patching any driver or firmware, and without forking any hypervisor.
 | `firmware/` | versioned GSP firmware analysis artifacts (images fetched by `install.sh`) |
 | `docs/` | **the documentation tree** (entry point: `docs/README.md`) |
 | `wiki/` | long-form firmware/protocol deep dives |
+| `SBOM.md`, `sbom/` | software bill of materials: human-readable page + machine-readable CycloneDX 1.6 |
 
 Not tracked in git by design: GSP firmware blobs, decompiled firmware output,
 local analysis material, VM disks/ISOs and Ghidra databases.

@@ -204,7 +204,7 @@ The same analysis supports:
   effect, the decoder learns it, not the whole stack.
 * **Multiple hypervisors**: the emulation boundary is VFIO/mdev today, but the
   interface analysis is hypervisor-neutral (the same stock guest runs under
-  libvirt, / or raw QEMU).
+  libvirt or raw QEMU).
 * **Emulation and passthrough**: as noted in §2, both are implementations of
   the same interface; a passthrough deployment validates the guest stack and
   narrows the emulation's responsibility to the control plane.

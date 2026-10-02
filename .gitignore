@@ -88,6 +88,10 @@ tools/ghidra/**/*.lock~
 *.vdi
 *.raw
 
+# Local VM deployment resources (autoinstall seeds; not part of the
+# reproducible core)
+/qemu-resources/
+
 # Compiled helper binaries (build from adjacent .c source instead)
 tools/debug/nv2080_ctrl
 

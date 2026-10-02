@@ -37,8 +37,8 @@ launch_qemu_rootport.sh -> relaunch. Guest boots in ~60-75 s.
 
 ## launch_qemu_rootport.sh - QEMU command line with pcie-root-port
 
-Snapshot of the working launch command (derived from 's argv of a stopped
-VM) plus the root-port fix. **Requires** the mdev UUID to be substituted and:
+Snapshot of the working launch command (captured from a running VM's QEMU
+process) plus the root-port fix. **Requires** the mdev UUID to be substituted and:
 
     mkdir -p /tmp/sockets/<domain-uuid>      # else QMP bind fails
     rm -f /tmp/qemu-guest-agent.sock /tmp/qemu-qmp.sock

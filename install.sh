@@ -14,7 +14,7 @@
 #   7. mdev      Create a vGPU mdev device (root)
 #
 # After install.sh completes, attach the mdev to ANY QEMU wrapper you like
-# (libvirt <hostdev>, , or raw QEMU -device vfio-pci,sysfsdev=...).
+# (libvirt <hostdev>, or raw QEMU -device vfio-pci,sysfsdev=...).
 # A reference raw-QEMU launcher is provided: scripts/launch_qemu_vgpu.sh
 #
 # Read first (progressive disclosure):

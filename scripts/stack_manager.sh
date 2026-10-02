@@ -238,8 +238,8 @@ cmd_list_mdev() {
 # ============================================================
 
 cmd_launch_qemu() {
-    # WORKFLOW RULE: always use the QEMU harness (vgpu_vm.py), never 
-    # or raw QEMU directly - the harness owns , mdev lifecycle, QMP,
+    # WORKFLOW RULE: always use the QEMU harness (vgpu_vm.py), never raw
+    # QEMU directly - the harness owns the mdev lifecycle, QMP,
     # guest-agent and serial logging.
     local harness="$BASE_DIR/scripts/vgpu_vm.py"
     if [[ ! -f "$harness" ]]; then

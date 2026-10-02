@@ -1,5 +1,5 @@
 #!/bin/bash
-# launch_qemu_direct.sh - launch the vGPU VM without , with a serial
+# launch_qemu_direct.sh - launch the vGPU VM directly, with a serial
 # socket, QMP socket and guest agent socket that tools/guest-diag scripts
 # expect. The mdev UUID is taken from $1 or MDEV_UUID, else the first
 # existing /sys/bus/mdev/devices entry.

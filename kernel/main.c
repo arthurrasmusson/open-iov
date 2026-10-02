@@ -105,9 +105,9 @@ static unsigned int nv_vgpu_get_available(struct mdev_type *mtype)
 /*
  * show_description - mdev type description for management tools.
  *
- * / parses "framebuffer=<n>M" from this string for EVERY
+ * Management tools parse "framebuffer=<n>M" from this string for every
  * supported type before creating an mdev, so the field is mandatory
- * (missing description file ->  readFile failure -> no vGPU).
+ * (a missing description fails type enumeration).
  * 256M matches the vGPU BAR1 (VRAM aperture) size we expose to guests.
  */
 static ssize_t nv_vgpu_show_description(struct mdev_type *mtype, char *buf)
