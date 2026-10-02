@@ -534,6 +534,15 @@ section 4, a defensible claim needs **all** of:
 Until then the honest statement is: **initialization works; execution is in
 progress.**
 
+## Deferred goals
+
+- Host NVIDIA driver (`nvidia.ko`) over a virtual function — host OS
+  acceleration from the open-iov device model — is a **deferred design goal**,
+  lower priority than guest CUDA execution, multi-VM, 3D and performance; the
+  verdict (not possible on this platform as-is) and a first design sketch are
+  in
+  [`docs/03-architecture/12-host-vf-acceleration-future-goal.md`](docs/03-architecture/12-host-vf-acceleration-future-goal.md).
+
 ## Environment
 
 - Host GPU: NVIDIA TU104 (RTX 2080 SUPER Mobile), PCI `10de:1ed3`.
