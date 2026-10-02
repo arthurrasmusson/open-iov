@@ -104,4 +104,10 @@ dumps/              recorded sessions (gitignored)
 | [25-VALUE-VALIDATION](docs/25-VALUE-VALIDATION.md) | value-validation demos (s01–s10) |
 | [26-ARCHITECTURE](docs/26-ARCHITECTURE.md) | full architecture/API surface map |
 | [27-TOOL-AUDIT](docs/27-TOOL-AUDIT.md) | tool audit: purpose, tests, usage, status |
+| [28-PORTING-AUTOMATION](docs/28-PORTING-AUTOMATION.md) | driver-version sweep and new-device scaffolds (pilot, dry-run default) |
+| [29-PACKAGING-AND-TRIALING](docs/29-PACKAGING-AND-TRIALING.md) | trial simulation packages (pilot) |
 | [GREEN-EYE-ROADMAP](GREEN-EYE-ROADMAP.md) | the long-term program (H1–H7) |
+
+<!-- change (2026-10-02): add docs 28/29 to the documentation map; scope: doc
+map only; benefit: new tool-tree documents are linked from the tree front
+door. -->

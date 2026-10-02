@@ -250,3 +250,18 @@ Files changed by this audit:
 
 Verification after the changes: 155/155 unit tests OK; docs-link check OK
 (55 files); every smoke in section 0 re-run green.
+
+## 11. Post-audit additions (not yet audited)
+
+`harness/port_driver_versions.py`, `harness/port_new_device.py` and
+`harness/package_sim.py` with docs 28/29 landed after this audit; their tests
+are `tests/test_porting_automation.py` and `tests/test_package_sim.py` (main
+suite). They are unadmitted pilots under `eng-ops.md` §2 and have not had a
+tool-audit pass, so treat their status as `needs improvement (open)` until one
+does; docs 28/29 carry the exit-code and failure readings that the audit would
+otherwise record.
+
+<!-- change (2026-10-02): record the post-audit porting/packaging scaffolds as
+unaudited rather than leaving the audit silent about them; scope: new §11 only;
+benefit: the audit's scope statement stays true for the commit it describes
+and the gap to the new code is explicit. -->

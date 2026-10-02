@@ -52,6 +52,7 @@ whole stack scriptable, and QEMU is just the first execution backend.
 | Host RM oracle harness (`rmharness`) | wrappers + capture working; device tables depend on driver permissions (17) |
 | First-touch device map + lenient native MMIO | working (24) |
 | MCP server (`plugins/mcp_server.py`) | working (20); stdlib-only, read-only by default |
+| Porting automation + trial packaging (28/29) | scaffolds + tests present; unadmitted pilots (dry-run default) |
 | Native M2+ device model | roadmap only (08, 16) |
 
 ## Quick start
@@ -102,6 +103,8 @@ Interactively:
 | [25-VALUE-VALIDATION](25-VALUE-VALIDATION.md) | value-validation demos s01–s10 |
 | [26-ARCHITECTURE](26-ARCHITECTURE.md) | full architecture and API surface map |
 | [27-TOOL-AUDIT](27-TOOL-AUDIT.md) | tool audit: purpose, tests, usage, status |
+| [28-PORTING-AUTOMATION](28-PORTING-AUTOMATION.md) | driver-version sweep and new-device scaffolds (pilot) |
+| [29-PACKAGING-AND-TRIALING](29-PACKAGING-AND-TRIALING.md) | trial simulation packages (pilot) |
 | [GREEN-EYE-ROADMAP](../GREEN-EYE-ROADMAP.md) | long-term program H1–H7 |
 
 ## Where this fits in the Open-IOV workflow
@@ -120,3 +123,8 @@ The intended accuracy loop is: run the same workload against the real
 GSP-RM (hardware or mdev), record its RPC/state behaviour, then run the
 firmware in green-eye, record the same events, and compare with `compare`
 (see 06 and 07).
+
+<!-- change (2026-10-02): add docs 28/29 to the status table and document map
+and mark their scripts as unadmitted pilots; scope: status table and document
+map only; benefit: the newest tool tree docs are discoverable and not mistaken
+for admitted tooling. -->
