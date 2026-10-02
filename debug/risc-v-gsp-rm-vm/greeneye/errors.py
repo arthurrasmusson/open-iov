@@ -1,9 +1,9 @@
-"""green-eye error types. Keep them few and meaningful."""
+"""risc-v-gsp-rm-debugger error types. Keep them few and meaningful."""
 from __future__ import annotations
 
 
 class GreenEyeError(Exception):
-    """Base class for all green-eye errors."""
+    """Base class for all risc-v-gsp-rm-debugger errors."""
 
 
 class RspError(GreenEyeError):

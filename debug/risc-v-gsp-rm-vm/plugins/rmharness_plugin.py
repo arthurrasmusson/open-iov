@@ -1,12 +1,12 @@
-"""green-eye plugin: RM host-oracle harness commands.
+"""risc-v-gsp-rm-debugger plugin: RM host-oracle harness commands.
 
 Registers REPL commands that run the read-only Open-IOV RM tools through the
 ``rmharness`` wrapper scripts and record each run into the active session:
 
-    greeneye> rmtool gpu list
-    greeneye> rmtool mem stats --format=json
-    greeneye> rmtop --once
-    greeneye> rmq
+    risc-v-gsp-rm-debugger> rmtool gpu list
+    risc-v-gsp-rm-debugger> rmtool mem stats --format=json
+    risc-v-gsp-rm-debugger> rmtop --once
+    risc-v-gsp-rm-debugger> rmq
 
 Every run is recorded as a ``rm_harness_run`` event with a captured
 stdout+stderr blob (via ``ge.recorder.blob``); write/ownership operations are

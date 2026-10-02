@@ -1,4 +1,4 @@
-# green-eye uproc demo firmware (RISC-V 64, bare metal)
+# risc-v-gsp-rm-debugger uproc demo firmware (RISC-V 64, bare metal)
 #
 # Uses clang + lld (no riscv64 GCC required):
 #   CC=clang, LD=ld.lld (absolute path to llvm-18 lld by default).

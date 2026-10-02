@@ -1,6 +1,6 @@
 """Session recording: events.jsonl + snapshots + summary.
 
-A recorded session is the durable artifact green-eye produces: a complete,
+A recorded session is the durable artifact risc-v-gsp-rm-debugger produces: a complete,
 symbol-annotatable map of what the firmware did (hook hits, watch hits,
 memory writes, snapshots, coverage steps) that can be replayed offline,
 diffed between runs (bare-metal vs VFIO-mdev, old GSP vs new GSP) and

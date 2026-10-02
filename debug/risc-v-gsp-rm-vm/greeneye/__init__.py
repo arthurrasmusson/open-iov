@@ -1,7 +1,7 @@
-"""green-eye: Frida-like runtime instrumentation for GSP/uproc firmware in a
+"""risc-v-gsp-rm-debugger: Frida-like runtime instrumentation for GSP/uproc firmware in a
 RISC-V QEMU VM.
 
-green-eye talks to QEMU's gdbstub directly (no GDB dependency) and layers a
+risc-v-gsp-rm-debugger talks to QEMU's gdbstub directly (no GDB dependency) and layers a
 scriptable instrumentation API on top: breakpoints, hooks, watchpoints,
 memory inspection, structure decoding, session recording and post-run analysis.
 

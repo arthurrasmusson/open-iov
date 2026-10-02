@@ -1,4 +1,4 @@
-"""Example green-eye plugin.
+"""Example risc-v-gsp-rm-debugger plugin.
 
 Load it explicitly with ``--plugin plugins/example_plugin.py`` (the bundled
 ``plugins/`` directory is discovered automatically), or set

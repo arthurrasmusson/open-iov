@@ -1,6 +1,6 @@
-/* green-eye injected-service SDK header.
+/* risc-v-gsp-rm-debugger injected-service SDK header.
  *
- * A green-eye service is position-independent RV64 code loaded into the
+ * A risc-v-gsp-rm-debugger service is position-independent RV64 code loaded into the
  * target's RAM by the debugger.  Nothing in the firmware links against it,
  * so it must not reference globals, absolute addresses or libc: every
  * function it calls must be one it brings with it (or a function whose

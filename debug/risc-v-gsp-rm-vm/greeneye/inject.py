@@ -1,4 +1,4 @@
-"""Frida-like service injection for green-eye.
+"""Frida-like service injection for risc-v-gsp-rm-debugger.
 
 Loads a position-independent RV64 service blob into a live target, registers
 its dispatch entry with the firmware (on the demo uproc: a handler-table slot
@@ -8,7 +8,7 @@ firmware's own mailbox dispatcher.
 
 On a future GSP-RM simulator the same shape becomes "inject an RM engine and
 register it with the simulated RM core"; see ``docs/12-INJECTION-SDK.md`` and
-``GREEN-EYE-ROADMAP.md``.
+``RISC-V-GSP-RM-DEBUGGER-ROADMAP.md``.
 """
 from __future__ import annotations
 

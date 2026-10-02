@@ -7,7 +7,7 @@ Needed for three things:
   * entry-point detection for the first-fault firmware probe.
 
 This is not a full ELF library; it parses headers, PT_LOAD segments and
-``.symtab`` symbols, which is all green-eye needs.
+``.symtab`` symbols, which is all risc-v-gsp-rm-debugger needs.
 """
 from __future__ import annotations
 

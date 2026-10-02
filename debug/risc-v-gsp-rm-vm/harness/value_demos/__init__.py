@@ -1,1 +1,1 @@
-"""green-eye value-validation demos (see docs/25-VALUE-VALIDATION.md)."""
+"""risc-v-gsp-rm-debugger value-validation demos (see docs/25-VALUE-VALIDATION.md)."""

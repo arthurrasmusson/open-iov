@@ -1,4 +1,4 @@
-"""green-eye automation harness.
+"""risc-v-gsp-rm-debugger automation harness.
 
 Two stdlib-only orchestration tools:
 

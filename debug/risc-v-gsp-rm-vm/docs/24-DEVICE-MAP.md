@@ -62,7 +62,7 @@ absorbed; a read of a write-only register reads back zero.
 
 ```bash
 # 1) run a bounded probe against the real image (QEMU path, existing command)
-./greeneye.sh probe                      # writes dumps/<stamp>-probe-<image>/
+./risc-v-gsp-rm-debugger.sh probe                      # writes dumps/<stamp>-probe-<image>/
 
 # 2) turn that session into a device map
 python3 -m greeneye.device_map harvest dumps/<stamp>-probe-<image> \

@@ -1,4 +1,4 @@
-"""Ghidra control bridge: let GhidraScripts drive a green-eye session.
+"""Ghidra control bridge: let GhidraScripts drive a risc-v-gsp-rm-debugger session.
 
 A tiny JSON-lines server over localhost.  Each request is one line::
 
@@ -20,6 +20,9 @@ import threading
 
 from .errors import GreenEyeError
 
+#: The bridge is unauthenticated and write-capable; it must never be exposed.
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
 
 class GhidraBridge:
     def __init__(self, session, host: str = "127.0.0.1", port: int = 0):
@@ -34,6 +37,8 @@ class GhidraBridge:
     # -- lifecycle ---------------------------------------------------------
 
     def start(self) -> int:
+        if self.host not in LOOPBACK_HOSTS:
+            raise ValueError(f"refusing non-loopback bind {self.host!r}; the Ghidra bridge is local-only")
         server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server.bind((self.host, self.port))
@@ -46,12 +51,21 @@ class GhidraBridge:
 
     def stop(self) -> None:
         self._stop.set()
-        if self._server is not None:
+        server = self._server
+        self._server = None
+        if server is not None:
+            # shutdown() wakes a thread blocked in accept(); close() alone does
+            # not, which left the listener up after a <close> command.
             try:
-                self._server.close()
+                server.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-            self._server = None
+            try:
+                server.close()
+            except OSError:
+                pass
+        if self._thread is not None and self._thread.is_alive() and threading.current_thread() is not self._thread:
+            self._thread.join(timeout=2.0)
 
     def serve_forever(self) -> None:
         if self._thread is None:

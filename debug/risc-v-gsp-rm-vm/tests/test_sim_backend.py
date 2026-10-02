@@ -118,7 +118,7 @@ class NativeSmokeTests(unittest.TestCase):
             watch_hits = []
             session.watch(ctrl + 16, size=8, kind="w", callback=lambda hit: watch_hits.append(hit))
             session.run(duration=0.6)
-            self.assertTrue(session.target.wait_for_uart("GREEN-EYE UPROC DEMO", timeout=1.0))
+            self.assertTrue(session.target.wait_for_uart("RISC-V GSP-RM DEBUGGER UPROC DEMO", timeout=1.0))
             self.assertGreaterEqual(len(hits), 1, "rpc_sum hook never fired")
             self.assertGreaterEqual(len(watch_hits), 7, "rpc_count watchpoint never fired")
             self.assertEqual(watch_hits[0].addr, ctrl + 16)

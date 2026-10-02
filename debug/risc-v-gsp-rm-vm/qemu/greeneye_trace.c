@@ -1,9 +1,9 @@
 /*
- * green-eye TCG trace plugin - full instruction/memory activity recording.
+ * risc-v-gsp-rm-debugger TCG trace plugin - full instruction/memory activity recording.
  *
  * This is the "complete map" upgrade from stop-based observation: QEMU calls
  * the plugin for every translated instruction and every memory access. Output
- * is JSONL (one object per line), ready to be folded into a green-eye session:
+ * is JSONL (one object per line), ready to be folded into a risc-v-gsp-rm-debugger session:
  *
  *   {"t":"exec","vcpu":0,"pc":"0x80000194"}
  *   {"t":"write","vcpu":0,"addr":"0x80000850","size":8}
@@ -93,7 +93,7 @@ static void plugin_exit(qemu_plugin_id_t id, void *userdata)
         fclose(trace_fp);
         trace_fp = NULL;
     }
-    qemu_plugin_outs("green-eye trace complete\n");
+    qemu_plugin_outs("risc-v-gsp-rm-debugger trace complete\n");
 }
 
 QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id,
@@ -118,11 +118,11 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id,
 
     trace_fp = fopen(path, "w");
     if (!trace_fp) {
-        qemu_plugin_outs("green-eye: cannot open trace output\n");
+        qemu_plugin_outs("risc-v-gsp-rm-debugger: cannot open trace output\n");
         return -1;
     }
     qemu_plugin_register_vcpu_tb_trans_cb(id, vcpu_tb_trans);
     qemu_plugin_register_atexit_cb(id, plugin_exit, NULL);
-    qemu_plugin_outs("green-eye trace plugin armed\n");
+    qemu_plugin_outs("risc-v-gsp-rm-debugger trace plugin armed\n");
     return 0;
 }

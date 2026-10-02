@@ -29,8 +29,8 @@ except ImportError:
 #: addiw a1, a1, -0x111  (the 0xbeef PING key) -> -0x110 (0xbef0)
 ADDW_OLD = bytes.fromhex("9b85f5ee")
 ADDW_NEW = bytes.fromhex("9b8505ef")
-STRING_OLD = b"hello-green-eye"
-STRING_NEW = b"hello-green-eyf"
+STRING_OLD = b"hello-risc-v-gsp-rm-debugger"
+STRING_NEW = b"hello-risc-v-gsp-rm-debuggef"
 
 
 def _make_variant(src: str, dst: str) -> dict:
@@ -89,7 +89,7 @@ def run() -> dict:
             "comparison; the pairing hypothesis took cycles 2 and 3 back-to-back"
         ),
         projection=(
-            "green-eye cannot boot the real image without the H2 device model; "
+            "risc-v-gsp-rm-debugger cannot boot the real image without the H2 device model; "
             "the same same-stimulus/compare-sessions loop runs on re-hosted "
             "firmware and the produced symbol/session deltas are the H4.1 artifact"
         ),

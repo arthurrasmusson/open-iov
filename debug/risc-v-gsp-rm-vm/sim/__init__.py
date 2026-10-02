@@ -1,4 +1,4 @@
-"""green-eye native RV64IMAC simulator (M1).
+"""risc-v-gsp-rm-debugger native RV64IMAC simulator (M1).
 
 Pure-Python, deterministic, stdlib-only.  :class:`sim.machine.Machine` executes
 RV64IMAC from a 256 MiB RAM region with an NS16550A UART; the debugger-facing

@@ -31,7 +31,7 @@ class QemuSmokeTests(unittest.TestCase):
             session.hook("rpc_sum", on_enter=lambda hit: hits.append(hit))
             session.watch(ctrl + 16, size=8, kind="w")
             session.run(duration=0.6)
-            self.assertTrue(session.target.wait_for_uart("GREEN-EYE UPROC DEMO", timeout=1.0))
+            self.assertTrue(session.target.wait_for_uart("RISC-V GSP-RM DEBUGGER UPROC DEMO", timeout=1.0))
             self.assertGreaterEqual(len(hits), 1, "rpc_sum hook never fired")
             after = session.snapshot(ctrl, 0x188, "ctrl")
             self.assertEqual(int.from_bytes(after[0:4], "little"), 0x47535031)

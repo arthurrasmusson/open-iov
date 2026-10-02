@@ -2,7 +2,7 @@
 
 Run from the tool root:
 
-    ./greeneye.sh run examples/scripts/dump_diff.py
+    ./risc-v-gsp-rm-debugger.sh run examples/scripts/dump_diff.py
 
 Demonstrates: symbol -> structure schema decoding, snapshot + diff, host
 stimulus via memory writes, and symbol-annotated output.

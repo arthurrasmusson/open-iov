@@ -45,7 +45,7 @@ python3 harness/portability_matrix.py \
     --out dumps/matrix-570
 ```
 
-Replacing the builtin scenario with a fixed green-eye script:
+Replacing the builtin scenario with a fixed risc-v-gsp-rm-debugger script:
 
 ```bash
 python3 harness/portability_matrix.py --target <rehosted.elf> \

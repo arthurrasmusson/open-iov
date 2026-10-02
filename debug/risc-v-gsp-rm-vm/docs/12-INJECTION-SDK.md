@@ -1,7 +1,7 @@
 # 12 — Injection SDK specification (v1, demo ABI)
 
 > **# TOOL IN DEVELOPMENT - NOT READY YET!** See 00 for status and
-> [`GREEN-EYE-ROADMAP.md`](../GREEN-EYE-ROADMAP.md) §H1/H3 for the program.
+> [`RISC-V-GSP-RM-DEBUGGER-ROADMAP.md`](../RISC-V-GSP-RM-DEBUGGER-ROADMAP.md) §H1/H3 for the program.
 
 ## 1. Goals and non-goals
 

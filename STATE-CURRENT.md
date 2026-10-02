@@ -128,7 +128,7 @@ chain succeeds.
   fuse-locked WPR2) - see the top bullet. Current wall: commit the GR context
   and make the engine execute the submitted compute block. Next: host
   `vectorAdd`, then guest GR forwarding.
-- **Experimental tooling: green-eye (2026-10-02 08:36, in development).**
+- **Experimental tooling: risc-v-gsp-rm-debugger (2026-10-02 08:36, in development).**
   `debug/risc-v-gsp-rm-vm/` boots GSP/uproc firmware in a RISC-V QEMU VM
   with a GDB stub and adds Frida-like runtime inspection, a scripting/plugin
   API and a Ghidra bridge for GSP-RM runtime-memory analysis and
@@ -804,7 +804,7 @@ Recent chain of walls removed (2026-09-28 to 2026-09-30):
   client trackers / RM error record chain         marker-based /dev/kmsg parsing
 ```
 
-Experimental developer tooling (not part of the product path): **green-eye**
+Experimental developer tooling (not part of the product path): **risc-v-gsp-rm-debugger**
 (`debug/risc-v-gsp-rm-vm/`) boots GSP/uproc firmware in a RISC-V QEMU VM with
 a GDB stub and adds Frida-like runtime inspection, a scripting/plugin API and
 a Ghidra bridge for GSP-RM runtime-memory analysis and emulation-accuracy
@@ -897,7 +897,7 @@ device.
 - [`docs/03-architecture/08-physical-gpu-integration.md`](docs/03-architecture/08-physical-gpu-integration.md) - chosen execution backend (module-owned GPU + real GSP session)
 - [`docs/03-architecture/09-full-system-picture.md`](docs/03-architecture/09-full-system-picture.md) - visual end-to-end system map with status tags
 - [`docs/03-architecture/10-interaction-and-scheduling.md`](docs/03-architecture/10-interaction-and-scheduling.md) - cross-component interaction, queues, interrupts, scheduling detail
-- [`docs/05-operations/03-risc-v-gsp-rm-vm.md`](docs/05-operations/03-risc-v-gsp-rm-vm.md) - green-eye GSP RISC-V VM runtime analysis (`# TOOL IN DEVELOPMENT - NOT READY YET!`)
+- [`docs/05-operations/03-risc-v-gsp-rm-vm.md`](docs/05-operations/03-risc-v-gsp-rm-vm.md) - risc-v-gsp-rm-debugger GSP RISC-V VM runtime analysis (`# TOOL IN DEVELOPMENT - NOT READY YET!`)
 
 ---
 

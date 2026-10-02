@@ -1,6 +1,6 @@
 """Pure-Python GDB Remote Serial Protocol (RSP) client for QEMU's gdbstub.
 
-green-eye deliberately avoids GDB: the whole instrumentation stack is a Python
+risc-v-gsp-rm-debugger deliberately avoids GDB: the whole instrumentation stack is a Python
 library, so sessions, probes and plugins are scriptable end to end.  This
 module implements the RSP subset QEMU needs: packet framing/acks, no-ack mode,
 registers (with layout read from ``target.xml``), memory, software/hardware

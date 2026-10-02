@@ -1,4 +1,4 @@
-"""Tests for the green-eye automation harness (roadmap R5/R6, H4.1/H4.3).
+"""Tests for the risc-v-gsp-rm-debugger automation harness (roadmap R5/R6, H4.1/H4.3).
 
 The integration tests drive the two harness CLIs as subprocesses against the
 bundled demo firmware and skip cleanly when qemu-system-riscv64 or the demo

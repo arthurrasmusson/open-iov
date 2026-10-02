@@ -1,7 +1,7 @@
 # 28 — Porting automation: driver-version sweep and new-device scaffold
 
 > **# TOOL IN DEVELOPMENT - NOT READY YET!** See 00 for status and
-> [`GREEN-EYE-ROADMAP.md`](../GREEN-EYE-ROADMAP.md) H4/R6 for the program.
+> [`RISC-V-GSP-RM-DEBUGGER-ROADMAP.md`](../RISC-V-GSP-RM-DEBUGGER-ROADMAP.md) H4/R6 for the program.
 
 Two stdlib-only orchestrators turn the docs/07 P1/P2 playbooks and the
 docs/22 porting guide into one repeatable chain: a **driver-version sweep**
@@ -228,7 +228,7 @@ Output tree:
 <out>/<device>/
   device-port.json / device-port.md
   port-checklist.json / port-checklist.md
-  symbols/<device>.json            merged ELF/Ghidra/green-eye DB + provenance
+  symbols/<device>.json            merged ELF/Ghidra/risc-v-gsp-rm-debugger DB + provenance
   sessions/<firmware>-probe/       recorded first-touch session
   portability-matrix/              matrix report + sessions + compare
   bundle-manifest.json             sha256 of every artifact

@@ -83,7 +83,7 @@ def run() -> dict:
         ctrl = session.symbols.lookup("gsp_ctrl")
         session.run(duration=0.25)
         before = session.snapshot(ctrl, C.CTRL_SIZE, "before-echo")
-        message = b"hello-green-eye"
+        message = b"hello-risc-v-gsp-rm-debugger"
         # Locate the string literal in the loaded image so the stimulus is
         # self-describing (no hardcoded address).
         hits = session.memory.search(0x80000000, 0x2000, message)

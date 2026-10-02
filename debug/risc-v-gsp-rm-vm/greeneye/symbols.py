@@ -1,4 +1,4 @@
-"""Symbol resolution and address translation for green-eye.
+"""Symbol resolution and address translation for risc-v-gsp-rm-debugger.
 
 Inputs supported (all optional, merged into one database):
 
@@ -8,7 +8,7 @@ Inputs supported (all optional, merged into one database):
   - ``decompiled_index.tsv`` / bucket TSVs
     ``<program_addr>\t<file_addr>\t<size>\t<name>\t<bucket>\t<line>\t<status>``,
   - ``exports.tsv``  ``addr\tfile_addr\tsize\tname``,
-* green-eye native JSON (``greeneye-symbols.json``).
+* risc-v-gsp-rm-debugger native JSON (``greeneye-symbols.json``).
 
 Address conventions (matching the project docs):
   * Ghidra program address = file vaddr + image base (``0x100000`` for libcuda);
@@ -193,7 +193,7 @@ class SymbolDB:
         return count
 
     def load_json(self, path: str) -> int:
-        """Load a green-eye JSON symbol DB; raise GreenEyeError on bad input."""
+        """Load a risc-v-gsp-rm-debugger JSON symbol DB; raise GreenEyeError on bad input."""
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 payload = json.load(fh)

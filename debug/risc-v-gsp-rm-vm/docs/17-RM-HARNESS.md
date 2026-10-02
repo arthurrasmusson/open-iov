@@ -14,7 +14,7 @@ metrics in [06-ACCURACY](06-ACCURACY.md) need the real host RM as a reference:
   and engine inventory at a moment in time.
 
 `rmharness` packages the host-side oracle tools and wires their output into
-green-eye sessions, so a simulator/emulation session and a host RM capture
+risc-v-gsp-rm-debugger sessions, so a simulator/emulation session and a host RM capture
 can be recorded, diffed and cited together. It is the host half of the
 accuracy loop (H4.5), not a boot path or a replacement for PLAN B traces.
 
@@ -67,7 +67,7 @@ access model as `nvidia-smi` and is safe alongside a running CUDA job.
 maps to the RM `deviceId`; `--device PATH` overrides the `/dev/nvidiaN`
 node.
 
-## 5. green-eye integration
+## 5. risc-v-gsp-rm-debugger integration
 
 Wrappers `rmharness/rmtool.sh`, `rmharness/rmtop.sh`, `rmharness/rmq.sh`
 locate and build the tools and pass arguments through. `rmharness/harness.sh`
@@ -137,12 +137,12 @@ migrations, MIG or a second GPU.
 * **docs/06-ACCURACY** — recorded `rm_harness_run` blobs are the host
   reference for M1/M6; keep the JSON captures in the session directories
   cited by the metric table.
-* **GREEN-EYE-ROADMAP H3** — the custom simulator's device map and RM-core
+* **RISC-V-GSP-RM-DEBUGGER-ROADMAP H3** — the custom simulator's device map and RM-core
   interception need real control semantics (IDs, sizes, status values) to
   validate against; `rmtool` supplies that inventory before the H2.2 boot is
   reached, and the shared `rm_api.c` can become the simulator's host-RM
   client for differential tests.
-* **GREEN-EYE-ROADMAP H4.5** — the canonical observe -> compare -> implement
+* **RISC-V-GSP-RM-DEBUGGER-ROADMAP H4.5** — the canonical observe -> compare -> implement
   loop can now include a host capture (`harness.sh --session`) beside the
   simulator session, giving every emulation change an evidence pair.
 * **R4 (full-memory trace)** — the session-event schema already carries

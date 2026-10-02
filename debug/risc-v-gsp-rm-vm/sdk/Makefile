@@ -1,4 +1,4 @@
-# green-eye injected-service SDK: builds a position-independent RV64 blob.
+# risc-v-gsp-rm-debugger injected-service SDK: builds a position-independent RV64 blob.
 #
 # The service ELF is linked at address 0 and loaded by the injector at a
 # runtime address; all code is PC-relative (medany + PIC, no globals), so no

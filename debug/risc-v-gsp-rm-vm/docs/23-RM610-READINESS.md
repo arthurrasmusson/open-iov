@@ -18,7 +18,7 @@ thing the approval message must acknowledge.
 | No acquisition | No 610 runfile, GSP `.fwimage`, driver package or firmware blob is fetched, extracted, copied or mirrored before approval. |
 | No analysis | No decompilation, symbol export, probe, corpus diff or pairing comparison against a 610 image before approval. |
 | No emulation edits | No version-keyed handler, signature entry or profile edit justified by "610" before approval; changes require current-version evidence. |
-| No physical-GPU work | No unsupervised physical-GPU cycle, mdev claim or driver bind/unbind for 610; the project rule is no unattended physical-GPU cycles (GREEN-EYE-ROADMAP H7). |
+| No physical-GPU work | No unsupervised physical-GPU cycle, mdev claim or driver bind/unbind for 610; the project rule is no unattended physical-GPU cycles (RISC-V-GSP-RM-DEBUGGER-ROADMAP H7). |
 | No support claims | 610 is not entered in the hardware/software matrix or the version matrix until it passes the docs/22 port checklists with evidence. |
 
 Precision notes:
@@ -55,7 +55,7 @@ closed.
 |---|---|---|---|---|
 | C1 | All tools implemented and tested on the current driver/firmware | full test suites green (documents/demo/probe/inject/Ghidra/harness) | test logs attached to the request | tools implemented (docs/00); fresh full-suite run pending |
 | C2 | Tests green | `make test` and the harness/rmharness suites pass | transcript with date and commit | green at v0.1; re-run pending (155 tests, docs/27) |
-| C3 | Demo, probe, inject, Ghidra work | `./greeneye.sh demo`, `probe`, `inject`, `ghidra` all demonstrated | session dirs + transcript | working per docs/00 |
+| C3 | Demo, probe, inject, Ghidra work | `./risc-v-gsp-rm-debugger.sh demo`, `probe`, `inject`, `ghidra` all demonstrated | session dirs + transcript | working per docs/00 |
 | C4 | MCP monitoring works | MCP plugin implemented and exercised (roadmap R3, docs/08; docs/15) | tool list + a monitored run | implemented (docs/20); monitored run not yet attached |
 | C5 | CI pipeline works | release/CI pipeline implemented and exercised (docs/21) | pipeline run with artifacts | implemented (docs/21); current-version run pending |
 | C6 | Docs complete and accurate | doc review checklist (§3.2) signed | review record | to complete |
@@ -78,14 +78,14 @@ make demo
 make test
 python3 -m unittest tests.test_harness -v
 python3 rmharness/tests/test_rmharness_plugin.py
-./greeneye.sh info
-./greeneye.sh demo
-./greeneye.sh demo --backend native
-./greeneye.sh probe
-./greeneye.sh inject
-./greeneye.sh symbols export --index <export.tsv> --bias 0 -o symbols-<ver>.json
-./greeneye.sh analyze dumps/<run> --symbols symbols-<ver>.json
-./greeneye.sh compare dumps/<a> dumps/<b> --symbols
+./risc-v-gsp-rm-debugger.sh info
+./risc-v-gsp-rm-debugger.sh demo
+./risc-v-gsp-rm-debugger.sh demo --backend native
+./risc-v-gsp-rm-debugger.sh probe
+./risc-v-gsp-rm-debugger.sh inject
+./risc-v-gsp-rm-debugger.sh symbols export --index <export.tsv> --bias 0 -o symbols-<ver>.json
+./risc-v-gsp-rm-debugger.sh analyze dumps/<run> --symbols symbols-<ver>.json
+./risc-v-gsp-rm-debugger.sh compare dumps/<a> dumps/<b> --symbols
 ```
 
 Plus, on the current version:
@@ -120,8 +120,8 @@ Required results:
   current version, or C7 is explicitly waived;
 * [ ] `docs/21-CI-RELEASE-PIPELINE.md` exists and has run once on the
   current version, or C5 is explicitly waived;
-* [ ] `GREEN-EYE-ROADMAP.md` and `docs/08` status claims match reality;
-* [ ] no local source paths, no invented command names, no unsupported
+* [ ] `RISC-V-GSP-RM-DEBUGGER-ROADMAP.md` and `docs/08` status claims match reality;
+* [ ] no non-public source paths, no invented command names, no unsupported
   "supported/accurate" claims.
 
 ### 3.3 Golden sessions and regression data in place

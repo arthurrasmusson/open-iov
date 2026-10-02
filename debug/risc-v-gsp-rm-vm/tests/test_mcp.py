@@ -1,4 +1,4 @@
-"""Tests for the green-eye MCP server plugin (roadmap R3).
+"""Tests for the risc-v-gsp-rm-debugger MCP server plugin (roadmap R3).
 
 The protocol and tool tests drive an in-memory Session over a stub RSP-shaped
 client, so they need no QEMU and no simulator.  A standalone subprocess test
@@ -278,7 +278,7 @@ class ReadOnlyToolTests(McpTestCase):
                 )
                 payload, is_error = self.call_tool(server, "analyze_current")
                 self.assertFalse(is_error)
-                self.assertIn("# green-eye session summary", payload["report"])
+                self.assertIn("# risc-v-gsp-rm-debugger session summary", payload["report"])
             finally:
                 session.close()
 

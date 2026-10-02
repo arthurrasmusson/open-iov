@@ -1,4 +1,4 @@
-/* green-eye uproc demo firmware - reset/entry. */
+/* risc-v-gsp-rm-debugger uproc demo firmware - reset/entry. */
     .section .text.start, "ax", @progbits
     .global _start
     .type _start, @function

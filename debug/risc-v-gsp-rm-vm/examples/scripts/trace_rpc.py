@@ -2,7 +2,7 @@
 
 Run from the tool root:
 
-    ./greeneye.sh run examples/scripts/trace_rpc.py
+    ./risc-v-gsp-rm-debugger.sh run examples/scripts/trace_rpc.py
 
 The script namespace provides ``s``/``session``, ``memory``, ``symbols``,
 ``recorder`` and ``ge`` (the greeneye package).

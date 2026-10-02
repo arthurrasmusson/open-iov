@@ -1,9 +1,9 @@
-/* green-eye uproc demo firmware - RISC-V 64 bare-metal test target.
+/* risc-v-gsp-rm-debugger uproc demo firmware - RISC-V 64 bare-metal test target.
  *
  * Mimics the shape of a GSP-side micro-service: a global control block with a
  * magic, a handler table and counters; a mailbox-driven RPC dispatcher; a
  * multi-stage state machine handler; and an intentional trap handler so
- * green-eye can demonstrate breakpoint/hook/watchpoint/trap workflows.
+ * risc-v-gsp-rm-debugger can demonstrate breakpoint/hook/watchpoint/trap workflows.
  *
  * Build: make -C firmware/uproc_demo
  */

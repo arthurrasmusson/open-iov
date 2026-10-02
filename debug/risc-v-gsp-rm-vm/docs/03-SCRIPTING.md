@@ -1,9 +1,9 @@
-# 03 — green-eye scripting
+# 03 — risc-v-gsp-rm-debugger scripting
 
 > **# TOOL IN DEVELOPMENT - NOT READY YET!** See 00 for status.
 
-green-eye scripts are ordinary Python programs run with
-`./greeneye.sh run <script.py>` (or `python3 -m greeneye run …`). The
+risc-v-gsp-rm-debugger scripts are ordinary Python programs run with
+`./risc-v-gsp-rm-debugger.sh run <script.py>` (or `python3 -m greeneye run …`). The
 names `ge`, `session`/`s`, `memory`, `symbols`, `recorder` are preloaded, and
 `__file__` points at the script path (use it to locate bundled assets).
 
@@ -214,7 +214,7 @@ finally:
 
 ## 13. Errors and timeouts
 
-All green-eye errors derive from `greeneye.GreenEyeError`:
+All risc-v-gsp-rm-debugger errors derive from `greeneye.GreenEyeError`:
 `RspTimeout` (transport), `RspProtocolError`, `TargetError`,
 `SymbolNotFound`, `StructError`. `RspClient.timeout` (default 10 s) bounds a
 single packet read; `run`'s budget bounds the whole pass.

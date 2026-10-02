@@ -1,4 +1,4 @@
-/* Example green-eye injected service.
+/* Example risc-v-gsp-rm-debugger injected service.
  *
  * Position-independent, no globals, no libc: safe to load at any address.
  * Commands (matching the demo firmware's injected command range):

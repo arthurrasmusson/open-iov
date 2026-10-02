@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # harness.sh - run a read-only RM tool, capture stdout/stderr, and record the
-# run into a green-eye session directory (blob + events.jsonl line).
+# run into a risc-v-gsp-rm-debugger session directory (blob + events.jsonl line).
 #
 # usage: harness.sh [--session DIR] [--name LABEL] -- TOOL [ARGS...]
 #        TOOL is one of: rmtool rmtop rmq

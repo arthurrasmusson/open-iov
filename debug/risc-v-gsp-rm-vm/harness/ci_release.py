@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Release triage orchestration for green-eye (planned docs/21).
+"""Release triage orchestration for risc-v-gsp-rm-debugger (planned docs/21).
 
 Given an old and a new firmware target it runs, in order:
 
@@ -345,8 +345,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--new-label", help="report label for the new target")
     parser.add_argument("--release", help="release label; an rm610 release is gated by docs/23")
     parser.add_argument("--approval-token", help=f"explicit RM610 token ({RM610_TOKEN})")
-    parser.add_argument("--old-symbols", help="green-eye symbol DB JSON for the old target")
-    parser.add_argument("--new-symbols", help="green-eye symbol DB JSON for the new target")
+    parser.add_argument("--old-symbols", help="risc-v-gsp-rm-debugger symbol DB JSON for the old target")
+    parser.add_argument("--new-symbols", help="risc-v-gsp-rm-debugger symbol DB JSON for the new target")
     parser.add_argument("--matrix-symbols", help="one symbol DB JSON applied to both matrix targets")
     parser.add_argument("--old-ghidra-names", help="Ghidra names.tsv for the old target")
     parser.add_argument("--new-ghidra-names", help="Ghidra names.tsv for the new target")
@@ -359,7 +359,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--corpus-diff", nargs=2, metavar=("OLD_TSV", "NEW_TSV"),
                         help="diff two decompiled_index.tsv corpus exports")
     parser.add_argument("--corpus-report", help="attach a previously produced corpus diff report")
-    parser.add_argument("--stimulus", help="green-eye script replacing the builtin demo scenario")
+    parser.add_argument("--stimulus", help="risc-v-gsp-rm-debugger script replacing the builtin demo scenario")
     parser.add_argument("--probe-instructions", type=int, default=2000)
     parser.add_argument("--behavior-duration", type=float, default=0.4)
     parser.add_argument("--max-rows", type=int, default=40)

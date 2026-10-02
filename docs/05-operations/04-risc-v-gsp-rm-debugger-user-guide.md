@@ -1,21 +1,21 @@
-# green-eye User Guide (experimental)
+# risc-v-gsp-rm-debugger User Guide (experimental)
 
 > **# TOOL IN DEVELOPMENT - NOT READY YET!**
-> green-eye is the development environment for running GSP/uproc firmware
+> risc-v-gsp-rm-debugger is the development environment for running GSP/uproc firmware
 > off-hardware, observing it, injecting into it and comparing runs as evidence.
 > It is never shipped, never a driver dependency and never present in a guest;
 > interfaces and file formats may change without notice. For incident response
 > procedures see the [Open-IOV Defensive Operations Runbook](../RUNBOOK.md).
 
-This guide is the single front door for a new user: what green-eye is, how to
+This guide is the single front door for a new user: what risc-v-gsp-rm-debugger is, how to
 get a first recorded run in ten minutes, which tool to use for which task, how
 to treat sessions as evidence, and what to do when something is wrong. The
 authoritative details live in the tool's own documentation set
 ([documentation map](#10-documentation-map)).
 
-## 1. What green-eye is
+## 1. What risc-v-gsp-rm-debugger is
 
-green-eye runs GSP/uproc firmware in a controllable machine, instruments it
+risc-v-gsp-rm-debugger runs GSP/uproc firmware in a controllable machine, instruments it
 with Frida-like primitives, records a durable session, changes the machine's
 inputs (including injected code), and compares runs so that emulation changes
 in `open-iov-vfio` land with evidence instead of anecdotes.
@@ -28,9 +28,9 @@ in `open-iov-vfio` land with evidence instead of anecdotes.
 | A static/dynamic join for Ghidra | A decompiler or a CUDA-corpus replacement |
 | An automation layer (harnesses, MCP, CI) | A fuzzing service against hardware; simulator/re-hosted code only |
 
-Ghidra answers *what is the code*; green-eye answers *what did it do*. Guest
+Ghidra answers *what is the code*; risc-v-gsp-rm-debugger answers *what did it do*. Guest
 diagnostics answer *what did the driver request*; a supervised physical cycle
-answers *what does silicon do*. green-eye makes the middle question repeatable
+answers *what does silicon do*. risc-v-gsp-rm-debugger makes the middle question repeatable
 and safe.
 
 ## 2. Ten-minute quickstart
@@ -42,14 +42,14 @@ kernel module are touched.
 ```bash
 cd open-iov/debug/risc-v-gsp-rm-vm
 
-./greeneye.sh info          # environment check: QEMU, toolchain, paths
+./risc-v-gsp-rm-debugger.sh info          # environment check: QEMU, toolchain, paths
 make demo && make sdk       # build the bundled RV64 uproc demo and injection SDK
 
-./greeneye.sh demo          # canned run: boot, hooks, watchpoints, session
-./greeneye.sh analyze dumps/<printed-session-dir>
+./risc-v-gsp-rm-debugger.sh demo          # canned run: boot, hooks, watchpoints, session
+./risc-v-gsp-rm-debugger.sh analyze dumps/<printed-session-dir>
 
-./greeneye.sh probe         # real GSP image: report the first divergence
-./greeneye.sh inject        # load and invoke a position-independent service
+./risc-v-gsp-rm-debugger.sh probe         # real GSP image: report the first divergence
+./risc-v-gsp-rm-debugger.sh inject        # load and invoke a position-independent service
 ```
 
 What "good" looks like:
@@ -105,7 +105,7 @@ Instructions between stops are invisible unless a trace is on: the TCG plugin
 
 ### 3.3 Fidelity levels (what a result can mean)
 
-| Level | Property | green-eye today |
+| Level | Property | risc-v-gsp-rm-debugger today |
 |---|---|---|
 | **L0** | instruction semantics | high (QEMU TCG, same ISA family) |
 | **L1** | memory behaviour | high for RAM-resident code, conditional on mapping |
@@ -114,7 +114,7 @@ Instructions between stops are invisible unless a trace is on: the TCG plugin
 
 A simulator observation is evidence about the firmware, not about silicon;
 anything that would change the product is reproduced on a physical/vfio-mdev
-reference first. Never quote a green-eye session for timing, interrupt or
+reference first. Never quote a risc-v-gsp-rm-debugger session for timing, interrupt or
 security claims.
 
 ### 3.4 A session is the unit of work
@@ -138,7 +138,7 @@ evidence.
 
 Run everything from `open-iov/debug/risc-v-gsp-rm-vm/` unless stated.
 
-### 4.1 CLI (`./greeneye.sh`)
+### 4.1 CLI (`./risc-v-gsp-rm-debugger.sh`)
 
 | Command | One-line purpose |
 |---|---|
@@ -187,15 +187,15 @@ Run everything from `open-iov/debug/risc-v-gsp-rm-vm/` unless stated.
 
 | Task | Tool | Notes |
 |---|---|---|
-| "Does this run?" / first divergence of a raw image | `./greeneye.sh probe` | no device model: expected early fault is data |
+| "Does this run?" / first divergence of a raw image | `./risc-v-gsp-rm-debugger.sh probe` | no device model: expected early fault is data |
 | "What does this firmware do on this stimulus?" | `record` / `run` + `analyze` | fixed stimulus, bounded budgets, hooks/watchpoints |
 | "Which command IDs exist / what is undiscovered?" | `harness/control_discovery.py` | fresh session per probe; deterministic seed |
 | "Is this function reachable, and how?" | `harness/reach.py` | `auto|stimulus|trigger|run|call`; emits a replayable probe spec |
-| "What changed between two firmware versions?" | `harness/version_diff.py`, `./greeneye.sh compare` | static inventory + dynamic profile |
+| "What changed between two firmware versions?" | `harness/version_diff.py`, `./risc-v-gsp-rm-debugger.sh compare` | static inventory + dynamic profile |
 | "Does the new firmware move behaviour or code?" | `harness/version_diff.py` + docs/14 decision table | code vs behaviour classification |
 | "Prove an error path / fail-closed rule" | `harness/mutation_harness.py` | simulator only; seeded and replayable |
-| "Prototype an RM service before product code" | `sdk/` + `./greeneye.sh inject` | PIC blob; direct and mailbox paths |
-| "Join Ghidra static addresses to runtime hits" | `./greeneye.sh ghidra` + Java bridges | localhost only; no auth |
+| "Prototype an RM service before product code" | `sdk/` + `./risc-v-gsp-rm-debugger.sh inject` | PIC blob; direct and mailbox paths |
+| "Join Ghidra static addresses to runtime hits" | `./risc-v-gsp-rm-debugger.sh ghidra` + Java bridges | localhost only; no auth |
 | "What does a control reply look like on real RM?" | `rmharness/harness.sh … rmtool` | read-only host oracle; safe beside a CUDA job |
 | "Explore MMIO the firmware touches first" | `probe` → `python3 -m greeneye.device_map` | versioned JSON; feeds the device model |
 | "Triage a release end to end" | `harness/ci_release.py` | always `--dry-run` first |
@@ -238,15 +238,15 @@ authoritative for every claim.
 ```bash
 cd debug/risc-v-gsp-rm-vm
 make demo
-./greeneye.sh demo                       # prints the session directory
-./greeneye.sh analyze dumps/<session>    # symbol-annotated report
+./risc-v-gsp-rm-debugger.sh demo                       # prints the session directory
+./risc-v-gsp-rm-debugger.sh analyze dumps/<session>    # symbol-annotated report
 ```
 
 ### 7.2 Probe a new firmware image
 
 ```bash
-./greeneye.sh symbols export --index <export.tsv> --bias 0 -o symbols-<ver>.json
-./greeneye.sh probe <gsp-<VER>.fwimage.bin> --symbols symbols-<ver>.json --record
+./risc-v-gsp-rm-debugger.sh symbols export --index <export.tsv> --bias 0 -o symbols-<ver>.json
+./risc-v-gsp-rm-debugger.sh probe <gsp-<VER>.fwimage.bin> --symbols symbols-<ver>.json --record
 python3 harness/version_diff.py --old <old> --new <new> --out dumps/vdiff-<ver> \
     --old-symbols symbols-<old>.json --new-symbols symbols-<new>.json
 ```
@@ -280,7 +280,7 @@ python3 harness/portability_matrix.py \
 ```bash
 make -C sdk
 make -C sdk relocs
-./greeneye.sh inject --service sdk/build/injected_demo.elf --cmd 1 --arg0 0x41 --arg1 0x42
+./risc-v-gsp-rm-debugger.sh inject --service sdk/build/injected_demo.elf --cmd 1 --arg0 0x41 --arg1 0x42
 ```
 
 The direct call is the unit test; the mailbox call is the integration test.
@@ -290,7 +290,7 @@ Both are recorded.
 
 ```bash
 # terminal 1
-./greeneye.sh ghidra --kernel <elf> --bridge-port 7000
+./risc-v-gsp-rm-debugger.sh ghidra --kernel <elf> --bridge-port 7000
 # terminal 2 (Ghidra headless)
 $GHIDRA/support/analyzeHeadless <proj> <name> -process <program> -noanalysis \
     -scriptPath open-iov/debug/risc-v-gsp-rm-vm/ghidra \
@@ -325,7 +325,7 @@ python3 plugins/mcp_server.py --stdio --backend native --record
 ### 7.11 First-touch device map
 
 ```bash
-./greeneye.sh probe <fwimage> --record
+./risc-v-gsp-rm-debugger.sh probe <fwimage> --record
 python3 -m greeneye.device_map harvest dumps/<probe-session> --out dumps/<ver>-device-map.json
 python3 -m greeneye.device_map show dumps/<ver>-device-map.json
 ```
@@ -339,10 +339,10 @@ python3 -m greeneye.device_map show dumps/<ver>-device-map.json
 | `Address already in use` on a bridge/trace port | stale bridge or another session | choose another `--bridge-port`; check `pgrep -fa greeneye` and `pgrep -fa qemu-system-riscv64` |
 | QEMU survives Ctrl-C of a script | `launch` keeps the target alive by design | close the session or stop the reported PID; do not kill an unrelated QEMU |
 | Session analyzer shows no hits/events | recording off, or the stimulus never ran | use the CLI (records by default); check hooks/watchpoints with a known symbol (`rpc_sum`) |
-| `NameError: __file__` in `run` scripts | script invoked outside `greeneye.sh run` | run through `./greeneye.sh run`, keep scripts inside the tool tree |
+| `NameError: __file__` in `run` scripts | script invoked outside `risc-v-gsp-rm-debugger.sh run` | run through `./risc-v-gsp-rm-debugger.sh run`, keep scripts inside the tool tree |
 | Empty TCG trace blob | plugin window missed or target never resumed | `make -C qemu`; widen `start=`/`end=`, set `exec=on`, resume the target |
 | MCP writes refused / no tools | server read-only by default; stdout polluted | pass `--allow-write`/`--allow-inject` deliberately; keep stdout protocol-only |
-| `greeneye error:` on a valid path | wrong relative path or `--db` file | `./greeneye.sh info` shows resolved paths; bad symbol DBs fail with a clear error |
+| `greeneye error:` on a valid path | wrong relative path or `--db` file | `./risc-v-gsp-rm-debugger.sh info` shows resolved paths; bad symbol DBs fail with a clear error |
 | Harness findings not reproducible | seed/budget changed | pin `--seed` and budgets; compare `findings.jsonl` byte-for-byte |
 | Everything "unreachable" | wrong surface/timeouts | run `--surface demo` on the built demo first; raise `--settle`/`--timeout` |
 | `Unknown symbol` in the optional OpenRM build | module-tag drift | re-pin build glue; see the [RUNBOOK](../RUNBOOK.md) S2 |
@@ -412,7 +412,7 @@ Tool documentation (`debug/risc-v-gsp-rm-vm/docs/`): [00 overview](../../debug/r
 [27 tool audit](../../debug/risc-v-gsp-rm-vm/docs/27-TOOL-AUDIT.md),
 [28 porting automation](../../debug/risc-v-gsp-rm-vm/docs/28-PORTING-AUTOMATION.md),
 [29 packaging and trialing](../../debug/risc-v-gsp-rm-vm/docs/29-PACKAGING-AND-TRIALING.md), and the
-[long-term roadmap](../../debug/risc-v-gsp-rm-vm/GREEN-EYE-ROADMAP.md).
+[long-term roadmap](../../debug/risc-v-gsp-rm-vm/RISC-V-GSP-RM-DEBUGGER-ROADMAP.md).
 
 Project documentation:
 

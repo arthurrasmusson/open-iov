@@ -174,8 +174,8 @@ Read in order if you are new. Jump directly if you know what you need.
 | 17 | [Practical challenges and adversarial interoperability](04-implementation/02-practical-challenges-and-adversarial-interop.md) | developers, stakeholders | 20 min |
 | 18 | [Performance, correctness, security](05-operations/01-performance-correctness-security.md) | developers, auditors | 25 min |
 | 19 | [Debugging and maintenance workflows](05-operations/02-debugging-and-maintenance-workflows.md) | developers, maintainers | 25 min |
-| 20 | [GSP in a RISC-V VM (green-eye, experimental)](05-operations/03-risc-v-gsp-rm-vm.md) — **# TOOL IN DEVELOPMENT - NOT READY YET!** | developers, analysts | 15 min |
-| 21 | [green-eye user guide (experimental)](05-operations/04-green-eye-user-guide.md) — **# TOOL IN DEVELOPMENT - NOT READY YET!** | developers, analysts | 15 min |
+| 20 | [GSP in a RISC-V VM (risc-v-gsp-rm-debugger, experimental)](05-operations/03-risc-v-gsp-rm-vm.md) — **# TOOL IN DEVELOPMENT - NOT READY YET!** | developers, analysts | 15 min |
+| 21 | [risc-v-gsp-rm-debugger user guide (experimental)](05-operations/04-risc-v-gsp-rm-debugger-user-guide.md) — **# TOOL IN DEVELOPMENT - NOT READY YET!** | developers, analysts | 15 min |
 | 22 | [Defensive Operations Runbook](RUNBOOK.md) | maintainers, operators | 20 min |
 | 23 | [Engineering operations](eng-ops.md) — tool admission and workflows (Part I) plus live physical-backend operations (Part II) | maintainers, developers | 20 min |
 | 24 | [Hardware and software matrix](06-portability/hardware-software-matrix.md) | developers, integrators | 20 min |
@@ -183,7 +183,7 @@ Read in order if you are new. Jump directly if you know what you need.
 | 26 | [HAAEEP and collaboration](08-ecosystem/haaeep-and-collaboration.md) | stakeholders, partners | 20 min |
 | 27 | [Glossary and FAQ](09-reference/glossary-and-faq.md) | everyone | reference |
 
-<!-- change (2026-10-02): insert the green-eye user guide and the Open-IOV
+<!-- change (2026-10-02): insert the risc-v-gsp-rm-debugger user guide and the Open-IOV
 Defensive Operations Runbook into the reading list; renumber rows 21-24 to
 23-26; additive only. -->
 
@@ -199,10 +199,10 @@ execution, multi-VM, 3D, performance come first).
 > [`tools/`](tools/README.md) (for example `rmtool.md` and `rmtop.md`) are
 > being expanded; until they are complete, start with the
 > [Defensive Operations Runbook](RUNBOOK.md) and the
-> [green-eye user guide](05-operations/04-green-eye-user-guide.md).
+> [risc-v-gsp-rm-debugger user guide](05-operations/04-risc-v-gsp-rm-debugger-user-guide.md).
 
 <!-- change (2026-10-02): state that the per-tool documentation section is
-under development and point readers at the RUNBOOK and the green-eye user
+under development and point readers at the RUNBOOK and the risc-v-gsp-rm-debugger user
 guide; additive only. -->
 
 Deep-dive material lives in [`../wiki/`](../wiki/README.md) (firmware
@@ -218,12 +218,12 @@ The pre-reboot flat documents have been merged into this tree and removed
   [`05-operations/02-debugging-and-maintenance-workflows.md`](05-operations/02-debugging-and-maintenance-workflows.md)
 * defensive operations: incident scenarios, the OODA ordering, evidence
   bundles and the escalation tree →
-  [`RUNBOOK.md`](RUNBOOK.md); the green-eye quickstart, tool chooser and
+  [`RUNBOOK.md`](RUNBOOK.md); the risc-v-gsp-rm-debugger quickstart, tool chooser and
   troubleshooting →
-  [`05-operations/04-green-eye-user-guide.md`](05-operations/04-green-eye-user-guide.md)
+  [`05-operations/04-risc-v-gsp-rm-debugger-user-guide.md`](05-operations/04-risc-v-gsp-rm-debugger-user-guide.md)
 
 <!-- change (2026-10-02): point the post-merge document map at the new RUNBOOK
-and green-eye user guide; additive only. -->
+and risc-v-gsp-rm-debugger user guide; additive only. -->
 
 * firmware runtime analysis (experimental): running GSP/uproc firmware in a
   RISC-V QEMU VM with hooks, watchpoints, memory dumps and `gsp-rm-vfio`

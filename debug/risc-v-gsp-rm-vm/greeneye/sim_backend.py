@@ -1,4 +1,4 @@
-"""Native green-eye execution backend (M1): deterministic RV64IMAC in Python.
+"""Native risc-v-gsp-rm-debugger execution backend (M1): deterministic RV64IMAC in Python.
 
 ``ge.launch(kernel=..., backend="native")`` builds a :class:`SimTarget` around
 :class:`sim.machine.Machine` and exposes a :class:`SimClient` whose method

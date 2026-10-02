@@ -1,4 +1,4 @@
-# green-eye plugins
+# risc-v-gsp-rm-debugger plugins
 
 A plugin is a Python module exposing `register(ge)`:
 
@@ -20,7 +20,7 @@ Discovery: `--plugin PATH` (file or directory), then `GREENEYE_PLUGINS`
 (colon-separated), then the bundled `plugins/` directory. A plugin that raises
 is recorded as `plugin_error` and never breaks the session.
 
-Types of plugins that fit green-eye:
+Types of plugins that fit risc-v-gsp-rm-debugger:
 1. **Runtime RE tools** — new watchpoint strategies, coverage collectors,
    structure probes, heap/allocator graphs.
 2. **Harnesses** — stimulus drivers that poke mailboxes/rings and assert on

@@ -143,9 +143,9 @@ def render_summary_from(meta: dict, events: list[dict], symbols=None, max_rows: 
     if trace is None:
         trace = [e for e in events if _trace_kind(e) in _TRACE_KINDS]
     lines: list[str] = []
-    lines.append(f"# green-eye session summary: {meta.get('name', '?')}")
+    lines.append(f"# risc-v-gsp-rm-debugger session summary: {meta.get('name', '?')}")
     lines.append("")
-    lines.append(f"* format: `{meta.get('format', '?')}`  green-eye {meta.get('greeneye', '?')}")
+    lines.append(f"* format: `{meta.get('format', '?')}`  risc-v-gsp-rm-debugger {meta.get('greeneye', '?')}")
     lines.append(f"* directory: `{meta.get('dir', '.')}`")
     lines.append(f"* events: {len(events)}")
     counts = Counter(event.get("type", "?") for event in events)
@@ -396,7 +396,7 @@ def compare_sessions(a_dir: str, b_dir: str, symbols=None, max_rows: int = 40) -
     a_meta, b_meta = load_meta(a_dir), load_meta(b_dir)
     a_events, b_events = load_events(a_dir), load_events(b_dir)
     a_trace, b_trace = load_trace(a_dir, a_meta), load_trace(b_dir, b_meta)
-    lines = [f"# green-eye session comparison", "", f"* A: {a_meta.get('name')} ({a_dir})", f"* B: {b_meta.get('name')} ({b_dir})", ""]
+    lines = [f"# risc-v-gsp-rm-debugger session comparison", "", f"* A: {a_meta.get('name')} ({a_dir})", f"* B: {b_meta.get('name')} ({b_dir})", ""]
 
     def trace_kind(record: dict) -> str:
         kind = _trace_kind(record)

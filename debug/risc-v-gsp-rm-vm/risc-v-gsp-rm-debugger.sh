@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# green-eye launcher: run the package from this directory without installation.
+# risc-v-gsp-rm-debugger launcher: run the package from this directory without installation.
 # TOOL IN DEVELOPMENT - NOT READY YET!
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

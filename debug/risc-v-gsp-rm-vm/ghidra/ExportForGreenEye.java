@@ -1,4 +1,4 @@
-// Export functions as a green-eye-compatible symbol TSV.
+// Export functions as a risc-v-gsp-rm-debugger-compatible symbol TSV.
 //
 // Usage (Ghidra headless):
 //   analyzeHeadless <proj> <name> -process <program> -noanalysis \
@@ -6,10 +6,10 @@
 //       -postScript ExportForGreenEye.java /abs/path/ghidra-symbols.tsv
 //
 // Columns: addr (program address) <TAB> name <TAB> size.
-// green-eye's `symbols export --index` accepts this form directly.
+// risc-v-gsp-rm-debugger's `symbols export --index` accepts this form directly.
 //
 //@category OpenIOV
-//@menupath Tools.OpenIOV.Export for green-eye
+//@menupath Tools.OpenIOV.Export for risc-v-gsp-rm-debugger
 
 import java.io.File;
 import java.io.PrintWriter;
@@ -41,6 +41,6 @@ public class ExportForGreenEye extends GhidraScript {
                 count++;
             }
         }
-        println("green-eye: exported " + count + " functions to " + out.getAbsolutePath());
+        println("risc-v-gsp-rm-debugger: exported " + count + " functions to " + out.getAbsolutePath());
     }
 }

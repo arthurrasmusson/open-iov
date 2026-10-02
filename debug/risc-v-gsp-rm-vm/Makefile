@@ -1,4 +1,4 @@
-# green-eye convenience targets. The real work lives in the package.
+# risc-v-gsp-rm-debugger convenience targets. The real work lives in the package.
 PYTHON ?= python3
 
 .PHONY: all demo test demo-run plugin probe-real clean info
@@ -15,10 +15,10 @@ test: demo
 	$(PYTHON) -m unittest discover -s tests -t .
 
 demo-run: demo
-	./greeneye.sh demo --no-build
+	./risc-v-gsp-rm-debugger.sh demo --no-build
 
 info:
-	./greeneye.sh info
+	./risc-v-gsp-rm-debugger.sh info
 
 # Optional TCG plugin (needs the QEMU plugin headers; see qemu/README.md).
 plugin:
@@ -26,7 +26,7 @@ plugin:
 
 # Run the real GSP fwimage for a bounded window and report first divergence.
 probe-real:
-	./greeneye.sh probe
+	./risc-v-gsp-rm-debugger.sh probe
 
 clean:
 	$(MAKE) -C firmware/uproc_demo clean

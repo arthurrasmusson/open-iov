@@ -149,7 +149,7 @@ sequenceDiagram
     participant H as Ops host
     participant D as Device under test
     participant G as Guest VM (stock driver)
-    participant S as green-eye harness
+    participant S as risc-v-gsp-rm-debugger harness
     participant E as Evidence store
 
     O->>H: approve one supervised cycle (reboot/bind approval)
@@ -217,7 +217,7 @@ as a gap, never "fixed" in the product from simulator evidence alone
 * Current ops entry point and host procedures:
   [`../05-operations/02-debugging-and-maintenance-workflows.md`](../05-operations/02-debugging-and-maintenance-workflows.md),
   the [Open-IOV Defensive Operations Runbook](../RUNBOOK.md), and the
-  [green-eye user guide](../05-operations/04-green-eye-user-guide.md)
+  [risc-v-gsp-rm-debugger user guide](../05-operations/04-risc-v-gsp-rm-debugger-user-guide.md)
 * Porting automation (sweep + device scaffold, bundles, M1–M6):
   [`../../debug/risc-v-gsp-rm-vm/docs/28-PORTING-AUTOMATION.md`](../../debug/risc-v-gsp-rm-vm/docs/28-PORTING-AUTOMATION.md)
 * Playbooks and porting guide:

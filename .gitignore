@@ -150,3 +150,6 @@ userspace/sdks/
 # that names host-specific paths or working notes stays local.
 # ----------------------------------------------------------------------------
 /backups/
+
+# Recorded debugger sessions (bridge checks, probe dumps) - never track
+/dumps/

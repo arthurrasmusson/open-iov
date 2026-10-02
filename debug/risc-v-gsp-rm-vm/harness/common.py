@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared helpers for the green-eye automation harness.
+"""Shared helpers for the risc-v-gsp-rm-debugger automation harness.
 
 The harness scripts run from the tool root without installation, so this
 module bootstraps the tool root onto ``sys.path`` before importing greeneye.

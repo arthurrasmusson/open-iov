@@ -7,7 +7,7 @@ hypothesis (the GPFIFO GET encodes entry VA ``0x101000``) was only accepted
 after the decoded status-queue fault showed the engine actually fetched
 ``0x40000`` because the GET field dropped the high VA bits (fix ``6f9cbfa``).
 The static/dynamic join is exactly this: Ghidra owns addresses and
-decompilation, green-eye answers "did it execute here".
+decompilation, risc-v-gsp-rm-debugger answers "did it execute here".
 
 Analog: export a Ghidra-style ``names.tsv`` from the demo ELF *with a base
 offset* (the classic program-address vs runtime-address trap), load it with

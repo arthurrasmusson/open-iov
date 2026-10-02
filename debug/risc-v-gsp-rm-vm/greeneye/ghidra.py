@@ -2,14 +2,14 @@
 
 Two flows:
 
-*out of Ghidra*: export function names/addresses/sizes to a green-eye JSON
+*out of Ghidra*: export function names/addresses/sizes to a risc-v-gsp-rm-debugger JSON
 symbol database (from ``names.tsv``, ``decompiled_index.tsv``, exports or ELF);
 *hits*: turn a recorded session into ``greeneye_hits.tsv``
 (``addr<TAB>hits<TAB>symbol``) that ``MarkGreenEyeHits.java`` can annotate in
 the Ghidra project.
 
 This is the static/dynamic join: Ghidra owns the address space and
-decompilation, green-eye owns what actually executed.
+decompilation, risc-v-gsp-rm-debugger owns what actually executed.
 """
 from __future__ import annotations
 

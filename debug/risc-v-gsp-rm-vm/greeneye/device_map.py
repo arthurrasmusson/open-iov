@@ -515,7 +515,7 @@ def _cmd_demo(args) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python3 -m greeneye.device_map",
-        description="Harvest, inspect and merge green-eye first-touch device maps.",
+        description="Harvest, inspect and merge risc-v-gsp-rm-debugger first-touch device maps.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 

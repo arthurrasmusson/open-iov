@@ -4,8 +4,8 @@ Two Java scripts run inside Ghidra (GUI or headless):
 
 | Script | Direction | Purpose |
 |---|---|---|
-| `ExportForGreenEye.java` | Ghidra → green-eye | write `addr<TAB>name<TAB>size` for every function |
-| `MarkGreenEyeHits.java` | green-eye → Ghidra | annotate functions with runtime hit counts + bookmarks |
+| `ExportForGreenEye.java` | Ghidra → risc-v-gsp-rm-debugger | write `addr<TAB>name<TAB>size` for every function |
+| `MarkGreenEyeHits.java` | risc-v-gsp-rm-debugger → Ghidra | annotate functions with runtime hit counts + bookmarks |
 
 Typical loop:
 
@@ -15,8 +15,8 @@ $GHIDRA/support/analyzeHeadless <proj_dir> <project> -process <program> -noanaly
     -scriptPath debug/risc-v-gsp-rm-vm/ghidra \
     -postScript ExportForGreenEye.java /tmp/ghidra-symbols.tsv
 
-# 2. Build a green-eye symbol DB from it.
-./greeneye.sh symbols export --index /tmp/ghidra-symbols.tsv -o symbols.json
+# 2. Build a risc-v-gsp-rm-debugger symbol DB from it.
+./risc-v-gsp-rm-debugger.sh symbols export --index /tmp/ghidra-symbols.tsv -o symbols.json
 
 # 3. Run a session, then export its hits.
 python3 - <<'PY'

@@ -1,4 +1,4 @@
-"""green-eye plugin system.
+"""risc-v-gsp-rm-debugger plugin system.
 
 A plugin is a normal Python module that exposes::
 
@@ -7,7 +7,7 @@ A plugin is a normal Python module that exposes::
         ge.add_command("mycmd", run_mycmd, help="…")
         ge.hook("rpc_sum", on_enter=lambda hit: ge.log(f"sum({hit.arg(0)})"))
 
-Plugins can extend green-eye with:
+Plugins can extend risc-v-gsp-rm-debugger with:
 
 * new CLI commands (including an MCP server later - roadmap);
 * runtime RE tools (extra watchpoint strategies, structure probes, coverage);

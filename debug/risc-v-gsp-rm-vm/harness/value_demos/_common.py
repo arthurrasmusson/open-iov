@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Shared plumbing for the green-eye value-validation demos.
+"""Shared plumbing for the risc-v-gsp-rm-debugger value-validation demos.
 
 Every demo maps one *real* Open-IOV scenario (cited from the handoffs) onto a
 runnable demonstration on the bundled demo firmware / native RV64 simulator,
-prints the question, the green-eye commands, the answer, the evidence artifact
+prints the question, the risc-v-gsp-rm-debugger commands, the answer, the evidence artifact
 and the measured wall-clock, and emits one machine-readable ``RESULT_JSON``
 line so ``run_all.py`` can aggregate.
 

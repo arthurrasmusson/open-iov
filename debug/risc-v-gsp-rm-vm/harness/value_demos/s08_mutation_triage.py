@@ -39,7 +39,7 @@ def _probe(ge, mutation: dict, backend: str) -> dict:
         session.run(duration=0.15)
         literal = 0
         if mutation.get("arg0") == "hello":
-            hits = session.memory.search(0x80000000, 0x2000, b"hello-green-eye")
+            hits = session.memory.search(0x80000000, 0x2000, b"hello-risc-v-gsp-rm-debugger")
             literal = hits[0] if hits else ctrl + C.CTRL_BUF
         before = session.memory.read_u64(ctrl + C.CTRL_RPC_COUNT)
         session.memory.write_u64(ctrl + C.CTRL_ARG0, literal if mutation.get("arg0") == "hello" else mutation.get("arg0", 0))

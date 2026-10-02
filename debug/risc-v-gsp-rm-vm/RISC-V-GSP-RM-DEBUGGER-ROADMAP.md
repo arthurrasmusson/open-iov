@@ -1,7 +1,7 @@
-# GREEN-EYE ROADMAP — long-term program
+# RISC-V GSP-RM DEBUGGER ROADMAP — long-term program
 
 > **# TOOL IN DEVELOPMENT - NOT READY YET!**
-> This is the long-term plan for green-eye, the runtime analysis, injection and
+> This is the long-term plan for risc-v-gsp-rm-debugger, the runtime analysis, injection and
 > measurement environment for the NVIDIA GPU System Processor (GSP) and its
 > adjacent microcontrollers. Near-term, committed work lives in
 > [`docs/08-ROADMAP.md`](docs/08-ROADMAP.md); this document is the program.
@@ -24,7 +24,7 @@ churn, the project needs a toolchain that can:
 5. **Reimplement** — turn observed behaviour into reviewed code in
    `open-iov-vfio` with evidence attached.
 
-green-eye is the vehicle for that program. It is explicitly a **development
+risc-v-gsp-rm-debugger is the vehicle for that program. It is explicitly a **development
 environment**, never a shipped component.
 
 ## 1. Starting point (H0, done)
@@ -75,7 +75,7 @@ and `greeneye/inject.py`, verified by direct call and firmware dispatch.
 
 ### H1.3 GSP-RM service injection (needs H2 device model)
 Once real GSP-RM runs in the simulator (H2), extend the SDK to:
-* build against RM headers or against a green-eye shim for
+* build against RM headers or against a risc-v-gsp-rm-debugger shim for
   public work;
 * register a service with the simulated RM core instead of a demo handler
   table;
@@ -169,7 +169,7 @@ and can become the substrate for injection, fuzzing and adversarial work.
 
 ### H3.2 Design sketch
 ```
-+-------------------- green-eye Python control plane --------------------+
++-------------------- risc-v-gsp-rm-debugger Python control plane --------------------+
 | Session API, hooks/watchpoints, recorder, plugins, Ghidra/agent bridge |
 +---------------------------- Backend interface -------------------------+
         | QEMU-RSP backend (today)            | native simulator backend
@@ -189,7 +189,7 @@ and can become the substrate for injection, fuzzing and adversarial work.
 * **Time-travel** is built from snapshot + deterministic event replay.
 
 ### H3.3 Implementation plan
-1. **M1**: RV64IMAC interpreter + RAM + UART; boots the demo uproc; green-eye
+1. **M1**: RV64IMAC interpreter + RAM + UART; boots the demo uproc; risc-v-gsp-rm-debugger
    Session works against the native backend (parity with QEMU for the demo).
 2. **M2**: memory map DSL + falcon/CSB/PTIMER devices; boots a re-hosted
    uproc build; snapshots/restore.
@@ -214,7 +214,7 @@ state, deliberate anti-analysis, or shifted resources — navigate and
 reimplement quickly.
 
 ### H4.1 Semantic diffing
-* Import each firmware's Ghidra corpus and green-eye symbol DB; diff RPC
+* Import each firmware's Ghidra corpus and risc-v-gsp-rm-debugger symbol DB; diff RPC
   dispatch tables, handler inventory, control sets, message layouts.
 * Run the same stimulus harness against each version and use
   `greeneye compare` for hit/watch/write deltas; automatically flag functions
@@ -245,7 +245,7 @@ techniques in docs/09.
 ### H4.5 Reimplementation workflow (accuracy loop)
 The canonical loop for any behaviour:
 1. Observe on hardware/VFIO (reference capture).
-2. Observe in green-eye (simulator, replayable).
+2. Observe in risc-v-gsp-rm-debugger (simulator, replayable).
 3. `compare` + metric table M1–M6 (docs/06-ACCURACY.md).
 4. Implement in `open-iov-vfio` with the session directories attached as
    evidence.
@@ -293,10 +293,10 @@ emulation.
   memory, WPR2/FWSEC state (with an explicit, documented security posture:
   the soft model is a study environment, never a confidentiality boundary).
 * Run modes: pure RTL simulation (Verilator) for determinism and coverage;
-  FPGA for speed; co-simulation with green-eye (JTAG/DPI/a bridge) so the
+  FPGA for speed; co-simulation with risc-v-gsp-rm-debugger (JTAG/DPI/a bridge) so the
   same Python hooks, sessions and comparisons apply.
 
-### H6.2 Integration with green-eye
+### H6.2 Integration with risc-v-gsp-rm-debugger
 * A `Backend` implementation talking to the RTL simulation clock/step and
   memory API; breakpoints become simulation traps; watchpoints become
   signal/page monitors.

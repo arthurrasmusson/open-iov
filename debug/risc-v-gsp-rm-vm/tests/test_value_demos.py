@@ -73,7 +73,7 @@ class ValueDemoTests(unittest.TestCase):
         result = _run_demo("s05_snapshot_diff.py", "native")
         self.assertTrue(result["success"], result)
         self.assertTrue({"result", "rpc_count", "last_rpc", "buf"}.issubset(set(result["changed_field_names"])))
-        self.assertEqual(result["after"]["result"], 15)
+        self.assertEqual(result["after"]["result"], len(b"hello-risc-v-gsp-rm-debugger"))
 
     def test_s09_ghidra_join(self):
         result = _run_demo("s09_grabbing_a_ghidra_address.py", "qemu")
