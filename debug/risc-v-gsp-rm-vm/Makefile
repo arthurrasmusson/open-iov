@@ -3,10 +3,13 @@ PYTHON ?= python3
 
 .PHONY: all demo test demo-run plugin probe-real clean info
 
-all: demo
+all: demo sdk
 
 demo:
 	$(MAKE) -C firmware/uproc_demo
+
+sdk:
+	$(MAKE) -C sdk
 
 test: demo
 	$(PYTHON) -m unittest discover -s tests -t .
@@ -27,5 +30,6 @@ probe-real:
 
 clean:
 	$(MAKE) -C firmware/uproc_demo clean
+	$(MAKE) -C sdk clean
 	rm -rf dumps/* qemu/*.so qemu/*.o
 	find . -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true

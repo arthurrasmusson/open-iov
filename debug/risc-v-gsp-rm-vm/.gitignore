@@ -6,3 +6,4 @@ qemu/*.o
 __pycache__/
 *.pyc
 .run/
+sdk/build/

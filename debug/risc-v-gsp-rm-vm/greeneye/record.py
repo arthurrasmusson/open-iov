@@ -40,7 +40,7 @@ class Recorder:
         self.meta = dict(meta or {})
         self.meta.update({"format": FORMAT, "name": name, "created": time.time(), "greeneye": _version()})
         self._events_path = os.path.join(self.dir, "events.jsonl")
-        self._fh = open(self._events_path, "w", encoding="utf-8")
+        self._fh = open(self._events_path, "w", encoding="utf-8", buffering=1)
         self._t0 = time.monotonic()
         self._counts: dict[str, int] = {}
         self._snapshots: list[dict] = []

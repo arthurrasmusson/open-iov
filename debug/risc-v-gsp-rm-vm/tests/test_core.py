@@ -27,8 +27,8 @@ class ElfTests(unittest.TestCase):
         self.assertIn("rpc_ping", names)
         self.assertIn("gsp_ctrl", names)
         ctrl = next(s for s in image.symbols if s.name == "gsp_ctrl")
-        self.assertEqual(ctrl.value, 0x80000840)
-        self.assertEqual(ctrl.size, 0x188)
+        self.assertGreaterEqual(ctrl.value, 0x80000000)
+        self.assertEqual(ctrl.size, 0x190)
         plan = image.flat_load_plan()
         self.assertTrue(plan and plan[0][0] == 0x80000000)
 

@@ -70,8 +70,7 @@ public class MarkGreenEyeHits extends GhidraScript {
                 } else {
                     missed++;
                 }
-                createBookmark(address, "Note", "green-eye",
-                    hits + " runtime hit(s)" + (symbol.isEmpty() ? "" : " " + symbol));
+                createBookmark(address, "Note", "green-eye");
             }
         }
         println("green-eye: annotated " + marked + " functions (" + missed

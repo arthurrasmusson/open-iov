@@ -59,10 +59,12 @@ class QemuTarget:
         qemu_log: str | None = None,
         workdir: str | None = None,
         keep_alive: bool = False,
+        ram_base: int = 0x80000000,
     ):
         self.qemu = qemu or find_qemu()
         self.machine = machine
         self.memory_mb = memory_mb
+        self.ram_base = ram_base
         self.host = "127.0.0.1"
         self.port = gdb_port or free_port()
         self.bios = bios

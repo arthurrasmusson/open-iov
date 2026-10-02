@@ -1,6 +1,11 @@
 # 08 — green-eye roadmap
 
 > **# TOOL IN DEVELOPMENT - NOT READY YET!** See 00 for status.
+> This is the **near-term, committed** roadmap (rungs R0–R7 below). The
+> **long-term program** — adversarial firmware navigation, adjacent
+> microcontrollers, a non-QEMU custom simulator, a Verilog soft-processor
+> environment and the agentic platform — lives in
+> [`../GREEN-EYE-ROADMAP.md`](../GREEN-EYE-ROADMAP.md).
 > Items here are **not** v0.1. Do not start them ad hoc; each has a gate.
 
 ## R0. Product principles
