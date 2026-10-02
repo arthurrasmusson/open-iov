@@ -4,9 +4,9 @@
 # Goals:
 #   - No large binary objects in git (firmware blobs, VM images, Ghidra DBs)
 #   - No build artifacts
-#   - No vendor trees (NVIDIA OpenRM is pulled + patched by install.sh)
-#   - No local QEMU-wrapper stacks (/, guest communication daemon) - the repo is
-#     hypervisor-management neutral (works with libvirt, , raw QEMU, ...)
+#   - No local source checkouts (NVIDIA OpenRM is fetched by install.sh)
+#   - No local QEMU-wrapper stacks - the repo is hypervisor-management
+#     neutral (works with libvirt, raw QEMU, ...)
 # ============================================================================
 
 # ----------------------------------------------------------------------------
@@ -96,10 +96,11 @@ tools/debug/nv2080_ctrl
 
 # ----------------------------------------------------------------------------
 # Local QEMU-wrapper / VM-management layer (NOT part of the reproducible core)
-# Bring your own wrapper: libvirt, /, plain qemu, etc.
+# Bring your own wrapper: libvirt, plain qemu, etc.
 # ----------------------------------------------------------------------------
 /GVM-guest/
 /libvf.io/
+/libvfio/
 /scripts/vgpu_vm.py
 /scripts/qemu_control.py
 /scripts/qemu_harness.sh
