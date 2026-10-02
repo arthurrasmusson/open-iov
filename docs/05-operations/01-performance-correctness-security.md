@@ -17,12 +17,14 @@ Rung 4  SUSTAINED         workloads run for hours; faults/errors recoverable
 Rung 5  MULTI-TENANT      N VMs, isolation + fairness + no cross-talk
 ```
 
-**Current rung (2026-09-29):** Rung 1 is green; **Rung 2 is in progress.**
-`cuInit`/`cuDeviceGet` succeed, and the client reaches `cuCtxCreate`, which
-currently ends in a forced `rc=999` on a completion wait (engine inventory
-complete; completion translation in progress); `cuMemAlloc` is not reached yet
-and failed-context teardown has oopsed in the guest kernel in earlier runs.
-Before Rung 3 is claimed, the
+**Current rung (2026-10-02):** Rungs 1–2 are green: the stock driver probes,
+`nvidia-smi` enumerates, and the full CUDA driver-API smoke passes
+(`ALL OK` 64/64, copies matched) — `cuInit`, device queries, context creation,
+allocation, copies, free and destroy complete, and the copies are verified
+byte-for-byte. **Rung 3 is partial:** CE-class copies execute on the physical
+copy engine (default off) with engine-authored releases and a fault relay, but
+CUDA kernel execution is blocked on GR engine-context validity. Before Rung 3
+is claimed, the
 **reply-fidelity gate** applies: a control whose reply fields the driver
 consumes is not implemented until the reply is coherent (status-only →
 coherent zeroed params → coherent values for consumed fields → exact values) —
@@ -64,8 +66,9 @@ New to CUDA analysis here: start at
 `./scripts/stack_manager.sh test` runs the host suite (`make tests` only builds
 the test binaries). CI (`.github/workflows/ci.yml`) runs on push and pull
 requests only — there is currently no scheduled guest suite and no
-stock-driver contract test. A rung regression is a release blocker; the
-handoff documents carry the current rung.
+stock-driver contract test. A rung regression is a release blocker;
+[`STATE-CURRENT.md`](../../STATE-CURRENT.md) and this docs tree carry the
+current rung.
 
 ## 3. Performance
 
@@ -93,6 +96,10 @@ handoff documents carry the current rung.
 * **Publish the harness**: the benchmark scripts live in `tools/`, and a
   result is not comparable unless produced by them (or an equivalent,
   documented harness).
+* **Runbooks over methodology**: the live physical-backend runbooks, scenario
+  scripts, debugfs surfaces and module parameters are collected in
+  [`eng-ops.md` Part II](../eng-ops.md); repeatable procedures live there, and
+  this document stays the measurement contract.
 
 ### 3.3 Targets
 

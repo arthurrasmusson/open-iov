@@ -97,15 +97,23 @@ MIG is a hardware partitioning mechanism; Open-IOV's scheduling policy can use
 it where available. It is part of the multi-tenancy work.
 
 **How fast is it?**
-No published numbers yet: execution forwarding is not implemented, and even
-the initialization path has not been measured under the project's methodology.
-Any performance claim will come with the methodology and the measurements
-together (see
+No published numbers yet: copy-engine-class work forwarding and engine-authored
+release + fault relay are implemented but default off, and GR/kernel execution
+is still the open frontier; even the initialization path has not been measured
+under the project's methodology. Any performance claim will come with the
+methodology and the measurements together (see
 [`../05-operations/01-performance-correctness-security.md`](../05-operations/01-performance-correctness-security.md)).
 
 **Where do I report bugs or ask for help?**
 Open an issue with the standard captures listed in the debugging document. A
 reproduction plus logs is worth more than a description.
+
+**Can I run the live hardware cycles?**
+Live physical-backend cycles are supervised only — one at a time, never
+unattended — and a system is never rebooted without a written reason, a
+post-reboot plan and explicit human approval. The operational detail is in the
+engineering-operations document, Part II
+([`../eng-ops.md`](../eng-ops.md)).
 
 **Can my company use this commercially?**
 Yes, under BSD-3-Clause (kernel modules GPL-2.0), with no fee. We also welcome

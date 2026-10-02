@@ -206,5 +206,4 @@ section 3.7 for the record layout the driver's engine walker consumes.
 | Firmware structure and dispatchers | `wiki/GSP-570.144W-Firmware-Analysis.md` |
 
 **Rule:** tracked documentation describes components and behaviour, with our
-own observations, IDs and layouts. Exact analysis sources live in the
-maintainers' study notes.
+own observations, IDs and layouts.

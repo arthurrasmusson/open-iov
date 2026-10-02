@@ -22,12 +22,12 @@ to, and where it stands.
 | Guest doorbell signal (boot, mailbox, channel) | write into BAR0 shadow, observed by the polling service | steering only | [done] |
 | Guest RPC request | element placed in a guest-sysmem message queue, read by the module over VFIO DMA | 10s of us per round trip | [done] |
 | RPC reply + interrupt | module writes reply into the queue, signals eventfd, QEMU raises irqfd into KVM, MSI-X lands in the guest | us | [done] |
-| Push-buffer work | guest appends GPFIFO entries; the per-channel pump reads, decodes and applies them | per entry, us to low ms | [wip] |
-| Semaphore release to guest memory | module writes the payload word into the resolved guest page | us | [done] |
+| Push-buffer work | guest appends GPFIFO entries; the per-channel pump reads, decodes and applies them | per entry, us to low ms | [wip] (CE copies forward default-off; GR execution open) |
+| Semaphore release to guest memory | module writes the payload word into the resolved guest page; a forwarded CE copy can have the engine author it | us | [done] (relay default off) |
 | VA-to-PA translation discovery | in-module structure walk, content scan, rescue, pins | us to seconds (scan bounded) | [wip] |
 | Translation internalization from protocol | derive mappings from RM/UVM objects as they are created | us | [planned] |
-| Real channel submission | translated push stream on a real channel, real doorbell | us + hardware | [planned] |
-| Physical GPU interrupt | real MSI-X into the module's IRQ handler, relayed to guest trackers | us | [planned] |
+| Real channel submission | translated push stream on a real channel, real doorbell; the ladder's real submission is live | us + hardware | [wip] (guest forwarding default-off) |
+| Physical GPU interrupt | real MSI-X into the module's IRQ handler, relayed to guest trackers; forwarded-engine fault observation/relay exists | us | [wip] (default off) |
 | mdev create / destroy | sysfs plus VFIO device registration | ms | [done] |
 | Guest RAM mapping | VFIO / IOMMUFD maps guest pages for DMA | ms once | [done] |
 | Teardown | ordered stop: VM, device close, mdev remove, module unload | s | [done] |
@@ -129,7 +129,7 @@ stateDiagram-v2
   note right of Applying
     State and notification operations are
     applied from the emulation. Real engine
-    work is forwarded [planned].
+    work is forwarded [wip/default-off].
   end note
 ```
 
@@ -198,7 +198,7 @@ Rules the design enforces:
 | Push entry decode | us per entry | thousands of entries per context |
 | Rescue of an unreadable entry | bounded ms | only on translation misses |
 | MSI-X to guest | us | completion latency floor |
-| Real submission + completion relay | hardware + us | the forwarded-work path [planned] |
+| Real submission + completion relay | hardware + us | the forwarded-work path [wip/default-off] |
 
 The rule of thumb the architecture is built around: **state operations are
 cheaper in the module than they would be on hardware; real work belongs on
@@ -250,7 +250,7 @@ flowchart TB
     F --> G["KVM injects MSI-X vector"]
     G --> H["Guest ISR runs"]
   end
-  subgraph PHY["Module and physical GPU [planned]"]
+  subgraph PHY["Module and physical GPU [wip/default-off]"]
     I["Real channel doorbell"] --> J["GPU executes"]
     J --> K["Physical MSI-X"]
     K --> L["Module IRQ handler"]
@@ -260,9 +260,9 @@ flowchart TB
   M -.-> E
 
   classDef done fill:#d5f5d5,stroke:#1e7a1e
-  classDef plan fill:#f8d7da,stroke:#9a1a1a
+  classDef wip fill:#fff3cd,stroke:#9a7b1a
   class A,B,C,D,E,F,G,H done
-  class I,J,K,L,M plan
+  class I,J,K,L,M wip
 ```
 
 ## 9. Lifecycle and teardown ordering
@@ -301,8 +301,8 @@ sequenceDiagram
   participant GD as Guest driver
   participant EMU as GSP-RM emulation
   participant VT as Version profile
-  participant BE as Execution backend [planned]
-  participant FW as Real GSP firmware [planned]
+  participant BE as Execution backend (single live session)
+  participant FW as Real GSP firmware (live session)
 
   GD->>EMU: version and capability queries
   EMU->>VT: select profile for this driver family
@@ -327,7 +327,7 @@ sequenceDiagram
 | Pin tables | authoritative injected translations | debug tooling; later protocol discovery | lookup fast path | [wip] |
 | Pending release queue | releases awaiting a translation | decoder | service drain | [done] |
 | Completion counters | per-channel progress published to guest pages | service | guest trackers | [done] |
-| Real channels and page tables | forwarding state | backend | real GPU | [planned] |
+| Real channels and page tables | forwarding state (real channel live; guest page tables open) | backend | real GPU | [wip] |
 
 ## See also
 
