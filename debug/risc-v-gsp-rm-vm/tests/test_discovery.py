@@ -134,7 +134,7 @@ class DiscoveryIntegrationTests(unittest.TestCase):
             self.assertTrue(os.path.exists(report_path))
             with open(report_path, encoding="utf-8") as fh:
                 report = fh.read()
-            self.assertIn("TOOL IN DEVELOPMENT - NOT READY YET!", report)
+            self.assertIn("Status: implemented, documented and tested", report)
             self.assertIn("Unknown / undiscovered ids", report)
             self.assertIn("Injected-slot dispatch ids", report)
             self.assertIn("rpc_fault", report)

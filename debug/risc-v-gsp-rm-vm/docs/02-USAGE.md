@@ -1,6 +1,6 @@
 # 02 — risc-v-gsp-rm-debugger usage
 
-> **# TOOL IN DEVELOPMENT - NOT READY YET!** See 00 for status.
+> Status: implemented, documented and tested (audit: docs/27-TOOL-AUDIT.md; value demos: docs/25-VALUE-VALIDATION.md).
 
 All commands are run from `open-iov/debug/risc-v-gsp-rm-vm/`.
 
@@ -140,7 +140,7 @@ See [04-PLUGINS](04-PLUGINS.md).
 |---|---|
 | `make demo` | build the demo firmware |
 | `make test` | build + unit tests + live QEMU smoke |
-| `make demo-run` | `greeneye demo --no-build` |
+| `make demo-run` | `./risc-v-gsp-rm-debugger.sh demo --no-build` |
 | `make probe-real` | run the TU104 fwimage probe |
 | `make plugin` | build the optional TCG plugin |
 | `make clean` | remove builds, dumps and `__pycache__` |

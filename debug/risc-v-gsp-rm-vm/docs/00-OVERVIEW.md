@@ -1,6 +1,6 @@
 # 00 — risc-v-gsp-rm-debugger overview
 
-> **# TOOL IN DEVELOPMENT - NOT READY YET!**
+> Status: implemented, documented and tested (audit: docs/27-TOOL-AUDIT.md; value demos: docs/25-VALUE-VALIDATION.md).
 > Experimental tooling for simulating and inspecting the GSP firmware's
 > runtime memory, for `gsp-rm-vfio` accuracy measurements and GSP/uproc
 > reverse engineering. Interfaces and file formats may change without notice.
@@ -44,7 +44,7 @@ whole stack scriptable, and QEMU is just the first execution backend.
 | Plugin loader + example plugin | working |
 | Native RV64IMAC simulator (M1, `--backend native`) | working; QEMU-parity differential test |
 | Native exec/access trace (M1.5, R4): `--trace`, analyzer coverage | working; trace blob + determinism test |
-| Test suite | 155 tests green (live QEMU + native differential included) |
+| Test suite | 194 tests green (live QEMU + native differential included) |
 | Ghidra bridge | scripts + docs |
 | Real GSP `.fwimage` probe (first-fault report) | working (honest: it does not boot without a TU104 model — see 06) |
 | TCG full-memory tracing plugin | source + optional build (verified live) |
@@ -54,6 +54,14 @@ whole stack scriptable, and QEMU is just the first execution backend.
 | MCP server (`plugins/mcp_server.py`) | working (20); stdlib-only, read-only by default |
 | Porting automation + trial packaging (28/29) | scaffolds + tests present; unadmitted pilots (dry-run default) |
 | Native M2+ device model | roadmap only (08, 16) |
+
+The in-development notices were removed on 2026-10-02 after the tool audit
+([27-TOOL-AUDIT](27-TOOL-AUDIT.md)), the 194-test green suite, and the
+end-to-end s01–s10 value demonstrations
+([25-VALUE-VALIDATION](25-VALUE-VALIDATION.md)). Open items stay listed as
+open: docs 28/29 are unadmitted pilots, the device model and custom simulator
+M2+ remain roadmap, and nothing here is a stability guarantee beyond the
+audited v0.1 surface.
 
 ## Quick start
 

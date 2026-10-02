@@ -1,6 +1,6 @@
 # 06 — Accuracy: what the risc-v-gsp-rm-debugger test bed does and does not prove
 
-> **# TOOL IN DEVELOPMENT - NOT READY YET!** See 00 for status.
+> Status: implemented, documented and tested (audit: docs/27-TOOL-AUDIT.md; value demos: docs/25-VALUE-VALIDATION.md).
 > This document is deliberately conservative. Treat every claim without a
 > recorded A/B as unverified.
 
@@ -43,7 +43,7 @@ windows, a TCM/MPU layout and a PMU-provided environment that `qemu virt`
 does not have.
 
 **Therefore:** loading the raw `.fwimage` into `qemu virt` cannot boot it.
-The `greeneye probe` command is designed for exactly this: it loads the
+The `./risc-v-gsp-rm-debugger.sh probe` command is designed for exactly this: it loads the
 segments, runs bounded, and reports the first divergence
 (`guest_errors,unimp,int` log + stopped PC + symbol). That report is a *memory
 and control-flow map* of what the firmware tries to touch first — useful data,
@@ -92,7 +92,7 @@ Reference capture:
   `gsp-phys-log-dump`, status-queue drains) and the static-config oracle;
 * risc-v-gsp-rm-debugger: `events.jsonl` + snapshots, symbol-annotated.
 
-Comparison: `greeneye compare dumps/real-<run> dumps/greeneye-<run>
+Comparison: `./risc-v-gsp-rm-debugger.sh compare dumps/real-<run> dumps/greeneye-<run>
 --symbols`, then a short table of M1–M6 with counts. Never publish a single
 "accuracy %" number without the metric breakdown.
 
@@ -114,7 +114,7 @@ failure path. The rules:
 
 Before trusting a risc-v-gsp-rm-debugger session:
 
-* the demo firmware self-test must pass (`greeneye demo`, `make test`);
+* the demo firmware self-test must pass (`./risc-v-gsp-rm-debugger.sh demo`, `make test`);
 * the session must contain the expected `hook`/`watch` registrations and a
   coherent `bp_hit` sequence (the analyzer highlights empty sessions);
 * the UART banner and control-block magic are cheap liveness checks;

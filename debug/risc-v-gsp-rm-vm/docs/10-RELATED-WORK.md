@@ -1,6 +1,6 @@
 # 10 — related work: why not Frida, and what each tool is for
 
-> **# TOOL IN DEVELOPMENT - NOT READY YET!** See 00 for status.
+> Status: implemented, documented and tested (audit: docs/27-TOOL-AUDIT.md; value demos: docs/25-VALUE-VALIDATION.md).
 
 ## 1. Frida
 

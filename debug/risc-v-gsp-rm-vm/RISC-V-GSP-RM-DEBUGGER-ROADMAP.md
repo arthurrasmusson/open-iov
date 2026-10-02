@@ -1,6 +1,6 @@
 # RISC-V GSP-RM DEBUGGER ROADMAP — long-term program
 
-> **# TOOL IN DEVELOPMENT - NOT READY YET!**
+> Status: implemented, documented and tested (audit: docs/27-TOOL-AUDIT.md; value demos: docs/25-VALUE-VALIDATION.md).
 > This is the long-term plan for risc-v-gsp-rm-debugger, the runtime analysis, injection and
 > measurement environment for the NVIDIA GPU System Processor (GSP) and its
 > adjacent microcontrollers. Near-term, committed work lives in
@@ -33,7 +33,7 @@ v0.1 (2026-10-02) provides: GDB-free QEMU RISC-V transport; hooks,
 breakpoints, watchpoints; memory/struct/snapshot tooling; recorded sessions
 and symbol-annotated analysis; declarative probes; plugins; a Ghidra symbol
 and hit bridge; a Ghidra control bridge; a TCG full-trace plugin; a
-position-independent service SDK and `greeneye inject`; and the Frida-like
+position-independent service SDK and `./risc-v-gsp-rm-debugger.sh inject`; and the Frida-like
 `Session.call` / `run_until` primitives. Fidelity is L0/L1 (execution and
 memory); the device environment (L3) is absent.
 
@@ -88,7 +88,7 @@ Exit: an injected service serves a control end-to-end and its session can be
 diffed against hardware.
 
 ### H1.4 Ghidra-driven execution (deliverable today, demo-proven)
-`greeneye ghidra` + `GreenEyeControl.java` (docs/13): "run until here", set
+`./risc-v-gsp-rm-debugger.sh ghidra` + `GreenEyeControl.java` (docs/13): "run until here", set
 breakpoints, read memory/registers, remote-call, export hits. Next
 increments:
 * watchpoints and structure reads from Ghidra;
@@ -217,7 +217,7 @@ reimplement quickly.
 * Import each firmware's Ghidra corpus and risc-v-gsp-rm-debugger symbol DB; diff RPC
   dispatch tables, handler inventory, control sets, message layouts.
 * Run the same stimulus harness against each version and use
-  `greeneye compare` for hit/watch/write deltas; automatically flag functions
+  `./risc-v-gsp-rm-debugger.sh compare` for hit/watch/write deltas; automatically flag functions
   whose call counts changed but whose static code is unchanged (behaviour
   moved) vs changed code (new logic).
 * Produce a "portability delta report" per version (feeds docs/07 playbooks).
@@ -352,8 +352,8 @@ compression; session size budgets (region-scoped dumps).
 
 ### V6 — Documentation and developer experience
 Every horizon ships docs with copy-paste workflows, an acceptance script, and
-a flag-removal (TOOL IN DEVELOPMENT) criterion; the Ghidra/agent guides are
-kept current as first-class deliverables.
+a status/flag criterion (the v0.1 notices came off 2026-10-02); the
+Ghidra/agent guides are kept current as first-class deliverables.
 
 ## Sequencing summary
 

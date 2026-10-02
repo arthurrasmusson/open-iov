@@ -1,6 +1,6 @@
 # 29 — Packaging and trialing: sim + injected code as a deliverable
 
-> **# TOOL IN DEVELOPMENT - NOT READY YET!** See 00 for status.
+> Status: scaffolding implemented and tested; this surface remains an unadmitted pilot (audit: docs/27-TOOL-AUDIT.md; value demos: docs/25-VALUE-VALIDATION.md).
 > This is a development-only convenience layer over docs/12 (injection SDK),
 > docs/16 (native simulator) and docs/24 (device map). It makes no hardware,
 > timing or security claim; the real `.fwimage` path is honestly blocked on
@@ -166,7 +166,7 @@ status; a thrown error is recorded and exits 1.
    as `service_injected`, `call_enter`/`call_return`, `watch_hit` and `bp_hit`
    events, so the claim is replayable.
 3. A baseline package with the previous service is diffed with
-   `greeneye compare`; the delta is the behavior change.
+   `./risc-v-gsp-rm-debugger.sh compare`; the delta is the behavior change.
 4. A reviewer re-runs the received package on the tool tree, verifies hashes
    and expects the same `status`/call results. Divergence is a finding against
    the package or the tree, not a nuance.

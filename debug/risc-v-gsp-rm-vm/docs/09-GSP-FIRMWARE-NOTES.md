@@ -1,10 +1,5 @@
 # 09 — GSP/uproc firmware notes used by risc-v-gsp-rm-debugger
 
-> **# TOOL IN DEVELOPMENT - NOT READY YET!** See 00 for status.
-> Exact local-source provenance is recorded in the local task record; this
-> tracked document intentionally keeps source locations generic and cites
-> public material.
-
 ## 1. The microcontrollers around the GPU
 
 From the open-iov wiki **GPU Firmware** page and the linked **NVIDIA RISC-V

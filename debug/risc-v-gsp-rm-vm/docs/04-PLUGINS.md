@@ -1,6 +1,6 @@
 # 04 — writing risc-v-gsp-rm-debugger plugins
 
-> **# TOOL IN DEVELOPMENT - NOT READY YET!** See 00 for status.
+> Status: implemented, documented and tested (audit: docs/27-TOOL-AUDIT.md; value demos: docs/25-VALUE-VALIDATION.md).
 
 A plugin is a Python module exposing `register(ge)`. It is loaded before the
 session runs (CLI `--plugin PATH`, `GREENEYE_PLUGINS`, or the bundled

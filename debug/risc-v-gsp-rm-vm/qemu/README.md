@@ -21,7 +21,7 @@ systems where the QEMU source tree is not installed. If you prefer your
 distro's header, point `CFLAGS` at it instead.
 
 `launch.sh` starts a target through the package and keeps it alive for
-`greeneye attach`:
+`risc-v-gsp-rm-debugger.sh attach`:
 
 ```bash
 qemu/launch.sh --kernel firmware/uproc_demo/build/uproc_demo.elf

@@ -1,6 +1,6 @@
 # risc-v-gsp-rm-debugger — GSP runtime analysis in a RISC-V QEMU VM
 
-> **# TOOL IN DEVELOPMENT - NOT READY YET!**
+> Status: implemented, documented and tested (audit: docs/27-TOOL-AUDIT.md; value demos: docs/25-VALUE-VALIDATION.md).
 > Experimental tooling for simulating and inspecting the GSP firmware's
 > runtime memory, for `gsp-rm-vfio` accuracy measurements and GSP/uproc
 > reverse engineering. It is a development-only, out-of-tree tool: never a

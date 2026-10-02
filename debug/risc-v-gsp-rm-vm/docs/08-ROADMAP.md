@@ -1,6 +1,5 @@
 # 08 — risc-v-gsp-rm-debugger roadmap
 
-> **# TOOL IN DEVELOPMENT - NOT READY YET!** See 00 for status.
 > This is the **near-term, committed** roadmap (rungs R0–R7 below). The
 > **long-term program** — adversarial firmware navigation, adjacent
 > microcontrollers, a non-QEMU custom simulator, a Verilog soft-processor
@@ -33,7 +32,7 @@ preferred vehicle; TCG plugins provide the observation points.
 measurement (P1.6) requires booting real firmware in-simulator. Until then,
 use the probe + rehosted uproc paths.
 
-**Exit criteria:** `greeneye probe <fwimage>` reaches a stable address and
+**Exit criteria:** `./risc-v-gsp-rm-debugger.sh probe <fwimage>` reaches a stable address and
 reports "waiting for host message" rather than a fault; the first host↔GSP
 RPC records are captured in a session; M3 ordering can be measured against
 the physical backend.

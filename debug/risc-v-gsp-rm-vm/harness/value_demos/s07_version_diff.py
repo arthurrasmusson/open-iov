@@ -106,8 +106,10 @@ def run() -> dict:
 
     schema = C.load_schema(ge)
     results = {}
+    session_dirs = {}
     for label, path in (("A", va), ("B", vb)):
-        session = ge.launch(kernel=path, backend=backend, record=os.path.join(out, f"session-{label}"), name=f"vd-s07-{label}")
+        session_dirs[label] = C.session_dir(out, f"session-{label}")
+        session = ge.launch(kernel=path, backend=backend, record=session_dirs[label], name=f"vd-s07-{label}")
         try:
             ctrl = session.symbols.lookup("gsp_ctrl")
             dispatches = []
@@ -134,7 +136,7 @@ def run() -> dict:
             session.close()
 
     compare_md = compare_sessions(
-        os.path.join(out, "session-A"), os.path.join(out, "session-B"), symbols=session.symbols, max_rows=20
+        session_dirs["A"], session_dirs["B"], symbols=session.symbols, max_rows=20
     )
     C.write_text(os.path.join(out, "compare-sessions.md"), compare_md)
     moved = sorted(

@@ -51,7 +51,8 @@ def run() -> dict:
 
     backend = C.choose_backend("qemu")
     out = C.artifact_dir("s09_grabbing_a_ghidra_address")
-    names_tsv = os.path.join(out, "ghidra_names.tsv")
+    session_dir = C.session_dir(out)
+    names_tsv = os.path.join(session_dir, "ghidra_names.tsv")
     facts = _ghidra_tsv(ge, names_tsv)
     runtime_rpc_fault = ge.load_elf(C.DEMO_ELF)
     addr_rpc_fault = None
@@ -95,7 +96,8 @@ def run() -> dict:
         commands,
     )
 
-    session = ge.launch(kernel=C.DEMO_ELF, backend=backend, record=os.path.join(out, "session"), name="vd-s09")
+    session_dir = C.session_dir(out)
+    session = ge.launch(kernel=C.DEMO_ELF, backend=backend, record=session_dir, name="vd-s09")
     try:
         session.symbols.load_names_tsv(names_tsv, bias=BIAS)
         ctrl = session.symbols.lookup("gsp_ctrl")
@@ -105,7 +107,7 @@ def run() -> dict:
         session.run(duration=0.25)
         session.memory.write_u64(ctrl + C.CTRL_MAILBOX, 6)
         session.run(duration=0.25)
-        hits_tsv = export_hits(os.path.join(out, "session"), os.path.join(out, "greeneye_hits.tsv"), symbols=session.symbols)
+        hits_tsv = export_hits(session_dir, os.path.join(session_dir, "greeneye_hits.tsv"), symbols=session.symbols)
         payload = {
             "success": len(hits) >= 1 and resolved == addr_rpc_fault,
             "backend": backend,

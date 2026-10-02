@@ -1,7 +1,7 @@
 # 25 — Value validation: measurable time-to-value evidence
 
-> **# TOOL IN DEVELOPMENT - NOT READY YET!** See
-> [00-OVERVIEW](00-OVERVIEW.md) for status. Every number in this document is
+> Status: implemented, documented and tested (audit: docs/27-TOOL-AUDIT.md; value demos: docs/25-VALUE-VALIDATION.md).
+> Every number in this document is
 > either **measured** on the bundled demo analog (recorded in
 > `harness/value_demos/artifacts/`) or explicitly labelled a **projection**
 > for the real case. No demo claims a real-GSP result the simulator cannot

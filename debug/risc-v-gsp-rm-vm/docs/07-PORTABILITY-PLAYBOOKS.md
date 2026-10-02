@@ -1,6 +1,6 @@
 # 07 — Portability playbooks: new GSP, new device, new architecture
 
-> **# TOOL IN DEVELOPMENT - NOT READY YET!** See 00 for status.
+> Status: implemented, documented and tested (audit: docs/27-TOOL-AUDIT.md; value demos: docs/25-VALUE-VALIDATION.md).
 
 These playbooks cover the three churn axes the project expects: a new GSP
 firmware version, the same firmware on a new device, and a new GPU
@@ -37,7 +37,7 @@ emulation is adjusted.
    build the rehosted subset against the QEMU-virt shim and run the same
    scripted stimulus used for the previous version.
 4. **Baseline + candidate sessions** — for each version capture:
-   * `greeneye record --kernel <rehosted elf> --duration N --snapshot <regions>`
+   * `./risc-v-gsp-rm-debugger.sh record --kernel <rehosted elf> --duration N --snapshot <regions>`
      or the scripted harness (`run`),
    * the real-backend reference traces for the same workload.
 5. **Compare** — `./risc-v-gsp-rm-debugger.sh compare dumps/<old> dumps/<new> --symbols`:
@@ -106,7 +106,7 @@ real firmware for a chosen workload.
    vendor logs plus a conversion note).
 2. **risc-v-gsp-rm-debugger capture:** run the same workload's firmware-side stimulus in
    the rehosted simulator; record hooks, watchpoints, snapshots.
-3. **Compare:** `greeneye compare` for hit/watch/write profiles; for RPC
+3. **Compare:** `./risc-v-gsp-rm-debugger.sh compare` for hit/watch/write profiles; for RPC
    payloads use M2 field agreement and M3 ordering (a small script or a
    plugin can emit per-control events).
 4. **Report:** metric table (M1–M6), changed-function list, and an explicit

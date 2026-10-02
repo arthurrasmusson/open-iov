@@ -1,6 +1,6 @@
 # 23 — RM 610 port readiness and approval gate
 
-> **# TOOL IN DEVELOPMENT - NOT READY YET!** See 00-OVERVIEW for status.
+> Status: implemented, documented and tested (audit: docs/27-TOOL-AUDIT.md; value demos: docs/25-VALUE-VALIDATION.md).
 > This document defines the gate, not a claim: readiness is **not** met today
 > (2026-10-02). It exists so no one starts the port early.
 
@@ -106,7 +106,7 @@ Required results:
 * every suite green, with installed QEMU; skips are explained, not ignored;
 * `portability_matrix` self-comparison reports **zero deltas** (`all_zero`);
 * mutation `findings.jsonl` is byte-identical between the two seeded runs;
-* `greeneye compare` on two identical runs is empty;
+* `./risc-v-gsp-rm-debugger.sh compare` on two identical runs is empty;
 * `analyze` renders a coherent session (hook/watch/breakpoint events, UART
   banner liveness per docs/06 §7).
 

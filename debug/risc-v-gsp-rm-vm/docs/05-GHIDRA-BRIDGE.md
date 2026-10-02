@@ -1,6 +1,6 @@
 # 05 — Ghidra bridge
 
-> **# TOOL IN DEVELOPMENT - NOT READY YET!** See 00 for status.
+> Status: implemented, documented and tested (audit: docs/27-TOOL-AUDIT.md; value demos: docs/25-VALUE-VALIDATION.md).
 
 Ghidra answers *what is the code*; risc-v-gsp-rm-debugger answers *what did it do*. The
 bridge joins them in both directions: Ghidra symbols into the runtime session,
@@ -97,7 +97,7 @@ Two practical routes today:
    name — the most robust route across recompilations.
 
 A future Ghidra-side risc-v-gsp-rm-debugger console (roadmap item) can call
-`greeneye` through its CLI to set breakpoints directly from the tool.
+`./risc-v-gsp-rm-debugger.sh` through its CLI to set breakpoints directly from the tool.
 
 ## 6. Limits
 

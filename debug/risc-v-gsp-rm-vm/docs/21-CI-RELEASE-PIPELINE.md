@@ -1,6 +1,6 @@
 # 21 — CI and release pipeline (version diff + evidence bundle)
 
-> **# TOOL IN DEVELOPMENT - NOT READY YET!** See 00 for status.
+> Status: implemented, documented and tested (audit: docs/27-TOOL-AUDIT.md; value demos: docs/25-VALUE-VALIDATION.md).
 
 ## 1. Purpose
 

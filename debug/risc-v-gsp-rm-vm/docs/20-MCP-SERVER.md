@@ -1,6 +1,6 @@
 # 20 — MCP server (risc-v-gsp-rm-debugger agent interface)
 
-> **# TOOL IN DEVELOPMENT - NOT READY YET!** See 00 for status.
+> Status: implemented, documented and tested (audit: docs/27-TOOL-AUDIT.md; value demos: docs/25-VALUE-VALIDATION.md).
 
 ## 1. What it is
 

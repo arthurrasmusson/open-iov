@@ -33,7 +33,7 @@ $GHIDRA/support/analyzeHeadless <proj_dir> <project> -process <program> -noanaly
 ```
 
 Address convention: the exported `addr` is the **program address** (what
-Ghidra shows). `greeneye symbols export --index` understands the 3-column
+Ghidra shows). `./risc-v-gsp-rm-debugger.sh symbols export --index` understands the 3-column
 form and keeps file/program addresses separate when present (4/7-column
 project indexes). Pass `--bias` only when the exported TSV does not already
 carry runtime addresses.

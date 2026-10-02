@@ -1,6 +1,6 @@
 # 13 — Ghidra control bridge
 
-> **# TOOL IN DEVELOPMENT - NOT READY YET!** See 00 for status.
+> Status: implemented, documented and tested (audit: docs/27-TOOL-AUDIT.md; value demos: docs/25-VALUE-VALIDATION.md).
 
 The bridge lets a GhidraScript drive a live risc-v-gsp-rm-debugger session: execute the
 target until a point **chosen in the decompiler**, set/clear breakpoints, read
@@ -98,7 +98,7 @@ Response: `{"id": <int>, "ok": true, "result": ...}` or
 ## 4. Workflows
 
 ### 4.1 Execute until here
-1. Start `greeneye ghidra` on the firmware image and load symbols
+1. Start `./risc-v-gsp-rm-debugger.sh ghidra` on the firmware image and load symbols
    (`symbols export` from the Ghidra index) so hits are named.
 2. Put the cursor on a function in Ghidra and run `GreenEyeControl.java`.
 3. `runUntilHere()` sets a temporary breakpoint, services intervening stops

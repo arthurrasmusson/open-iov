@@ -1,6 +1,6 @@
 # 18 — Harness automation: portability matrix and mutation harness
 
-> **# TOOL IN DEVELOPMENT - NOT READY YET!** See 00 for status.
+> Status: implemented, documented and tested (audit: docs/27-TOOL-AUDIT.md; value demos: docs/25-VALUE-VALIDATION.md).
 
 Two stdlib-only orchestration tools in `harness/` turn the manual playbooks
 into repeatable runs:
@@ -60,7 +60,7 @@ Flags: `--probe-instructions N` (0 = wall-clock `--probe-duration`),
 ### 1.2 What each target does
 
 1. **Probe** — the ELF is flattened and relocated to `0x80000000` exactly as
-   `greeneye probe` does, then run for a fixed instruction budget (default
+   `./risc-v-gsp-rm-debugger.sh probe` does, then run for a fixed instruction budget (default
    2000) or a wall-clock budget. The first exception is parsed with
    `greeneye.analyze.parse_qemu_faults`; the stopped PC is annotated from the
    symbol DB. Raw `.fwimage` targets fault early here; that is the expected
@@ -84,7 +84,7 @@ Flags: `--probe-instructions N` (0 = wall-clock `--probe-duration`),
   symbols/<target>.json          merged symbol DB per target
   sessions/<target>-probe/       recorded probe session
   sessions/<target>-scenario/    recorded scripted session
-  compare/<a>--<b>.md            greeneye compare report per target pair
+  compare/<a>--<b>.md            risc-v-gsp-rm-debugger.sh compare report per target pair
 ```
 
 JSON shape (stable keys, targets in CLI order, tables sorted):
@@ -183,7 +183,7 @@ are `ok` with `expected: null`.
 <out>/
   findings.jsonl      one compact finding per iteration (deterministic order)
   summary.md          unique outcome classes, strategy coverage, examples, replay command
-  sessions/iter-0000/ recorded greeneye session per iteration
+  sessions/iter-0000/ recorded risc-v-gsp-rm-debugger session per iteration
 ```
 
 Finding shape:

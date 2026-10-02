@@ -119,7 +119,7 @@ Per driver/firmware version `N`:
    the per-version bundle carries `version-diff/`, `portability-matrix/` and
    `mutation-smoke/` results plus the M1–M6 skeleton.
 4. **Device profile** — for a new device run
-   `python3 harness/port_new_device.py --run --device <name> --firmware <N-image> --reference <anchor-image>`
+   `python3 harness/port_new_device.py --run --device <name> --firmware <N-image> --reference <anchor-image> --out dumps/port-<name>`
    (docs/28 §3; unadmitted pilot, evaluation in future-eng-ops F3); fill the
    profile from §4 evidence and reconcile the engine inventory against the
    host oracle.
@@ -129,7 +129,7 @@ Per driver/firmware version `N`:
    * capture host module trace (`gsp-resman-vfio:`), guest dmesg,
      `nvidia-smi -q`, `lspci -vvv`, and the control/ioctl sequence;
    * compare the physical captures with the simulator sessions
-     (`greeneye compare`, M1–M6) and resolve every delta as profile, logic or
+     (`./risc-v-gsp-rm-debugger.sh compare`, M1–M6) and resolve every delta as profile, logic or
      fidelity gap (docs/07 P4).
 6. **No new guest regression** — run the existing guest/CUDA ladder rungs and
    confirm no rung regressed before the next version.
