@@ -94,6 +94,8 @@ tools/ghidra/**/*.lock~
 
 # Compiled helper binaries (build from adjacent .c source instead)
 tools/debug/nv2080_ctrl
+tools/rmtool/rmtool
+tools/rmtop/rmtop
 
 # Prebuilt management tool binaries (not rebuilt from this tree)
 /userspace/bin/
@@ -139,3 +141,12 @@ tools/guest-diag/launch_qemu_rootport.run.sh
 
 # Vendor SDK headers kept locally as study material (not published)
 userspace/sdks/
+
+# ----------------------------------------------------------------------------
+# Local evidence workspace (never track as-is)
+# Cycle captures are overwhelmingly run logs/dumps (dmesg captures, boot
+# polls, serial tails, per-run summaries). Human-written reports and review
+# documents are promoted into docs/ when they need to be tracked; anything
+# that names host-specific paths or working notes stays local.
+# ----------------------------------------------------------------------------
+/backups/

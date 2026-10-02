@@ -1,5 +1,6 @@
 # Recorded sessions and built artifacts are never tracked.
 dumps/
+harness/value_demos/artifacts/
 firmware/uproc_demo/build/
 qemu/*.so
 qemu/*.o
