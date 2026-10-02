@@ -19,8 +19,11 @@ surface, plus items explicitly labelled roadmap; see also docs/06-ACCURACY.md.
 |---|---|
 | `probe`/`record`/`analyze`/`compare`/`symbols`/`inject`/`ghidra`, hooks, watchpoints, snapshots, sessions, `export_hits` | working (v0.1) |
 | Ghidra control bridge (`run_until`, breakpoints, hits) | working (v0.1) |
-| Full TCG access trace (`qemu/greeneye_trace.c`) | source + optional build; not folded into sessions yet (R4) |
-| Mutation harness (AFL++ class), device model, MCP | roadmap (R5, H2/R1, H7/R3) |
+| Full TCG access trace (`qemu/greeneye_trace.c`) | source + optional build (verified live); native equivalent folds into sessions (`--trace`, R4); direct TCG JSONL import is still roadmap |
+| Mutation harness, control discovery/reach, portability/version diff | working (docs/18, 19, 21, 22) |
+| First-touch device map + lenient native MMIO (H2.1) | working (docs/24) |
+| MCP server (`plugins/mcp_server.py`, H7/R3) | working (docs/20) |
+| Full device model (H2.2) | roadmap (docs/16, 24) |
 
 ## 2. The adversary model (a moving target, not a malicious party)
 

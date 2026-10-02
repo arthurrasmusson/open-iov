@@ -4,7 +4,8 @@
 
 green-eye scripts are ordinary Python programs run with
 `./greeneye.sh run <script.py>` (or `python3 -m greeneye run …`). The
-names `ge`, `session`/`s`, `memory`, `symbols`, `recorder` are preloaded.
+names `ge`, `session`/`s`, `memory`, `symbols`, `recorder` are preloaded, and
+`__file__` points at the script path (use it to locate bundled assets).
 
 ## 1. Attach or launch
 

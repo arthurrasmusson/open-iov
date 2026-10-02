@@ -68,6 +68,10 @@ only after the guest-bridge work (PLAN B) no longer depends on it.
 
 ## R3. MCP server plugin
 
+**Status: implemented.** The bundled plugin is `plugins/mcp_server.py`; see
+[20-MCP-SERVER](20-MCP-SERVER.md) for the live tool list, transports and
+capability flags. The text below is the original design sketch.
+
 **Why:** expose green-eye sessions to AI harnesses and other agents under the
 plugin model the user requested.
 
@@ -78,8 +82,9 @@ session/analysis API as MCP tools: `list_sessions`, `open_session`,
 no network exposure by default. The plugin depends on an MCP library only at
 plugin load time; the core stays stdlib-only.
 
-**Gate:** v0.1 must be stable (acceptance list in 00) and the session format
-frozen. Explicitly deferred by the owner; do not add MCP code before then.
+**Gate:** v0.1 stability and the session format. Implemented stdlib-only
+(no MCP library), stdio/loopback only, read-only unless `--allow-write` /
+`--allow-inject` are passed.
 
 ## R4. Full-memory trace (TCG plugin integration)
 

@@ -83,6 +83,10 @@ $GHIDRA/support/analyzeHeadless <proj_dir> <project> -process <program> -noanaly
 `ExportForGreenEye.java` is the reverse helper: it walks the current program
 and writes a green-eye-compatible `addr<TAB>name<TAB>size` TSV.
 
+`greeneye.ghidra.render_ghidra_command(proj_dir, project, program, hits_tsv)`
+renders the `analyzeHeadless … MarkGreenEyeHits.java` command line above for
+scripts (the helper is not wired into the CLI).
+
 ## 5. Breakpoints from Ghidra
 
 Two practical routes today:

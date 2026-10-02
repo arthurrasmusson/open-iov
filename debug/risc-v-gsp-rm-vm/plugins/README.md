@@ -27,8 +27,8 @@ Types of plugins that fit green-eye:
    recorded events.
 3. **Virtualization-environment updates** — replay/record wrappers, QEMU
    argument tweaks, device-model shims.
-4. **AI/harness integration** — export sessions to analysis services;
-   **MCP servers are planned as a plugin** (see `docs/08-ROADMAP.md`), not
-   part of v0.1.
+4. **AI/harness integration** — export sessions to analysis services; the
+   **MCP server is implemented as a bundled plugin** (`mcp_server.py`, see
+   `docs/20-MCP-SERVER.md`), stdlib-only and read-only by default.
 
 The example plugin is `example_plugin.py`.

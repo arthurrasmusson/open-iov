@@ -9,9 +9,18 @@ import unittest
 
 import greeneye as ge
 from greeneye.gdbridge import GhidraBridge
+from greeneye.ghidra import render_ghidra_command
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEMO_ELF = os.path.join(HERE, "..", "firmware", "uproc_demo", "build", "uproc_demo.elf")
+
+
+class GhidraCommandTests(unittest.TestCase):
+    def test_render_command_names_project_program_and_hits(self):
+        cmd = render_ghidra_command("/proj", "P", "gsp.bin", "/tmp/hits.tsv")
+        self.assertIn("analyzeHeadless /proj P", cmd)
+        self.assertIn("-process gsp.bin", cmd)
+        self.assertIn("MarkGreenEyeHits.java /tmp/hits.tsv", cmd)
 
 
 def qemu_available() -> bool:

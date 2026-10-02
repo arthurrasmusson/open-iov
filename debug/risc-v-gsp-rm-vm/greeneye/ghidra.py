@@ -73,6 +73,8 @@ def corpus_location(symbol, corpus_root: str) -> str | None:
 
 
 def render_ghidra_command(project_dir: str, project_name: str, program: str, hits_tsv: str) -> str:
+    """Render the ``analyzeHeadless`` command that runs MarkGreenEyeHits.java
+    against ``hits_tsv`` (the file written by :func:`export_hits`)."""
     return (
         "analyzeHeadless {proj} {name} -process {program} -noanalysis "
         "-scriptPath <open-iov>/debug/risc-v-gsp-rm-vm/ghidra "

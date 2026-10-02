@@ -227,6 +227,8 @@ class Session:
         raise GreenEyeError(f"cannot resolve target {target!r}")
 
     def symbol_at(self, addr: int) -> Symbol | None:
+        """Return the symbol containing ``addr``, or the nearest one (alias of
+        ``symbols.resolve``); ``None`` when the database is empty."""
         return self.symbols.resolve(addr)
 
     # -- breakpoints / hooks ----------------------------------------------
