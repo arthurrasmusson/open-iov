@@ -25,6 +25,6 @@ print('PA=0x%x'%((pfn<<12)|(va&0xfff)))
 [ -n "$PA" ] || { echo "NO PA FOUND"; exit 1; }
 echo "target pa=$PA"
 
-sudo sh -c "echo 0x$VALPTR_HEX,$PA > /sys/module/open_iov_vfio/parameters/sema_map_add" || exit 1
+sudo sh -c "echo 0x$VALPTR_HEX,$PA > /sys/module/vgsp/parameters/sema_map_add" || exit 1
 sleep 1
 sudo dmesg -T | grep "injected mapping" | tail -1

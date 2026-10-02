@@ -367,7 +367,7 @@ per-context scheduling. Tenant policy and fairness are a later layer on top.
   release the RPC runs once (only when the full boot stage ran) before the
   existing quiesce/FWSEC teardown; without a full boot the fail-safe
   behaviour is unchanged. A write-only debugfs trigger
-  (`open-iov-vfio/gsp-phys-unload-rpc`, write "1") lets a live claimed
+  (`vgsp/gsp-phys-unload-rpc`, write "1") lets a live claimed
   session test the shutdown without touching WPR2. All of it is inert unless
   the full boot stage ran. **Live-verified (2026-10-01):** the unload RPC
   shuts the server down (GSP-RM processor suspended in ~220 ms, handoff bits
@@ -375,7 +375,7 @@ per-context scheduling. Tenant policy and fairness are a later layer on top.
   reboot on every clean cycle.
 * **Update (2026-10-01) — rung 4c slice 1 implemented (build-only):** for the
   next cycle a host resource-manager static-info probe is available: the
-  write-only debugfs file `open-iov-vfio/gsp-phys-rm-probe` (write "1", only
+  write-only debugfs file `vgsp/gsp-phys-rm-probe` (write "1", only
   when GSP-RM init-done was observed) sends `GET_GSP_STATIC_INFO` over the
   real command queue and decodes the server's static configuration (internal
   handles, split-VA flag, BAR1/2 PDE bases, framebuffer geometry, engine

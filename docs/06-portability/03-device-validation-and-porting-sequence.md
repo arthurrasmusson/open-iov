@@ -126,7 +126,7 @@ Per driver/firmware version `N`:
 5. **Supervised physical cycle** (approved, attended):
    * boot the guest with the stock driver of version `N` on the device bound
      to `vfio-pci`; run the CUDA smoke and the ioctl tracer;
-   * capture host module trace (`gsp-resman-vfio:`), guest dmesg,
+   * capture host module trace (`vgsp:`), guest dmesg,
      `nvidia-smi -q`, `lspci -vvv`, and the control/ioctl sequence;
    * compare the physical captures with the simulator sessions
      (`./risc-v-gsp-rm-debugger.sh compare`, M1–M6) and resolve every delta as profile, logic or

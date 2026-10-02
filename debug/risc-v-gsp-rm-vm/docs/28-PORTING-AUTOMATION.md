@@ -283,7 +283,7 @@ rather than recompute hashes.
   sweep handles the ISA/image shape and the matrix records the first-touch
   deltas, but PMU/SOE and partition-model work belongs to the roadmap.
 * **New product behaviour** — out of scope: these tools produce evidence, they
-  never edit `open-iov-vfio`. Product changes need the docs/07 P4 escalation
+  never edit `vgsp`. Product changes need the docs/07 P4 escalation
   and a physical reference.
 
 ---

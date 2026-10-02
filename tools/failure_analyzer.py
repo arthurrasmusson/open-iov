@@ -126,7 +126,7 @@ class FailureAnalyzer:
     def _load_recommendations(self) -> Dict:
         return {
             "PCI_PROBE_FAILURE": [
-                "Check PCI config space emulation in open-iov-vfio.ko (main.c)",
+                "Check PCI config space emulation in vgsp.ko (main.c)",
                 "Verify BAR sizes match physical GPU (16MB/256MB/32MB/32MB)",
                 "Check MSI-X capability pointer (0x70) and table/PBA offsets",
                 "Ensure mdev parent registered with NVIDIA host driver",
@@ -157,7 +157,7 @@ class FailureAnalyzer:
                 "Check for IOMMU faults in dmesg",
             ],
             "VGPU_VFIO_FAILURE": [
-                "Verify nvidia.ko loaded before open-iov-vfio.ko",
+                "Verify nvidia.ko loaded before vgsp.ko",
                 "Check KBUILD_EXTRA_SYMBOLS points to nvidia.ko Module.symvers",
                 "Verify nvidia_vgpu_vfio_get_ops exported by nvidia.ko",
                 "Check mdev parent registration callback",

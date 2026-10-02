@@ -1,6 +1,6 @@
-obj-m += open-iov-vfio.o
+obj-m += vgsp.o
 
-open-iov-vfio-y := \
+vgsp-y := \
 	main.o \
 	bar_init.o \
 	bar_emulation.o \

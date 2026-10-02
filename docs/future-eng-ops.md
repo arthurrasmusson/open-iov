@@ -11,7 +11,7 @@
 
 Status snapshot: 2026-10-02. Sources are the risc-v-gsp-rm-debugger roadmap, tool docs
 16–27, the `harness/` entry points and the tool audit (doc 27). The tool tree
-is development-only: never shipped, never a dependency of `open-iov-vfio`,
+is development-only: never shipped, never a dependency of `vgsp`,
 never present in a guest. RM 610 work is gated by human approval
 ([`docs/21` §3](../debug/risc-v-gsp-rm-vm/docs/21-CI-RELEASE-PIPELINE.md),
 [`docs/23`](../debug/risc-v-gsp-rm-vm/docs/23-RM610-READINESS.md)).

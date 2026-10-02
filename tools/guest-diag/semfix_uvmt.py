@@ -209,7 +209,7 @@ def dmesg_releases(seen):
         if not line or line in seen:
             continue
         seen.add(line)
-        log("push: %s" % line.replace("gsp-resman-vfio: ", ""))
+        log("push: %s" % line.replace("vgsp: ", ""))
 
 
 def cdt_pid():

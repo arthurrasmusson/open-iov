@@ -27,7 +27,7 @@ First analysis note for the CUDA userspace driver under Open-IOV. Companion to
 | `cuMemAlloc` / copies / `ALL OK` | not reached yet |
 
 Guest: Ubuntu 24.04, driver **570.144** (open kernel modules + libcuda
-570.144), emulated TU104 `10de:1ed3` via `open-iov-vfio.ko`.
+570.144), emulated TU104 `10de:1ed3` via `vgsp.ko`.
 Host oracle: RTX 2080 Super (cc 7.5), driver 570.211.01, CUDA toolkit 12.0.
 
 ## The crash, precisely

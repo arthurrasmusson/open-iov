@@ -11,11 +11,11 @@
 #include <linux/dma-mapping.h>
 #include <linux/atomic.h>
 
-#define OPEN_IOV_VFIO_VERSION "0.1.0"
-#define OPEN_IOV_VFIO_NAME "open-iov-vfio"
+#define VGSP_VERSION "0.1.0"
+#define VGSP_NAME "vgsp"
 
-#define NVIDIA_VGPU_VFIO_VERSION OPEN_IOV_VFIO_VERSION
-#define NVIDIA_VGPU_VFIO_NAME OPEN_IOV_VFIO_NAME
+#define NVIDIA_VGPU_VFIO_VERSION VGSP_VERSION
+#define NVIDIA_VGPU_VFIO_NAME VGSP_NAME
 
 #define NVIDIA_VGPU_MAX_VF_COUNT 32
 #define NVIDIA_VGPU_MAX_REGIONS 8
@@ -209,30 +209,30 @@ static inline struct nv_vgpu_device *mdev_to_vgpu(struct mdev_device *mdev)
  * (e.g. unit tests, early init) - fall back to plain pr_*. */
 #define nv_vgpu_dbg(vgpu, fmt, ...) do { \
 	if (vgpu) \
-		dev_dbg(&(vgpu)->dev, "%s: " fmt, __func__, ##__VA_ARGS__); \
+		dev_dbg(&(vgpu)->dev, KBUILD_MODNAME ": %s: " fmt, __func__, ##__VA_ARGS__); \
 	else \
 		pr_debug("%s: " fmt, __func__, ##__VA_ARGS__); \
 } while (0)
 
 #define nv_vgpu_info(vgpu, fmt, ...) do { \
 	if (vgpu) \
-		dev_info(&(vgpu)->dev, "%s: " fmt, __func__, ##__VA_ARGS__); \
+		dev_info(&(vgpu)->dev, KBUILD_MODNAME ": %s: " fmt, __func__, ##__VA_ARGS__); \
 	else \
-		pr_info("%s: " fmt, __func__, ##__VA_ARGS__); \
+		pr_info(KBUILD_MODNAME ": %s: " fmt, __func__, ##__VA_ARGS__); \
 } while (0)
 
 #define nv_vgpu_warn(vgpu, fmt, ...) do { \
 	if (vgpu) \
-		dev_warn(&(vgpu)->dev, "%s: " fmt, __func__, ##__VA_ARGS__); \
+		dev_warn(&(vgpu)->dev, KBUILD_MODNAME ": %s: " fmt, __func__, ##__VA_ARGS__); \
 	else \
-		pr_warn("%s: " fmt, __func__, ##__VA_ARGS__); \
+		pr_warn(KBUILD_MODNAME ": %s: " fmt, __func__, ##__VA_ARGS__); \
 } while (0)
 
 #define nv_vgpu_err(vgpu, fmt, ...) do { \
 	if (vgpu) \
-		dev_err(&(vgpu)->dev, "%s: " fmt, __func__, ##__VA_ARGS__); \
+		dev_err(&(vgpu)->dev, KBUILD_MODNAME ": %s: " fmt, __func__, ##__VA_ARGS__); \
 	else \
-		pr_err("%s: " fmt, __func__, ##__VA_ARGS__); \
+		pr_err(KBUILD_MODNAME ": %s: " fmt, __func__, ##__VA_ARGS__); \
 } while (0)
 
 #endif

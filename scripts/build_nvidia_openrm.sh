@@ -14,10 +14,10 @@ echo "Open-IOV root: $OPEN_IOV_ROOT"
 echo "NVIDIA OpenRM dir: $NVIDIA_OPENRM_DIR"
 echo "Kernel Module.symvers: $SYMVERS_FILE"
 
-# Check if open-iov-vfio.ko has been built (provides Module.symvers)
+# Check if vgsp.ko has been built (provides Module.symvers)
 if [ ! -f "$SYMVERS_FILE" ]; then
     echo "ERROR: $SYMVERS_FILE not found!"
-    echo "Please build open-iov-vfio.ko first: cd $OPEN_IOV_ROOT && make kernel"
+    echo "Please build vgsp.ko first: cd $OPEN_IOV_ROOT && make kernel"
     exit 1
 fi
 
@@ -55,7 +55,7 @@ echo "nvidia.ko location: $NVIDIA_OPENRM_DIR/kernel-open/nvidia.ko"
 echo ""
 echo "To load the stack:"
 echo "  sudo insmod $NVIDIA_OPENRM_DIR/kernel-open/nvidia.ko"
-echo "  sudo insmod $KERNEL_DIR/open-iov-vfio.ko"
+echo "  sudo insmod $KERNEL_DIR/vgsp.ko"
 echo "  sudo cp $OPEN_IOV_ROOT/firmware/57X-GSP/570.144/gsp-570.144.fwimage.bin /lib/firmware/"
 echo "  ./scripts/create_mdev.sh"
 echo "  ./scripts/launch_qemu_vgpu.sh"

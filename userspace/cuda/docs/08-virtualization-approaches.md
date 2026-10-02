@@ -46,7 +46,7 @@ server. Approach E remains deployment-gated.
 **Stated architecture:** *emulate the interface, pass through the work, never
 patch anyone* — a mediated-passthrough vGPU where PCI config/BARs, the GSP boot
 handshake, the GSP-RM protocol and interrupt routing are emulated in
-`open-iov-vfio.ko`, while real work is meant to execute on the physical GPU.
+`vgsp.ko`, while real work is meant to execute on the physical GPU.
 The original decision procedure was to prototype A first for correctness; the
 interface analysis
 ([`../../../docs/03-architecture/08-physical-gpu-integration.md`](../../../docs/03-architecture/08-physical-gpu-integration.md))

@@ -33,7 +33,7 @@ the baseline cost from the handoffs, and measures the risc-v-gsp-rm-debugger pat
 Fidelity is exactly docs/06: L0 instruction semantics and L1 memory behaviour
 are exercised; **L2 time/concurrency is not modelled** and **L3 device
 environment is absent**. A risc-v-gsp-rm-debugger observation is evidence about the
-firmware, and anything that would change `open-iov-vfio` is escalated to a
+firmware, and anything that would change `vgsp` is escalated to a
 physical capture before the product changes (docs/06 §6, docs/14 §7).
 
 ### 2.2 Run contract

@@ -30,7 +30,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VMEXEC = os.path.normpath(os.path.join(HERE, "..", "..", "scripts", "vgpu_vm.py"))
-PARAM = "/sys/module/open_iov_vfio/parameters"
+PARAM = "/sys/module/vgsp/parameters"
 HELPER = os.path.join(HERE, "guest_pmap_win.py")
 
 LO = int(os.environ.get("PINWIN_LO", "0x200400000"), 16)

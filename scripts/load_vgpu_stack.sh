@@ -8,7 +8,7 @@ FIRMWARE_NAME="${1:-gsp-570.144.fwimage.bin}"
 
 BASE_DIR="${OPEN_IOV_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 NVIDIA_KO="$BASE_DIR/nvidia-open-gpu-kernel-modules/kernel-open/nvidia.ko"
-VFIO_KO="$BASE_DIR/kernel/open-iov-vfio.ko"
+VFIO_KO="$BASE_DIR/kernel/vgsp.ko"
 FIRMWARE_PATH="$BASE_DIR/firmware/57X-GSP/570.144/$FIRMWARE_NAME"
 
 echo "=========================================="
@@ -25,11 +25,11 @@ for f in "$NVIDIA_KO" "$VFIO_KO" "$FIRMWARE_PATH"; do
     fi
 done
 
-# Load open-iov-vfio.ko FIRST (provides symbols nvidia.ko needs)
-if lsmod | grep -q "^open_iov_vfio "; then
-    echo "open-iov-vfio.ko already loaded"
+# Load vgsp.ko FIRST (provides symbols nvidia.ko needs)
+if lsmod | grep -q "^vgsp "; then
+    echo "vgsp.ko already loaded"
 else
-    echo "Loading open-iov-vfio.ko..."
+    echo "Loading vgsp.ko..."
     sudo insmod "$VFIO_KO"
     echo "  OK"
 fi

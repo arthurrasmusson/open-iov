@@ -1,6 +1,6 @@
 # The Host Module and the Hybrid Model
 
-> `open-iov-vfio.ko` in detail: the virtual device, the emulation engine, the
+> `vgsp.ko` in detail: the virtual device, the emulation engine, the
 > memory model, and how work will be forwarded. This is the "where the code
 > lives" document.
 
@@ -15,7 +15,7 @@
    └────┬──────────────────────────────────────────────┘
         │
    ┌────┴───────────────────────────────────────────────────────────────┐
-   │ open-iov-vfio.ko                                                   │
+   │ vgsp.ko                                                   │
    │   virtual device ── emulation core ── memory model ── work path    │
    └────┬─────────────────────────────────────┬─────────────────────────┘
         │ module-owned device + real GSP      │ (future) vendor-managed
@@ -249,7 +249,7 @@ operations stays a development bridge, not the data plane.
 ## 6. Debug tooling in the module
 
 The module exposes debug parameters (writes to
-`/sys/module/open_iov_vfio/parameters/*`) that make the guest's memory and the
+`/sys/module/vgsp/parameters/*`) that make the guest's memory and the
 emulated device inspectable without rebuilding:
 
 | Parameter | Purpose |
@@ -290,7 +290,7 @@ mismatch. Their workflows are documented in
 
 ## 7. Build and symbol contracts
 
-* `open-iov-vfio.ko` exports the `nvidia_vgpu_vfio_*` interface
+* `vgsp.ko` exports the `nvidia_vgpu_vfio_*` interface
   (`nvidia_vgpu_vfio_probe/remove`, ops get/set, mdev parent registration) for
   hosts that want to pair our device with the NVIDIA OpenRM host modules.
 * When NVIDIA's OpenRM modules are built from source, they must be built with

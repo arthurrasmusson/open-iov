@@ -30,7 +30,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 VMEXEC="$HERE/../../scripts/vgpu_vm.py"
-PARAM=/sys/module/open_iov_vfio/parameters
+PARAM=/sys/module/vgsp/parameters
 DONE=/tmp/inject_counters.done
 
 PID="${1:-}"

@@ -1,6 +1,6 @@
 #!/bin/bash
 # vmcycle.sh - reload cycle for the emulated vGPU stack:
-#   stop QEMU -> remove mdevs -> rmmod/insmod open-iov-vfio.ko -> create a
+#   stop QEMU -> remove mdevs -> rmmod/insmod vgsp.ko -> create a
 #   fresh mdev -> patch its UUID into the runtime launch script -> relaunch.
 #
 # ALL artifacts stay inside this directory (tools/guest-diag/) so nothing is
@@ -17,7 +17,7 @@ set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TEMPLATE="$HERE/launch_qemu_rootport.sh"
 QEMU_SCRIPT="${QEMU_SCRIPT:-$HERE/launch_qemu_rootport.run.sh}"
-MODULE="${MODULE:-$HERE/../../kernel/open-iov-vfio.ko}"
+MODULE="${MODULE:-$HERE/../../kernel/vgsp.ko}"
 MDEV_PARENT="${MDEV_PARENT:-0000:01:00.0}"
 MDEV_TYPE="${MDEV_TYPE:-nvidia-nvidia-vgpu-turing}"
 RUNDIR="$HERE/run"
@@ -30,7 +30,7 @@ sleep 4
 for m in /sys/bus/mdev/devices/*; do
     [ -d "$m" ] && echo 1 | sudo tee "$m/remove" >/dev/null
 done
-sudo rmmod open_iov_vfio 2>/dev/null || true
+sudo rmmod vgsp 2>/dev/null || true
 sudo insmod "$MODULE"
 U=$(uuidgen)
 echo "$U" | sudo tee "/sys/class/mdev_bus/$MDEV_PARENT/mdev_supported_types/$MDEV_TYPE/create" >/dev/null

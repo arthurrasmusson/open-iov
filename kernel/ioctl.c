@@ -298,10 +298,10 @@ int nv_vgpu_ioctl_register_vgpu_type(void __user *arg)
 	mdev_unregister_driver(&nv_vgpu_mdev_driver);
 	ret = mdev_register_driver(&nv_vgpu_mdev_driver);
 	if (ret) {
-		pr_err("Failed to re-register mdev driver: %d\n", ret);
+		pr_err("vgsp-ioctl: Failed to re-register mdev driver: %d\n", ret);
 		return ret;
 	}
 
-	pr_info("vGPU type '%s' registered via ioctl\n", info.name);
+	pr_info("vgsp-ioctl: vGPU type '%s' registered via ioctl\n", info.name);
 	return 0;
 }

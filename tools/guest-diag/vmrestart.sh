@@ -1,5 +1,5 @@
 #!/bin/bash
-# vmrestart.sh - stop QEMU, reload open-iov-vfio.ko from the tree, fresh mdev,
+# vmrestart.sh - stop QEMU, reload vgsp.ko from the tree, fresh mdev,
 # relaunch the vGPU VM. Everything bounded so a stuck step cannot hang the
 # caller.
 set -u
@@ -20,8 +20,8 @@ for m in /sys/bus/mdev/devices/*; do
     timeout 20 sudo sh -c "echo 1 > $m/remove" || echo "WARN: mdev remove timeout"
 done
 
-timeout 30 sudo rmmod open_iov_vfio || { echo "ERROR: rmmod failed"; exit 1; }
-sudo insmod kernel/open-iov-vfio.ko || { echo "ERROR: insmod failed"; exit 1; }
+timeout 30 sudo rmmod vgsp || { echo "ERROR: rmmod failed"; exit 1; }
+sudo insmod kernel/vgsp.ko || { echo "ERROR: insmod failed"; exit 1; }
 
 U=$(uuidgen)
 echo "$U" | sudo tee /sys/class/mdev_bus/0000:01:00.0/mdev_supported_types/nvidia-nvidia-vgpu-turing/create >/dev/null

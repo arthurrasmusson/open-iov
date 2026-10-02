@@ -93,7 +93,7 @@ document may be started.
 itself* use the GPU at full capability — host desktop (X11/Wayland) on the
 physical outputs (HDMI/DP), host CUDA/3D through the real stock driver, and
 guests running concurrently in compartments, with scheduling and
-compartmentalization enforced by `open-iov-vfio.ko`.
+compartmentalization enforced by `vgsp.ko`.
 
 This stretch goal is explicitly **one**: it is attempted only after every
 baseline goal is met, and it must not jeopardize them.
@@ -107,7 +107,7 @@ baseline goal is met, and it must not jeopardize them.
 | S1 | The host's real, stock `nvidia.ko` provides host CUDA/3D and the host desktop |
 | S2 | Full display output from the GPU's HDMI/DP, driving the host desktop |
 | S3 | Guest frame buffers are shown on the host (Looking Glass / KVMFR / IVSHMEM), both sides accelerated |
-| S4 | Host and guest work coexist on one GPU under `open-iov-vfio.ko` scheduling and compartmentalization |
+| S4 | Host and guest work coexist on one GPU under `vgsp.ko` scheduling and compartmentalization |
 | S5 | High performance: work-dominated workloads within a few percent of native; launch-bound latency bounded and published |
 | S6 | No unnecessary memory copies; zero-copy workload path |
 | S7 | Isolation: a guest can never reach host memory or host interrupts; fail closed |

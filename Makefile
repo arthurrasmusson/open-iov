@@ -1,5 +1,5 @@
 # Open-IOV Top-Level Build System
-# Builds: kernel module (open-iov-vfio.ko), userspace lib (open-iov.so), examples, tests
+# Builds: kernel module (vgsp.ko), userspace lib (open-iov.so), examples, tests
 
 SHELL := /bin/bash
 
@@ -9,7 +9,7 @@ USERSPACE_DIR := userspace
 FIRMWARE_DIR := firmware/57X-GSP/570.144
 
 # Kernel module
-KERNEL_MODULE := open-iov-vfio.ko
+KERNEL_MODULE := vgsp.ko
 KERNEL_MODULE_SRC := $(KERNEL_DIR)/$(KERNEL_MODULE)
 
 # Userspace library
@@ -30,7 +30,7 @@ help:
 	@echo ""
 	@echo "Targets:"
 	@echo "  all           - Build kernel module, userspace library, examples"
-	@echo "  kernel        - Build open-iov-vfio.ko"
+	@echo "  kernel        - Build vgsp.ko"
 	@echo "  userspace     - Build open-iov.so and libvgpu.so compat link"
 	@echo "  examples      - Build example applications"
 	@echo "  tests         - Build kernel and userspace tests"
@@ -106,7 +106,7 @@ load: kernel firmware-check
 
 # Unload kernel module
 unload:
-	-sudo rmmod open-iov-vfio
+	-sudo rmmod vgsp
 
 # Reload kernel module
 reload: unload load

@@ -29,7 +29,7 @@ its runtime behaviour inspectable with Frida-like primitives:
   "execute until here" from the decompiler.
 
 Its stated purpose is **simulating and inspecting the GSP firmware's runtime
-memory for `gsp-rm-vfio` accuracy measurements**: capture how the firmware
+memory for `vgsp` accuracy measurements**: capture how the firmware
 behaves, compare that with the emulation and with the physical backend, and
 survive GSP version/device/architecture churn with repeatable evidence.
 

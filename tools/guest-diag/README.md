@@ -31,7 +31,7 @@ syscall instruction). Kept only as documentation of that fact.
 
 ## vmcycle.sh - reload cycle
 
-pkill QEMU -> remove mdevs -> rmmod/insmod open-iov-vfio.ko -> create a fresh
+pkill QEMU -> remove mdevs -> rmmod/insmod vgsp.ko -> create a fresh
 `nvidia-nvidia-vgpu-turing` mdev -> patch its UUID into
 launch_qemu_rootport.sh -> relaunch. Guest boots in ~60-75 s.
 

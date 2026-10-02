@@ -249,7 +249,7 @@ static void gsp_emu_poll_boot(struct gsp_emu_context *ctx)
 				continue;
 			gsp_emu_shadow_write32(ctx, tlb_inv_regs[i],
 					       val & ~GSP_EMU_MMU_INVALIDATE_TRIGGER);
-			pr_info_ratelimited("GSP-BOOT: MMU_INVALIDATE[0x%x] trigger auto-cleared (val=0x%x)\n",
+			pr_info_ratelimited("vgsp-boot: MMU_INVALIDATE[0x%x] trigger auto-cleared (val=0x%x)\n",
 					    tlb_inv_regs[i], val);
 		}
 	}
@@ -284,7 +284,7 @@ static void gsp_emu_poll_boot(struct gsp_emu_context *ctx)
 			if (!val)
 				continue;
 			gsp_emu_shadow_write32(ctx, uflush_regs[i], 0);
-			pr_info_ratelimited("GSP-BOOT: UFLUSH[0x%x] 0x%x auto-cleared\n",
+			pr_info_ratelimited("vgsp-boot: UFLUSH[0x%x] 0x%x auto-cleared\n",
 					    uflush_regs[i], val);
 		}
 	}
@@ -303,7 +303,7 @@ static void gsp_emu_poll_boot(struct gsp_emu_context *ctx)
 			nv_vgpu_info(ctx->vgpu, "GSP-BOOT: cleared CrashCat wayfinder (was 0x%x)",
 				     wfl0);
 		} else if (wfl0) {
-			pr_info_ratelimited("GSP-BOOT: DEBUGINFO nonzero (0x%x), not a wayfinder\n",
+			pr_info_ratelimited("vgsp-boot: DEBUGINFO nonzero (0x%x), not a wayfinder\n",
 					    wfl0);
 		}
 	}

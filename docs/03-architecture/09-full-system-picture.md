@@ -38,7 +38,7 @@ flowchart TB
     IOMMU["IOMMU / IOMMUFD<br/>per-VM DMA address spaces"]
   end
 
-  subgraph MOD["open-iov-vfio.ko - the only host component"]
+  subgraph MOD["vgsp.ko - the only host component"]
     VDEV["Virtual device<br/>config space, BAR0/1/3, MSI-X"]
     EMU["Emulation core<br/>GSP boot + GSP-RM RPC + objects"]
     MEMM["Memory model<br/>VA to PA, pins, VRAM shadow, page tables"]
@@ -207,7 +207,7 @@ flowchart LR
     VRS["VRAM objects - BAR1 aperture view"]
   end
 
-  subgraph MM["open-iov-vfio.ko memory model"]
+  subgraph MM["vgsp.ko memory model"]
     DISC["Discovery<br/>structure walk + content scan + pins"]
     PMAP["VA to PA map<br/>page-granular, merge rebuilds"]
     SHAD["BAR1 VRAM shadow"]
@@ -362,7 +362,7 @@ flowchart TB
     T2["VM B - mdev 2"]
     T3["VM C - mdev N"]
   end
-  subgraph MOD["open-iov-vfio.ko"]
+  subgraph MOD["vgsp.ko"]
     Q1["Emulation context 1<br/>BARs, queues, counters"]
     Q2["Emulation context 2"]
     Q3["Emulation context N"]

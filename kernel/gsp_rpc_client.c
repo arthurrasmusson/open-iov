@@ -237,7 +237,7 @@ int gsp_rpc_alloc(struct gsp_client *client,
         return ret;
 
     if (response.status) {
-        pr_err("GSP ALLOC failed: status=%d\n", response.status);
+        pr_err("vgsp-rpc: GSP ALLOC failed: status=%d\n", response.status);
         return -EIO;
     }
 
@@ -390,7 +390,7 @@ int gsp_rpc_bar_trap(struct gsp_client *client,
      * synchronous MMIO via the shadow mapping and never needs this RPC.
      * Real shadow-register handlers are TODO; fail fast and loudly. */
     if (gsp_rpc_emulation_is_enabled()) {
-        pr_warn_ratelimited("gsp_rpc_bar_trap: not supported in emulation mode (bar=%u addr=0x%llx)\n",
+        pr_warn_ratelimited("vgsp-rpc-bar-trap: not supported in emulation mode (bar=%u addr=0x%llx)\n",
                             bar_num, bar_addr);
         return -ENOTSUPP;
     }
@@ -432,7 +432,7 @@ int gsp_rpc_migrate_save(struct gsp_client *client,
      * Live migration over the emulated vGPU is not yet implemented;
      * see kernel/migration.c for the 4-phase host-side protocol work. */
     if (gsp_rpc_emulation_is_enabled()) {
-        pr_warn_ratelimited("gsp_rpc_migrate_save: not supported in emulation mode\n");
+        pr_warn_ratelimited("vgsp-rpc-migrate-save: not supported in emulation mode\n");
         return -ENOTSUPP;
     }
 
@@ -470,7 +470,7 @@ int gsp_rpc_migrate_restore(struct gsp_client *client,
 
     /* Emulation mode: no real firmware; see gsp_rpc_migrate_save note. */
     if (gsp_rpc_emulation_is_enabled()) {
-        pr_warn_ratelimited("gsp_rpc_migrate_restore: not supported in emulation mode\n");
+        pr_warn_ratelimited("vgsp-rpc-migrate-restore: not supported in emulation mode\n");
         return -ENOTSUPP;
     }
 
@@ -1035,7 +1035,7 @@ struct gsp_client *gsp_client_init(struct device *dev, phys_addr_t fw_base, phys
     }
 
     client->initialized = true;
-    pr_info("GSP RPC client initialized: fw_base=%pa, doorbell=%pa\n", &fw_base, &doorbell);
+    pr_info("vgsp-rpc: GSP RPC client initialized: fw_base=%pa, doorbell=%pa\n", &fw_base, &doorbell);
 
     return client;
 }
@@ -1076,7 +1076,7 @@ struct gsp_client *gsp_client_init_emulation(struct device *dev, void __iomem *f
 
     client->initialized = true;
     client->emulation_mode = true;
-    pr_info("GSP RPC client initialized (emulation): fw_base=%p, doorbell=%p\n", fw_base_virt, doorbell_virt);
+    pr_info("vgsp-rpc: GSP RPC client initialized (emulation): fw_base=%p, doorbell=%p\n", fw_base_virt, doorbell_virt);
 
     return client;
 }

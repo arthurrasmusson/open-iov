@@ -171,7 +171,7 @@ status; a thrown error is recorded and exits 1.
    and expects the same `status`/call results. Divergence is a finding against
    the package or the tree, not a nuance.
 5. Nothing here is product evidence by itself: any conclusion that would
-   change `open-iov-vfio` still escalates to a physical capture (docs/06 §6,
+   change `vgsp` still escalates to a physical capture (docs/06 §6,
    docs/25 §2.1). The package makes that physical confirmation cheap, it does
    not replace it.
 

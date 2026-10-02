@@ -53,7 +53,7 @@ The policy is therefore:
 
 | Component | License | Why |
 |---|---|---|
-| `kernel/**` (e.g. `open-iov-vfio.ko`) | **GPL-2.0** (`MODULE_LICENSE("GPL v2")`) | Uses GPL-only kernel exports (VFIO/mdev/IOMMU). |
+| `kernel/**` (e.g. `vgsp.ko`) | **GPL-2.0** (`MODULE_LICENSE("GPL v2")`) | Uses GPL-only kernel exports (VFIO/mdev/IOMMU). |
 | `userspace/**`, `tools/**`, `scripts/**`, `config/**`, `docs/**` | **BSD-3-Clause** | No GPL-only interfaces; maximize reuse. |
 | Third-party imports (vendor firmware, submodules, study material) | their own terms | Used for interoperability study; not relicensed. |
 

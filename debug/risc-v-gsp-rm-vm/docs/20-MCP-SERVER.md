@@ -241,7 +241,7 @@ recorded, and the session can be compared like any other run.
 6. **Protocol hygiene.** stdout is reserved for JSON-RPC; diagnostics go to
    stderr. One bad tool call returns `isError` and the server keeps serving.
 7. **No product changes.** MCP can propose evidence, not merge emulation
-   changes; human approval still gates `open-iov-vfio`.
+   changes; human approval still gates `vgsp`.
 
 ## 8. Absent capabilities
 

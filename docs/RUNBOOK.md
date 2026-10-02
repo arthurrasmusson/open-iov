@@ -28,7 +28,7 @@ Rules for reading under pressure:
 
 1. Find the symptom in §5 (scenario catalogue) or §9 (one-page decision tree).
 2. Follow the **response order** exactly; do not skip the pairing/hash check.
-3. Before any action that could change `open-iov-vfio`, complete the evidence
+3. Before any action that could change `vgsp`, complete the evidence
    bundle (§6) and pass the escalation gates (§7).
 4. Record the outcome where the scenario says to record it — a finding without
    a record is lost work.
@@ -164,7 +164,7 @@ actor, and it does not justify shortcuts.
 | **Decide** | 7 | Fill the M1–M6 skeleton with the reference-capture method; list unexplained deltas | Metric table and open list attached |
 | | 8 | Choose: no change, version-keyed handler, profile data, or fidelity gap | Decision names the evidence that drove it |
 | | 9 | If the decision changes emulation behaviour, require physical reproduction; if it touches RM 610, stop at the gate | Gate passed or work parked |
-| **Act** | 10 | Implement in `open-iov-vfio` with the evidence bundle linked; never in the simulator | PR carries the bundle and the metric table |
+| **Act** | 10 | Implement in `vgsp` with the evidence bundle linked; never in the simulator | PR carries the bundle and the metric table |
 | | 11 | Re-run the identical stimulus; require profiles to improve or stay equal; re-run the guest ladder | No rung regression; CI green |
 | | 12 | Archive the bundle and update the matrix/version docs only where earned | Recorded and reversible |
 

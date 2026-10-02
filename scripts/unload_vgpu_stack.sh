@@ -20,7 +20,7 @@ for mdev in /sys/bus/mdev/devices/*/; do
 done
 
 # Unload modules in reverse order
-for mod in gsp_vgpu open_iov_vfio nvidia; do
+for mod in gsp_vgpu vgsp nvidia; do
     if lsmod | grep -q "^$mod "; then
         echo "Unloading $mod.ko..."
         sudo rmmod "$mod" 2>/dev/null || echo "  WARNING: $mod still in use"

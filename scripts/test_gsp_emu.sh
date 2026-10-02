@@ -41,10 +41,10 @@ echo "=== Test Results ==="
 dmesg -T | grep -i "gsp_emu_test" | tail -30
 
 # Check if tests passed
-if dmesg -T | grep -q "GSP_EMU_TEST: ALL TESTS PASSED"; then
+if dmesg -T | grep -q "vgsp-emu-test: ALL TESTS PASSED"; then
     echo "✓ ALL TESTS PASSED"
     RESULT=0
-elif dmesg -T | grep -q "GSP_EMU_TEST:.*TEST.S. FAILED"; then
+elif dmesg -T | grep -q "vgsp-emu-test:.*TEST.S. FAILED"; then
     echo "✗ SOME TESTS FAILED"
     RESULT=1
 else

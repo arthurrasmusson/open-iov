@@ -42,7 +42,7 @@ flowchart TB
   subgraph HYP["Hypervisor - KVM and QEMU"]
     D["VFIO mdev transport + IOMMU isolation"]
   end
-  subgraph MOD["open-iov-vfio.ko - the only host component"]
+  subgraph MOD["vgsp.ko - the only host component"]
     E["Virtual device - BARs, config space, MSI-X"]
     F["GSP boot + GSP-RM emulation"]
     G["Memory model + work path"]
@@ -226,7 +226,7 @@ The pre-reboot flat documents have been merged into this tree and removed
 and risc-v-gsp-rm-debugger user guide; additive only. -->
 
 * firmware runtime analysis (experimental): running GSP/uproc firmware in a
-  RISC-V QEMU VM with hooks, watchpoints, memory dumps and `gsp-rm-vfio`
+  RISC-V QEMU VM with hooks, watchpoints, memory dumps and `vgsp`
   accuracy measurement — implemented, documented and tested ([audit](../debug/risc-v-gsp-rm-vm/docs/27-TOOL-AUDIT.md); [value demos](../debug/risc-v-gsp-rm-vm/docs/25-VALUE-VALIDATION.md)) →
   [`05-operations/03-risc-v-gsp-rm-vm.md`](05-operations/03-risc-v-gsp-rm-vm.md)
   (tooling in [`../debug/risc-v-gsp-rm-vm/`](../debug/risc-v-gsp-rm-vm/README.md))

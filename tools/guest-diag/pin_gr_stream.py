@@ -18,7 +18,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VMEXEC = os.path.normpath(os.path.join(HERE, "..", "..", "scripts", "vgpu_vm.py"))
-PARAM = "/sys/module/open_iov_vfio/parameters"
+PARAM = "/sys/module/vgsp/parameters"
 GUEST_SCRIPT = os.path.join(HERE, "guest_pin_stream.py")
 
 PORT = int(os.environ.get("PINWIN_PORT", "45678"))

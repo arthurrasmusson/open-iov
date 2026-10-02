@@ -33,7 +33,7 @@ for i in $(seq 1 "$ITER"); do
         for l in "${lines[@]}"; do
             va=${l%%,*}
             pa=${l##*,}
-            echo "$va,$pa,0x1000,1" | sudo tee /sys/module/open_iov_vfio/parameters/sema_map_add >/dev/null
+            echo "$va,$pa,0x1000,1" | sudo tee /sys/module/vgsp/parameters/sema_map_add >/dev/null
         done
         total=$((total + ${#lines[@]}))
         last_va=${lines[-1]%%,*}

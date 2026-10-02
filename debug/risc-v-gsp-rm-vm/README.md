@@ -2,7 +2,7 @@
 
 > Status: implemented, documented and tested (audit: docs/27-TOOL-AUDIT.md; value demos: docs/25-VALUE-VALIDATION.md).
 > Experimental tooling for simulating and inspecting the GSP firmware's
-> runtime memory, for `gsp-rm-vfio` accuracy measurements and GSP/uproc
+> runtime memory, for `vgsp` accuracy measurements and GSP/uproc
 > reverse engineering. It is a development-only, out-of-tree tool: never a
 > dependency of the shipped driver and never present in a guest.
 

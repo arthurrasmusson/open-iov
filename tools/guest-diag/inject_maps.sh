@@ -12,7 +12,7 @@ LOG=/tmp/inject_maps.log
 : > "$LOG"
 
 map_add() {   # map_add <va-hex> <pa-hex>
-    echo "0x$1,0x$2" | sudo tee /sys/module/open_iov_vfio/parameters/sema_map_add >/dev/null 2>&1
+    echo "0x$1,0x$2" | sudo tee /sys/module/vgsp/parameters/sema_map_add >/dev/null 2>&1
 }
 
 inject_list() {  # inject_list <va...>

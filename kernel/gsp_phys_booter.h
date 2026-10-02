@@ -360,7 +360,7 @@ int gsp_phys_queue_tx_submit(void __iomem *bar0, u32 function,
 int gsp_phys_boot_rm_unload(void __iomem *bar0);
 
 /*
- * Module-owned debugfs files (dir "open-iov-vfio"), registered by
+ * Module-owned debugfs files (dir "vgsp"), registered by
  * nv_vgpu_init() and removed by nv_vgpu_exit(). All file_operations carry
  * .owner = THIS_MODULE so an open fd pins the module:
  *   - "gsp-phys-unload-rpc" (write-only, mode 0200): writing "1" runs

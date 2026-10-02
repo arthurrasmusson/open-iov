@@ -1323,7 +1323,7 @@ COMPONENTS = {
         children=[],
     ),
     "module": dict(
-        title="open-iov-vfio.ko",
+        title="vgsp.ko",
         status="[wip]",
         desc="The only host component. Virtual device + emulation core + memory "
              "model + work path + (planned) execution backend.",

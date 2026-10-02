@@ -22,7 +22,7 @@ patching any driver or firmware, and without forking any hypervisor.
 
 | Path | Contents |
 |---|---|
-| `kernel/` | `open-iov-vfio.ko` — host VFIO mdev driver: virtual GPU device, GSP/GSP-RM emulation, memory model, work forwarding (in progress) |
+| `kernel/` | `vgsp.ko` — host VFIO mdev driver: virtual GPU device, GSP/GSP-RM emulation, memory model, work forwarding (in progress) |
 | `userspace/` | `libiov.so` management library, examples, tests |
 | `tools/` | diagnostics, guest-side probes, firmware analysis wrappers |
 | `scripts/` | `stack_manager.sh`, VM harness, build/load/test automation |

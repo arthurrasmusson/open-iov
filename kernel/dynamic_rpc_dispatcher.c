@@ -239,15 +239,15 @@ int dynamic_dispatcher_init(const char *fw_path)
      */
     ret = fw_analyzer_load_and_analyze(fw_path, &result);
     if (ret) {
-        pr_warn("DYN_DISPATCH: Firmware analysis failed, using emulation: %d\n", ret);
+        pr_warn("vgsp-dyn-dispatch: Firmware analysis failed, using emulation: %d\n", ret);
         iface = &interface_emu;
     } else if (result.matched && strcmp(result.version, "570.144W") == 0) {
         iface = &interface_570;
         use_native = true;
-        pr_info("DYN_DISPATCH: Using native 570.144W interface\n");
+        pr_info("vgsp-dyn-dispatch: Using native 570.144W interface\n");
     } else {
         iface = &interface_emu;
-        pr_info("DYN_DISPATCH: Using emulation interface (version: %s)\n", result.version);
+        pr_info("vgsp-dyn-dispatch: Using emulation interface (version: %s)\n", result.version);
     }
 
     spin_lock(&g_dispatcher.lock);

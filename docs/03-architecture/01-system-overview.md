@@ -56,7 +56,7 @@ GUEST
 ════════╪════════════════════════════════════════════════════════════════
 HYPERVISOR (KVM/Xen/...)  VFIO mdev transport + IOMMU isolation
         │
-HOST MODULE  open-iov-vfio.ko
+HOST MODULE  vgsp.ko
   ├─ virtual device: config space, BAR0/BAR1/BAR3 windows, MSI-X
   ├─ emulation core: GSP boot + GSP-RM (RPC msgq, controls, objects, events)
   ├─ memory model: guest RAM access, VA↔PA maps, VRAM backing
@@ -71,7 +71,7 @@ REAL HARDWARE (engines, memory, interrupts)
 
 ## 3. Host module architecture
 
-`open-iov-vfio.ko` is a **VFIO mediated-device (mdev) driver**. It registers a
+`vgsp.ko` is a **VFIO mediated-device (mdev) driver**. It registers a
 parent on the physical GPU and exposes virtual GPU types; each `mdev` instance
 is one virtual GPU for one VM.
 

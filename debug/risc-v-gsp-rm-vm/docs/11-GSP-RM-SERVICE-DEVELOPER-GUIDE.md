@@ -149,7 +149,7 @@ prototype is analysed exactly like firmware code.
 * **Watchpoint the state, hook the entry.** Watchpoints are immediate (one
   instruction step) and ideal for counters; hooks give arguments/returns.
 * **Never ship a service.** Injected code is a development experiment; the
-  product changes go through `open-iov-vfio` with the accuracy loop.
+  product changes go through `vgsp` with the accuracy loop.
 * **Record everything.** A claim about a service without a session is not
   evidence.
 

@@ -47,13 +47,13 @@
   "components": [
     {
       "type": "application",
-      "bom-ref": "pkg:generic/open-iov-vfio@0.1.0",
-      "name": "open-iov-vfio",
+      "bom-ref": "pkg:generic/vgsp@0.1.0",
+      "name": "vgsp",
       "version": "0.1.0",
       "description": "Host VFIO mdev kernel module: virtual GPU device, GSP/GSP-RM emulation, semaphore service, memory model, physical-GPU backend.",
       "supplier": { "name": "The Open-IOV Project" },
       "licenses": [ { "license": { "id": "GPL-2.0-only" } } ],
-      "purl": "pkg:generic/open-iov-vfio@0.1.0",
+      "purl": "pkg:generic/vgsp@0.1.0",
       "properties": [ { "name": "open-iov:path", "value": "kernel/**" } ]
     },
     {
@@ -532,7 +532,7 @@
     {
       "ref": "pkg:generic/open-iov@0.1.0",
       "dependsOn": [
-        "pkg:generic/open-iov-vfio@0.1.0",
+        "pkg:generic/vgsp@0.1.0",
         "pkg:generic/libiov@0.1.0",
         "pkg:generic/open-iov-example@0.1.0",
         "pkg:generic/open-iov-userspace-tests@0.1.0",
@@ -558,7 +558,7 @@
       ]
     },
     {
-      "ref": "pkg:generic/open-iov-vfio@0.1.0",
+      "ref": "pkg:generic/vgsp@0.1.0",
       "dependsOn": [
         "dep:linux-kernel",
         "dep:vfio-mdev",

@@ -18,7 +18,7 @@ authoritative details live in the tool's own documentation set
 risc-v-gsp-rm-debugger runs GSP/uproc firmware in a controllable machine, instruments it
 with Frida-like primitives, records a durable session, changes the machine's
 inputs (including injected code), and compares runs so that emulation changes
-in `open-iov-vfio` land with evidence instead of anecdotes.
+in `vgsp` land with evidence instead of anecdotes.
 
 | It is | It is not |
 |---|---|
@@ -363,7 +363,7 @@ audited v0.1 surfaces; treat changes to them as reviewed events.
   gdbstub.
 * **No guest, no hardware, no product.** Nothing runs in a guest; injected
   services are prototypes, not shipped code; product changes go through
-  `open-iov-vfio` with physical confirmation.
+  `vgsp` with physical confirmation.
 * **Read by default; writes gated.** MCP `write_mem`/`call_function` need
   `--allow-write`, injection needs `--allow-inject`, and every write is
   recorded in the session.

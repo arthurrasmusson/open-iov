@@ -69,7 +69,7 @@ tools/
 ## Integration with Open-IOV Stack
 Tools will integrate with the host VFIO driver via:
 - `/dev/nvidia*` character devices (existing nvidia.ko)
-- `open-iov-vfio.ko` observability: **there is currently no debugfs interface** —
+- `vgsp.ko` observability: **there is currently no debugfs interface** —
   stats and traces come from `dmesg`, and the module's write-only parameters
   (`scan_guest_ram`, `scan_vidmem`, `scan_seq`, `sema_probe`, `scan_pt`,
   `scan_masked`, `fill_vidmem`, `poke_guest`, `poke_fill`, `dump_vidmem`,

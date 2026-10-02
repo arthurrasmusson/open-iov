@@ -42,7 +42,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VMEXEC = os.path.normpath(os.path.join(HERE, "..", "..", "scripts", "vgpu_vm.py"))
-PARAM = "/sys/module/open_iov_vfio/parameters"
+PARAM = "/sys/module/vgsp/parameters"
 QMP_SOCK = os.environ.get("QMP_SOCK", "/tmp/qemu-qmp.sock")
 
 GPU_VA_LO = 0x100000000
