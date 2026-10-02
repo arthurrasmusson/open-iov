@@ -553,6 +553,9 @@ static int nv_vgpu_mdev_create(struct mdev_device *mdev)
  	/* Initialize VFIO device registration state */
  	vgpu->vfio_dev_registered = false;
 
+	/* No physical backend reference until init_work starts one */
+	vgpu->phys_backend_ref = false;
+
  	/* Initialize VFIO device open/close tracking */
  	atomic_set(&vgpu->vfio_dev_open_count, 0);
  	init_waitqueue_head(&vgpu->vfio_dev_close_wait);
@@ -1447,11 +1450,15 @@ static int __init nv_vgpu_init(void)
 	}
 	pr_info("gsp-resman-vfio: VFIO ops set\n");
 
-	if (gsp_phys_gpu_param) {
+	if (gsp_phys_gpu_param && !gsp_phys_mdev_owned_enabled()) {
 		ret = gsp_phys_gpu_claim();
 		if (ret)
 			pr_warn("gsp-resman-vfio: physical GPU claim failed: %d\n",
 				ret);
+	} else if (gsp_phys_gpu_param) {
+		pr_info("gsp-resman-vfio: gsp_phys_mdev_owned=1: physical GPU claim+boot deferred to the first mdev create\n");
+	} else if (gsp_phys_mdev_owned_enabled()) {
+		pr_warn("gsp-resman-vfio: gsp_phys_mdev_owned=1 requires gsp_phys_gpu=1; physical backend stays off\n");
 	}
 
 	/* Test-enabling trigger for the GSP-RM unload RPC plus the read-only
@@ -1487,6 +1494,7 @@ err_class:
 static void __exit nv_vgpu_exit(void)
 {
 	struct pci_dev *pdev = NULL;
+	bool mdev_owned = gsp_phys_mdev_owned_enabled();
 
 	pr_info("gsp-resman-vfio: nv_vgpu_exit: starting cleanup\n");
 
@@ -1497,7 +1505,25 @@ static void __exit nv_vgpu_exit(void)
 	g_vgpu_vfio_ops = NULL;
 
 	gsp_phys_boot_debugfs_fini();
-	gsp_phys_gpu_release();
+
+	if (mdev_owned) {
+		/*
+		 * Mdev-owned session: gate every live forward first (STOPPING
+		 * under the session lock, generation bump), drain the
+		 * emulation threads with the mdev unregistration below, and
+		 * only then release the claim - release must not race a live
+		 * forward. The mdev remove path releases when live mdevs
+		 * exist; end_stop() below covers the no-mdev case.
+		 */
+		gsp_phys_backend_begin_stop();
+	} else {
+		/*
+		 * Module-owned claim (gsp_phys_gpu=1, mdev_owned=0): keep
+		 * today's position relative to the debugfs teardown and the
+		 * emulation threads; module-owned sessions never forward live.
+		 */
+		gsp_phys_gpu_release();
+	}
 
 	if (nv_vgpu_driver.device_count > 0) {
 		struct nv_vgpu_device *vgpu;
@@ -1526,9 +1552,16 @@ static void __exit nv_vgpu_exit(void)
 	pr_info("gsp-resman-vfio: nv_vgpu_exit: sema service stopped\n");
 
 	pr_info("gsp-resman-vfio: nv_vgpu_exit: unregistering mdev driver\n");
-	/* Unregister mdev driver FIRST, then mdev parent */
+	/* Unregister mdev driver FIRST, then mdev parent. This drains the
+	 * mdev remove callbacks, hence the emulation threads. */
 	mdev_unregister_driver(&nv_vgpu_mdev_driver);
 	pr_info("gsp-resman-vfio: nv_vgpu_exit: mdev driver unregistered\n");
+
+	if (mdev_owned) {
+		/* Drain complete: release the mdev-owned claim (no-op when
+		 * the mdev remove path already released it). */
+		gsp_phys_backend_end_stop();
+	}
 
 	/* Unregister mdev parent via nvidia.ko */
 	if (pdev) {
@@ -1592,6 +1625,23 @@ static void nv_vgpu_device_init_work(struct work_struct *work)
         nv_vgpu_warn(vgpu, "Migration init failed: %d", ret);
     }
 
+    /*
+     * mdev-owned physical backend: the first mdev create (refcount 0 -> 1)
+     * claims and boots the real GPU asynchronously (gsp_phys_backend_start()
+     * only schedules the claim/boot work item, so this never blocks). Any
+     * failure is fail-open: log it, leave the backend OFF and keep serving
+     * the guest from the emulation path.
+     */
+    if (gsp_phys_mdev_owned_enabled()) {
+        ret = gsp_phys_backend_start();
+        if (ret) {
+            nv_vgpu_warn(vgpu, "Physical backend start refused/failed: %d; continuing on the emulation path",
+                         ret);
+        } else {
+            vgpu->phys_backend_ref = true;
+        }
+    }
+
     mutex_lock(&vgpu->lock);
     vgpu->state = NV_VGPU_STATE_READY;
     mutex_unlock(&vgpu->lock);
@@ -1617,6 +1667,18 @@ static void nv_vgpu_device_cleanup_work(struct work_struct *work)
 
     nv_vgpu_migration_cleanup(vgpu);
     gsp_emu_cleanup(vgpu);
+
+    /*
+     * Last-reference backend teardown: gsp_emu_cleanup() above has stopped
+     * this mdev's emulation thread, so no forward can be in flight when the
+     * claim is released. The backend session stays up until the last mdev
+     * removes (refcount 1 -> 0).
+     */
+    if (vgpu->phys_backend_ref) {
+        vgpu->phys_backend_ref = false;
+        gsp_phys_backend_stop();
+    }
+
     nv_vgpu_memory_cleanup(vgpu);
     nv_vgpu_irq_cleanup(vgpu);
     nv_vgpu_bar_cleanup(vgpu);
@@ -2456,6 +2518,13 @@ MODULE_PARM_DESC(chan_dump, "Dump the sema service channel table (any value)");
  */
 module_param_named(gsp_phys_gpu, gsp_phys_gpu_param, bool, 0644);
 MODULE_PARM_DESC(gsp_phys_gpu, "Claim the physical GPU for the real-GSP backend (default 0)");
+
+/* Read by the backend session (gsp_phys_gpu.c) to enforce the mdev-owned
+ * start gate; the parameter itself stays owned here. */
+bool gsp_phys_gpu_enabled(void)
+{
+	return gsp_phys_gpu_param;
+}
 
 /*
  * GR ring discovery: pin the compute channels' rings/USERDs, which follow the
