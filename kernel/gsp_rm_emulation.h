@@ -176,6 +176,12 @@ struct gsp_rm_emu {
 	u32		alloc_dumps;	/* raw GSP_RM_ALLOC dumps emitted */
 	u32		alloc_param_dumps;	/* alloc param dumps emitted */
 	u32		ctrl_param_dumps;	/* control param dumps emitted */
+	u64		static_live;	/* static-info replies carrying live identity */
+	u64		static_fallback;	/* overlay requested, no snapshot served */
+	u64		static_timeout;	/* fallbacks caused by the bounded wait */
+	u64		ctrl_fwd_ok;	/* whitelisted controls answered live */
+	u64		ctrl_fwd_fallback;	/* forward attempt used emulation */
+	u64		ctrl_fwd_timeout;	/* fallbacks caused by a backend timeout */
 
 	/*
 	 * NV01_EVENT objects (class 0x5, allocated via class 0x79 in the
