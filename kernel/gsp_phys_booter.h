@@ -254,10 +254,23 @@ void gsp_phys_backend_guest_counters(u64 *ok, u64 *verify_ok, u64 *verify_fail,
 				     u64 *pool_exhausted, u64 *refused);
 
 /* Result of one guest CE copy (see the P6c note above). */
+struct gsp_phys_fault_info {
+	bool valid;
+	u32 function;
+	u32 except_type, runlist_id, chid, prev_xid;
+	u32 engine;
+	char err[256];
+	u32 nocat_rec_type;
+	u64 nocat_error_code;
+	u32 nocat_subsystem;
+	char nocat_engine[64];
+};
+
 struct gsp_phys_backend_copy_result {
 	u32 sem_value;		/* last word observed at the polled semaphore */
 	u32 elapsed_ms;		/* return-to-caller elapsed milliseconds */
 	int rc;			/* duplicated function return code */
+	struct gsp_phys_fault_info fault;	/* decoded engine fault, if any */
 };
 
 int gsp_phys_backend_guest_ce_copy_ex(u64 src_hpa, u32 src_off, u64 dst_hpa,
@@ -276,6 +289,38 @@ int gsp_phys_backend_guest_ce_copy_ex(u64 src_hpa, u32 src_off, u64 dst_hpa,
 void gsp_phys_backend_relay_counters(u64 *requested, u64 *ok, u64 *verify_fail,
 				     u64 *timeouts, u64 *refused,
 				     u64 *pool_exhausted);
+
+/*
+ * P6c C3 fault observation/relay (gsp_phys_fault_relay=1; default off).
+ *
+ * gsp_phys_status_drain_fault() walks the unconsumed status-queue records with
+ * the same validated stage-3e ring walk as the debugfs drain, decodes the
+ * first OS_ERROR_LOG (function 0x1006) into *out, corroborates it with a
+ * just-seen NOCAT journal record (function 0x1020, matched on errorCode ==
+ * exceptType) and consumes everything it walked. *epoch (if given) receives
+ * the fault epoch captured when that 0x1006 was consumed: the relay submit
+ * path snapshots the same counter immediately before the doorbell, and a
+ * fault is only relayed to the guest when its epoch is newer than the
+ * snapshot. Returns 0 with out->valid true on a found fault, -ENODATA when
+ * the walk completed without one, and -EINVAL/-EAGAIN/negative transport
+ * errors like the read-only drain. Serialized with the other status-queue
+ * walks by the internal walk mutex.
+ *
+ * gsp_phys_backend_ladder_channel_ids() reports the ladder channel's
+ * runlistId/chid derived from the work-submit token (the same decomposition
+ * the doorbell uses); false when no live ladder token exists.
+ *
+ * gsp_phys_backend_fault_counters() reads the observation counters: every
+ * 0x1006 consumed by any walk (seen), drained faults refused because their
+ * epoch was not newer than the submit snapshot (stale), faults returned
+ * fresh by gsp_phys_status_drain_fault() (drained), 0x1006 records consumed
+ * by a status wait for another function (wait_unmatched) and the current
+ * fault epoch. Plain reads, safe from the debugfs show path.
+ */
+int gsp_phys_status_drain_fault(struct gsp_phys_fault_info *out, u32 *epoch);
+bool gsp_phys_backend_ladder_channel_ids(u32 *runlist_id, u32 *chid);
+void gsp_phys_backend_fault_counters(u64 *seen, u64 *stale, u64 *drained,
+				     u64 *wait_unmatched, u32 *epoch);
 
 /*
  * Command-queue TX: build a msgq record with the 570.144 element/rpc header
