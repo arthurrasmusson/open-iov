@@ -1,0 +1,8 @@
+# Recorded sessions and built artifacts are never tracked.
+dumps/
+firmware/uproc_demo/build/
+qemu/*.so
+qemu/*.o
+__pycache__/
+*.pyc
+.run/
