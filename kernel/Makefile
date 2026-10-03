@@ -8,6 +8,7 @@ vgsp-y := \
 	gsp_emulation.o \
 	gsp_rm_emulation.o \
 	gsp_sema_service.o \
+	gsp_cuda_bridge.o \
 	gsp_rpc_client.o \
 	gsp_rpc_integration.o \
 	memory.o \

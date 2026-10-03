@@ -5,4 +5,12 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
 export GREENEYE_DUMPS="${GREENEYE_DUMPS:-$HERE/dumps}"
+
+# `triage` is the harness entry point for the new-version workflow (docs/40);
+# everything else is the greeneye package CLI.
+if [[ "${1:-}" == "triage" ]]; then
+    shift
+    exec python3 "$HERE/harness/triage.py" "$@"
+fi
+
 exec python3 -m greeneye "$@"

@@ -254,7 +254,7 @@ flowchart LR
 
 All results are one JSON text block; absent modules return a structured
 `not_available` error; stdout carries protocol frames only (20 §4, §8). Full
-argument schemas for all 24 tools are in 20 §5.
+argument schemas for all 31 tools are in 20 §5.
 
 ## 9. Automation harness
 

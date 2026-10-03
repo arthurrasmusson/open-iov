@@ -20,6 +20,9 @@ from .errors import GreenEyeError
 #: Symbol the injector calls in a service blob.
 ENTRY_SYMBOL = "ge_demo_service_dispatch"
 
+#: Session attribute holding the per-session service registry (load order).
+SERVICE_REGISTRY_ATTR = "_injected_services"
+
 #: Demo uproc control-block field offsets (see firmware/uproc_demo).
 CTRL_HANDLERS = 0x150
 CTRL_MAILBOX = 0x20
@@ -45,6 +48,36 @@ class InjectedService:
             f"{self.name}: {self.size} bytes at {self.load_addr:#x}, "
             f"entry {self.entry_addr:#x} (offset {self.dispatch_offset:#x}), slot {self.slot}"
         )
+
+    def to_dict(self) -> dict:
+        """Plain-data view for MCP/reporting (no behavior)."""
+        return {
+            "path": self.path,
+            "name": self.name,
+            "load_addr": self.load_addr,
+            "entry_addr": self.entry_addr,
+            "dispatch_offset": self.dispatch_offset,
+            "slot": self.slot,
+            "size": self.size,
+        }
+
+
+def services(session) -> list["InjectedService"]:
+    """Services loaded into ``session`` this process, in load order.
+
+    The registry lives on the session object (``SERVICE_REGISTRY_ATTR``) and is
+    populated by :func:`load_service`; it is process-local and not part of the
+    on-disk session format.
+    """
+    return list(getattr(session, SERVICE_REGISTRY_ATTR, ()) or ())
+
+
+def _register(session, service: InjectedService) -> None:
+    registry = getattr(session, SERVICE_REGISTRY_ATTR, None)
+    if registry is None:
+        registry = []
+        setattr(session, SERVICE_REGISTRY_ATTR, registry)
+    registry.append(service)
 
 
 def load_service(
@@ -110,6 +143,7 @@ def load_service(
         slot=slot,
         size=total,
     )
+    _register(session, service)
     return service
 
 

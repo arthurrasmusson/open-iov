@@ -8,3 +8,17 @@ __pycache__/
 *.pyc
 .run/
 sdk/build/
+
+# Simulator program: local upstream checkout is local-only.
+# (The handoff lives at the workspace root: ../../../../handoff-simulator.md;
+#  the entry below is a safety net in case a local copy is recreated.)
+handoff-simulator.md
+Handoff-Simulator-Plan-B.md
+gpgpu-sim/upstream/
+gpgpu-sim/build/
+gpgpu-sim/**/*.o
+gpgpu-sim/**/*.so
+
+# S4 evaluation evidence: generated sessions are never tracked.
+harness/qemu_line/sessions/
+harness/re_demo/sessions/

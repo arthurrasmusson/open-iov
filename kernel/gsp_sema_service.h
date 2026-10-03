@@ -155,6 +155,16 @@ void gsp_sema_service_fwd_fault_stats(u64 *matched, u64 *unmatched,
 extern bool gsp_sema_gr_rings;
 
 /*
+ * In-kernel GR completion-counter slot derivation (svc_counter_derive): on an
+ * injected-pin miss, resolve a counter slot from the structural translations
+ * (the driver-published page directories, the self-discovered directory and
+ * the targeted rm_mem record) and author the release there instead of waiting
+ * for the external pin watcher. Default on; set 0 to restore the
+ * injected-pin-only behaviour for an A/B without a rebuild.
+ */
+extern bool gsp_sema_counter_derive;
+
+/*
  * Acknowledge tracking-semaphore releases from CE pushes the pump could not
  * read: write the expected payload into the channel's pool semaphore so the
  * driver's wait clears immediately instead of after the content sweep.

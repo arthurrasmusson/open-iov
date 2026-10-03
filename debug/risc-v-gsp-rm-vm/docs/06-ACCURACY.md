@@ -123,14 +123,17 @@ Before trusting a risc-v-gsp-rm-debugger session:
 
 ## 8. Known accuracy gaps (living list)
 
-1. No TU104 device model: no boot beyond the first unmapped access.
+1. Partial TU104 device model (S1, docs/36): the real 570.144 image is now
+   served past the first unmapped access to B2 (relocation copy, 0 unknown
+   MMIO) with a recorded boot shim; B3/B4 (CSB poll, message loop) are not
+   reached, and the model is uncalibrated and partial.
 2. No time/concurrency model; multi-core and partition-switch behaviour is
-   approximated.
+   approximated. Cycles are modeled defaults, not measured (docs/32).
 3. PMU/SEC2/ACR/Booter behaviour is message-level only.
 4. Re-hosted uproc code is compiled for `qemu virt`, so compiler/layout
    differences with the shipped image must be accounted for when comparing
    control flow.
 5. Interrupt delivery and MSI semantics differ; error-path M5 is the weakest
-   metric until the device model exists (08).
+   metric until interrupt delivery is modelled (docs/36 §6).
 
 Each gap maps to a roadmap item; do not silently ignore them in reports.
