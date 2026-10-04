@@ -267,7 +267,9 @@ left pending, a replay of the identity suppresses all operations. This
 closes the hole where a held-and-retried entry re-ran a completed 1 MB
 staging copy after the client refilled the staging buffer, overwriting a
 finished chunk with the following chunk's data (observed once in fourteen
-live cycles before the fix).
+live cycles before the fix; after the fix the same retry condition recurred
+in a later cycle, the completed operation was skipped, and the transfer
+verified byte-for-byte).
 
 ## 5. The forwarding path (design)
 
