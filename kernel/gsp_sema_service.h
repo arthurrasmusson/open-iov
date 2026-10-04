@@ -210,6 +210,13 @@ extern u64 gsp_sema_copy_dst2;
 extern unsigned gsp_sema_ce_grace_ms;
 
 /*
+ * Bounded work-before-release hold (ms) for an unreadable CE entry whose
+ * translation/pins typically land 0.5-2 s late (observed via the deferred
+ * retry probe). Absolute deadline per entry, never reset; 0 disables.
+ */
+extern unsigned gsp_sema_push_hold_ms;
+
+/*
  * Grace window (ms) an untranslatable GR GPFIFO entry is left pending before
  * the pump consumes it as stale. The GR push pages are pinned from guest
  * truth a moment after the channels appear; the window lets those pins land

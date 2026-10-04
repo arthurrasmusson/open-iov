@@ -1026,6 +1026,64 @@ static int run_bridge_vadd(const cubb2_job_t *j, const uint8_t *in,
 	uint32_t bad = 0, i;
 	int ni;
 
+	/*
+	 * Diagnostic (input-path proof): the acceptance client fills a with
+	 * (i%1000)*0.5 and b with (i%997)*0.25. Verify the bytes this daemon
+	 * actually received against that pattern, so an input-path corruption
+	 * is separated from a kernel/execution corruption. Bounded output.
+	 */
+	{
+		uint32_t ba = 0, bb = 0, nan_in = 0, first = 0xffffffffu, k;
+
+		for (k = 0; k < n; k++) {
+			float ea = (float)(k % 1000) * 0.5f;
+			float eb = (float)(k % 997) * 0.25f;
+
+			if (ha[k] != ea) {
+				if (first == 0xffffffffu)
+					first = k;
+				ba++;
+			}
+			if (hb[k] != eb)
+				bb++;
+			if (ha[k] != ha[k] || hb[k] != hb[k])
+				nan_in++;
+		}
+		printf("CUBB2 seq=%llu INCHECK n=%u bad_a=%u bad_b=%u nan=%u first_bad=%u a0=%08x b0=%08x a_last=%08x b_last=%08x\n",
+		       (unsigned long long)j->seq, n, ba, bb, nan_in, first,
+		       ((const uint32_t *)ha)[0], ((const uint32_t *)hb)[0],
+		       ((const uint32_t *)ha)[n - 1], ((const uint32_t *)hb)[n - 1]);
+		fflush(stdout);
+		if (first != 0xffffffffu) {
+			printf("CUBB2 seq=%llu INSAMPLE first=%u a[first..+8]=",
+			       (unsigned long long)j->seq, first);
+			for (k = first; k < first + 8 && k < n; k++)
+				printf(" %08x", ((const uint32_t *)ha)[k]);
+			printf(" b[first..+8]=");
+			for (k = first; k < first + 8 && k < n; k++)
+				printf(" %08x", ((const uint32_t *)hb)[k]);
+			printf("\n");
+			fflush(stdout);
+		}
+		/* Raw blob dump for offline analysis (bounded, overwrite). */
+		{
+			char path[64];
+			FILE *fp;
+
+			snprintf(path, sizeof(path), "/tmp/cubb2-in-seq%llu.bin",
+				 (unsigned long long)j->seq);
+			fp = fopen(path, "wb");
+			if (fp) {
+				fwrite(in, 1, (size_t)bytes * 2, fp);
+				fclose(fp);
+				printf("CUBB2 seq=%llu INDMP %s bytes=%llu\n",
+				       (unsigned long long)j->seq, path,
+				       (unsigned long long)bytes * 2);
+				fflush(stdout);
+			}
+		}
+	}
+
 	hc = malloc(bytes);
 	if (!hc) {
 		d->status = ST_RAM;
@@ -1070,6 +1128,40 @@ static int run_bridge_vadd(const cubb2_job_t *j, const uint8_t *in,
 	}
 	d->bad = bad;
 	d->checksum = double_to_bits(sum);
+	{
+		uint64_t h = 1469598103934665603ULL;
+		uint32_t k, nan_out = 0;
+
+		for (k = 0; k < n; k++) {
+			uint32_t w;
+
+			memcpy(&w, hc + (size_t)k * 4, 4);
+			h ^= w;
+			h *= 1099511628211ULL;
+			if (hf[k] != hf[k])
+				nan_out++;
+		}
+		printf("CUBB2 seq=%llu OUTCHECK n=%u hash=%016llx nan=%u bad=%u c0=%08x c_last=%08x\n",
+		       (unsigned long long)j->seq, n,
+		       (unsigned long long)h, nan_out, bad,
+		       ((const uint32_t *)hc)[0], ((const uint32_t *)hc)[n - 1]);
+		fflush(stdout);
+		{
+			char path[64];
+			FILE *fp;
+
+			snprintf(path, sizeof(path), "/tmp/cubb2-out-seq%llu.bin",
+				 (unsigned long long)j->seq);
+			fp = fopen(path, "wb");
+			if (fp) {
+				fwrite(hc, 1, (size_t)n * 4, fp);
+				fclose(fp);
+				printf("CUBB2 seq=%llu OUTDMP %s bytes=%u\n",
+				       (unsigned long long)j->seq, path, n * 4);
+				fflush(stdout);
+			}
+		}
+	}
 	*outp = hc;
 	*out_len = bytes;
 	hc = NULL;
