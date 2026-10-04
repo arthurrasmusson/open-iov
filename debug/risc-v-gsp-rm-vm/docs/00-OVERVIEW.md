@@ -44,12 +44,12 @@ whole stack scriptable, and QEMU is just the first execution backend.
 | Plugin loader + example plugin | working |
 | Native RV64IMAC simulator (M1, `--backend native`) | working; QEMU-parity differential test |
 | Native exec/access trace (M1.5, R4): `--trace`, analyzer coverage | working; trace blob + determinism test |
-| Test suite | full suite green on the 2026-10-03 review host (298 tests incl. live QEMU + native differential; count varies with local prerequisites) |
+| Test suite | full suite green on the 2026-10-03 review host (417 tests incl. live QEMU + native differential; count varies with local prerequisites) |
 | Ghidra bridge | scripts + docs |
 | Real GSP `.fwimage` probe (first-fault report) | working (first fault + lenient continuation) |
-| GSP device model + versioned profiles (S1) | in development: `sim/devices/`, `sim/profiles/`, `sim/gsp_boot.py`; B0–B2 on the real 570.144 image with 0 unknown MMIO (36) |
+| GSP device model + versioned profiles (S1) | in development: `sim/devices/`, `sim/profiles/`, `sim/gsp_boot.py`, XMPU model `sim/mpu.py`, libos service model `sim/libos.py`; B0–B3 on the real 570.144 image with 0 unknown MMIO (36) |
 | Modeled cycle accounting | increment 0: `sim/cycles.py`; modeled defaults, not silicon timing (32) |
-| Simulator-vs-QEMU A/B + new-version triage | working: frozen thresholds, verdict `above` on the S1 path per docs/37 §4.3; `harness/triage.py` (37, 40) |
+| Simulator-vs-QEMU A/B + new-version triage | working: frozen thresholds, verdict `above` on the S1 path per docs/37 §4.4; `harness/triage.py` (37, 40) |
 | GPGPU-Sim overlay | Phase 0 scaffold + CUDA-12 build port record; Phase G gated (30) |
 | TCG full-memory tracing plugin | source + optional build (verified live) |
 | Automation harness (mutation/portability/version diff) + value demos | working (18/19/21/25) |
@@ -63,7 +63,7 @@ The in-development notices were removed on 2026-10-02 after the tool audit
 end-to-end s01–s10 value demonstrations
 ([25-VALUE-VALIDATION](25-VALUE-VALIDATION.md)). Open items stay listed as
 open: docs 28/29 are unadmitted pilots, the device model is partial (S1,
-B0–B2; docs/36) and custom-simulator M2+ remains roadmap, and nothing here is
+B0–B3; docs/36) and custom-simulator M2+ remains roadmap, and nothing here is
 a stability guarantee beyond the audited v0.1 surface.
 
 ## Quick start
@@ -127,6 +127,10 @@ Interactively:
 | [38-GSP-EM-API](38-GSP-EM-API.md) | GSP-emulator/system-simulator TLV boundary (design) |
 | [39-RE-WORKFLOW-REVIEW](39-RE-WORKFLOW-REVIEW.md) | reverse-engineering workflow review |
 | [40-NEW-VERSION-TRIAGE](40-NEW-VERSION-TRIAGE.md) | one-command new-version triage |
+| [41-STABILITY-AND-TIME-TO-VALUE](41-STABILITY-AND-TIME-TO-VALUE.md) | formal stability and value report |
+| [42-GMMU-FBIF-OBSERVABILITY](42-GMMU-FBIF-OBSERVABILITY.md) | observe-only GMMU/FBIF windows and trace (in development) |
+| [43-GMMU-PTE-DECODER](43-GMMU-PTE-DECODER.md) | TU104 GMMU PTE/PDE decoder (in development) |
+| [44-GMMU-ORACLE-AND-WORKFLOW](44-GMMU-ORACLE-AND-WORKFLOW.md) | GMMU/FBIF oracle comparison and static<->dynamic join (in development) |
 | [RISC-V-GSP-RM-DEBUGGER-ROADMAP](../RISC-V-GSP-RM-DEBUGGER-ROADMAP.md) | long-term program H1–H7 |
 
 ## Where this fits in the Open-IOV workflow

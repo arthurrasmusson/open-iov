@@ -26,6 +26,14 @@ from .dma import DmaTranslator
 from .falcon import FalconBlock
 from .fwsec import Wpr2Block
 from .irq import IrqRouter
+from .observe import (
+    TRACE_SCHEMA,
+    ObservedWindow,
+    build_trace,
+    collect_observations,
+    parse_window_spec,
+    windows_from_section,
+)
 from .pmc import PmcBlock
 from .pmu import PmuStub
 from .priscv import PriscvBlock
@@ -33,12 +41,16 @@ from .timer import PtimerBlock
 
 PROFILE_SCHEMA = "greeneye-sim-profile/1"
 
+#: Profile device sections that declare observe-only/log-only windows.
+OBSERVE_SECTIONS = ("gmmu", "fbif")
+
 __all__ = [
     "Device",
     "DeviceRegistry",
     "Window",
     "SNAPSHOT_SCHEMA",
     "PROFILE_SCHEMA",
+    "TRACE_SCHEMA",
     "PmcBlock",
     "FalconBlock",
     "PriscvBlock",
@@ -48,8 +60,13 @@ __all__ = [
     "PmuStub",
     "DmaTranslator",
     "IrqRouter",
+    "ObservedWindow",
     "load_profile",
     "registry_from_profile",
+    "windows_from_section",
+    "parse_window_spec",
+    "collect_observations",
+    "build_trace",
 ]
 
 
@@ -153,6 +170,15 @@ def registry_from_profile(profile: dict, *, machine=None,
             )
         elif name == "pmu":
             dev = PmuStub()
+        elif name in OBSERVE_SECTIONS:
+            for win in windows_from_section(section):
+                reg.add(ObservedWindow(
+                    base=win["base"], size=win["size"], label=win["label"],
+                    mode=win["mode"], registers=win["registers"],
+                    evidence=section.get("evidence", ""),
+                    clock=(machine.insn_count if machine is not None else None),
+                ))
+            continue
         else:
             raise ValueError(f"unknown device section {name!r}")
         for base, size in _windows(section):

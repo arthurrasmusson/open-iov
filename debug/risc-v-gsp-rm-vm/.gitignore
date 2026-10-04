@@ -22,3 +22,8 @@ gpgpu-sim/**/*.so
 # S4 evaluation evidence: generated sessions are never tracked.
 harness/qemu_line/sessions/
 harness/re_demo/sessions/
+
+# G3 GMMU/FBIF harness: generated fixtures/reports are never tracked.
+harness/gmmu_debug_fixture/
+harness/gmmu_debug_reports/
+harness/gmmu_oracle_reports/
