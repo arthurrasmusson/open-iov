@@ -592,7 +592,7 @@ int gsp_rpc_alloc_emul(struct gsp_client *client,
     u64 va = addr_hint ? addr_hint : 0x100000000ULL; /* Default 4GB */
     dma_addr_t iova;
     static u64 next_vidmem_va = 0x100000; /* Start after 1MB (skip WPR2/reserved) */
-    u64 fb_size = NV_VGPU_EMUL_FB_SIZE;
+    u64 fb_size = nv_vgpu_fb_emul_size(vgpu);
 
     /* For vidmem allocations (golden image, channels, etc.), allocate from
      * the emulated GPU's vidmem address range (0 - fb_size). The memmgr

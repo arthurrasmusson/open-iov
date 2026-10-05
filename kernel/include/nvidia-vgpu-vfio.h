@@ -137,6 +137,11 @@ struct nv_vgpu_device {
 	
 	u64 fb_base;
 	u64 fb_size;
+	/* Emulated framebuffer/vidmem size for this mdev, from its type's
+	 * vram_mb (nv_vgpu_type_info); defaults to NV_VGPU_EMUL_FB_SIZE. All
+	 * emulated-GSP consumers (GSCI fb_length/lb region/frtsOffset, WPR2,
+	 * LOCAL_MEMORY_RANGE, vidmem allocator, BAR shadow) must agree. */
+	u64 fb_emul_size;
 	u64 bar0_config_base;
 	
 	struct list_head list;
@@ -221,6 +226,13 @@ u8 *nv_vgpu_migration_get_data(struct nv_vgpu_device *vgpu, size_t *size);
 static inline struct nv_vgpu_device *mdev_to_vgpu(struct mdev_device *mdev)
 {
 	return dev_get_drvdata(&mdev->dev);
+}
+
+/* Per-mdev emulated framebuffer size in bytes (default 512 MiB). */
+static inline u64 nv_vgpu_fb_emul_size(const struct nv_vgpu_device *vgpu)
+{
+	return (vgpu && vgpu->fb_emul_size) ? vgpu->fb_emul_size :
+					      NV_VGPU_EMUL_FB_SIZE;
 }
 
 /* NULL-tolerant logging: emulation paths may run with a NULL vgpu

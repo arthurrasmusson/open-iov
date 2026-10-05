@@ -279,7 +279,25 @@ int nv_vgpu_bar_emul_init(struct nv_vgpu_device *vgpu)
 	 * "WPR2 initialized at an unexpected location". Must stay in
 	 * lockstep with GSCI fb_length/frtsOffset and wpr2_addr_lo.
 	 */
-	*(u32 *)((u8 *)ctx->bar0_shadow + 0x100ce0) = 0x00000019;
+	{
+		/*
+		 * Derive the encoding from the mdev's emulated FB size:
+		 * fbSize = MAG << (SCALE + 20), SCALE bits 3:0, MAG bits 9:4.
+		 * 512 MiB -> mag=1 scale=9 -> 0x19 (the historical value);
+		 * 1 GiB -> 0x1a; 2 GiB -> 0x1b. Sizes that are not exactly
+		 * representable round down; the emulation keeps GSCI
+		 * fb_length/frtsOffset derived from the same value, so the
+		 * guest's fbSize - reserved arithmetic stays consistent.
+		 */
+		u64 fb = nv_vgpu_fb_emul_size(ctx->vgpu);
+		u32 scale = 0;
+
+		while (scale < 15 && (fb >> (scale + 20)) > 0x3f)
+			scale++;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x100ce0) =
+			((((u32)(fb >> (scale + 20))) & 0x3f) << 4) |
+			(scale & 0xf);
+	}
 
 	/*
 	 * NV_PCFG (BAR0+0x88000) - PCI config space mirror the driver reads

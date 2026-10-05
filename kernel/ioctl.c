@@ -283,6 +283,7 @@ int nv_vgpu_ioctl_register_vgpu_type(void __user *arg)
 	info.vdev_id = params.vdev_id;
 	info.pdev_id = params.pdev_id;
 	info.max_instances = params.max_instances;
+	info.vram_mb = params.vram_mb;
 
 	ret = nv_vgpu_register_type_info(&info);
 	if (ret)
