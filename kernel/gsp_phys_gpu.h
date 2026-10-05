@@ -250,8 +250,12 @@ int gsp_phys_rmcall_engine_value(void);
  *       PRIV_ACCESS_MAP/UNRESTRICTED_PRIV_ACCESS_MAP) as one control on the
  *       V6 KMD-managed channel: combined PA+VA entries where the ladder has
  *       a VA, PM/PRIV_ACCESS_MAP init-only, unsourceable buffers omitted
- *       and logged.
- * The parameter's set callback clamps any value outside 0..24 to 0 with a
+ *       and logged;
+ *   25 = the real golden-client construct on the golden replay handles
+ *       (captured channel shape + single atomic 9-entry PROMOTE_CTX on the
+ *       golden channel) followed by the V6 FWCLIENT promote; requires
+ *       gsp_phys_rmcall_golden=1 and gsp_phys_rmcall_engine=1.
+ * The parameter's set callback clamps any value outside 0..25 to 0 with a
  * warning and warns on every nonzero enable (a failed promote can assert
  * GSP-RM and wedge the device; recovery needs a reboot with human approval).
  * The booter snapshots the value when the rm-call ladder's stage 3 starts
