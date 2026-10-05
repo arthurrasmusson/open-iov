@@ -6670,7 +6670,7 @@ u64 gsp_sema_copy_dst2;
  * write the next chunk's data over a finished one), so the hold is the only
  * chance the work has.
  */
-unsigned gsp_sema_ce_grace_ms = 8000;
+unsigned gsp_sema_ce_grace_ms = 15000;
 
 /*
  * Bounded work-before-release hold (ms) for an unreadable CE entry. The
