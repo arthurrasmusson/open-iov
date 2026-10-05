@@ -81,13 +81,15 @@ bool gsp_phys_ctrl_forward_enabled(void);
 bool gsp_phys_srv_ctxbuf_value(void);
 
 /*
- * True when the gsp_phys_rmcall_srv_ctxcommit parameter is set (default 1).
- * On the server-managed ctx-buffer path (gsp_phys_srv_ctxbuf=1) the ladder
- * sends GPU_INITIALIZE_CTX + a PA-only GPU_PROMOTE_CTX for the server-reported
- * MAIN buffer. Set 0 to run the pure server-managed shape (no client promote
- * at all) for bisection.
+ * gsp_phys_rmcall_srv_ctxcommit mode (default 1). On the server-managed
+ * ctx-buffer path (gsp_phys_srv_ctxbuf=1) the ladder maps the MAIN at the
+ * ctx VA and commits it: 1 = GPU_INITIALIZE_CTX + UVM-shape VA-only
+ * GPU_PROMOTE_CTX; 2 = V6 client variant, one combined PA+VA MAIN entry with
+ * bInitialize=1 and no INITIALIZE_CTX; 0 = pure server-managed, no client
+ * controls. gsp_phys_srv_ctxcommit_value() is true for any nonzero mode.
  */
 bool gsp_phys_srv_ctxcommit_value(void);
+int gsp_phys_srv_ctxcommit_mode(void);
 
 /*
  * gsp_phys_rmcall_channel: force one channel-alloc variant id on the GR
