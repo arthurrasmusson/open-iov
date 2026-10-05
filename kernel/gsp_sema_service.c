@@ -6670,7 +6670,7 @@ u64 gsp_sema_copy_dst2;
  * write the next chunk's data over a finished one), so the hold is the only
  * chance the work has.
  */
-unsigned gsp_sema_ce_grace_ms = 15000;
+unsigned gsp_sema_ce_grace_ms = 25000;
 
 /*
  * Bounded work-before-release hold (ms) for an unreadable CE entry. The
@@ -9860,22 +9860,49 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 						 * lets the client read unstaged
 						 * memory (observed: cuMemcpyDtoH
 						 * returning zeros after its HtoD push
-						 * was skipped unreadable). With a
-						 * decoded release VA (last_rel_va)
-						 * the exact slot is already known:
-						 * deliver or queue it and consume the
-						 * entry at once - never hold the
-						 * channel for a translation that may
-						 * never arrive. Only a channel with no
-						 * exact slot gets one bounded grace so
-						 * a late translation can teach it the
-						 * slot; after that it is consumed
-						 * either way (the release content
-						 * sweep is the safety net).
+						 * was skipped unreadable). A known
+						 * release VA (last_rel_va) is NOT a
+						 * license to fake immediately: the
+						 * entry was unreadable only because
+						 * its page translation had not landed
+						 * yet, and a later pin-batch read of
+						 * the same queued entry would then
+						 * execute its copy against a staging
+						 * buffer the client has since
+						 * refilled (observed: the deterministic
+						 * vadd input shift, runs 94/122/151/
+						 * 173b/215b, each with a silent
+						 * pre-rescue fake). Hold every
+						 * unreadable CE entry for the bounded
+						 * grace; the rescue below is retried
+						 * on each pass, so a translation that
+						 * is still coming wins and the work
+						 * runs before the release. Only an
+						 * entry whose release was already
+						 * delivered (the channel moved past
+						 * entry_want) is consumed at once -
+						 * its wait no longer exists - and the
+						 * fake stays the bounded escape after
+						 * the grace plus a rescue attempt.
 						 */
 						if (ch->engine_type &&
-						    !ch->last_rel_va &&
+						    ch->expected_sem_payload &&
 						    !gsp_sema_fake_rel) {
+							if (ch->entry_want &&
+							    ch->expected_sem_payload >
+							    ch->entry_want) {
+								ch->defer_since = 0;
+								ch->rescue_fail = 0;
+								ch->unread_va = 0;
+								ch->unread_until = 0;
+								svc_replay_note(ch, idx, put);
+								ch->last_get =
+									(idx + 1) %
+									ch->gpfifo_entries;
+								svc.gpfifo_skipped++;
+								kfree(pb);
+								continue;
+							}
 							if (!ch->defer_since)
 								ch->defer_since =
 									jiffies;
@@ -9887,27 +9914,6 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 								kfree(pb);
 								break;
 							}
-						}
-						if (svc_fake_release(vgpu, ch)) {
-							/*
-							 * Watch (observe only):
-							 * did this push's page
-							 * ever become readable?
-							 * See svc_retry_poll().
-							 */
-							svc_retry_enqueue(va, len,
-									  ch->expected_sem_payload);
-							ch->push_hold_until = 0;
-							ch->defer_since = 0;
-							ch->unread_va = 0;
-							ch->unread_until = 0;
-							svc_replay_note(ch, idx, put);
-							ch->last_get = (idx + 1) %
-								       ch->gpfifo_entries;
-							svc.gpfifo_skipped++;
-							stalled = true;
-							kfree(pb);
-							continue;
 						}
 						if (svc.false_trans && svc.false_trans < 8)
 							pr_info("sema-svc: false translation for push va=0x%llx (h=0x%x len=%u) - rescuing\n",

@@ -2659,7 +2659,7 @@ MODULE_PARM_DESC(sema_copy_dst2, "Second destination window for sema_copy_dst (d
  * a service pass.
  */
 module_param_named(sema_ce_grace_ms, gsp_sema_ce_grace_ms, uint, 0644);
-MODULE_PARM_DESC(sema_ce_grace_ms, "CE pending-entry grace window in ms (default 15000)");
+MODULE_PARM_DESC(sema_ce_grace_ms, "CE pending-entry grace window in ms (default 25000)");
 
 /*
  * Bounded work-before-release hold (ms) for an unreadable CE entry; the
