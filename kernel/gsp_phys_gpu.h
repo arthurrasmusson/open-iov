@@ -99,6 +99,13 @@ int gsp_phys_srv_ctxcommit_mode(void);
 int gsp_phys_rmcall_channel_value(void);
 
 /*
+ * gsp_phys_rmcall_golden (default 0): replay the stock client's golden-image
+ * channel allocations in stage 3 before the ladder's own channel when set and
+ * gsp_phys_gpu=1. With 0, the ladder is byte-identical to before.
+ */
+bool gsp_phys_rmcall_golden_enabled(void);
+
+/*
  * True when the gsp_phys_work_forward module parameter is set (default 0: the
  * guest's CE pushes stay software-emulated exactly as before). When set, the
  * sema service shadows each decoded CE push as one copy on the debugfs ladder's
@@ -229,8 +236,15 @@ int gsp_phys_rmcall_engine_value(void);
  *       PROMOTE_CTX with hVirtMemory, virtAddress/size and entryCount=0, so
  *       the server creates the memdesc/vaList entry itself;
  *   7 = no-entry bare (virtAddress, size): PROMOTE_CTX with entryCount=0 and
- *       no hVirtMemory (the other documented no-entry branch).
- * The parameter's set callback clamps any value outside 0..7 to 0 with a
+ *       no hVirtMemory (the other documented no-entry branch);
+ *   8..23 = later KMD-channel/old-interface/hVirtMemory/FBMEM bisection
+ *       shapes; see gsp_phys_gpu.c MODULE_PARM_DESC for the full list;
+ *   24 = the reference FWCLIENT non-3D set (MAIN/PM/PATCH/FECS_EVENT/
+ *       PRIV_ACCESS_MAP/UNRESTRICTED_PRIV_ACCESS_MAP) as one control on the
+ *       V6 KMD-managed channel: combined PA+VA entries where the ladder has
+ *       a VA, PM/PRIV_ACCESS_MAP init-only, unsourceable buffers omitted
+ *       and logged.
+ * The parameter's set callback clamps any value outside 0..24 to 0 with a
  * warning and warns on every nonzero enable (a failed promote can assert
  * GSP-RM and wedge the device; recovery needs a reboot with human approval).
  * The booter snapshots the value when the rm-call ladder's stage 3 starts
