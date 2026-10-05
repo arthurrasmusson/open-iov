@@ -99,6 +99,13 @@ int gsp_phys_srv_ctxcommit_mode(void);
 int gsp_phys_rmcall_channel_value(void);
 
 /*
+ * gsp_phys_rmcall_fwclient_mask (default 0x3f): bitmask selecting the mode-24
+ * FWCLIENT promote entries to emit (bit0 MAIN, bit1 PM, bit2 PATCH,
+ * bit3 FECS_EVENT, bit4 PRIV_ACCESS_MAP, bit5 UNRESTRICTED_PRIV_ACCESS_MAP).
+ */
+u32 gsp_phys_rmcall_fwclient_mask_value(void);
+
+/*
  * gsp_phys_rmcall_golden (default 0): replay the stock client's golden-image
  * channel allocations in stage 3 before the ladder's own channel when set and
  * gsp_phys_gpu=1. With 0, the ladder is byte-identical to before.
