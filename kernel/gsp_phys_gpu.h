@@ -81,6 +81,15 @@ bool gsp_phys_ctrl_forward_enabled(void);
 bool gsp_phys_srv_ctxbuf_value(void);
 
 /*
+ * True when the gsp_phys_rmcall_srv_ctxcommit parameter is set (default 1).
+ * On the server-managed ctx-buffer path (gsp_phys_srv_ctxbuf=1) the ladder
+ * sends GPU_INITIALIZE_CTX + a PA-only GPU_PROMOTE_CTX for the server-reported
+ * MAIN buffer. Set 0 to run the pure server-managed shape (no client promote
+ * at all) for bisection.
+ */
+bool gsp_phys_srv_ctxcommit_value(void);
+
+/*
  * True when the gsp_phys_work_forward module parameter is set (default 0: the
  * guest's CE pushes stay software-emulated exactly as before). When set, the
  * sema service shadows each decoded CE push as one copy on the debugfs ladder's
