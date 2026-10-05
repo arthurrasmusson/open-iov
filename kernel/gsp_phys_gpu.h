@@ -90,6 +90,13 @@ bool gsp_phys_srv_ctxbuf_value(void);
 bool gsp_phys_srv_ctxcommit_value(void);
 
 /*
+ * gsp_phys_rmcall_channel: force one channel-alloc variant id on the GR
+ * ladder (0 = the promote-mode-selected default). 5 = V5 (client memdescs,
+ * no skip-ctxbuffer), 6 = V6 (SKIP_CTXBUFFER_ALLOC, KMD-managed ctx).
+ */
+int gsp_phys_rmcall_channel_value(void);
+
+/*
  * True when the gsp_phys_work_forward module parameter is set (default 0: the
  * guest's CE pushes stay software-emulated exactly as before). When set, the
  * sema service shadows each decoded CE push as one copy on the debugfs ladder's
