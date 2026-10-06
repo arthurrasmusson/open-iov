@@ -353,7 +353,8 @@ struct gsp_phys_gr_inline {
 struct gsp_phys_gr_submit {
 	const u32 *qmd;		/* 64 rewritten-QMD source words */
 	u32 qmd_words;		/* must be GSP_PHYS_GR_QMD_WORDS */
-	u64 qmd_va;		/* guest VA of the QMD (logging only) */
+	u64 qmd_va;		/* guest VA of the QMD buffer */
+	u64 qmd_hpa;		/* guest QMD buffer page HPA, or 0 */
 	const struct gsp_phys_gr_page *pages;
 	u32 n_pages;
 	const struct gsp_phys_gr_inline *inl;
