@@ -14548,8 +14548,17 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 								      n_shadow),
 					&sh_va);
 				if (!ret) {
-					u64 ptr_va = sh_va +
-						(pg->guest_va &
+					/*
+					 * Preserve the original pointer's page
+					 * offset: pg->guest_va is page-based,
+					 * but the QMD pair (still the guest's
+					 * value here) carries the exact entry
+					 * offset (e.g. program +0x800). Without
+					 * it the engine would fetch the wrong
+					 * slot of the copied page.
+					 */
+					u64 ptr_va = sh_va |
+						((u64)qmd[pg->qmd_word] &
 						 (GSP_PHYS_PAGE_SIZE - 1));
 
 					n_shadow++;
