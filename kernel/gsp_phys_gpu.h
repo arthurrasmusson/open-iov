@@ -294,6 +294,13 @@ int gsp_phys_rmcall_gr_prelude_value(void);
 int gsp_phys_rmcall_gr_qmdvirt_value(void);
 
 /*
+ * gsp_phys_rmcall_gr_pcas (default 1): emit the explicit
+ * SEND_PCAS_A/SEND_SIGNALING_PCAS_B pair (vendor turingPushPcas copy form);
+ * 0 emits the stock window-only shape (implicit IQ2M copy PCAS only).
+ */
+int gsp_phys_rmcall_gr_pcas_value(void);
+
+/*
  * gsp_phys_rmcall_gr_qmdwin (default 0): 1 relocates the forwarded GR
  * inline-QMD destination from the guest QMD VA to a dedicated module page
  * mapped at the proven engine-reachable window-0 VA 0x107000 (the PTE is
