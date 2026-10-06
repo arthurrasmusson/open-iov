@@ -3333,18 +3333,20 @@ static void svc_gr_cand_capture(struct svc_channel *ch,
 		svc_gr_cand.n_pointer, svc_gr_cand.n_inline);
 	if (push && push_len >= 16) {
 		u32 n = push_len / 4;
-		char buf[6 * 16 + 1];
-		u32 i, o = 0;
+		u32 i, j;
 
-		if (n > 32)
-			n = 32;
-		for (i = 0; i < n; i++) {
-			o += scnprintf(buf + o, sizeof(buf) - o, "%08x ",
-				       get_unaligned_le32(push + i * 4));
-			if (o >= sizeof(buf) - 12)
-				break;
+		if (n > 256)
+			n = 256;
+		for (i = 0; i < n; i += 16) {
+			char buf[160];
+			u32 o = 0;
+
+			for (j = i; j < i + 16 && j < n; j++)
+				o += scnprintf(buf + o, sizeof(buf) - o,
+					       "%08x ",
+					       get_unaligned_le32(push + j * 4));
+			pr_info("sema-gr: push[%u]: %s\n", i, buf);
 		}
-		pr_info("sema-gr: push[%u dwords]: %s\n", n, buf);
 	}
 }
 
