@@ -701,6 +701,12 @@ bool gsp_phys_boot_requested(void)
  */
 #define GSP_PHYS_RMCALL_FWCLIENT_MASK_FECS_PA_ONLY	(1u << 13)
 #define GSP_PHYS_RMCALL_FWCLIENT_MASK_FECS_VA_ONLY	(1u << 14)
+/*
+ * Mode-25 bisection bit 15: book the PRIV_ACCESS_MAP VA (the FWCLIENT entry
+ * form is init-only with no VA, while the golden9 form is combined PA+VA at
+ * VA_GOLDEN9_PRIV). One VA-only booking entry, like the accepted globals.
+ */
+#define GSP_PHYS_RMCALL_FWCLIENT_MASK_PRIV_VA_ONLY	(1u << 15)
 #define GSP_PHYS_RMCALL_GR_PROMOTE_MAX \
 	(GSP_PHYS_RMCALL_GR_PROMOTE_GOLDEN_EXEC)
 
@@ -11077,6 +11083,27 @@ static int gsp_phys_rmcall_gr_ctx_promote(void __iomem *bar0)
 					"GPU_PROMOTE_CTX (FECS VA-only)");
 			pr_info("vgsp-boot: rm-call: PROMOTE_CTX FECS VA-only: bufferId=9 va=0x%llx status=0x%x rpc_result=0x%x (hObject=0x%x)\n",
 				GSP_PHYS_RMCALL_VA_GOLDEN9_FECS, status,
+				rpc_result, boot_stage.rmcall_channel);
+		}
+
+		/*
+		 * Bit 15: the PRIV_ACCESS_MAP VA booking the FWCLIENT entry
+		 * form omits (it is init-only with no VA). One VA-only entry.
+		 */
+		if (mask & GSP_PHYS_RMCALL_FWCLIENT_MASK_PRIV_VA_ONLY) {
+			gsp_phys_rmcall_promote_entry_fill(p, 0, 10, 0,
+				GSP_PHYS_RMCALL_VA_GOLDEN9_PRIV, 0, 0, 0, 0);
+			p->entry_count = cpu_to_le32(1);
+			rpc_result = 0;
+			status = 0;
+			ret = gsp_phys_rmcall_control(bar0,
+					boot_stage.rmcall_subdevice,
+					GSP_PHYS_RMCALL_CTRL_GPU_PROMOTE_CTX,
+					p, sizeof(*p), 24, NULL, 0,
+					&rpc_result, &status,
+					"GPU_PROMOTE_CTX (PRIV VA-only)");
+			pr_info("vgsp-boot: rm-call: PROMOTE_CTX PRIV VA-only: bufferId=10 va=0x%llx status=0x%x rpc_result=0x%x (hObject=0x%x)\n",
+				GSP_PHYS_RMCALL_VA_GOLDEN9_PRIV, status,
 				rpc_result, boot_stage.rmcall_channel);
 		}
 	} else {
