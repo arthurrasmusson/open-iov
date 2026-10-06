@@ -802,7 +802,7 @@ bool gsp_phys_boot_requested(void)
  */
 #define GSP_PHYS_RMCALL_GR_PT_PAGES	8u
 #define GSP_PHYS_RMCALL_GR_PT_ENTRIES	32u
-#define GSP_PHYS_RMCALL_GR_SHADOW_PAGES	4u
+#define GSP_PHYS_RMCALL_GR_SHADOW_PAGES	24u
 
 /*
  * Channel alloc flags/internal flags (alloc/alloc_channel.h:141-143 bit 5 =
