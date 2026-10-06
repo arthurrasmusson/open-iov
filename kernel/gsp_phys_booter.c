@@ -13526,12 +13526,21 @@ EXPORT_SYMBOL_GPL(gsp_phys_backend_guest_ce_copy);
 #define GSP_PHYS_RMCALL_GR_INIT_VSPAN_C			0x208u
 #define GSP_PHYS_RMCALL_GR_INIT_NON_THROTTLED_C		0x2ecu
 #define GSP_PHYS_RMCALL_GR_INIT_SM_DISP_CTRL		0x250u
+/*
+ * NVC5C0_SET_QMD_VIRTUALIZATION_CONTROL (class/clc5c0.h): emitted between the
+ * compute init and the inline-QMD window when gsp_phys_rmcall_gr_qmdvirt=1
+ * (the default). Value enables IQ2M_ADDR_ENABLE (bit 16) and
+ * SEND_PCAS_ENABLE (bit 24).
+ */
+#define GSP_PHYS_RMCALL_GR_SET_QMD_VIRT_CONTROL		0x29cu
+#define GSP_PHYS_RMCALL_GR_QMD_VIRT_IQ2M_SEND_PCAS	0x01010000u
 #define GSP_PHYS_RMCALL_GR_SHARED_WINDOW_BASE		0x1000000u
 #define GSP_PHYS_RMCALL_GR_SPA_VERSION			0x0705u
 #define GSP_PHYS_RMCALL_GR_CWD_REFCOUNT			1536u
 #define GSP_PHYS_RMCALL_GR_CWD_LEVELS			64u
 #define GSP_PHYS_RMCALL_GR_MAX_SM_COUNT			24u
-/* Method block bound: init(152) + inline run(67) + PCAS(4) + REPORT_SEM(8). */
+/* Method block bound: init(152) + inline run(67) + PCAS(4) + REPORT_SEM(8) +
+ * the optional QMD-virt pair(2). */
 #define GSP_PHYS_RMCALL_GR_METHOD_WORDS		512u
 
 static u64 gsp_phys_gr_submitted;
@@ -13608,16 +13617,24 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 					   u64 sem_va, u32 sem_payload)
 {
 	u32 *p = pb;
+	int prelude = gsp_phys_rmcall_gr_prelude_value();
+	int qmdvirt = gsp_phys_rmcall_gr_qmdvirt_value();
 
 	p = gsp_phys_rmcall_build_gr_init(p);
+	if (qmdvirt)
+		p = gsp_phys_rmcall_push_gr(p,
+				GSP_PHYS_RMCALL_GR_SET_QMD_VIRT_CONTROL,
+				GSP_PHYS_RMCALL_GR_QMD_VIRT_IQ2M_SEND_PCAS);
 	/*
 	 * Verbatim replay: copy the captured GRCE prelude and the guest's
 	 * own inline-QMD run, keeping the method headers, and relocate only
 	 * the ADDRESS_A/B data words and the 64 QMD words exactly like the
 	 * rebuilt window. Only a contiguous 0x318 run is replayed; anything
-	 * else falls back to the rebuilt window.
+	 * else falls back to the rebuilt window. With
+	 * gsp_phys_rmcall_gr_prelude=0 (default) the rebuilt window is always
+	 * used even when a verbatim prelude is available.
 	 */
-	if (req && req->raw &&
+	if (prelude && req && req->raw &&
 	    req->raw_words >=
 		    (u32)req->raw_qmd_hdr + GSP_PHYS_RMCALL_GR_QMD_WINDOW_WORDS &&
 	    req->raw_qmd_end ==
@@ -13639,7 +13656,7 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 		pr_info("vgsp-gr: verbatim replay prelude+window words=%u qmd_hdr=%u\n",
 			pre, req->raw_qmd_hdr);
 	} else {
-		if (req && req->raw)
+		if (prelude && req && req->raw)
 			pr_info("vgsp-gr: raw prelude unusable n=%u hdr=%u end=%u; rebuilt window\n",
 				req->raw_words, req->raw_qmd_hdr,
 				req->raw_qmd_end);
@@ -14450,10 +14467,13 @@ gr_page_unmapped:
 	 */
 	if (qmd_dst_mem) {
 		memcpy(qmd_dst_mem, qmd, GSP_PHYS_GR_QMD_WORDS * 4);
-		put_unaligned_le32(GSP_PHYS_GR_QMD_SENTINEL, qmd_dst_mem);
+		put_unaligned_le32(GSP_PHYS_GR_QMD_SENTINEL,
+				   qmd_dst_mem +
+				   GSP_PHYS_GR_QMD_SENTINEL_WORD * 4);
 		wmb();
-		pr_info("vgsp-gr: QMD prewritten to dest 0x%llx (%u words, w0 sentinel=0x%08x)\n",
+		pr_info("vgsp-gr: QMD prewritten to dest 0x%llx (%u words, w%u sentinel=0x%08x; w0 left authentic)\n",
 			qmd_dst, GSP_PHYS_GR_QMD_WORDS,
+			GSP_PHYS_GR_QMD_SENTINEL_WORD,
 			GSP_PHYS_GR_QMD_SENTINEL);
 	}
 
@@ -14475,9 +14495,12 @@ gr_page_unmapped:
 		goto out;
 	}
 
-	pr_info("vgsp-gr: GR LAUNCH submitted h=0x%x push=0x%llx len=%u pages=%u shadow=%u qmd_va=0x%llx slot=%u words=%u token=0x%x; polling qmd_rel=%u ch_rel=0x%08x (<=%u ms)\n",
+	pr_info("vgsp-gr: GR LAUNCH submitted h=0x%x push=0x%llx len=%u pages=%u shadow=%u qmd_va=0x%llx slot=%u words=%u prelude=%d qmdvirt=%d token=0x%x; polling qmd_rel=%u ch_rel=0x%08x (<=%u ms)\n",
 		req->h_object, req->push_va, req->push_len, req->n_pages,
-		n_shadow, req->qmd_va, sub.slot, words, boot_stage.rmcall_token,
+		n_shadow, req->qmd_va, sub.slot, words,
+		gsp_phys_rmcall_gr_prelude_value(),
+		gsp_phys_rmcall_gr_qmdvirt_value(),
+		boot_stage.rmcall_token,
 		qmd_rel, want_ch, GSP_PHYS_RMCALL_GR_POLL_MS);
 	if (qmd_win_diag)
 		pr_info("vgsp-gr: qmd dest va=0x%llx pdeIndex=%u installed=%u win_mask=0x%x ensure_ret=%d\n",
@@ -14540,6 +14563,7 @@ gr_page_unmapped:
 						ud + GSP_PHYS_RMCALL_USERD_GPGET_OFF)
 					: 0;
 				u32 q0 = 0, q1 = 0, q23 = 0, q24 = 0, q25 = 0;
+				u32 q63 = 0;
 				u32 relw = 0;
 
 				{
@@ -14554,16 +14578,20 @@ gr_page_unmapped:
 						q23 = get_unaligned_le32(qp + 92);
 						q24 = get_unaligned_le32(qp + 96);
 						q25 = get_unaligned_le32(qp + 100);
+						q63 = get_unaligned_le32(
+							qp +
+							GSP_PHYS_GR_QMD_SENTINEL_WORD *
+								4);
 					}
 				}
 				if (qmd_rel_hpa)
 					relw = READ_ONCE(
 						*(u32 *)((u8 *)__va(qmd_rel_hpa) +
 							 qmd_rel_off));
-				pr_info("vgsp-gr: post-mortem gpget=%u->%u qmd_page w0=%08x w1=%08x w23..25=%08x %08x %08x relw=%08x iq2m=%s\n",
+				pr_info("vgsp-gr: post-mortem gpget=%u->%u qmd_page w0=%08x w1=%08x w23..25=%08x %08x %08x w63=%08x relw=%08x iq2m=%s\n",
 					sub.gpget, gpget_post, q0, q1, q23, q24,
-					q25, relw,
-					q0 == GSP_PHYS_GR_QMD_SENTINEL ?
+					q25, q63, relw,
+					q63 == GSP_PHYS_GR_QMD_SENTINEL ?
 						"not-run (sentinel intact)" :
 						"ran (page overwritten)");
 			}
