@@ -12173,6 +12173,11 @@ static int gsp_phys_rmcall_stage3(void __iomem *bar0)
 		 */
 		if (boot_stage.rmcall_gr_promote ==
 				GSP_PHYS_RMCALL_GR_PROMOTE_GOLDEN_SIBLING_COMMIT) {
+			if (!gsp_phys_rmcall_golden_enabled() ||
+			    !gsp_phys_gpu_enabled()) {
+				pr_err("vgsp-boot: rm-call: mode 31 requires gsp_phys_rmcall_golden=1 and gsp_phys_gpu=1 (the golden replay did not run); sibling A is not allocated and no promote is sent; the ladder aborts with no retry\n");
+				return -EINVAL;
+			}
 			ret = gsp_phys_rmcall_golden_sibling_alloc(bar0);
 			if (ret) {
 				pr_err("vgsp-boot: rm-call: mode 31 sibling A commit failed (%d); no V6 promote follows; the ladder aborts with no retry\n",
