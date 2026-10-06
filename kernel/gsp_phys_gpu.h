@@ -89,6 +89,13 @@ bool gsp_phys_srv_ctxbuf_value(void);
  * controls. gsp_phys_srv_ctxcommit_value() is true for any nonzero mode.
  */
 bool gsp_phys_srv_ctxcommit_value(void);
+
+/*
+ * gsp_phys_rmcall_srv_main_ignore (default 0): when set, the srv-ctx commit
+ * ignores a server-reported MAIN ctx buffer and forces the client
+ * INITIALIZE_CTX + VA-only promote fallback.
+ */
+bool gsp_phys_srv_main_ignore_value(void);
 int gsp_phys_srv_ctxcommit_mode(void);
 
 /*
@@ -104,6 +111,14 @@ int gsp_phys_rmcall_channel_value(void);
  * bit3 FECS_EVENT, bit4 PRIV_ACCESS_MAP, bit5 UNRESTRICTED_PRIV_ACCESS_MAP).
  */
 u32 gsp_phys_rmcall_fwclient_mask_value(void);
+
+/*
+ * gsp_phys_rmcall_golden_exec_shape (default 7): mode-28 golden execution
+ * channel shape bitmask. bit0 GPFIFO ring at VA_GPFIFO, bit1
+ * gpFifoEntries=8 (else the captured 32), bit2 sysmem USERD chunk (else the
+ * captured FBMEM slice).
+ */
+u32 gsp_phys_rmcall_golden_exec_shape_value(void);
 
 /*
  * gsp_phys_rmcall_golden (default 0): replay the stock client's golden-image
