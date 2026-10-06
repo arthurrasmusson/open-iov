@@ -301,6 +301,13 @@ int gsp_phys_rmcall_gr_qmdvirt_value(void);
 int gsp_phys_rmcall_gr_pcas_value(void);
 
 /*
+ * gsp_phys_rmcall_gr_pcas_two_step (default 0): set the QMD
+ * REQUIRE_SCHEDULING_PCAS bit and emit copy PCAS followed by a schedule-only
+ * PCAS; requires gsp_phys_rmcall_gr_pcas=1.
+ */
+int gsp_phys_rmcall_gr_pcas_two_step_value(void);
+
+/*
  * gsp_phys_rmcall_gr_qmdwin (default 0): 1 relocates the forwarded GR
  * inline-QMD destination from the guest QMD VA to a dedicated module page
  * mapped at the proven engine-reachable window-0 VA 0x107000 (the PTE is
