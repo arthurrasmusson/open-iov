@@ -185,6 +185,13 @@ push faults with an uncommitted GR context (`CTXNOTVALID`), and the
 the designed locked fail-safe (see
 [`08-physical-gpu-integration.md`](08-physical-gpu-integration.md) §7/§8).
 
+**Update (2026-10-06):** the GR frontier has moved past the context-commit
+stage. A forwarded guest CUDA launch now reaches the front-end (ring entry
+fetched, methods executed) but the inline launch-descriptor install has not
+been observed and no grid has dispatched; context validity at dispatch is ruled
+out. See
+[`../04-implementation/03-execution-frontier.md`](../04-implementation/03-execution-frontier.md).
+
 **Log signatures (guest side):**
 ```
 nvidia-uvm: ... Tracker entry for value N (sema VA 0x...) channel ID ... CE ...

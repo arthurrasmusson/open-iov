@@ -136,8 +136,11 @@ document:
   (the driver-API smoke passes).
 * **Needs improvement**: engine execution first — the backend is live and
   CE-class copies and their releases are forwarded to the physical copy engine
-  (default off) with a fault relay, but CUDA kernel execution is blocked on GR
-  engine-context validity — then the remaining reply fidelity (some consumed
+  (default off) with a fault relay, but for CUDA kernel execution the guest's
+  launch now reaches the front-end and the inline launch-descriptor install has
+  not been observed (context validity at dispatch is ruled out; see
+  [`../04-implementation/03-execution-frontier.md`](../04-implementation/03-execution-frontier.md))
+  — then the remaining reply fidelity (some consumed
   fields are still generic fallbacks), the memory/page-table model, Windows
   guest support, non-KVM hypervisors, and performance instrumentation. Each of
   these is tracked with explicit "known-unknowns" in

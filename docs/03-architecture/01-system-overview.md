@@ -174,9 +174,10 @@ decompiled and mapped (see `wiki/GSP-570.144W-Firmware-Analysis.md` and
    completes and the full CUDA driver-API smoke passes (`ALL OK` 64/64, copies
    matched). The execution backend is live: CE-class copies are
    forwarded to the physical copy engine (default off) with engine-authored
-   semaphore releases and a fault relay; kernel execution is blocked on GR
-   engine-context validity (see
-   [`08-physical-gpu-integration.md`](08-physical-gpu-integration.md)).
+   semaphore releases and a fault relay; for GR, a forwarded guest launch
+   reaches the front-end but the inline launch-descriptor install has not been
+   observed (no grid dispatched; context validity at dispatch is ruled out —
+   see [`../04-implementation/03-execution-frontier.md`](../04-implementation/03-execution-frontier.md)).
 
 The CUDA-side contract and the reply-fidelity rules are documented in
 [`../../userspace/cuda/docs/03-driver-and-gpu-interface.md` §9](../../userspace/cuda/docs/03-driver-and-gpu-interface.md)

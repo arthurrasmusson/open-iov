@@ -99,7 +99,10 @@ it where available. It is part of the multi-tenancy work.
 **How fast is it?**
 No published numbers yet: copy-engine-class work forwarding and engine-authored
 release + fault relay are implemented but default off, and GR/kernel execution
-is still the open frontier; even the initialization path has not been measured
+is still the open frontier (a forwarded guest launch reaches the front-end but
+the inline launch-descriptor install has not been observed — see
+[`../04-implementation/03-execution-frontier.md`](../04-implementation/03-execution-frontier.md));
+even the initialization path has not been measured
 under the project's methodology. Any performance claim will come with the
 methodology and the measurements together (see
 [`../05-operations/01-performance-correctness-security.md`](../05-operations/01-performance-correctness-security.md)).
