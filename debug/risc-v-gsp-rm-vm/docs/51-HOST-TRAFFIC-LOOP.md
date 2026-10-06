@@ -229,6 +229,21 @@ Next step for B5, concretely (each point is bounded and session-recorded):
 5. Then replay one captured stimulus message with the real image and record
    the reply/writes as the B5 session. Until a supervised capture exists,
    this stops at step 3–4 with the stub dispatcher.
+6. **Two-task wave (landed 2026-10-06).** `sim/msgq_attach.py` now discovers
+   the image's linked tasks from its own section/manifest records and
+   schedules the second one (the RM task) when the init task blocks:
+   `sim.libos_port.LibosPortNetwork` routes sends/receives/replies between
+   the modelled tasks with the firmware's own payload bytes, serves
+   `TASK_STATE_QUERY` with a modelled spurious/EINT trap state, and fixes the
+   synchronous receive semantics (a receive with a non-zero wait id blocks
+   instead of completing). Measured frontier: the RM task completes the boot
+   port handshake and then runs its own start-up past the 2M instruction cap
+   before its first further port syscall, so **no ring poll is reachable from
+   its entry inside the cap**; the report names the exact next semantics
+   (`missing_semantic.stage = second-task-frontier`): a data-driven post-init
+   resume point, the `GSP_ARGUMENTS_CACHED`/queue-init address handoff, and
+   the doorbell→consumer interrupt binding. Single-task behaviour is kept
+   with `--no-second-task` (and the old `task-state-query` classification).
 
 The seam for step 3 already exists: `HostTraffic(machine=..., shared_base=...)`
 uses the machine's RAM for the rings and `run_cycles` steps the core; the
