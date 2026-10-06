@@ -345,6 +345,9 @@ Backend boot, the real RM client, channel allocation and real CE copies are
 live; guest-forwarding and relay are default-off; GR execution and real guest
 page tables are the open `[planned]` parts (see
 [`11-physical-backend-guest-wiring.md`](11-physical-backend-guest-wiring.md)).
+That document's §0.4 draws the whole lifecycle on one page — init, running
+work, completion and teardown — with the module's function names and the
+current GR context-commit wall marked.
 
 ## 5. Scheduling and multi-tenancy
 
