@@ -9971,6 +9971,7 @@ static int gsp_phys_rmcall_golden_sibling_alloc(void __iomem *bar0)
 	if (ret)
 		return ret;
 	ch.instance_mem = gsp_phys_rmcall_mem_desc_fb(fb + 0x0000, 0x1000);
+	ch.userd_mem = gsp_phys_rmcall_mem_desc_fb(fb + 0x1000, 0x200);
 	ch.ramfc_mem = gsp_phys_rmcall_mem_desc_fb(fb + 0x2000, 0x1000);
 	ch.mthdbuf_mem = gsp_phys_rmcall_mem_desc_fb(fb + 0x3000, 0x1000);
 	ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
