@@ -598,16 +598,19 @@ int gsp_phys_rmcall_gr_prelude_value(void)
 EXPORT_SYMBOL_GPL(gsp_phys_rmcall_gr_prelude_value);
 
 /*
- * QMD virtualization control gate (default 1). When set, the GR launch block
- * emits NVC5C0_SET_QMD_VIRTUALIZATION_CONTROL (0x29c) = IQ2M_ADDR_ENABLE
- * (bit 16) | SEND_PCAS_ENABLE (bit 24) after the compute init and before the
- * inline-QMD window; 0 omits the method pair. Read at each launch.
+ * QMD virtualization control gate (default 0 after m26 falsified the
+ * hypothesis: on Turing the context init value is 0, native CUDA never
+ * writes 0x29c, and the nonzero enable alone does not schedule). When set,
+ * the GR launch block emits NVC5C0_SET_QMD_VIRTUALIZATION_CONTROL (0x29c) =
+ * IQ2M_ADDR_ENABLE (bit 16) | SEND_PCAS_ENABLE (bit 24) after the compute
+ * init and before the inline-QMD window; 0 omits the method pair. Read at
+ * each launch (controlled A/B knob only).
  */
-static int gsp_phys_rmcall_gr_qmdvirt_param = 1;
+static int gsp_phys_rmcall_gr_qmdvirt_param;
 module_param_named(gsp_phys_rmcall_gr_qmdvirt,
 		   gsp_phys_rmcall_gr_qmdvirt_param, int, 0644);
 MODULE_PARM_DESC(gsp_phys_rmcall_gr_qmdvirt,
-		 "Emit NVC5C0_SET_QMD_VIRTUALIZATION_CONTROL (0x29c = IQ2M_ADDR_ENABLE|SEND_PCAS_ENABLE) in the GR launch block (default 1; 0 omits the method pair)");
+		 "Emit NVC5C0_SET_QMD_VIRTUALIZATION_CONTROL (0x29c = IQ2M_ADDR_ENABLE|SEND_PCAS_ENABLE) in the GR launch block (default 0; 1 enables the A/B method pair)");
 
 int gsp_phys_rmcall_gr_qmdvirt_value(void)
 {
