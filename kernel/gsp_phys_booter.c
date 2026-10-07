@@ -16064,6 +16064,41 @@ static bool gsp_phys_gr_fault_active(void)
 }
 
 /*
+ * m95: program each GPC's MMU_CTRL from the hub's PFB MMU_CTRL, exactly like
+ * the real RM's grInitGPCMmuPRIRegs (read NV_PFB_PRI_MMU_CTRL, mask with
+ * the TU102 hub-to-GPC matching fields, write NV_PGPC_PRI_MMU_CTRL per GPC
+ * with the masked value). The matching fields are VM_PG_SIZE(0), COMP_FAULT(2), MISS_GRAN(4:3),
+ * CACHE_MODE(6:5), USE_PDB_BIG_PAGE_SIZE(11), ATOMIC_CAPABILITY_MODE(25:24),
+ * ATOMIC_CAPABILITY_SYS_NCOH_MODE(27). The SC_PDB the server programmed
+ * carries USE_VER2_PT_FORMAT + BIG_PAGE_SIZE (m93 INST dump), so a GPC-side
+ * MMU_CTRL that does not match the hub would make the GPC walker misread the
+ * page tables and refuse the SM I-fetch with MMU_NACK while hub-side reads
+ * still resolve. Gated by gsp_phys_rmcall_gr_gpc_mmu_init.
+ */
+#define GSP_PHYS_GR_PFB_PRI_MMU_CTRL	0x00100C80u
+#define GSP_PHYS_GR_GPC0_MMU_CTRL	0x00500880u
+#define GSP_PHYS_GR_GPC_MMU_STRIDE	0x8000u
+#define GSP_PHYS_GR_GPC_COUNT		6u
+#define GSP_PHYS_GR_GPC_MMU_MATCH_MASK	0x0b00087du
+
+static void gsp_phys_rmcall_gr_gpc_mmu_init(void __iomem *bar0)
+{
+	u32 hub = readl(bar0 + GSP_PHYS_GR_PFB_PRI_MMU_CTRL);
+	u32 wr = hub & GSP_PHYS_GR_GPC_MMU_MATCH_MASK;
+	unsigned int g;
+
+	for (g = 0; g < GSP_PHYS_GR_GPC_COUNT; g++) {
+		void __iomem *reg = bar0 + GSP_PHYS_GR_GPC0_MMU_CTRL +
+				    (unsigned long)g * GSP_PHYS_GR_GPC_MMU_STRIDE;
+		u32 old = readl(reg);
+
+		writel(wr, reg);
+		pr_info("vgsp-gr: GPC%u MMU_CTRL 0x%08x -> 0x%08x (hub 0x%08x, mask 0x%08x)\n",
+			g, old, wr, hub, GSP_PHYS_GR_GPC_MMU_MATCH_MASK);
+	}
+}
+
+/*
  * One forwarded GR launch on the ladder channel (see gsp_phys_booter.h). The
  * caller has resolved the launch's pages; every mapping is fresh or proven
  * unchanged, the QMD release0 and the channel release are authored either by
@@ -16745,6 +16780,8 @@ gr_page_unmapped:
 				le32_to_cpu(iv[172]), le32_to_cpu(iv[173]));
 		}
 	}
+	if (gsp_phys_rmcall_gr_gpc_mmu_init_value())
+		gsp_phys_rmcall_gr_gpc_mmu_init(bar0);
 	pr_info("vgsp-gr: GR LAUNCH submitted h=0x%x push=0x%llx len=%u pages=%u shadow=%u qmd_va=0x%llx slot=%u words=%u prelude=%d qmdvirt=%d token=0x%x; polling qmd_rel=%u ch_rel=0x%08x (<=%u ms)%s\n",
 		req->h_object, req->push_va, req->push_len, req->n_pages,
 		n_shadow, req->qmd_va, sub.slot, words,

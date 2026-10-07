@@ -340,6 +340,9 @@ int gsp_phys_rmcall_gr_shadow_win0_value(void);
 /* m91: keep the forwarded QMD pointer pairs at the guest VAs (default 0). */
 int gsp_phys_rmcall_gr_ptr_guest_value(void);
 
+/* m95: program GPC MMU_CTRL from PFB MMU_CTRL before a forwarded launch. */
+int gsp_phys_rmcall_gr_gpc_mmu_init_value(void);
+
 /* m72: append the vendor local-memory context block to the GR prelude so
  * SKEDCHECK05 LOCAL_MEMORY_TOTAL_SIZE passes (default 0); base VA and
  * per-TPC size are overridable for A/B runs. */
