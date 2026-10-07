@@ -337,6 +337,19 @@ int gsp_phys_rmcall_faultbuf_sys_value(void);
  * (proven small-PT line) instead of the window-1 scratch range (default 0). */
 int gsp_phys_rmcall_gr_shadow_win0_value(void);
 
+/* m72: append the vendor local-memory context block to the GR prelude so
+ * SKEDCHECK05 LOCAL_MEMORY_TOTAL_SIZE passes (default 0); base VA and
+ * per-TPC size are overridable for A/B runs. */
+int gsp_phys_rmcall_gr_lmem_en_value(void);
+unsigned int gsp_phys_rmcall_gr_lmem_base_value(void);
+unsigned int gsp_phys_rmcall_gr_lmem_tpc_size_value(void);
+
+/* m72: log SKED CWD/HWW register transitions during the launch poll. */
+int gsp_phys_rmcall_gr_skedrec_value(void);
+
+/* m73: use host-visible sysmem chunks for V7 instance/RAMFC (m62 shape). */
+int gsp_phys_rmcall_gr_inst_sys_value(void);
+
 /*
  * Ladder VAS ownership selector (gsp_phys_rmcall_vas_shared; default 0).
  * 0 = FERMI_VASPACE_A is allocated IS_EXTERNALLY_OWNED (historical ladder
