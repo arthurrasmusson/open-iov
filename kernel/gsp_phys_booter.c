@@ -16471,58 +16471,84 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 						&sh_va);
 				}
 				if (!ret) {
+					bool keep_guest =
+						gsp_phys_rmcall_gr_ptr_guest_value();
+
 					/*
-					 * Preserve the original pointer's page
-					 * offset: pg->guest_va is page-based,
-					 * but the QMD pair (still the guest's
-					 * value here) carries the exact entry
-					 * offset (e.g. program +0x800). Without
-					 * it the engine would fetch the wrong
-					 * slot of the copied page.
+					 * m91: the SM I-fetch at the shadow VA
+					 * NACKs (ESR MMU_NACK, PC=shadow) while
+					 * the FE reads the same PT line fine -
+					 * the SMs appear to walk the guest
+					 * subctx PDB, which maps the guest VAs
+					 * but not our window VAs. When
+					 * keep_guest is set, leave every QMD
+					 * pointer pair at the guest's original
+					 * value (as the real driver's captured
+					 * QMD carries them) and use only the
+					 * relocated QMD page (qmdwin, a proven
+					 * FE/ladder-VAS read).
 					 */
-					u64 ptr_va = sh_va |
-						((u64)qmd[pg->qmd_word] &
-						 (GSP_PHYS_PAGE_SIZE - 1));
+					if (keep_guest) {
+						pr_info("vgsp-gr: qmd_word %u pointer kept at guest VA 0x%08x%08x (shadow copy at 0x%llx unused)\n",
+							pg->qmd_word,
+							qmd[pg->qmd_word + 1],
+							qmd[pg->qmd_word],
+							sh_va);
+					} else {
+						/*
+						 * Preserve the original pointer's
+						 * page offset: pg->guest_va is
+						 * page-based, but the QMD pair
+						 * (still the guest's value here)
+						 * carries the exact entry offset
+						 * (e.g. program +0x800). Without
+						 * it the engine would fetch the
+						 * wrong slot of the copied page.
+						 */
+						u64 ptr_va = sh_va |
+							((u64)qmd[pg->qmd_word] &
+							 (GSP_PHYS_PAGE_SIZE - 1));
 
-					n_shadow++;
-					qmd[pg->qmd_word] = (u32)ptr_va;
-					qmd[pg->qmd_word + 1] =
-						(qmd[pg->qmd_word + 1] &
-						 ~0x1ffffu) |
-						((u32)(ptr_va >> 32) & 0x1ffffu);
-					/*
-					 * m68: the program-prefetch pair (w8
-					 * LO32(prefetch>>8), w31[8:0]
-					 * HI32(prefetch>>8)) still carried the
-					 * guest VA; a prefetch into our unmapped
-					 * VAS may be what cancels the QMD after
-					 * SKED schedules it. If the original
-					 * prefetch address lies in the page we
-					 * just shadowed, point it at the same
-					 * shadow copy (preserving SASS_VERSION /
-					 * prefetch size in w31).
-					 */
-					if (pg->qmd_word == 48) {
-						u64 orig_pref =
-							((u64)(qmd[31] &
-							       0x1ffu) << 40) |
-							((u64)qmd[8] << 8);
+						n_shadow++;
+						qmd[pg->qmd_word] = (u32)ptr_va;
+						qmd[pg->qmd_word + 1] =
+							(qmd[pg->qmd_word + 1] &
+							 ~0x1ffffu) |
+							((u32)(ptr_va >> 32) & 0x1ffffu);
+						/*
+						 * m68: the program-prefetch pair (w8
+						 * LO32(prefetch>>8), w31[8:0]
+						 * HI32(prefetch>>8)) still carried the
+						 * guest VA; a prefetch into our unmapped
+						 * VAS may be what cancels the QMD after
+						 * SKED schedules it. If the original
+						 * prefetch address lies in the page we
+						 * just shadowed, point it at the same
+						 * shadow copy (preserving SASS_VERSION /
+						 * prefetch size in w31).
+						 */
+						if (pg->qmd_word == 48) {
+							u64 orig_pref =
+								((u64)(qmd[31] &
+								       0x1ffu) << 40) |
+								((u64)qmd[8] << 8);
 
-						if ((orig_pref &
-						     ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) ==
-						    pg_va) {
-							u64 new_pref = ptr_va |
-								(orig_pref &
-								 (GSP_PHYS_PAGE_SIZE - 1));
+							if ((orig_pref &
+							     ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) ==
+							    pg_va) {
+								u64 new_pref = ptr_va |
+									(orig_pref &
+									 (GSP_PHYS_PAGE_SIZE - 1));
 
-							qmd[8] = (u32)(new_pref >> 8);
-							qmd[31] = (qmd[31] &
-								   ~0x1ffu) |
-								  ((u32)((new_pref >> 40)) &
-								   0x1ffu);
-							pr_info("vgsp-gr: program prefetch rewritten to shadow 0x%llx (was 0x%llx)\n",
-								new_pref,
-								orig_pref);
+								qmd[8] = (u32)(new_pref >> 8);
+								qmd[31] = (qmd[31] &
+									   ~0x1ffu) |
+									  ((u32)((new_pref >> 40)) &
+									   0x1ffu);
+								pr_info("vgsp-gr: program prefetch rewritten to shadow 0x%llx (was 0x%llx)\n",
+									new_pref,
+									orig_pref);
+							}
 						}
 					}
 					mapped = true;
