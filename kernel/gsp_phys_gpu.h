@@ -128,6 +128,14 @@ u32 gsp_phys_rmcall_golden_exec_shape_value(void);
 bool gsp_phys_rmcall_golden_enabled(void);
 
 /*
+ * True when gsp_phys_rmcall_ctxshare_force is set (default 0): allocate
+ * FERMI_CONTEXT_SHARE_A on the ladder TSG before the golden replay for any GR
+ * promote mode, so the mode-31 execution channel V6 attaches to the share
+ * while the mode-31 construct/commit flow stays intact.
+ */
+bool gsp_phys_rmcall_ctxshare_force_value(void);
+
+/*
  * True when the gsp_phys_work_forward module parameter is set (default 0: the
  * guest's CE pushes stay software-emulated exactly as before). When set, the
  * sema service shadows each decoded CE push as one copy on the debugfs ladder's
