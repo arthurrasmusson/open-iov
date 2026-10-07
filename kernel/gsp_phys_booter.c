@@ -10393,6 +10393,13 @@ static int gsp_phys_rmcall_golden_sibling_alloc(void __iomem *bar0)
 		cpu_to_le32(GSP_PHYS_RMCALL_GOLDEN_GPFIFO_ENTRIES);
 	ch.engine_type = cpu_to_le32(GSP_PHYS_RMCALL_ENGINE_GR0);
 	ch.flags = cpu_to_le32(GSP_PHYS_RMCALL_CHANNEL_FLAG_GOLDEN9_SIBLING_A);
+	/*
+	 * ctxshare_force probe: only the execution channel V6 takes the share;
+	 * the commit carrier A stays share-less so its mode-31 promote behaves
+	 * exactly as the proven configuration (m59 showed A+share rejects).
+	 */
+	if (gsp_phys_rmcall_ctxshare_force_value())
+		ch.h_context_share = cpu_to_le32(0);
 	ch.internal_flags = cpu_to_le32(
 		GSP_PHYS_RMCALL_CHANNEL_INTERNALFLAGS_PRIV_KERNEL);
 	ret = gsp_phys_rmcall_alloc_fb_mem(bar0,
