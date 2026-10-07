@@ -31,6 +31,8 @@ import time
 DEV = "/sys/bus/pci/devices/0000:01:00.0/resource0"
 REGS = [
     (0x000200, "PMC_ENABLE"),
+    (0x400100, "PGRAPH_INTR"),
+    (0x40013C, "PGRAPH_INTR_EN"),
     (0x400700, "PGRAPH_STATUS"),
     (0x400504, "GRFIFO_STATUS"),
     (0x400704, "TRAPPED_ADDR"),

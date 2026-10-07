@@ -16727,7 +16727,7 @@ gr_page_unmapped:
 						ioread32(bar0 + 0x0040a508u),
 						ioread32(bar0 + 0x0040a50cu));
 				if (bar0)
-					pr_info("vgsp-gr: SKED readback: HWW_ESR=0x%08x HWW_EN=0x%08x INFO1=0x%08x INFO2=0x%08x INFO3=0x%08x CWD_T0=0x%08x CWD_T1=0x%08x CWD_T2=0x%08x ACT=0x%08x FECS_CTX=0x%08x CWD_FS=0x%08x\n",
+					pr_info("vgsp-gr: SKED readback: HWW_ESR=0x%08x HWW_EN=0x%08x INFO1=0x%08x INFO2=0x%08x INFO3=0x%08x CWD_T0=0x%08x CWD_T1=0x%08x CWD_T2=0x%08x ACT=0x%08x FECS_CTX=0x%08x CWD_FS=0x%08x PGRAPH_INTR=0x%08x INTR_EN=0x%08x\n",
 						ioread32(bar0 + 0x00407020u),
 						ioread32(bar0 + 0x00407024u),
 						ioread32(bar0 + 0x00407028u),
@@ -16738,7 +16738,9 @@ gr_page_unmapped:
 						ioread32(bar0 + 0x00407068u),
 						ioread32(bar0 + 0x00407054u),
 						ioread32(bar0 + 0x00409b00u),
-						ioread32(bar0 + 0x00405b00u));
+						ioread32(bar0 + 0x00405b00u),
+						ioread32(bar0 + 0x00400100u),
+						ioread32(bar0 + 0x0040013cu));
 				if (bar0)
 					pr_info("vgsp-gr: SKED watermark[0..15]=0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x\n",
 						ioread32(bar0 + 0x004070a0u),
