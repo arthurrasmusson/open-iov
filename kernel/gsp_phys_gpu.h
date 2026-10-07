@@ -354,6 +354,10 @@ int gsp_phys_rmcall_gr_inst_sys_value(void);
  * ordering; default 0 = legacy R1-after-F2). */
 int gsp_phys_rmcall_gr_r1_first_value(void);
 
+/* m76: send the R2 #1073/#1075/#1077 lane tail after the mode-35 lane
+ * enable (TSG preempt bWait, device-sched off, perf boost; default 0). */
+int gsp_phys_rmcall_gr_lane_tail_value(void);
+
 /*
  * Ladder VAS ownership selector (gsp_phys_rmcall_vas_shared; default 0).
  * 0 = FERMI_VASPACE_A is allocated IS_EXTERNALLY_OWNED (historical ladder
