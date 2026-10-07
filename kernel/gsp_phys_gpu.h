@@ -362,6 +362,10 @@ int gsp_phys_rmcall_gr_lane_tail_value(void);
  * 4=#1063 device-sched); default 0 = send all. */
 int gsp_phys_rmcall_gr_lane_skip_value(void);
 
+/* m83: mode-35 error notifier as host sysmem so the RM's channel-error
+ * records are readable (default 0 = server FBMEM). */
+int gsp_phys_rmcall_gr_notifier_sys_value(void);
+
 /*
  * Ladder VAS ownership selector (gsp_phys_rmcall_vas_shared; default 0).
  * 0 = FERMI_VASPACE_A is allocated IS_EXTERNALLY_OWNED (historical ladder
