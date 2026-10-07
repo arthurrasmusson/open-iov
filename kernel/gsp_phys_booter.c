@@ -17021,6 +17021,20 @@ gr_page_unmapped:
 						ioread32(bar0 + 0x00405b00u),
 						ioread32(bar0 + 0x00400100u),
 						ioread32(bar0 + 0x0040013cu));
+				if (bar0) {
+					u32 g;
+
+					for (g = 0; g < 6; g++) {
+						u32 b = 0x00500000u +
+							g * 0x8000u;
+
+						pr_info("vgsp-gr: post-mortem GPC%u exc=0x%08x act1=0x%08x mmuesr=0x%08x\n",
+							g,
+							ioread32(bar0 + b + 0x2c90u),
+							ioread32(bar0 + b + 0x2c84u),
+							ioread32(bar0 + b + 0x324u));
+					}
+				}
 				if (bar0)
 					pr_info("vgsp-gr: SKED watermark[0..15]=0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x\n",
 						ioread32(bar0 + 0x004070a0u),
