@@ -350,6 +350,10 @@ int gsp_phys_rmcall_gr_skedrec_value(void);
 /* m73: use host-visible sysmem chunks for V7 instance/RAMFC (m62 shape). */
 int gsp_phys_rmcall_gr_inst_sys_value(void);
 
+/* m74: send the R1 VA booking before F2's mapped-MAIN promote (image-init
+ * ordering; default 0 = legacy R1-after-F2). */
+int gsp_phys_rmcall_gr_r1_first_value(void);
+
 /*
  * Ladder VAS ownership selector (gsp_phys_rmcall_vas_shared; default 0).
  * 0 = FERMI_VASPACE_A is allocated IS_EXTERNALLY_OWNED (historical ladder
