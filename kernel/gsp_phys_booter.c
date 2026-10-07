@@ -17113,6 +17113,46 @@ gr_page_unmapped:
 		}
 		pr_info("vgsp-gr: guest data identity-map: %u pages in the engine tree, %u failed (pt pages=%u)\n",
 			dmapped, dfailed, boot_stage.rmcall_gr_data_pt_n);
+		if (gsp_phys_rmcall_gr_recommit_value()) {
+			struct gsp_phys_rmcall_pdb_params rp;
+			struct {
+				__le32 h_va_space;
+				__le32 ch_id;
+				__le32 sub_device_id;
+			} up;
+			u32 rr = 0, st = 0;
+			int rc;
+
+			memset(&rp, 0, sizeof(rp));
+			rp.phys_address = cpu_to_le64((u64)
+				gsp_phys_chunk_page_dma(
+					&boot_stage.rmcall_chunks
+					 [GSP_PHYS_RMCALL_BUF_VASPDB], 0));
+			rp.num_entries = cpu_to_le32(
+				GSP_PHYS_RMCALL_PDB_NUM_ENTRIES);
+			rp.flags = cpu_to_le32(
+				GSP_PHYS_RMCALL_PDB_FLAG_APERTURE_SYSMEM_NONCOH |
+				GSP_PHYS_RMCALL_PDB_FLAG_ALL_CHANNELS);
+			rp.h_va_space = cpu_to_le32(boot_stage.rmcall_vas);
+			memset(&up, 0, sizeof(up));
+			up.h_va_space = cpu_to_le32(boot_stage.rmcall_vas);
+			rc = gsp_phys_rmcall_control(bar0,
+					boot_stage.rmcall_device, 0x801814u,
+					&up, sizeof(up), sizeof(up), NULL, 0,
+					&rr, &st, "DMA_UNSET_PAGE_DIRECTORY");
+			pr_info("vgsp-gr: re-commit UNSET: ret=%d status=0x%x rpc=0x%x\n",
+				rc, st, rr);
+			rr = 0;
+			st = 0;
+			rc = gsp_phys_rmcall_control(bar0,
+					boot_stage.rmcall_device,
+					GSP_PHYS_RMCALL_CTRL_DMA_SET_PAGE_DIRECTORY,
+					&rp, sizeof(rp), sizeof(rp), &rp,
+					sizeof(rp), &rr, &st,
+					"DMA_SET_PAGE_DIRECTORY re-commit");
+			pr_info("vgsp-gr: re-commit SET: ret=%d status=0x%x rpc=0x%x\n",
+				rc, st, rr);
+		}
 	}
 	if (gsp_phys_rmcall_gr_gpc_mmu_init_value())
 		gsp_phys_rmcall_gr_gpc_mmu_init(bar0);

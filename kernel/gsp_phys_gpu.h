@@ -352,6 +352,9 @@ int gsp_phys_rmcall_gr_mail_patch_value(void);
 /* m106: pre-install the data PT window pool in stage 3. */
 int gsp_phys_rmcall_gr_data_prewin_value(void);
 
+/* m113: re-register the VAS page directory after planting data. */
+int gsp_phys_rmcall_gr_recommit_value(void);
+
 /* m72: append the vendor local-memory context block to the GR prelude so
  * SKEDCHECK05 LOCAL_MEMORY_TOTAL_SIZE passes (default 0); base VA and
  * per-TPC size are overridable for A/B runs. */
