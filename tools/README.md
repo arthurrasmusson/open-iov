@@ -8,6 +8,7 @@ Collection of scripts and utilities for vGPU development, debugging, and testing
 tools/
 ├── module_ops/           # Kernel module load/unload/reload utilities
 ├── debug/                # Debugging and diagnostic tools
+├── gr-regs/              # Read-only GR/FECS/SKED register sampler + ground truth
 ├── test/                 # Test runners and validation scripts
 ├── vm/                   # VM/QEMU management for vGPU testing
 ├── firmware/             # GSP firmware management
