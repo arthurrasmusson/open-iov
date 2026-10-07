@@ -3263,7 +3263,7 @@ struct svc_gr_data {
  * managed region at an affine-relocated VA and the pointers in the bank
  * pages are rewritten to match.
  */
-#define SVC_GR_DATA_WINS_MAX	64
+#define SVC_GR_DATA_WINS_MAX	31
 struct svc_gr_data_win {
 	u64 va_base;		/* guest window base (2 MB aligned) */
 	u64 reloc_base;		/* relocated window base */
