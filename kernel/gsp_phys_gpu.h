@@ -329,6 +329,10 @@ int gsp_phys_rmcall_gr_qmdwin_value(void);
  * semaphore so engine completion is always observable (default 0). */
 int gsp_phys_rmcall_gr_rel_mod_value(void);
 
+/* m66: register the mode-35 TSG fault buffers as host sysmem so engine fault
+ * entries are host-readable (default 0 = server FBMEM first). */
+int gsp_phys_rmcall_faultbuf_sys_value(void);
+
 /*
  * Ladder VAS ownership selector (gsp_phys_rmcall_vas_shared; default 0).
  * 0 = FERMI_VASPACE_A is allocated IS_EXTERNALLY_OWNED (historical ladder
