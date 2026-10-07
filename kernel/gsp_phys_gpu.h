@@ -370,6 +370,10 @@ int gsp_phys_rmcall_gr_notifier_sys_value(void);
  * (default 0). */
 int gsp_phys_rmcall_gr_img_probe_value(void);
 
+/* m86: hex bytes applied to the forwarded launch's program page at the QMD
+ * program offset (default empty). */
+const char *gsp_phys_rmcall_gr_override_hex_value(void);
+
 /*
  * Ladder VAS ownership selector (gsp_phys_rmcall_vas_shared; default 0).
  * 0 = FERMI_VASPACE_A is allocated IS_EXTERNALLY_OWNED (historical ladder
