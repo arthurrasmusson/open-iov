@@ -7330,6 +7330,31 @@ static int gsp_phys_rmcall_map_pt_window(void __iomem *bar0)
 	 * tables. This mirrors the ctx-window installs above, which the
 	 * engine honours (post-commit installs are accepted but ineffective).
 	 */
+	/*
+	 * m108/m111: allocate and fill the mail message page in stage 3,
+	 * where dma_alloc_coherent demonstrably works (the launch-time
+	 * allocation failed silently in m106/m107). Unconditional so the
+	 * mail injection works with or without the data pool.
+	 */
+	if (!boot_stage.rmcall_gr_mail.pages) {
+		static const char mail[] =
+			"the little gpu man says you've got mail";
+
+		if (!gsp_phys_chunk_alloc(boot_stage.pdev,
+					  &boot_stage.rmcall_gr_mail, 1u)) {
+			gsp_phys_chunk_zero(&boot_stage.rmcall_gr_mail);
+			memcpy(gsp_phys_chunk_page_va(
+					&boot_stage.rmcall_gr_mail, 0),
+			       mail, sizeof(mail));
+			dma_wmb();
+			pr_info("vgsp-boot: rm-call: mail page prepared (%u bytes, dma=0x%llx)\n",
+				(u32)sizeof(mail),
+				(u64)gsp_phys_chunk_page_dma(
+					&boot_stage.rmcall_gr_mail, 0));
+		} else {
+			pr_err("vgsp-boot: rm-call: mail page allocation failed\n");
+		}
+	}
 	if (gsp_phys_rmcall_gr_data_prewin_value()) {
 		struct gsp_phys_rmcall_update_pde2_params dp;
 		unsigned int k;
@@ -7371,29 +7396,6 @@ static int gsp_phys_rmcall_map_pt_window(void __iomem *bar0)
 			}
 			/* the install may zero the PT page; leaves come later */
 			gsp_phys_chunk_zero(dpt);
-		}
-		/*
-		 * m108: allocate and fill the mail message page here, where
-		 * dma_alloc_coherent demonstrably works (the pool above); the
-		 * launch-time allocation failed silently in m106/m107.
-		 */
-		if (!boot_stage.rmcall_gr_mail.pages) {
-			static const char mail[] =
-				"the little gpu man says you've got mail";
-
-			if (!gsp_phys_chunk_alloc(boot_stage.pdev,
-						  &boot_stage.rmcall_gr_mail,
-						  1u)) {
-				gsp_phys_chunk_zero(&boot_stage.rmcall_gr_mail);
-				memcpy(gsp_phys_chunk_page_va(
-						&boot_stage.rmcall_gr_mail, 0),
-				       mail, sizeof(mail));
-				dma_wmb();
-				pr_info("vgsp-boot: rm-call: mail page prepared (%u bytes)\n",
-					(u32)sizeof(mail));
-			} else {
-				pr_err("vgsp-boot: rm-call: mail page allocation failed\n");
-			}
 		}
 		pr_info("vgsp-boot: rm-call: data PT pool installed: %u windows at pdeIndex %u..%u (VA 0x%llx..0x%llx)\n",
 			GSP_PHYS_RMCALL_GR_DATA_WINS,
