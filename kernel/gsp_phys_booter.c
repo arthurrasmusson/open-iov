@@ -16672,8 +16672,7 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 					boot_stage.rmcall_gr_data_pt
 						[GSP_PHYS_RMCALL_GR_DATA_WINS - 1].pages);
 				{
-					u64 mva = GSP_PHYS_RMCALL_VA_BASE +
-						  0x1f0000ULL;
+					u64 mva = 0x1f0000ULL;
 					int mret = -EINVAL;
 
 					if (boot_stage.rmcall_gr_mail.pages)
