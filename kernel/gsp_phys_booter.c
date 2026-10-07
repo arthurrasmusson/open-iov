@@ -16632,7 +16632,12 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 			    gsp_phys_rmcall_gr_mail_patch_value()) {
 				u32 *w = (u32 *)sh_page;
 
-				if (!w[0] && !w[1]) {
+				pr_info("vgsp-gr: bank4 inject entry: w0=%08x w1=%08x mail.pages=%u pt31.pages=%u\n",
+					w[0], w[1],
+					boot_stage.rmcall_gr_mail.pages,
+					boot_stage.rmcall_gr_data_pt
+						[GSP_PHYS_RMCALL_GR_DATA_WINS - 1].pages);
+				{
 					static const char mail[] =
 						"the little gpu man says you've got mail";
 					u64 mva = GSP_PHYS_RMCALL_VA_GR_DATA_BASE +
@@ -17045,6 +17050,11 @@ gr_page_unmapped:
 		goto out;
 	}
 
+	pr_info("vgsp-gr: launch opts: mail_patch=%d data_prewin=%d pte_kind=%d ptr_guest=%d\n",
+		gsp_phys_rmcall_gr_mail_patch_value(),
+		gsp_phys_rmcall_gr_data_prewin_value(),
+		gsp_phys_rmcall_gr_pte_kind_value(),
+		gsp_phys_rmcall_gr_ptr_guest_value());
 	{
 		struct gsp_phys_boot_chunk *inst_c =
 			&boot_stage.rmcall_chunks[GSP_PHYS_RMCALL_BUF_INSTANCE];
