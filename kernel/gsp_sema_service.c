@@ -9606,7 +9606,7 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu)
 			if (v < 0x10000000ULL || v >= (1ULL << 47) ||
 			    (v & 3))
 				continue;
-			wv = v & ~0x1fffffULL;
+			wv = v & ~(u64)(SEMA_PAGE_SIZE - 1);
 			for (w = 0; w < n_cand; w++)
 				if (wins[w] == wv)
 					break;
@@ -9618,7 +9618,7 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu)
 	 * into the engine-walkable main-PT window (0x110000 onward, fresh
 	 * PTE lines; the commit-time snapshot only preserves that window). */
 	for (w = 0; w < n_cand; w++) {
-		u64 base = wins[w] & ~0x1fffffULL;
+		u64 base = wins[w];
 		u32 p;
 
 		for (p = 0; p < SVC_GR_DATA_PAGES_PER_PTR; p++) {
