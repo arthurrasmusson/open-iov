@@ -1012,6 +1012,24 @@ int gsp_phys_rmcall_gr_pte_kind_value(void)
 EXPORT_SYMBOL_GPL(gsp_phys_rmcall_gr_pte_kind_value);
 
 /*
+ * m104: when the forwarded launch's bank-4 (c[0x4]) page is empty, inject the
+ * demo message page (module chunk) at a server-managed VA and point
+ * c[0x4][0x0] at it, so the mail_kernel's __device__ kMail read resolves.
+ * Default 0.
+ */
+static int gsp_phys_rmcall_gr_mail_patch_param;
+module_param_named(gsp_phys_rmcall_gr_mail_patch,
+		   gsp_phys_rmcall_gr_mail_patch_param, int, 0644);
+MODULE_PARM_DESC(gsp_phys_rmcall_gr_mail_patch,
+		 "Inject the mail_kernel message page when bank-4 is empty (default 0)");
+
+int gsp_phys_rmcall_gr_mail_patch_value(void)
+{
+	return gsp_phys_rmcall_gr_mail_patch_param;
+}
+EXPORT_SYMBOL_GPL(gsp_phys_rmcall_gr_mail_patch_value);
+
+/*
  * m95: program each GPC's MMU_CTRL from the hub's PFB MMU_CTRL (the real RM's
  * grInitGPCMmuPRIRegs matching-fields copy) before a forwarded launch. The
  * GPC-side walker refuses the SM I-fetch with MMU_NACK while hub-side reads

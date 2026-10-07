@@ -2150,6 +2150,8 @@ static struct gsp_phys_boot_stage {
 	 */
 	struct gsp_phys_boot_chunk rmcall_gr_qmdwin;
 	u64 rmcall_gr_qmdwin_va;	/* planted VA; 0 = guest destination */
+	/* m104: module page holding the injected mail_kernel message. */
+	struct gsp_phys_boot_chunk rmcall_gr_mail;
 	/* m99: guest data identity-map table branches (see the PD*_MAX block). */
 	struct gsp_phys_boot_chunk
 		rmcall_gr_data_pd1[GSP_PHYS_RMCALL_GR_DATA_PD1_MAX];
@@ -16545,6 +16547,39 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 				gsp_phys_gr_rewrite_data_vars((u32 *)sh_page,
 					GSP_PHYS_PAGE_SIZE / 4, req,
 					(pg->qmd_word - 32) / 2);
+			if (pg->hpa && pg->qmd_word == 40u &&
+			    gsp_phys_rmcall_gr_mail_patch_value()) {
+				u32 *w = (u32 *)sh_page;
+
+				if (!w[0] && !w[1]) {
+					static const char mail[] =
+						"the little gpu man says you've got mail";
+					u64 mva = 0x11ff00000ULL;
+
+					if (!boot_stage.rmcall_gr_mail.pages &&
+					    !gsp_phys_chunk_alloc(boot_stage.pdev,
+							&boot_stage.rmcall_gr_mail,
+							1)) {
+						gsp_phys_chunk_zero(
+							&boot_stage.rmcall_gr_mail);
+						memcpy(gsp_phys_chunk_page_va(
+							&boot_stage.rmcall_gr_mail,
+							0), mail, sizeof(mail));
+						dma_wmb();
+					}
+					if (boot_stage.rmcall_gr_mail.pages &&
+					    !gsp_phys_rmcall_gr_map_va_locked(
+						    bar0, mva,
+						    (u64)gsp_phys_chunk_page_dma(
+							&boot_stage.rmcall_gr_mail, 0),
+						    boot_stage.rmcall_gr_submit_epoch)) {
+						w[0] = (u32)mva;
+						w[1] = (u32)(mva >> 32);
+						pr_info("vgsp-gr: bank4 mail base injected: c[0x4][0x0]=0x%llx (message page mapped)\n",
+							mva);
+					}
+				}
+			}
 			/*
 			 * m98: dump the program prologue (qmd_word 48, from
 			 * the QMD's in-page entry offset) and the param/const-0

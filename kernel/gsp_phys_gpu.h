@@ -346,6 +346,9 @@ int gsp_phys_rmcall_gr_gpc_mmu_init_value(void);
 /* m96: KIND (63:56) for window-0 shadow PTEs (0 = historical kind 0). */
 int gsp_phys_rmcall_gr_pte_kind_value(void);
 
+/* m104: inject the mail_kernel message page when bank-4 is empty. */
+int gsp_phys_rmcall_gr_mail_patch_value(void);
+
 /* m72: append the vendor local-memory context block to the GR prelude so
  * SKEDCHECK05 LOCAL_MEMORY_TOTAL_SIZE passes (default 0); base VA and
  * per-TPC size are overridable for A/B runs. */
