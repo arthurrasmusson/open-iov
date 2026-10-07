@@ -16357,6 +16357,13 @@ static void gsp_phys_gr_rewrite_data_vars(u32 *w, u32 n_words,
 			if (mirror) {
 				mirror[k] = (u32)v;
 				mirror[k + 1] = (u32)(v >> 32);
+				/* m130: prove the guest-page write landed. */
+				if (rew < 16)
+					pr_info("vgsp-gr: bank %u mirror @0x%x wrote 0x%llx readback 0x%llx\n",
+						bank, k * 4, v,
+						get_unaligned_le64(
+							(const u8 *)mirror +
+							k * 4));
 			}
 			rew++;
 			break;
