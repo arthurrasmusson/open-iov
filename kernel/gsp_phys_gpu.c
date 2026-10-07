@@ -796,6 +796,25 @@ unsigned int gsp_phys_rmcall_gr_lmem_tpc_size_value(void)
 EXPORT_SYMBOL_GPL(gsp_phys_rmcall_gr_lmem_tpc_size_value);
 
 /*
+ * m78 lane-enable skip mask (gsp_phys_rmcall_gr_lane_skip; default 0). Bit 0
+ * skips R2 #1059 GR_SET_CTXSW_PREEMPTION_MODE (CILP), bit 1 skips #1061
+ * SET_TIMESLICE, bit 2 skips #1063 device-sched. Used to bisect which
+ * lane-enable control arms the enqueue and which one leaves the scheduling
+ * state that ends in the dispatch-time context save.
+ */
+static int gsp_phys_rmcall_gr_lane_skip_param;
+module_param_named(gsp_phys_rmcall_gr_lane_skip,
+		   gsp_phys_rmcall_gr_lane_skip_param, int, 0644);
+MODULE_PARM_DESC(gsp_phys_rmcall_gr_lane_skip,
+		 "Skip lane-enable controls: 1=#1059 CILP, 2=#1061 timeslice, 4=#1063 device-sched (default 0)");
+
+int gsp_phys_rmcall_gr_lane_skip_value(void)
+{
+	return gsp_phys_rmcall_gr_lane_skip_param;
+}
+EXPORT_SYMBOL_GPL(gsp_phys_rmcall_gr_lane_skip_value);
+
+/*
  * m76 lane tail (gsp_phys_rmcall_gr_lane_tail; default 0). When set, the
  * mode-35 lane enable also sends the R2 capture's tail after #1063: TSG
  * PREEMPT (bWait=1, #1073), device-sched disable (#1075) and the

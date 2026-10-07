@@ -358,6 +358,10 @@ int gsp_phys_rmcall_gr_r1_first_value(void);
  * enable (TSG preempt bWait, device-sched off, perf boost; default 0). */
 int gsp_phys_rmcall_gr_lane_tail_value(void);
 
+/* m78: skip lane-enable controls by bit (1=#1059 CILP, 2=#1061 timeslice,
+ * 4=#1063 device-sched); default 0 = send all. */
+int gsp_phys_rmcall_gr_lane_skip_value(void);
+
 /*
  * Ladder VAS ownership selector (gsp_phys_rmcall_vas_shared; default 0).
  * 0 = FERMI_VASPACE_A is allocated IS_EXTERNALLY_OWNED (historical ladder
