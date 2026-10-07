@@ -366,6 +366,10 @@ int gsp_phys_rmcall_gr_lane_skip_value(void);
  * records are readable (default 0 = server FBMEM). */
 int gsp_phys_rmcall_gr_notifier_sys_value(void);
 
+/* m84: stage-4 CE read-back of the GR context image header + subctx header
+ * (default 0). */
+int gsp_phys_rmcall_gr_img_probe_value(void);
+
 /*
  * Ladder VAS ownership selector (gsp_phys_rmcall_vas_shared; default 0).
  * 0 = FERMI_VASPACE_A is allocated IS_EXTERNALLY_OWNED (historical ladder
