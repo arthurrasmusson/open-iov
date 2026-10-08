@@ -1,0 +1,38 @@
+# Open-IOV editor defaults. Per-area .clang-format files govern C layout;
+# tools must not mass-reformat existing files (see
+# docs/07-developers/onboarding-and-standards.md section 3).
+
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.md]
+trim_trailing_whitespace = false
+
+[Makefile]
+indent_style = tab
+indent_size = 8
+
+# Host kernel module: Linux kernel C style (tabs, tab width 8, ~80 columns).
+[kernel/**.{c,h}]
+indent_style = tab
+indent_size = 8
+tab_width = 8
+
+# Userspace library: LLVM base, 4 spaces, ~100 columns.
+[userspace/**.{c,h}]
+indent_style = space
+indent_size = 4
+tab_width = 4
+
+# Tools: LLVM base, 4 spaces, ~100 columns.
+[tools/**.{c,h}]
+indent_style = space
+indent_size = 4
+tab_width = 4
