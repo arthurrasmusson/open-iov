@@ -1,0 +1,5 @@
+mode=emit
+date=2026-10-08T07:01:11Z
+host=majik-envy
+deterministic CPU computation via --emit-expected
+(no usable host GPU; rerun ./oracle.sh when one is available)

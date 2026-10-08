@@ -1,0 +1,3 @@
+RESULT bench threads=8192 iters=250000 bad=0 value=0.00999368541
+TIMING bench ms=0.000 gflops=0.00 (emit mode: no GPU)
+STATUS OK

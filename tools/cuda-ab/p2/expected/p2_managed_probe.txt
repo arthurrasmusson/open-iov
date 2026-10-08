@@ -1,0 +1,2 @@
+PROBE managed state=no-oracle-gpu note=emit-mode
+STATUS OK

@@ -1,0 +1,10 @@
+P2PRINT hello i=0
+P2PRINT hello i=1
+P2PRINT hello i=2
+P2PRINT hello i=3
+P2PRINT second c=Z v=7
+ERR launch grid0 rc=9 name=invalid configuration argument
+ERR launch block0 rejected=1
+ERR cleared rc=0
+RESULT errmode grid0_bad=0 block0_bad=0 clear_bad=0 recovered=1
+STATUS OK

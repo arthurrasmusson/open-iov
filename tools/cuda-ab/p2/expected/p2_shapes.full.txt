@@ -1,0 +1,7 @@
+RESULT shapes case=1 n=1 bad=0
+RESULT shapes case=2 n=1013 bad=0
+RESULT shapes case=3 n=1000 bad=0
+RESULT shapes case=4 n=800 bad=0
+RESULT shapes case=5 n=1536 bad=0
+RESULT shapes cases=5 bad=0
+STATUS OK

@@ -1,0 +1,2 @@
+RESULT params kernels=13 nparam_max=12 bad=0 checksum=395
+STATUS OK

@@ -1,0 +1,4 @@
+# Built CUDA binaries (host-built via ./build.sh, pushed to the guest by run_guest.sh)
+bin/
+# Guest run outputs (per-run evidence, not references)
+guest/

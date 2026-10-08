@@ -1,0 +1,2 @@
+RESULT bench threads=8192 iters=250000 bad=0 value=0.00999368541
+STATUS OK

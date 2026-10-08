@@ -1,0 +1,3 @@
+RESULT smem reduce n=4096 sum=8386560 bad=0
+RESULT smem gemm m=32 n=32 k=32 checksum=65410 bad=0
+STATUS OK

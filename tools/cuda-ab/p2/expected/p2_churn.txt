@@ -1,0 +1,9 @@
+RESULT churn iter=0 nbuf=1 n=2048 bad=0
+RESULT churn iter=1 nbuf=2 n=2048 bad=0
+RESULT churn iter=2 nbuf=3 n=2048 bad=0
+RESULT churn iter=3 nbuf=4 n=2048 bad=0
+RESULT churn iter=4 nbuf=1 n=2048 bad=0
+RESULT churn iter=5 nbuf=2 n=2048 bad=0
+RESULT churn final_buf=1 n=2048 bad=0
+RESULT churn iters=6 allocs=14 bad=0
+STATUS OK

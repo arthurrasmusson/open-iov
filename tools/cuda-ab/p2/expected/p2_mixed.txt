@@ -1,0 +1,8 @@
+MAIL the little gpu man says p2 mixed
+RESULT mixed mail bad=0
+RESULT mixed vadd n=8192 bad=0
+RESULT mixed red n=4096 sum=8386560 bad=0
+RESULT mixed grid2d nx=40 ny=20 bad=0
+RESULT mixed stream nstreams=2 n=1024 bad=0
+RESULT mixed total bad=0
+STATUS OK
