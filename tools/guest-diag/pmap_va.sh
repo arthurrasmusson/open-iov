@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # pmap_va.sh <pid|name> <hex-va> [hex-va ...]
 # Push guest_pmap.py to the running VM and translate the VAs of the named
 # process through the guest's own pagemap (root in the guest).

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* gpage_test.c - guest-page GPA probe for the physical-backend guest-memory path.
  *
  * Run as root inside the guest (plain gcc on Ubuntu 24.04, no CUDA).

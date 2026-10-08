@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* mem.c - rmtool mem stats: read-only FB/heap/BAR1 information.
  *
  * Allocation, mapping, pinning and arbitrary-handle inspection are

@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # Unload all vGPU modules cleanly
 # Usage: sudo ./unload_all.sh
 

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # sem_slots.py - read or write the per-channel u32 completion counters of a
 # guest process (verification and fallback for the host's counter publish).
 #

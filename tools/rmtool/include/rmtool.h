@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* rmtool.h - internal shared declarations for rmtool commands and output. */
 #ifndef RMTOOL_H
 #define RMTOOL_H

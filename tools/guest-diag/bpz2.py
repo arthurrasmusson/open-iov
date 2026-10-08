@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: capture the post-pump failure call in FUN_00374240 (ctx init).
 #
 # From the previous run: the engine event pump FUN_0031a3b0 returned 0

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* grctx_oracle - query the host NVIDIA RM for the engine context buffer sizes.
  *
  * Goal: recover the table that GSP-RM serves for

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* scan3.c - scan all writable memory of a process for qwords equal to any
    of the given 64-bit needles; print every hit address.
    usage: scan3 PID 0xNEEDLE [0xNEEDLE ...] */

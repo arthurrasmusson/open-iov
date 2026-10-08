@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # Full GSP firmware analysis pipeline
 # Usage: ./analyze_gsp_firmware.sh <firmware_bin> [output_dir]
 

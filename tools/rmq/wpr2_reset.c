@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* wpr2_reset - clear GPU WPR2 registers via BAR0 MMIO to unstick GSP boot.
  *
  * When nvidia.ko is unloaded, GSP firmware can remain resident in WPR2

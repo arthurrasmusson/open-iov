@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # reg_sampler.py - read-only BAR0 register sampler for GR/FECS/SKED ground truth.
 #
 # Purpose

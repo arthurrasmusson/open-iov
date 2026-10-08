@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # pin_gr_stream.py - pin the CUDA client's GR push-buffer pages from a vsock
 # stream produced by guest_pin_stream.py (guest truth via /proc/<pid>/pagemap).
 #

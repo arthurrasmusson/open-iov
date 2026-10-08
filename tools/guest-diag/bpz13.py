@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: dump FUN_003e35f0 args at the call from FUN_00e0e970 (file
 # 0xd0e970 -> call site 0xd0eb65, caller return 0xd0eb6a).
 #

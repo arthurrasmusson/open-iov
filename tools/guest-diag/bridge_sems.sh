@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # bridge_sems.sh - bridge the guest's own page table view into the host service.
 #
 # The emulation cannot (yet) translate the CUDA client's sysmem semaphores

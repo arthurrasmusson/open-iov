@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* nv2080.c - rmtool nv2080 class list / method call and sample.
  *
  * The generic control entry point is restricted to a read-only allowlist so

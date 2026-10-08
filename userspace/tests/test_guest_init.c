@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /*
  * Test for guest vGPU driver initialization
  * This test verifies that the guest vGPU driver can initialize properly

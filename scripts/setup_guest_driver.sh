@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # setup_guest_driver.sh - Setup NVIDIA driver in QEMU guest
 # Run this INSIDE the guest VM after installation
 

@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # stack_manager.sh - Complete vGPU stack management (load, unload, test, debug)
 # Usage: ./stack_manager.sh <command> [options]
 

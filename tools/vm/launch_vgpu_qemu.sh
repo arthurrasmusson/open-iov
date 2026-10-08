@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # QEMU launch script for NVIDIA vGPU testing
 # This script assumes:
 # 1. nvidia-vgpu-vfio.ko is loaded on host (with dry_run=1 for testing)

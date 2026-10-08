@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 """
 guest_init_monitor.py - Monitor guest kernel initialization for NVIDIA driver
 Correlates host tracepoints with guest dmesg/serial output

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: catch the write that ZEROES ds+0xe94 after the CASE1 body set
 # it to 0x18. Run via run_cycle.sh gdb-launch (device init happens during
 # cuInit, before the CDT_PAUSE).

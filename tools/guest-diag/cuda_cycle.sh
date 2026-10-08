@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # cuda_cycle.sh - one full CUDA bring-up attempt: restart the VM, push the
 # guest tools, start cdt holding on failure, wait for the 20 GR channels,
 # register/pin the completion counters, and arm the RM-error scanner so the

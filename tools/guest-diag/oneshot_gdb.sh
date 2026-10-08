@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # oneshot_gdb.sh <pid> - catch the client's USERSPACE spin (state R and
 # /proc/<pid>/syscall == "running"; a kernel busy-wait shows its syscall
 # number). Fires gdb ONCE, dumps all threads, detaches, CONTs.

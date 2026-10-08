@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /*
  * NV2080 Control Command Sender
  * C program to send NV2080 RM control commands via ioctl

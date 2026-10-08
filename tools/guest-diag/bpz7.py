@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: split the membar-WAR hook failure into lookup vs ucode-load.
 #
 # The remap table at file 0x3dc5b80 maps (chip=7,rev=5)->(7,0) (real Turing

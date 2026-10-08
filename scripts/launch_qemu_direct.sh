@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # launch_qemu_direct.sh - launch the vGPU VM directly, with a serial
 # socket, QMP socket and guest agent socket that tools/guest-diag scripts
 # expect. The mdev UUID is taken from $1 or MDEV_UUID, else the first

@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # unload_vgpu_stack.sh - Unload vGPU driver stack
 
 set -euo pipefail

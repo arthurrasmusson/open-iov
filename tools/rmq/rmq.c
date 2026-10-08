@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* rmq - query host NVIDIA RM via /dev/nvidia0 ioctls (oracle for TU104 static data) */
 #include <stdio.h>
 #include <stdlib.h>

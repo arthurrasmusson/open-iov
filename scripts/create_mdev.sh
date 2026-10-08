@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # create_mdev.sh - Create NVIDIA vGPU mediated device for QEMU
 # Usage: ./create_mdev.sh [PCI_ADDRESS] [VGPU_TYPE]
 

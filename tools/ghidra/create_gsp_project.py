@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 """
 Create Ghidra project for GSP firmware analysis.
 Usage: python3 create_gsp_project.py <firmware_bin> <project_dir> <project_name>

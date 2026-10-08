@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # pin_gr_window.py - pin the CUDA client's GR push-buffer pages from guest
 # truth, per boot (host-side dev tool, no guest changes beyond the helper).
 #

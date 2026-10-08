@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # stack_sampler.sh - per-thread kernel stack sampler for the CUDA client.
 #
 # The client's failing wait is not always visible in strace: libcuda runs

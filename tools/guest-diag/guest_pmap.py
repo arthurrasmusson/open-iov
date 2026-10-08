@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # guest-side helper: translate GPU/user VAs of a process through its pagemap.
 # Usage: sudo python3 guest_pmap.py <pid> <hex-va> [hex-va ...]
 import os

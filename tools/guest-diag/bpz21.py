@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: dump param_2[] at FUN_00337e60 entry when called from
 # FUN_00550ff0 (file 0x450ff0). bpz20 showed FUN_00550ff0 -> FUN_00337e60
 # overwrites ds+0xe94 with param_2[0x23]; on the host that is 0x18 (24 TPC).

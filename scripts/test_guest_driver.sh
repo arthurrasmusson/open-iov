@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # Guest Driver Validation Suite
 # Tests the guest NVIDIA driver with vGPU
 

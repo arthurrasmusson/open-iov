@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # uvm_rmmem_probe.sh - guest-side kprobe that dumps every UVM rm_mem mapping
 # as it is used: {type, CPU VA, GPU0 VA, GPU1 VA, size} for each call to
 # uvm_rm_mem_get_cpu_va. This is the ground truth for VA -> physical

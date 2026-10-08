@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # inject_tracker.sh - find the libcuda tracker slot the stuck cdt is polling,
 # translate its page through the guest pagemap, pin the mapping in the service.
 set -u

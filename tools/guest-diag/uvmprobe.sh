@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # uvmprobe.sh - guest-side: probe UVM's external-range/map API return statuses
 # while cdt runs, and capture UVM's own debug-print output.
 nvidia-modprobe -c 0

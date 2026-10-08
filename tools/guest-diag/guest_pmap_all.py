@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # guest-side helper: dump present pages of the target's /dev/nvidia* mappings
 # as "va,pa" lines (root in the guest), starting at or above va-min and
 # stopping after max-pairs lines so the guest agent's output stays small.

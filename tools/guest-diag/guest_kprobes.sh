@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # guest_kprobes.sh - (re)install the UVM trace probes used by semfix_watch.py.
 # Runs in the guest as root; kprobes do not survive a guest boot, so this must
 # run after every VM restart.

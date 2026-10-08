@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* guest_engines.c - query the guest client RM for the data UVM's register
  * path depends on: virtualization mode, subdevice count, ENGINE LIST,
  * CLASS LIST, CE caps and CE->PCE masks. Uses the NVOS64 serialized alloc

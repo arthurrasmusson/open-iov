@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # inject_maps.sh - while cdt runs, collect pushbuffer/ring VAs from the host
 # dmesg (sema-chan entry logs) plus channel GPFIFO ring VAs, translate them
 # through the guest's own pagemap, and inject the VA->PA pairs into the

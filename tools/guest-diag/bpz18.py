@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: trace the path through FUN_0042aec0 (GPU arch/config init) in
 # the guest, launched as `gdb --args /tmp/cdt` so early device-init code is
 # caught.

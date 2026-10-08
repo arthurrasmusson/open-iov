@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* scan2.c - find qwords whose value points into a /dev/nvidia* mapping of
    the target process, and report the u32 stored there (semaphore hunt).
    usage: scan2 PID [max_print] */

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # read_va.py - dump a guest process's memory at a VA (GPU VAs of UVM sysmem
 # objects are usually also valid CPU VAs in the owning process).
 #

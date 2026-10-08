@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # kret.sh - kretprobe the nvGpuOps* call chain in the guest's nvidia.ko and
 # capture return values while /tmp/cdt runs. Run with sudo.
 set -u

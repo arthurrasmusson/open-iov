@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* wpr2_reset_kmod - kernel module that clears GPU WPR2 registers via BAR0 ioremap.
  *
  * When nvidia.ko is unloaded without a clean GSP teardown, GSP firmware stays

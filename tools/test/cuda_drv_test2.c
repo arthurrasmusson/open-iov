@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* cuda_drv_test2.c - minimal CUDA driver-API smoke test (dlopen, no toolkit)
  * with copy-path pause points for live inspection.
  *

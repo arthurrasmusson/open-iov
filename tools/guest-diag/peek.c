@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* peek.c - print RIP/RBX/RSP/RDI of every thread of a process (root).
    usage: peek PID [lo_off hi_off]   (offsets from the libcuda r-xp base)
    Flags threads whose RIP is inside [base+lo, base+hi) with SPIN. */

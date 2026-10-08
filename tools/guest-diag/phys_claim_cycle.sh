@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # phys_claim_cycle.sh - supervised physical-GPU claim/release cycle harness.
 #
 # Drives one or more full "D0 pre-lock" cycles of the physical-ownership

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: split the failing ucode image create (FUN_003e99d0).
 #
 # Run #9: FUN_00e21850 -> FUN_003e99d0 returned 1 for the membar-WAR blob.

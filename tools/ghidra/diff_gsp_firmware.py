@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 """
 Diff two GSP firmware versions.
 Usage: python3 diff_gsp_firmware.py <old_firmware> <new_firmware> <output_report>

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: split FUN_00391ee0 (ucode-image registration, file 0x291ee0).
 #
 # PART 76 + bpz10 run: FUN_003e90c0's failing call is FUN_00391ee0, which

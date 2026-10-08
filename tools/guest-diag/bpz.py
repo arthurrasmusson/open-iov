@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: name the silent-rollback 999 site in the cuCtxCreate path.
 #
 # Sites (file vaddr of libcuda.so.570.144; runtime = base + off):

@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # Build NVIDIA OpenRM kernel modules with Open-IOV vGPU VFIO symbols
 # This script ensures KBUILD_EXTRA_SYMBOLS is correctly passed to the build
 

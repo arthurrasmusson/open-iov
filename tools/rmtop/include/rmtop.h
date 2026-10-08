@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* rmtop.h - state and rendering declarations for the rmtop dashboard. */
 #ifndef RMTOP_H
 #define RMTOP_H

@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # qemu_gdb_attach.sh - Launch QEMU with GDB server for guest kernel debugging
 # Usage: ./qemu_gdb_attach.sh [gdb_port] [freeze_at_start]
 

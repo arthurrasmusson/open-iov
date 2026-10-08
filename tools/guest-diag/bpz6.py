@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: at the membar-WAR hook failure, read the device arch/impl and
 # test the FUN_0035a4d0(0x13, arch, rev) descriptor lookup in-process.
 #

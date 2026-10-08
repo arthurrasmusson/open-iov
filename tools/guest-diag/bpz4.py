@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: identify the vtable slot that returns 999 in ctx bring-up.
 #
 # Run #3 found the failing store at file 0x275cec: the indirect call at

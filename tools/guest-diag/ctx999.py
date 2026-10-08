@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: catch where a hanging/failing cuCtxCreate goes.
 #
 # Arms the libcuda 999-scanner sites (FUN_0054fa00 entry/999/0x2cf returns)

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: split FUN_00386b90 (ucode image section callback, file
 # 0x286b90) - bpz11 showed FUN_00386020 returned 1 from this callback.
 #

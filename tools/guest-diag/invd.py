@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: read the device arch/impl and test the membar-WAR descriptor
 # lookup (FUN_0035a4d0) live on the parked cdt.
 #

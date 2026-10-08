@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # push_guest_tools.sh - (re)build the guest-side diagnostic binaries from the
 # sources kept in this directory. The guest's /tmp is wiped on boot, so run
 # this after every VM start; the sources here are the persistent copies.

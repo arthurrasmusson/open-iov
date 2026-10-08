@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # Run vGPU dry-run validation
 # Usage: sudo ./dry_run.sh
 

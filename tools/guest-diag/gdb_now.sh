@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb_now.sh <pid> - attach gdb once immediately (root), dump all threads,
 # detach, CONT. Used when the host has seen the final RM control, so the
 # attach is timed to the post-control window instead of state sampling.

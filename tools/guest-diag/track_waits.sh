@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # track_waits.sh - guest-side wait sampler: while a CUDA client (cdt) runs,
 # repeatedly dump the per-channel completion counters (values), the tracker
 # wait entries (trkinfo.py, every 2nd pass) and the push pages the host could

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # uvmt_poll.py - poll the live state of the tracking semaphores the CUDA
 # client spins on, from the guest trace kptrs, via QMP (no guest agent
 # besides the trace read). Prints the payload word the client actually

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # Ghidra script to do basic disassembly analysis of GSP .fwimage binary
 # Usage: analyzeHeadless ... -postScript basic_analysis.py
 

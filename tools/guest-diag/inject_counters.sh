@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # inject_counters.sh - register the running CUDA client's per-channel GPU
 # completion counters with the host sema service (the PART 45/46 manual
 # procedure, made durable). The host then tracks each GR channel's consumed

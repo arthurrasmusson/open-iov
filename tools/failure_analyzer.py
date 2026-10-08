@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 """
 failure_analyzer.py - Analyze and classify guest initialization failures
 Correlates host tracepoints, guest logs, and QEMU state
