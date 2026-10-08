@@ -424,48 +424,58 @@ def resolve_sem_pool(q, sem):
     return [(gv, gpa) for gv in gpu_vas]
 
 
-def pin_pushbuffer(q, gpu_vas, cpu, gpa, size=0):
+def pin_pushbuffer(q, gpu_vas, cpu, gpa, size=0, retries=8):
     """Pin the pushbuffer pages (the UVM allocation is 16 x 1 MB chunks =
     16 MB = 4096 pages; the page layout is only piecewise contiguous, so
     group ascending-contiguous runs into one bulk injection each).
 
     gva2gpa of a kernel vmalloc VA intermittently fails while the sampled
     vCPU executes in user mode (page-table isolation hides the kernel half),
-    so a pass can miss a run of pages. Do not stop at the first hole: scan
-    the whole range (bailing only when essentially everything misses) and
-    return the pinned count, so the caller can retry the remainder later.
+    so a pass can miss a run of pages. Retry the missing pages in-call
+    (bounded, with a short sleep) before reporting; the caller also retries
+    incomplete pins on later loops.
     """
     pages = min(max(size >> 12, 1) if size else PUSHBUF_MAX_PAGES,
                 PUSHBUF_MAX_PAGES)
     pinned = 0
     for gv in gpu_vas:
-        miss = 0
-        i = 0
-        while i < pages:
-            g = q.gva2gpa(cpu + i * 0x1000)
-            if not g:
-                miss += 1
-                if miss >= pages:
-                    print("semfix: pushbuf va=0x%x: no page resolved (%d "
-                          "tried), wrong cpu base" % (gv, pages), flush=True)
+        pending = list(range(pages))
+        attempts = 0
+        while pending and attempts < retries:
+            attempts += 1
+            rest = []
+            i = 0
+            while i < len(pending):
+                page = pending[i]
+                g = q.gva2gpa(cpu + page * 0x1000)
+                if not g:
+                    rest.append(page)
+                    i += 1
+                    continue
+                n = 1
+                last = g
+                while i + n < len(pending):
+                    npg = pending[i + n]
+                    if npg != page + n:
+                        break
+                    gn = q.gva2gpa(cpu + npg * 0x1000)
+                    if gn != last + 0x1000:
+                        break
+                    last = gn
+                    n += 1
+                if not pin_bulk(gv + page * 0x1000, g, n * 0x1000):
+                    print("semfix: pushbuf va=0x%x: bulk pin failed at page %d"
+                          % (gv, page), flush=True)
                     return pinned
-                i += 1
-                continue
-            miss = 0
-            j = i + 1
-            last = g
-            while j < pages:
-                gj = q.gva2gpa(cpu + j * 0x1000)
-                if gj != last + 0x1000:
-                    break
-                last = gj
-                j += 1
-            n = j - i
-            if not pin_bulk(gv + i * 0x1000, g, n * 0x1000):
-                print("semfix: pushbuf va=0x%x: bulk pin failed at page %d" % (gv, i), flush=True)
-                return pinned
-            pinned += n
-            i = j
+                pinned += n
+                i += n
+            if rest:
+                time.sleep(0.1)
+            pending = rest
+        if pending:
+            print("semfix: pushbuf va=0x%x: %d/%d pages unresolved after %d "
+                  "attempts (wrong cpu base or PTI)"
+                  % (gv, len(pending), pages, attempts), flush=True)
         print("semfix: pushbuf va=0x%x cpu=0x%x gpa=0x%x size=0x%x: pinned %d page(s)"
               % (gv, cpu, gpa, size, pinned), flush=True)
     return pinned
