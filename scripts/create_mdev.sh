@@ -8,7 +8,7 @@ PCI_ADDR="${1:-}"
 VGPU_TYPE="${2:-nvidia-nvidia-vgpu-turing}"
 
 # Supported vGPU types (matching the mdev type names the driver registers)
-VALID_TYPES=("nvidia-nvidia-vgpu-ampere" "nvidia-nvidia-vgpu-hopper" "nvidia-nvidia-vgpu-turing" "nvidia-nvidia-vgpu-pascal")
+VALID_TYPES=("nvidia-nvidia-vgpu-ampere" "nvidia-nvidia-vgpu-hopper" "nvidia-nvidia-vgpu-turing" "nvidia-nvidia-vgpu-turing-1g" "nvidia-nvidia-vgpu-turing-2g" "nvidia-nvidia-vgpu-pascal")
 
 # Find NVIDIA GPU if not specified
 if [[ -z "$PCI_ADDR" ]]; then

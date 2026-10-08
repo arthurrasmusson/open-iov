@@ -387,15 +387,16 @@ EXPORT_SYMBOL(nv_vgpu_find_type_info);
 static void nv_vgpu_create_static_types(void)
 {
     int i;
-    struct nv_vgpu_type_info static_types[5] = {
+    struct nv_vgpu_type_info static_types[6] = {
         { .name = "nvidia-vgpu-ampere", .description = "NVIDIA Ampere vGPU", .vdev_id = 0x10de2235, .pdev_id = 0x10de2235, .max_instances = 1, .vram_mb = 512 },
         { .name = "nvidia-vgpu-hopper", .description = "NVIDIA Hopper vGPU", .vdev_id = 0x10de2331, .pdev_id = 0x10de2331, .max_instances = 1, .vram_mb = 512 },
         { .name = "nvidia-vgpu-turing", .description = "NVIDIA Turing vGPU", .vdev_id = 0x10de1ed3, .pdev_id = 0x10de1ed3, .max_instances = 2, .vram_mb = 512 },
         { .name = "nvidia-vgpu-turing-1g", .description = "NVIDIA Turing vGPU (1 GiB)", .vdev_id = 0x10de1ed3, .pdev_id = 0x10de1ed3, .max_instances = 2, .vram_mb = 1024 },
+        { .name = "nvidia-vgpu-turing-2g", .description = "NVIDIA Turing vGPU (2 GiB)", .vdev_id = 0x10de1ed3, .pdev_id = 0x10de1ed3, .max_instances = 2, .vram_mb = 2048 },
         { .name = "nvidia-vgpu-pascal", .description = "NVIDIA Pascal vGPU", .vdev_id = 0x10de1db1, .pdev_id = 0x10de1db1, .max_instances = 1, .vram_mb = 512 },
     };
     
-    for (i = 0; i < 5; i++) {
+    for (i = 0; i < 6; i++) {
         nv_vgpu_register_type_info(&static_types[i]);
     }
 }
