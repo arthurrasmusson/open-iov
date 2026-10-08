@@ -612,6 +612,10 @@ int gsp_rm_post_channel_event(struct nv_vgpu_device *vgpu, u32 h_src)
 	rm = ctx->rm_emu;
 	if (!rm || !h_src)
 		return -ENODEV;
+	/* Never post across a queue reset: the guest has freed the old queue
+	 * and re-parses on the next Booter completion. */
+	if (!rm->parsed)
+		return -EAGAIN;
 
 	for (i = 0; i < rm->events_n; i++) {
 		if (!rm->events[i].valid || rm->events[i].h_src != h_src)
@@ -869,6 +873,8 @@ static int gsp_rm_parse_queue_chain(struct gsp_emu_context *ctx)
 	}
 
 	/* 4. Read the page table (RmPhysAddr per 4K page of the shared buffer) */
+	/* A retry (or a post-reset re-parse) must not leak the previous table. */
+	kfree(rm->ptes);
 	rm->ptes = kmalloc_array(rm->mq.pageTableEntryCount, sizeof(u64),
 				 GFP_KERNEL);
 	if (!rm->ptes) {
@@ -3598,6 +3604,13 @@ void gsp_rm_emu_reset(struct gsp_emu_context *ctx)
 	nv_vgpu_info(ctx->vgpu, "vgsp-rm: reset (rpcs=%llu replied=%llu unknown=%llu)",
 		     rm->rpcs_seen, rm->rpcs_replied, rm->unknown_rpcs);
 
+	/*
+	 * Serialize with the status-queue producers (the sema service posts
+	 * events from its own thread; an unsynchronized reset here raced a
+	 * post and desynced the write pointer/sequence - see the PART 27
+	 * "Bad sequence number" incident class).
+	 */
+	mutex_lock(&rm->stat_lock);
 	kfree(rm->ptes);
 	rm->ptes = NULL;
 	rm->parsed = false;
@@ -3608,6 +3621,14 @@ void gsp_rm_emu_reset(struct gsp_emu_context *ctx)
 	rm->cmd_read = 0;
 	rm->stat_write = 0;
 	rm->stat_seq = 0;
+	mutex_unlock(&rm->stat_lock);
+	/*
+	 * Fresh parse-retry budget for the next boot: a stale timestamp from
+	 * the previous probe would delay the first retry on the new boot,
+	 * and every retry tick counts against the guest's 4 s
+	 * GspStatusQueueInit wait.
+	 */
+	rm->last_parse_retry = 0;
 	memset(&rm->mq, 0, sizeof(rm->mq));
 	rm->cmd_gpa = 0;
 	rm->stat_gpa = 0;
@@ -3661,7 +3682,17 @@ void gsp_rm_emu_on_booter_done(struct gsp_emu_context *ctx)
 	ret = gsp_rm_send(ctx, GSPRM_RPC_EVENT_GSP_INIT_DONE, 0, 0,
 			  &b_is_d3hot, sizeof(b_is_d3hot));
 	if (ret) {
-		nv_vgpu_err(ctx->vgpu, "vgsp-rm: GSP_INIT_DONE send failed: %d", ret);
+		/*
+		 * Re-arm the parse-retry path: parsed/active were set above,
+		 * and the poll loop only re-attempts while !parsed. A failed
+		 * INIT_DONE send with parsed=true would leave the guest's
+		 * kgspWaitForRmInitDone with no retry at all - exactly the
+		 * 4 s GspStatusQueueInit timeout class.
+		 */
+		nv_vgpu_err(ctx->vgpu, "vgsp-rm: GSP_INIT_DONE send failed: %d (will retry)",
+			    ret);
+		rm->parsed = false;
+		rm->active = false;
 		return;
 	}
 	rm->init_done_sent = true;
@@ -3678,11 +3709,13 @@ void gsp_rm_emu_poll(struct gsp_emu_context *ctx)
 
 	/* Retry chain parsing if the first attempt at BOOTER_DONE failed
 	 * (e.g. mailbox not yet visible). Boot stage 2 == BOOTER_DONE.
-	 * Back off hard: at 100us poll cadence an unthrottled retry spams
-	 * dmesg into unusability when the driver stalls mid-bootstrap. */
+	 * Cadence matters: the guest's GspStatusQueueInit gives the link only
+	 * 4 s, so retries are throttled just enough to keep a persistent
+	 * failure from spamming dmesg (the failure log is ratelimited), not
+	 * at 250 ms which burns a fifth of the guest's budget per attempt. */
 	if (!rm->parsed) {
 		if (ctx->boot_stage == 2 &&
-		    time_after(jiffies, rm->last_parse_retry + HZ / 4)) {
+		    time_after(jiffies, rm->last_parse_retry + HZ / 20)) {
 			rm->last_parse_retry = jiffies;
 			gsp_rm_emu_on_booter_done(ctx);
 		}
