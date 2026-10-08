@@ -86,6 +86,7 @@ host)    run_host ;;
 guest)   run_guest ;;
 compare) compare ;;
 all)     run_host; run_guest; compare ;;
+push)    push_bin ;;
 victory)
 	WORKLOAD=victory_mail
 	SRC="$HERE/$WORKLOAD.cu"
