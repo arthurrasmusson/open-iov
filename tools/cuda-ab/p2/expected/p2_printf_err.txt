@@ -7,4 +7,5 @@ ERR launch grid0 rc=9 name=invalid configuration argument
 ERR launch block0 rejected=1
 ERR cleared rc=0
 RESULT errmode grid0_bad=0 block0_bad=0 clear_bad=0 recovered=1
+RESULT assert n=4 bad=0
 STATUS OK

@@ -1,0 +1,5 @@
+RESULT regs kernel=lo n=1024 bad=0
+RESULT regs kernel=hi n=1024 bad=0
+RESULT regs kernel=bounds n=1024 bad=0
+RESULT regs kernels=3 bad=0
+STATUS OK

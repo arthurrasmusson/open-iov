@@ -1,0 +1,6 @@
+# Built binaries (perf.sh build)
+bin/
+# Per-run results and captured evidence (per-run artifacts, not references)
+results/
+# Python bytecode from collect.py runs
+__pycache__/

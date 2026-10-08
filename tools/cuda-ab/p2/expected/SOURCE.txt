@@ -1,5 +1,9 @@
 mode=emit
-date=2026-10-08T07:01:11Z
+date=2026-10-08T15:34:32Z
 host=majik-envy
 deterministic CPU computation via --emit-expected
 (no usable host GPU; rerun ./oracle.sh when one is available)
+note=2026-10-08: p2_regs added; p2_streams extended with the independent
+4-stream phase; p2_printf_err extended with a passing device assert. All
+eleven references regenerated in emit mode; the eight unchanged programs
+reproduced their previous references byte-identically.

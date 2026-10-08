@@ -10,7 +10,9 @@ kernel launch, synchronisation and verification.
 tools/cuda-ab/ab.sh all       # build + host run + guest run + compare
 tools/cuda-ab/ab.sh host      # host only  -> run/host.txt
 tools/cuda-ab/ab.sh guest     # push binary, run in the running VM -> run/guest.txt
+tools/cuda-ab/ab.sh push      # push $WORKLOAD (default vector_add) only
 tools/cuda-ab/ab.sh compare   # diff the stable result lines
+WORKLOAD=smiley tools/cuda-ab/ab.sh guest   # (or `ab.sh smiley` to push only)
 ```
 
 ## Files
@@ -18,6 +20,9 @@ tools/cuda-ab/ab.sh compare   # diff the stable result lines
 | File | Purpose |
 |---|---|
 | `vector_add.cu` | the workload (`DEVICE`/`RESULT`/`STATUS` output lines) |
+| `smiley.cu` | vectorAdd-drawn ASCII smiley deliverable (`VADD`/`RESULT`/`STATUS`) |
+| `victory_mail.cu` | the campaign mail workload |
+| `p2/` | self-checking P2 acceptance suite (11 programs, see `p2/README.md`) |
 | `ab.sh` | host build/run, guest push/run, comparison |
 | `run/` | generated outputs (`host.txt`, `guest.txt`) |
 
