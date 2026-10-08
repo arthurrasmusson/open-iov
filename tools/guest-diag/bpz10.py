@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: name the first failing call inside FUN_003e90c0 (ucode-image
 # create, second half) after FUN_003d1e70 (blob parse) succeeded.
 #

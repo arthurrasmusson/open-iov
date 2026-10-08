@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # run_traced.sh - run cdt under the ioctl tracer, keep the libcuda tracker page
 # mapped (pagemap + sema_map_add) and poke UVM's tracking semaphore forward as
 # the sweep completes pushes, so the run reaches the rc=999 rollback where the

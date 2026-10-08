@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # guest_pmap_win.py - dump present pages of a process's VA range through the
 # guest's own pagemap (root in the guest). Batched reads (512 entries per
 # pread) so a 256 MB window takes about a second, not minutes.

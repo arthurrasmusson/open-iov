@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # Ghidra script to extract version from .fwversion section of GSP binary
 # Usage: analyzeHeadless ... -postScript extract_gsp_version.py
 

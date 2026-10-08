@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: identify WHICH engine-setup hook returns 999.
 #
 # Run #4 named the target: file 0x4d1fa0 (the +0x4580 table slot) — an engine

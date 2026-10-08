@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* sysc_shim.c - intercept syscall() so we can dump ioctl buffer *results*
  * for UVM ioctls (libcuda calls syscall(SYS_ioctl, ...) directly, so an
  * ioctl() wrapper is bypassed but syscall() is not).

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* gpu.c - rmtool gpu list/topology/info: enumeration and identity queries. */
 #include <getopt.h>
 #include <stdio.h>

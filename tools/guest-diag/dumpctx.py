@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script (run with: sudo gdb -p <pid> -batch -x /tmp/dumpctx.py)
 # Dumps the libcuda client wait-loop context: the ctx object's queue/entry
 # array (ctx+0x10 = count, ctx+0x18 = array of 0x28-byte entries) plus each

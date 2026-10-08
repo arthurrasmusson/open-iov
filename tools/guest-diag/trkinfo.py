@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script (run with: sudo gdb -p <pid> -batch -x /tmp/trkinfo.py)
 # Drills into the libcuda tracker wait: dumps every wait entry, the tracker
 # objects they reference (channel/context layout at p+0x9410 with the sem

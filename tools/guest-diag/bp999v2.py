@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: break at the 999/719 RETURN sites of the libcuda scanner
 # FUN_0054fa00 and dump the record values the scanner actually read (they are
 # still in its stack locals, so the host clearing the notification afterwards

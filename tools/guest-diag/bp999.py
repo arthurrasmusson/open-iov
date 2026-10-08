@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: break on the libcuda instructions that produce CUDA errors
 # 719 (0x2cf) and 999 (0x3e7), then print the stack that led there and the
 # error record the scanner reads (FUN_0054fa00 walks ctx[0x1291] -> +0x10 ->

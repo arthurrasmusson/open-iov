@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # pdwatch_cycle.sh - TASK 2: watch every write landing in the root PD pages
 # 0x200000..0x204000 (and the 0x208000 table) through a full cdt2 run, with
 # the walk state sampled during the CP park and after completion.

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* scan.c - find the libcuda tracker objects in a process without ptrace.
    Tracker layout (object p): p+0x9418 submitted, p+0x9420 completed,
    p+0x9428 mirror, p+0x9430 sem object; sem object +0x10 -> sem VA (a

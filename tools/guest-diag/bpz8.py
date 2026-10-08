@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: localize the ucode-image load failure inside FUN_00e21850.
 #
 # Run #7: in the membar-WAR hook the descriptor lookup FUN_0035a4d0(0x13,7,5)

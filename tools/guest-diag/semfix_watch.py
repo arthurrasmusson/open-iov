@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # semfix_watch.py - keep UVM VA->PA translations fresh from guest truth
 # (host-side dev tool, no guest changes).
 #

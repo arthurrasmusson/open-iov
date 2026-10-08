@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # kretprobes.sh - return-value probes for the UVM API entry points, so the
 # failing UVM operation names itself in the trace tail.
 TR=/sys/kernel/tracing

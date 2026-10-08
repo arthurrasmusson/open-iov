@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # state_log.sh <pid> - 200ms sampler of state/syscall/wchan for the whole run.
 PID="$1"
 : > /tmp/state.log

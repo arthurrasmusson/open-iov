@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # nmi_catch.sh [rounds] [sleep] - trigger sysrq-l NMI backtraces and append a
 # compact summary of the nvidia frames seen in each round (guest side, root).
 #

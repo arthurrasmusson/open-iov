@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # pin_sem_fast.sh - low-latency tracker-sem pinner (2 s poll vs 15 s).
 #
 # Pins the client tracker-sem page (0x20400f000, covers 0x20400fec0..ff70)

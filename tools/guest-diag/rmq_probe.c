@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* rmq_probe.c - minimal legacy-ioctl RM client to read device controls:
  *   0x800289 NV0080_CTRL_CMD_GPU_GET_VIRTUALIZATION_MODE
  *   0x800280 NV0080_CTRL_CMD_GPU_GET_NUM_SUBDEVICES

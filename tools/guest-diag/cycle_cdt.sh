@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # cycle_cdt.sh - full test cycle: push tools, start cdt, inject the libcuda
 # tracker page mapping when the tracker wait is reached, poke UVM's tracker
 # when it stalls, and report where cdt ends up.

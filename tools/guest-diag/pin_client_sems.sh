@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # pin_client_sems.sh - bridge the CUDA client's device mappings into the
 # emulation for the live cdt process.
 #

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /*
  * GSP vGPU-IO Userspace RPC Emulator
  * 

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: find the exact site that sets r14d=999 in FUN_00374240.
 #
 # Run #2 showed every post-pump call site up to 0x2755bf returning 0, then

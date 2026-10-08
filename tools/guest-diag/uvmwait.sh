@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # uvmwait.sh - guest-side: run cdt with UVM debug prints on, and snapshot the
 # UVM tracker-wait messages early (before any teardown floods dmesg).
 nvidia-modprobe -c 0

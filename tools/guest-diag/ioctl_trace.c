@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* ioctl_trace.c - log the NVIDIA driver ioctls of a child process.
  *
  * libcuda issues raw syscall instructions, so LD_PRELOAD/ltrace never see

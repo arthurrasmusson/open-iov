@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* engine.c - rmtool engine list/info via read-only GPU/engine controls. */
 #include <getopt.h>
 #include <stdio.h>

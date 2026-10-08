@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* output.c - table/JSON/CSV formatting helpers shared by rmtool commands. */
 #include <ctype.h>
 #include <stdio.h>

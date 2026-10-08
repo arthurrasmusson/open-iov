@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: at the libcuda error-scanner entry (FUN_0054fa00), walk the
 # context list and dump every non-zero RM error record (magic words,
 # errorClass at +0x8, shorts at +0xc/+0xe). The scanner is called often with

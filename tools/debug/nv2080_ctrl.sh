@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # NV2080 Control Command Tool
 # Sends NV2080 RM control commands to the NVIDIA kernel module via ioctl
 # Usage: ./nv2080_ctrl.sh <device_fd> <command> [params...]

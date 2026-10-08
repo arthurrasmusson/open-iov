@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* panel.c - rmtop sampling (read-only RM + /proc) and plain rendering. */
 #include <stdio.h>
 #include <stdlib.h>

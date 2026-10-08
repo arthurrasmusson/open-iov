@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* rm_api.c - RM ioctl client, GPU discovery and control plumbing.
  *
  * The ioctl ladder (root -> device -> subdevice) and NV_ESC_RM_CONTROL

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: dump the device-object TPC/SM count fields in the guest at the
 # FUN_003e3e80 call from FUN_00e0e970 (caller return 0xd0eae1).
 #

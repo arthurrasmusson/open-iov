@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # memprobe.py - read/write another process's memory through /proc/<pid>/mem
 # (root only, no gdb/ptrace attach needed).
 #

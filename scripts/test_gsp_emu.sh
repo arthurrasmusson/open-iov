@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # GSP Emulation Unit Tests
 # Runs kernel module tests for GSP emulation engine
 

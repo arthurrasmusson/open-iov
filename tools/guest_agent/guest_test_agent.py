@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 """
 guest_test_agent.py - Runs inside guest VM, executes tests, reports results
 Communication via vsock, serial, or HTTP

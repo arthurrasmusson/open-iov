@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* main.c - rmtool entry point: command dispatch and global help/version.
  *
  * rmtool is a read-only host RM oracle for the Open-IOV accuracy loop. It

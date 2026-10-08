@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 """Check relative links in the project's tracked markdown documentation.
 
 Walks docs/, wiki/ and userspace/cuda/, extracts markdown links, and fails if

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # watch_ctx.sh - guest-side watcher: (re)start cdt, snapshot the ioctl stream
 # (fd paths), attach gdb to the libcuda wait as soon as cuCtxCreate is reached
 # and POKE the per-entry trackers (p+0x9410+0x10/0x18 = 1) to test whether that

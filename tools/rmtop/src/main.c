@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* main.c - rmtop: ncurses real-time read-only GPU dashboard.
  *
  * Interactive mode needs a terminal; --once renders the same panels as plain

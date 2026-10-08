@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 import collections, sys
 path = sys.argv[1] if len(sys.argv) > 1 else '/tmp/opencode/regs-m63.txt'
 cmp_mode = len(sys.argv) > 2 and sys.argv[2] == 'cmp'

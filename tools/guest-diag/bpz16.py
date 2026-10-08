@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: probe the guest's chip-info vtable call (ds->[0x4d38]) and the
 # 0xc48/0xc4c fields at the FUN_003e3e80 call from FUN_00e0e970.
 #

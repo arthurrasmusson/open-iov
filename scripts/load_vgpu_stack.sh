@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # load_vgpu_stack.sh - Load complete vGPU driver stack
 # Usage: ./load_vgpu_stack.sh [firmware_name]
 

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # sem_counters.py - enumerate a guest process's per-channel GPU completion
 # counters (the u32 slots the client polls to observe push completion).
 #

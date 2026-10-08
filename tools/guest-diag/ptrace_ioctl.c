@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* ptrace_ioctl.c - follow a child with PTRACE_SYSCALL and dump the buffer
  * results of selected UVM ioctls. Needed because libcuda issues raw syscall
  * instructions (LD_PRELOAD/ltrace never see these).

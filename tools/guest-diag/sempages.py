@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # Print the distinct pages of the semaphore VAs a process references
 # (reuses memprobe.py's scanner; run in the guest as root). The VA window is
 # derived from the process's /dev/nvidia* mappings unless lo/hi are given.

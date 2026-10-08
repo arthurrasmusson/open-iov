@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # run_cycle.sh - one instrumented CUDA bring-up cycle with full capture.
 #
 # Recipe (PART 70 + PART 71): restart VM/module, push tools, install kprobes

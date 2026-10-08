@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # pin_miss_pages.sh - adaptive tracker-sem pinner.
 #
 # Watches the host journal for "release miss va=0x..." lines, resolves those

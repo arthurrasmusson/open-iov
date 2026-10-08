@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # Ghidra script to extract .fwimage section from GSP firmware ELF
 # Usage: analyzeHeadless ... -postScript extract_fwimage.py
 

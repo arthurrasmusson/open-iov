@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 Open-IOV contributors */
 /* rm_api.h - minimal self-contained NVIDIA RM userspace client.
  *
  * ABI and control IDs mirror the NV570 SDK (nvos.h, ctrl2080*.h) but the

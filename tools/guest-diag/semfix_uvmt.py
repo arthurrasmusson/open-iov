@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # semfix_uvmt.py - single-QMP tracking-semaphore/resolution watcher.
 #
 # One QMP client does everything semfix_watch.py and uvmt_poll.py did, because

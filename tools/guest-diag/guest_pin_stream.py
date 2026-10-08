@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # guest_pin_stream.py - stream the CUDA client's push-buffer VA->PA pairs to
 # the host over vsock, continuously and without the guest agent on the hot
 # path. Runs in the guest as root (pagemap reads).

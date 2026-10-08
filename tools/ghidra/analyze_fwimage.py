@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 """
 Analyze GSP firmware .fwimage binary in Ghidra.
 Usage: python3 analyze_fwimage.py <fwimage_bin> <project_dir> <project_name>

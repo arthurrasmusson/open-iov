@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # gdb script: catch the tracker-gate exit with a NONZERO dispatcher status and
 # dump the wait-entry array the gate polls. This names the wait that ends the
 # client's context-init spin (the value that becomes the CUDA error).

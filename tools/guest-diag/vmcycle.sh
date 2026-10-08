@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # vmcycle.sh - reload cycle for the emulated vGPU stack:
 #   stop QEMU -> remove mdevs -> rmmod/insmod vgsp.ko -> create a
 #   fresh mdev -> patch its UUID into the runtime launch script -> relaunch.

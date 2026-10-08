@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
 # vmrestart.sh - stop QEMU, reload vgsp.ko from the tree, fresh mdev,
 # relaunch the vGPU VM. Everything bounded so a stuck step cannot hang the
 # caller.
