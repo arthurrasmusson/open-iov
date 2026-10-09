@@ -424,6 +424,7 @@ static u64 svc_pb_last;
 static u32 svc_pb_idle;		/* consecutive passes with no new base */
 static u32 svc_pb_last_n;	/* bases before the active pass */
 static unsigned long svc_pb_done;	/* CE ranks whose push buffer is pinned */
+static unsigned long svc_gr_ring_done;	/* GR ranks whose ring is pinned */
 
 static bool svc_pb_first_push(const u8 *buf)
 {
@@ -7588,7 +7589,6 @@ static void svc_notify_complete(struct nv_vgpu_device *vgpu,
 #define SVC_CE_RING_FB_STRIDE	0x20000ULL
 
 static unsigned long svc_ring_done;	/* CE ranks whose ring is pinned */
-static unsigned long svc_gr_ring_done;	/* GR ranks whose ring is pinned */
 static bool svc_fbs_scan_done;		/* one-shot FB entry scan diagnostic */
 static u64 svc_gr_ring_base;		/* FB offset where GR chunks start */
 
