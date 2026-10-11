@@ -2348,8 +2348,9 @@ static bool gsp_rm_is_channel_class(u32 class_id)
 #define GSPRM_CHAN_MEM_APERTURE		16	/* offset of addressSpace in the desc */
 #define GSPRM_CHAN_NOTIFIER_MEM		248
 
-static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_object,
-				    const u8 *params, u32 params_size)
+static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
+				    u32 h_object, const u8 *params,
+				    u32 params_size)
 {
 	struct sema_channel_desc desc;
 
@@ -2358,6 +2359,7 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_object,
 
 	memset(&desc, 0, sizeof(desc));
 	desc.h_object = h_object;
+	desc.h_client = h_client;
 	memcpy(&desc.gpfifo_va, params + GSPRM_CHAN_GPFIFO_OFFSET, 8);
 	memcpy(&desc.gpfifo_entries, params + GSPRM_CHAN_GPFIFO_ENTRIES, 4);
 	memcpy(&desc.engine_type, params + GSPRM_CHAN_ENGINE_TYPE, 4);
@@ -2435,7 +2437,7 @@ static void gsp_rm_handle_rm_alloc(struct gsp_emu_context *ctx,
 	/* Channels: hand the progress service everything it needs to run the
 	 * work submitted on this channel (GPFIFO ring + USERD). */
 	if (gsp_rm_is_channel_class(class_id))
-		gsp_rm_register_channel(ctx, ho, params, params_size);
+		gsp_rm_register_channel(ctx, hc, ho, params, params_size);
 
 	/*
 	 * NV01_EVENT (allocated with class 0x79 in the guest ABI; params are
@@ -3244,7 +3246,7 @@ static void gsp_rm_handle_free(struct gsp_emu_context *ctx, const u8 *elem,
 	memcpy(&hObjOld, params + 8, 4);
 	memset(params + 12, 0, 4); /* status = NV_OK */
 
-	gsp_sema_service_channel_del(hObjOld);
+	gsp_sema_service_channel_del(hObjOld, hRoot);
 
 	/*
 	 * Retire event records that refer to the object being freed. Posting an
