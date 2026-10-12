@@ -14869,6 +14869,14 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 				svc.chan[k].unread_idx = ch->unread_idx;
 				svc.chan[k].unread_until = ch->unread_until;
 				svc.chan[k].unread_ipin_pa = ch->unread_ipin_pa;
+				/*
+				 * m150: the GR data-arg hold window is snapshot
+				 * state too; without the write-back every pass
+				 * would re-arm it and a permanently unresolved
+				 * launch would never be consumed.
+				 */
+				svc.chan[k].gr_hold_until = ch->gr_hold_until;
+				svc.chan[k].gr_hold_idx = ch->gr_hold_idx;
 				svc.chan[k].pushpg_va = ch->pushpg_va;
 				svc.chan[k].pushpg_n = ch->pushpg_n;
 				svc.chan[k].content_max = ch->content_max;
