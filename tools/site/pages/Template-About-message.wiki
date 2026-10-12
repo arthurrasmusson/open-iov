@@ -1,0 +1,11 @@
+<div style="border:1px solid #c8ccd1; border-left:4px solid #36c; background:#f8f9fa; padding:0.75em 1em; margin-bottom:1em;">
+''An absence of critical technical documentation has historically slowed growth and adoption of developer ecosystems for GPU virtualization.''
+
+''This [https://creativecommons.org/licenses/by/4.0/ CC-BY-4.0] licensed content can either be used with attribution, or used as inspiration for new documentation, created by GPU vendors for public commercial distribution as developer documentation.''
+
+''Where possible, this documentation will clearly label dates and versions of observed-but-not-guaranteed behaviour vs. vendor-documented stable interfaces/behaviour with guarantees of forward or backward compatibility.''
+</div><noinclude>
+
+== Usage ==
+Every content page on this wiki carries this message: <code>&#123;&#123;About message&#125;&#125;</code>
+</noinclude>

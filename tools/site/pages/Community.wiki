@@ -1,0 +1,15 @@
+{{About message}}
+
+== Community ==
+'''Chat:''' [https://discord.gg/Rb9K9DYxKK Open-IOV Discord]
+
+'''Source code and issues:''' [https://git.vgpu.io/open-iov git.vgpu.io/open-iov]
+
+== Contributing ==
+The project welcomes contributors of every kind. The most valuable contribution is evidence: a new hardware or software combination tested with the project's methodology, with the captures listed in the repository's debugging document.
+
+* Start from [[Hardware and Software Matrix]] to see which combinations are Reference, Target or Experimental.
+* The repository's developer onboarding document describes the environment, the coding standards and how a change is landed.
+* For the firmware side, [[risc-v-gsp-rm-debugger]] is the host-side workbench; the tool documentation is in the repository.
+
+'''Editorial policy for this wiki:''' account creation and editing are closed to prevent spam. The wiki is maintained from the project's tracked documentation by the project's publishing bot; corrections and additions are made through the repository.

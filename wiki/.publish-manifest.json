@@ -1,0 +1,335 @@
+{
+ "Address Reference": {
+  "file": "Address-Reference.wiki",
+  "new_revid": 23932,
+  "old_revid": 23845,
+  "source_sha": "581e397bc728cdff",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:41Z",
+  "title": "Address Reference"
+ },
+ "BAR Emulation Specification": {
+  "file": "BAR-Emulation-Specification.wiki",
+  "new_revid": 23933,
+  "old_revid": 23846,
+  "source_sha": "812ccd8f08a15765",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:41Z",
+  "title": "BAR Emulation Specification"
+ },
+ "CUDA Userspace Driver": {
+  "file": "CUDA-Userspace-Driver.wiki",
+  "new_revid": 23934,
+  "old_revid": 23847,
+  "source_sha": "69c6abad9be7a030",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:42Z",
+  "title": "CUDA Userspace Driver"
+ },
+ "Community": {
+  "file": "Community.wiki",
+  "new_revid": 23931,
+  "old_revid": 23879,
+  "source_sha": "9fe142a8700cca9e",
+  "summary": "Carry the site-wide About message",
+  "timestamp": "2026-10-12T04:29:35Z",
+  "title": "Community"
+ },
+ "Documentation": {
+  "file": "Documentation.wiki",
+  "new_revid": 23930,
+  "old_revid": 23876,
+  "source_sha": "47f914bdd486b09e",
+  "summary": "Carry the site-wide About message",
+  "timestamp": "2026-10-12T04:29:33Z",
+  "title": "Documentation"
+ },
+ "Error Codes": {
+  "file": "Error-Codes.wiki",
+  "new_revid": 23936,
+  "old_revid": 23848,
+  "source_sha": "5c4fb53262143acc",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:43Z",
+  "title": "Error Codes"
+ },
+ "FAQ": {
+  "file": "FAQ.wiki",
+  "new_revid": 23939,
+  "old_revid": 23862,
+  "source_sha": "299acaea7ec1b910",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:44Z",
+  "title": "FAQ"
+ },
+ "GMMU Multi-Tenant Protection": {
+  "file": "GMMU-Multi-Tenant-Protection.wiki",
+  "new_revid": 23940,
+  "old_revid": 23850,
+  "source_sha": "477e9b0a18c2656c",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:45Z",
+  "title": "GMMU Multi-Tenant Protection"
+ },
+ "GPU Software Bill Of Materials (SBOM)": {
+  "file": "GPU_SBOM.wiki",
+  "new_revid": 23851,
+  "old_revid": 23786,
+  "source_sha": "4f4eb3d975f52884",
+  "summary": "Re-sync page from tracked wiki source: fix cross-document links and diagram; refresh status",
+  "timestamp": "2026-10-12T04:10:02Z",
+  "title": "GPU Software Bill Of Materials (SBOM)"
+ },
+ "GSP 570.144W Firmware Analysis": {
+  "file": "GSP-570.144W-Firmware-Analysis.wiki",
+  "new_revid": 23941,
+  "old_revid": 23852,
+  "source_sha": "db0c94b9d2f4df00",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:45Z",
+  "title": "GSP 570.144W Firmware Analysis"
+ },
+ "GSP RPC Emulation": {
+  "file": "GSP-RPC-Emulation.wiki",
+  "new_revid": 23942,
+  "old_revid": 23853,
+  "source_sha": "c8affe3bbd1384e0",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:46Z",
+  "title": "GSP RPC Emulation"
+ },
+ "GSP and GSP-RM": {
+  "file": "GSP-and-GSP-RM.wiki",
+  "new_revid": 23943,
+  "old_revid": 23863,
+  "source_sha": "d434dd0d2ce8314b",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:46Z",
+  "title": "GSP and GSP-RM"
+ },
+ "Glossary": {
+  "file": "Reference-Glossary.wiki",
+  "new_revid": 23954,
+  "old_revid": 23871,
+  "source_sha": "f28f9c6566f6d3c2",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:51Z",
+  "title": "Glossary"
+ },
+ "Guest Driver Lifecycle: A Field Guide": {
+  "file": "Driver-Lifecycle-Field-Guide.wiki",
+  "new_revid": 23935,
+  "old_revid": 23860,
+  "source_sha": "686d0fa5c23afdfe",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:42Z",
+  "title": "Guest Driver Lifecycle: A Field Guide"
+ },
+ "HAAEEP and Collaboration": {
+  "file": "HAAEEP-and-Collaboration.wiki",
+  "new_revid": 23945,
+  "old_revid": 23865,
+  "source_sha": "007bd3a47773592a",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:47Z",
+  "title": "HAAEEP and Collaboration"
+ },
+ "Hardware and Software Matrix": {
+  "file": "Hardware-Software-Matrix.wiki",
+  "new_revid": 23946,
+  "old_revid": 23866,
+  "source_sha": "2d1b821bb0d9d85f",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:47Z",
+  "title": "Hardware and Software Matrix"
+ },
+ "Install and First Run": {
+  "file": "Install-and-First-Run.wiki",
+  "new_revid": 23948,
+  "old_revid": 23868,
+  "source_sha": "c469de05b52a7fc1",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:49Z",
+  "title": "Install and First Run"
+ },
+ "Introduction to GMMU": {
+  "file": "Introduction-to-GMMU.wiki",
+  "new_revid": 23949,
+  "old_revid": 23855,
+  "source_sha": "022e2c96c595efda",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:49Z",
+  "title": "Introduction to GMMU"
+ },
+ "Main Page": {
+  "file": "Main-Page.wiki",
+  "new_revid": 23928,
+  "old_revid": 23904,
+  "source_sha": "6001109d84180495",
+  "summary": "Carry the site-wide About message on the landing page; CC-BY-4.0 documentation licensing",
+  "timestamp": "2026-10-12T04:29:31Z",
+  "title": "Main Page"
+ },
+ "MediaWiki:Sidebar": {
+  "file": "MediaWiki-Sidebar.wiki",
+  "new_revid": 23906,
+  "old_revid": 23880,
+  "source_sha": "74b4aae4ad905528",
+  "summary": "Add About Open-IOV to the sidebar",
+  "timestamp": "2026-10-12T04:26:14Z",
+  "title": "MediaWiki:Sidebar"
+ },
+ "Migration Protocol": {
+  "file": "Migration-Protocol.wiki",
+  "new_revid": 23950,
+  "old_revid": 23856,
+  "source_sha": "b135760597fa6f26",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:50Z",
+  "title": "Migration Protocol"
+ },
+ "Open-IOV:About": {
+  "file": "Open-IOV-About.wiki",
+  "new_revid": 23929,
+  "old_revid": 23905,
+  "source_sha": "48059e183fac0bac",
+  "summary": "CC-BY-4.0 documentation licensing; carry the site-wide About message",
+  "timestamp": "2026-10-12T04:29:32Z",
+  "title": "Open-IOV:About"
+ },
+ "Physical GPU Backend and Guest Wiring": {
+  "file": "Physical-GPU-Backend.wiki",
+  "new_revid": 23951,
+  "old_revid": 23869,
+  "source_sha": "0acb9887f4296335",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:50Z",
+  "title": "Physical GPU Backend and Guest Wiring"
+ },
+ "Project Status": {
+  "file": "Project-Status.wiki",
+  "new_revid": 23952,
+  "old_revid": 23870,
+  "source_sha": "ef350a6541b9a4e9",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:51Z",
+  "title": "Project Status"
+ },
+ "RPC Message Format": {
+  "file": "RPC-Message-Format.wiki",
+  "new_revid": 23953,
+  "old_revid": 23857,
+  "source_sha": "42cd8b9f4f7f6342",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:51Z",
+  "title": "RPC Message Format"
+ },
+ "System Overview": {
+  "file": "System-Overview.wiki",
+  "new_revid": 23956,
+  "old_revid": 23873,
+  "source_sha": "3f77812dbed7128a",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:52Z",
+  "title": "System Overview"
+ },
+ "Template:About message": {
+  "file": "Template-About-message.wiki",
+  "new_revid": 23927,
+  "old_revid": null,
+  "source_sha": "dcb6aad6eedbcc85",
+  "summary": "Add site-wide About/licensing message template",
+  "timestamp": "2026-10-12T04:29:29Z",
+  "title": "Template:About message"
+ },
+ "Template:Historical": {
+  "file": "Template-Historical.wiki",
+  "new_revid": 23881,
+  "old_revid": null,
+  "source_sha": "ceec977f1f24e70a",
+  "summary": "Add historical-page banner template",
+  "timestamp": "2026-10-12T04:22:37Z",
+  "title": "Template:Historical"
+ },
+ "Template:Superseded": {
+  "file": "Template-Superseded.wiki",
+  "new_revid": 23882,
+  "old_revid": null,
+  "source_sha": "8bd5d75f30cd8c81",
+  "summary": "Add superseded-document banner template",
+  "timestamp": "2026-10-12T04:22:38Z",
+  "title": "Template:Superseded"
+ },
+ "The Execution Frontier": {
+  "file": "Execution-Frontier.wiki",
+  "new_revid": 23937,
+  "old_revid": 23861,
+  "source_sha": "72a68856aed1c361",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:43Z",
+  "title": "The Execution Frontier"
+ },
+ "The Guest Stack and CUDASW": {
+  "file": "Guest-Stack-and-CUDASW.wiki",
+  "new_revid": 23944,
+  "old_revid": 23864,
+  "source_sha": "26a807922abdad0c",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:46Z",
+  "title": "The Guest Stack and CUDASW"
+ },
+ "The Host Module (vgsp.ko)": {
+  "file": "Host-Module.wiki",
+  "new_revid": 23947,
+  "old_revid": 23867,
+  "source_sha": "03a2605c8f37ba5a",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:48Z",
+  "title": "The Host Module (vgsp.ko)"
+ },
+ "The vGSP Execution Plane (vEP)": {
+  "file": "Execution-Plane.wiki",
+  "new_revid": 23938,
+  "old_revid": 23849,
+  "source_sha": "87efeab76d7df1b8",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:44Z",
+  "title": "The vGSP Execution Plane (vEP)"
+ },
+ "UVM in the Guest": {
+  "file": "UVM-in-the-Guest.wiki",
+  "new_revid": 23957,
+  "old_revid": 23874,
+  "source_sha": "a79fd354aa7eb224",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:53Z",
+  "title": "UVM in the Guest"
+ },
+ "VGPU-IO Integration Guide": {
+  "file": "vGPU-IO-Integration-Guide.wiki",
+  "new_revid": 23959,
+  "old_revid": 23859,
+  "source_sha": "6b5ccb77b92b1e5f",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:54Z",
+  "title": "VGPU-IO Integration Guide"
+ },
+ "WPR Management": {
+  "file": "WPR-Management.wiki",
+  "new_revid": 23958,
+  "old_revid": 23858,
+  "source_sha": "d11eeb31695ba3a6",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:53Z",
+  "title": "WPR Management"
+ },
+ "risc-v-gsp-rm-debugger": {
+  "file": "Riscv-GSP-RM-Debugger.wiki",
+  "new_revid": 23955,
+  "old_revid": 23872,
+  "source_sha": "1add32f3d50db40b",
+  "summary": "Carry the site-wide About/licensing message on every page (2026-10-12)",
+  "timestamp": "2026-10-12T04:29:52Z",
+  "title": "risc-v-gsp-rm-debugger"
+ }
+}

@@ -1,0 +1,7 @@
+<div style="border:1px solid #c8ccd1; border-left:4px solid #9a7b1a; background:#fdf7e7; padding:0.75em 1em; margin-bottom:1em;">
+'''Historical page.''' This page documents an earlier project or architecture (the OpenMdev / LibVF.IO era, 2021–2023). It is retained for reference and is not part of the current Open-IOV stack. Current documentation starts at [[Documentation]].
+</div><includeonly>[[Category:History]]</includeonly><noinclude>
+
+== Usage ==
+Place at the top of archived pages: <code>&#123;&#123;Historical&#125;&#125;</code>
+</noinclude>
