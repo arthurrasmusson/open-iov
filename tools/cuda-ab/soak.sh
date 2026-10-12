@@ -33,7 +33,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 SSH="${SSH_CMD:-$REPO/scripts/ssh_guest.sh}"
 TMO="${SOAK_TIMEOUT:-240}"
-CLIENTS="victory_mail smiley vecadd_loop streams2 memcpy_roundtrip multikernel victory_saxpy victory_reduce victory_matmul victory_strided victory_memset2d victory_atomics victory_streams_events victory_math"
+CLIENTS="${SOAK_CLIENTS:-victory_mail vecadd_loop streams2 memcpy_roundtrip multikernel victory_saxpy victory_reduce victory_matmul victory_strided victory_memset2d victory_atomics victory_streams_events victory_math smiley}"
 
 MODE=soak
 if [ "${1:-}" = "--seq" ]; then
