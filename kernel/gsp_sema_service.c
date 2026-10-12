@@ -928,6 +928,14 @@ static int svc_write_ap(struct nv_vgpu_device *vgpu, u64 addr, u32 aperture,
 static bool svc_gr_content_rearm;
 
 /*
+ * m149 second-client stall evidence: the CE push-buffer window pins are the
+ * translation source the second session's GPFIFO entries need; log the
+ * first few per session (reset on channel registration) so a boot shows
+ * whether they arrived.
+ */
+static u32 svc_cepin_log;
+
+/*
  * m148 (second-client wedge): re-arm the per-rank one-shot ring/push-buffer
  * latches for a (re-)registered channel. The guest driver rebuilds the GSP
  * session for every client context and RM reuses the same object handles and
@@ -970,8 +978,10 @@ void gsp_sema_service_channel_add(const struct sema_channel_desc *desc)
 	if (!desc || !desc->h_object || !desc->gpfifo_va ||
 	    desc->gpfifo_entries < 2)
 		return;
-	if (!desc->engine_type)
+	if (!desc->engine_type) {
 		WRITE_ONCE(svc_gr_content_rearm, true);
+		svc_cepin_log = 0;
+	}
 
 	/*
 	 * ISSUE-0002: a session-end flush may still be pending on svc_thread.
@@ -14994,6 +15004,19 @@ static void svc_handle_map_add(void)
 		     off += SEMA_PAGE_SIZE) {
 			svc_ipin_store(req.va + off, req.pa + off, ap);
 			svc_lat_store(req.va + off, req.pa + off, ap);
+		}
+		/*
+		 * m149: bounded per-session evidence that the CE push-buffer
+		 * pins arrived - the source the second session's ring entries
+		 * resolve through.
+		 */
+		if (ap == SVC_APERTURE_SYS && req.va >= 0x120000000ULL &&
+		    req.va < 0x121000000ULL && svc_cepin_log < 4) {
+			svc_cepin_log++;
+			pr_info("sema-svc: CE push-buffer pin va=0x%llx pa=0x%llx len=0x%llx (%u/4)\n",
+				(unsigned long long)req.va,
+				(unsigned long long)req.pa,
+				(unsigned long long)req.len, svc_cepin_log);
 		}
 		rewound = true;
 		if (gsp_sema_dbg)
