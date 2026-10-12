@@ -679,6 +679,42 @@ def resolve_pb_chain(kc, sem, out):
         return False
     words = struct.unpack_from("<%dQ" % (len(data) // 8), data, 0)
     cands = list(dict.fromkeys(w for w in words if is_kern_ptr(w)))
+    # Channel-anchored expansion (r134 live dump): the tracking sem is a
+    # member of a uvm_channel_t table; the channel records sit in the sem's
+    # own window and carry their CE ring GPU VA ([0x121010000, 0x121400000))
+    # plus back-to-back 32-bit object handles. The pool/manager/pushbuffer
+    # pointers hang off those records' targets, which the bare sem-window
+    # scan never reaches - the second-client stall is exactly this: the only
+    # live uvmt event is the spinning sem, and no mem candidate is found
+    # around it. For each ring-VA word, scan the surrounding record for
+    # kptrs, take those targets, and try the chain shape on both. Additive
+    # and bounded; content scoring still decides, so a wrong candidate
+    # cannot shadow the live pages.
+    extra = []
+    for i, w in enumerate(words):
+        if not w or not (0x121010000 <= w < 0x121400000):
+            continue
+        lo = max(0, i - 0x60)
+        hi = min(len(words), i + 0x60)
+        for c in words[lo:hi]:
+            if not is_kern_ptr(c):
+                continue
+            extra.append(c)
+            tgt = kc.read(c, 0x100)
+            if tgt:
+                tw = struct.unpack_from("<%dQ" % (len(tgt) // 8),
+                                        tgt, 0)
+                for w2 in tw:
+                    if is_kern_ptr(w2):
+                        extra.append(w2)
+        if len(extra) >= 512:
+            break
+    if extra:
+        head = []
+        for w in extra:
+            if w not in head and w not in cands:
+                head.append(w)
+        cands = head + cands
     mems = []
     for w in cands[:KC_CHAIN_MAX]:
         for mem in _chain_mems_at(kc, w):
