@@ -9696,6 +9696,14 @@ static int svc_rescue_try(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 				  entry_len)) {
 		svc_pin_store(cand_va_page, cand_pa, SVC_APERTURE_SYS);
 		svc_lat_store(cand_va_page, cand_pa, SVC_APERTURE_SYS);
+		/*
+		 * m150: a content-validated page is stronger evidence than an
+		 * unverified host injection. Replace the injected pair so a
+		 * wrong injection (e.g. an off-by-one watcher pin) cannot
+		 * shadow the validated page on the next read and re-run this
+		 * rescue per pass (the second-session rescue crawl).
+		 */
+		svc_ipin_store(cand_va_page, cand_pa, SVC_APERTURE_SYS);
 		svc_mark_hot(cand_pa);
 		pr_info("sema-svc: content rescue ch=0x%x rank=%u slot=%u entry_va=0x%llx len=%u want=%u -> pa=0x%llx va_page=0x%llx (cand %u/%u)\n",
 			ch->h_object, ch->ce_index, 4 * ch->ce_index, entry_va,
@@ -9818,6 +9826,12 @@ static int svc_rescue_run_try(struct nv_vgpu_device *vgpu,
 		for (i = 0; i < npages; i++) {
 			svc_pin_store(pin_va[i], pin_pa[i], SVC_APERTURE_SYS);
 			svc_lat_store(pin_va[i], pin_pa[i], SVC_APERTURE_SYS);
+			/*
+			 * m150: see svc_rescue_try - validated pages replace
+			 * a wrong injection so the rescue is paid once, not
+			 * on every rewind pass.
+			 */
+			svc_ipin_store(pin_va[i], pin_pa[i], SVC_APERTURE_SYS);
 			svc_mark_hot(pin_pa[i]);
 		}
 		svc.resc_run++;
