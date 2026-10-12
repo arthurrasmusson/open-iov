@@ -12127,6 +12127,8 @@ static bool svc_gr_page_inline_covers(u64 page)
  * the mail message). */
 #define SVC_GR_DATA_BOUNCE_MAX	100u
 
+static u32 svc_gr_data_log;	/* m142: bounded per-page attribution log */
+
 static void svc_gr_data_fill(struct nv_vgpu_device *vgpu)
 {
 	u64 wins[16];
@@ -12237,8 +12239,26 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu)
 					break;
 			if (x < svc_fwd_req.gr_n_data)
 				continue;	/* already mapped */
-			if (svc_resolve_va(vgpu, va, &pa, &ap))
-				break;
+			/*
+			 * m142: guest-truth injected pins first, the same order
+			 * the pool resolver uses (svc_pool_pa_resolve). The
+			 * learned/scanned sources can hold a stale page for a
+			 * VA a previous client mapped (the dual-PA class proven
+			 * on the pool semaphore, r88); a bounce built from the
+			 * wrong page silently runs the kernel on zeros while
+			 * every launch still reports OK.
+			 */
+			{
+				u64 ipa = 0;
+				int iap = SVC_APERTURE_SYS;
+
+				if (!svc_ipin_lookup(va, &ipa, &iap)) {
+					pa = ipa;
+					ap = (u32)iap;
+				} else if (svc_resolve_va(vgpu, va, &pa, &ap)) {
+					break;
+				}
+			}
 			if (svc_fwd_req.gr_n_data >= SVC_GR_DATA_BOUNCE_MAX) {
 				pr_info("vgsp-sema: svc-gr data fill: %u candidate ptrs, %u pages resolved (reloc 0x%llx+) CAP-HIT\n",
 					n_cand, svc_fwd_req.gr_n_data,
@@ -12252,6 +12272,17 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu)
 					((u64)svc_fwd_req.gr_n_data << 12);
 			rec->ap = (u8)svc_ap_of(ap);
 			svc_fwd_req.gr_n_data++;
+			/*
+			 * m142: bounded per-page attribution log. A wrong data
+			 * page is invisible in the aggregate counters; these
+			 * lines let a post-mortem compare the chosen PA against
+			 * the guest's own mapping.
+			 */
+			if (svc_gr_data_log < 16) {
+				svc_gr_data_log++;
+				pr_info("vgsp-sema: svc-gr data page va=0x%llx -> pa=0x%llx ap=%u\n",
+					va, rec->pa, rec->ap);
+			}
 		}
 		(void)base;
 		pr_info("vgsp-sema: svc-gr candidate[%u] base=0x%llx -> %u new pages (total %u)\n",
