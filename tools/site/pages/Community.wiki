@@ -3,7 +3,7 @@
 == Community ==
 '''Chat:''' [https://discord.gg/Rb9K9DYxKK Open-IOV Discord]
 
-'''Source code and issues:''' [https://git.vgpu.io/open-iov git.vgpu.io/open-iov]
+'''Source code and issues:''' [https://git.vgpu.io/open-iov.git/ git.vgpu.io/open-iov]
 
 == Contributing ==
 The project welcomes contributors of every kind. The most valuable contribution is evidence: a new hardware or software combination tested with the project's methodology, with the captures listed in the repository's debugging document.

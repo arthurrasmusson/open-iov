@@ -1,5 +1,5 @@
 {
-  "repo_base": "https://git.vgpu.io/open-iov/blob/master/",
+  "repo_base": "https://git.vgpu.io/open-iov.git/tree/",
   "wiki_titles": {
     "README.md": "Documentation",
     "Address-Reference.md": "Address Reference",

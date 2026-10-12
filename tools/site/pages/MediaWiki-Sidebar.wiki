@@ -24,7 +24,7 @@
 ** Glossary
 * Community
 ** Community
-** https://git.vgpu.io/open-iov|Source repository
+** https://git.vgpu.io/open-iov.git/|Source repository
 ** https://discord.gg/Rb9K9DYxKK|Discord
 * SEARCH
 * TOOLBOX

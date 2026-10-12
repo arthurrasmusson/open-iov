@@ -62,7 +62,7 @@ The full story, with evidence and the current wall: [[Project Status]] and [[The
 * [[FAQ]] · [[Glossary]]
 
 == Community ==
-* Source and issues: [https://git.vgpu.io/open-iov git.vgpu.io/open-iov]
+* Source and issues: [https://git.vgpu.io/open-iov.git/ git.vgpu.io/open-iov]
 * Chat: [https://discord.gg/Rb9K9DYxKK Open-IOV Discord]
 
 == About Open-IOV ==

@@ -24,6 +24,6 @@ See [[System Overview]] for the architecture and [[Project Status]] for the hone
 The project's source code is licensed separately: '''BSD 3-Clause''' for everything reusable (userspace libraries, tools, scripts, configuration) and '''GPL-2.0''' for the kernel modules that must legally link against GPL-only kernel exports (VFIO, mdev, IOMMU); per-file SPDX identifiers govern. NVIDIA's software and firmware are used unmodified and are not redistributed. See the repository's <code>LICENSE</code> and <code>docs/09-reference/legal-and-licensing.md</code> for the full statement.
 
 == Community ==
-* Source and issues: [https://git.vgpu.io/open-iov git.vgpu.io/open-iov]
+* Source and issues: [https://git.vgpu.io/open-iov.git/ git.vgpu.io/open-iov]
 * Chat: [https://discord.gg/Rb9K9DYxKK Open-IOV Discord]
 * See [[Community]] and [[HAAEEP and Collaboration]].
