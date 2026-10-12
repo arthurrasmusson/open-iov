@@ -659,6 +659,10 @@ def nvidia_fds(pid):
 def cdt_pid():
     prefixes = tuple(p for p in os.environ.get("CLIENT_PREFIXES",
                                                "cdt,va,victory").split(",") if p)
+    # Processes that hold a /dev/nvidia* fd but are not CUDA clients; the
+    # scanner must never commit to them (a transient nvidia-smi at boot was
+    # picked once and its exited pagemap read back EOF forever).
+    non_clients = ("nvidia-smi", "nvidia-persistenced", "Xorg", "X")
     best = None
     uvm = None
     gpu = None
@@ -678,6 +682,8 @@ def cdt_pid():
                 continue
             if any(name.startswith(p) for p in prefixes):
                 best = int(d)
+                continue
+            if any(name.startswith(p) for p in non_clients):
                 continue
             # Arbitrary CUDA binaries (any comm) are clients too: match by
             # the CUDA device they hold open so streaming never depends on
@@ -710,6 +716,11 @@ def scan_window(fd, lo, hi, span, out):
             os.lseek(fd, (va // 4096) * 8, 0)
             data = os.read(fd, n * 8)
             got = len(data) // 8
+            # EOF: the process's address space (or the pagemap of an exited
+            # pid) does not reach this VA. Without this the loop reads the
+            # same offset forever (got == 0 -> va never advances).
+            if got <= 0:
+                break
             for i in range(got):
                 e = int.from_bytes(data[i * 8:i * 8 + 8], 'little')
                 if not ((e >> 63) & 1):
