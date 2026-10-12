@@ -17848,7 +17848,19 @@ gr_page_unmapped:
 				 * m142: which pages the engine touched. The
 				 * indexes name the relocated VA (bi page of
 				 * 0x110000); a c-range write is bi >= 0x40.
+				 * Also dump the first words of the first two
+				 * changed pages: float sums prove the kernel
+				 * wrote them (the c-pointer landed on this
+				 * buffer); pointers/QMD words prove something
+				 * else wrote.
 				 */
+				if (changed < 2)
+					pr_info("vgsp-gr: changed page bi=%u w0..3=%08x %08x %08x %08x\n",
+						bi,
+						get_unaligned_le32(src),
+						get_unaligned_le32(src + 4),
+						get_unaligned_le32(src + 8),
+						get_unaligned_le32(src + 12));
 				if (changed < 8)
 					chg[changed] = bi;
 				changed++;
