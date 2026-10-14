@@ -101,6 +101,22 @@ def inject(va, pa, ln):
     return False
 
 
+def scrub_register(fin_pa, hsem_pa):
+    """Register the PMA scrubber buffer words (guest-resolved PAs) with the
+    service so it can author the scrub progress (third-client scrub freeze)."""
+    cmd = ("printf '0x%x,0x%x' > %s/sema_scrubbuf_add"
+           % (fin_pa, hsem_pa, PARAM))
+    for _ in range(60):
+        r = subprocess.run(["sudo", "-n", "sh", "-c", cmd],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            log("scrub registered fin=0x%x hsem=0x%x" % (fin_pa, hsem_pa))
+            return True
+        time.sleep(0.05)
+    log("scrub register FAILED fin=0x%x hsem=0x%x" % (fin_pa, hsem_pa))
+    return False
+
+
 def main():
     if not install_and_start():
         log("WARN: could not start guest scanner (will retry via vsock wait)")
@@ -157,6 +173,13 @@ def main():
                 if text.startswith("#put"):
                     log(text)
                     _mirror(text)
+                    continue
+                if text.startswith("#scrub"):
+                    m = re.search(r"0x([0-9a-fA-F]+),0x([0-9a-fA-F]+)", text)
+                    _mirror(text)
+                    if m:
+                        scrub_register(int(m.group(1), 16),
+                                       int(m.group(2), 16))
                     continue
                 m = re.match(r"^(0x[0-9a-f]+),(0x[0-9a-f]+)(?:,(\d+))?$", text)
                 if m:
