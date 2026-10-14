@@ -153,3 +153,9 @@ userspace/sdks/
 
 # Recorded debugger sessions (bridge checks, probe dumps) - never track
 /dumps/
+
+# Editor/backup leftovers (never track).
+*.bak
+*.bak-*
+*.orig
+*.rej
