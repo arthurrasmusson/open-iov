@@ -403,9 +403,13 @@ def mem_page_off(kc, mem):
 def _ce_mem_pages(kc, mem):
     """CE mem walk parameters: (gpus, cpu, off, npages) or None.
 
-    Mirrors resolve_mem_pins' derivation so the delta sweeper emits the same
-    page set the one-shot resolver used: size at +0x128 when readable, else
-    the vmalloc area length; all CE-window GPU VAs share the CPU mapping.
+    Walks the same page set resolve_mem_pins used: the whole vmalloc area
+    (minus the header offset) when known, else size at +0x128, else the
+    default. The area governs: the live pushes are written sequentially and
+    may run past the size field, so a size-derived prefix stopped one page
+    short of the write frontier (r144: last page 0x120030000 emitted, the
+    live page 0x120031000 never in any pin set). all CE-window GPU VAs share
+    the CPU mapping.
     """
     vas = [kc.read64(mem + 0x10 + i * 8) for i in range(16)]
     cpu = next((v for v in vas if is_kern_ptr(v)), None)
@@ -417,44 +421,80 @@ def _ce_mem_pages(kc, mem):
     off = mem_page_off(kc, mem)
     area = _vmalloc_pages_for(kc, cpu)
     size = _mem_size(kc, mem)
-    npages = (max(1, min(size >> 12, 4098)) if size
-              else area or 64)
-    if area and off + npages > area:
-        npages = max(1, area - off)
+    size_pages = max(1, min(size >> 12, 4098)) if size else 0
+    area_pages = area - off if area and area > off else 0
+    npages = min(max(size_pages, area_pages) or 64, 4098)
     return (gpus, cpu, off, npages)
 
 
 def _emit_ce_mem_delta(kc, st, out, fresh_map=False):
-    """Emit the CE mem's live {va,pa} pairs as content-validated runs.
+    """Emit the CE mem's live {va,pa} pairs as merged runs.
 
-    The one-shot emission this replaces pinned the whole 16 MB window
-    including pages whose content was zero at the time and pages whose vmap
-    pairing had drifted; the host then read zeros for the other CE ranks'
-    pushes (the second-client stall class). The sweep now skips zero pages
-    (a zero page cannot carry a push), re-derives every PA against the live
-    page tables (optionally bursting the Kcore cache first), and emits only
-    pairs that are new or changed since the last sweep - so a page the
-    client writes later, or a mem whose vmap pages moved, is re-emitted
-    within KC_REEMIT_S and the host's last-store-wins pin sees the truth.
-    Never drops a previously emitted pair (a stale pin is corrected by the
-    changed pair, and a failed burst never clears the whole map).
+    Two emission modes share one merge step:
+
+    * full re-assert (KC_FULLREM_S cadence, and every fresh_map pass): every
+      page that translates is emitted, content-independent. This is the
+      fix for the host's session flush: at a client switch the host wipes
+      its whole sema map when the previous client's last channel closes
+      ("session flush (all channels closed)"), and a pin batch that raced
+      in for the new client is lost. The old content-gated delta never
+      re-emitted those unchanged pairs, so the new client's CE pushes were
+      permanently unreadable ("NO ENTRY" in sema-probe) and every GPFIFO
+      entry was skipped after the 8 s grace (r144/r145 second-client stall,
+      both mail and matmul). Re-asserting the full pair set every couple of
+      seconds heals any number of flush wipes; merged contiguous runs keep
+      the traffic to a few lines per pass. Zero-content pages are pinned
+      deliberately: the pin carries the translation, the host reads the
+      live content, and the client writes it later.
+
+    * delta (between full passes): content-gated, emits pages whose PA is
+      new or changed, so a remap or a freshly-faulted page is picked up
+      without waiting for the next full pass. Never drops a previously
+      emitted pair (the host's last-store-wins pin sees the truth, and a
+      failed burst never clears the whole map).
     """
     gpus, cpu, off, npages = st["gpus"], st["cpu"], st["page_off"], st["npages"]
     last = st["last"]
+    nowm = time.monotonic()
+    full = nowm >= st.get("full_next", 0.0)
+    if full:
+        st["full_next"] = nowm + KC_FULLREM_S
     if fresh_map:
         for k in range(npages):
             kc._pa_cache.pop(cpu + (k + off) * 0x1000, None)
     changed = []
-    for k in range(npages):
-        d = kc.read(cpu + (k + off) * 0x1000, 32)
-        if not d or not any(d):
-            continue		# zero/unreadable: nothing to pin yet
-        pa = kc.va_to_pa(cpu + (k + off) * 0x1000)
-        if pa is None:
-            continue
-        for gv in gpus:
-            if last.get(gv + k * 0x1000) != pa:
+    if full:
+        # Re-walk pages that did not translate on an earlier pass: the
+        # vmap's leaf sizes are huge (2 MB/1 GB), so most pages translate
+        # immediately; a straggler (the vmap populated lazily) is retried
+        # with its negative PA-cache entry popped, bounded per pass so the
+        # sweep stays cheap.
+        miss = st.setdefault("miss", set())
+        retry = 0
+        for k in range(npages):
+            page = cpu + (k + off) * 0x1000
+            pa = kc.va_to_pa(page)
+            if pa is None:
+                if k in miss and retry < 512:
+                    kc._pa_cache.pop(page, None)
+                    retry += 1
+                else:
+                    miss.add(k)
+                continue
+            miss.discard(k)
+            for gv in gpus:
                 changed.append((gv + k * 0x1000, pa))
+    else:
+        for k in range(npages):
+            d = kc.read(cpu + (k + off) * 0x1000, 32)
+            if not d or not any(d):
+                continue		# zero/unreadable: nothing to pin yet
+            pa = kc.va_to_pa(cpu + (k + off) * 0x1000)
+            if pa is None:
+                continue
+            for gv in gpus:
+                if last.get(gv + k * 0x1000) != pa:
+                    changed.append((gv + k * 0x1000, pa))
     changed.sort()
     merged = []
     for va, pa in changed:
@@ -468,6 +508,8 @@ def _emit_ce_mem_delta(kc, st, out, fresh_map=False):
     for va, pa in changed:
         last[va] = pa
     st["emit_total"] = st.get("emit_total", 0) + len(merged)
+    if full:
+        st["full_total"] = st.get("full_total", 0) + 1
     return len(merged)
 
 
@@ -632,8 +674,14 @@ KC_CHAIN_MAX = 400
 RESOLVED_KC_PB = set()
 KC_PB_STATE = {}		# sem kptr -> resolved-mem state (fingerprint + pins)
 KC_REFRESH_S = 2.0		# re-validate a resolved CE mem at most this often
-KC_REEMIT_S = 2.0		# delta-sweep the CE mem's live pages this often
+KC_REEMIT_S = 2.0		# sweep the CE mem's live pages this often
 KC_REMAP_S = 30.0		# full re-translation sweep (catches remaps)
+# Full re-assert cadence: every pass at least this far apart re-emits the
+# whole translatable pair set regardless of the delta, healing host-side
+# session-flush wipes (see _emit_ce_mem_delta). Must stay well under the
+# host's gsp_sema_ce_grace_ms (8 s) so a wiped-and-needed page is restored
+# inside the hold window.
+KC_FULLREM_S = 1.5
 
 
 def _chain_mems_at(kc, w):

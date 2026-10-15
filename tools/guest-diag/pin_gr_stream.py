@@ -205,7 +205,15 @@ def _flush(runs, seen):
     """
     todo = []
     for va, pa, n in runs:
-        if seen.get(va) == pa and n == 1:
+        # The CE window (0x120000000..0x121000000) is re-asserted by the
+        # guest every couple of seconds on purpose: the host's session flush
+        # wipes the whole pin table when the previous client's last channel
+        # closes, and a pin batch that raced in for the new client must be
+        # allowed to land again even when the pair is unchanged. Skipping
+        # repeats there stranded the second client's CE pushes (the r144/
+        # r145 stall: sema-probe "NO ENTRY" for the live push pages).
+        ce_win = 0x120000000 <= va < 0x121000000
+        if not ce_win and seen.get(va) == pa and n == 1:
             continue
         todo.append((va, pa, n))
     if not todo:
