@@ -16741,6 +16741,24 @@ static int gsp_phys_rmcall_gr_resched_locked(void __iomem *bar0)
 	u32 runlist_id, ch_id, doorbell;
 	int ret;
 
+	/*
+	 * m155 (HF-3 extended re-arm): after the channel has been idle long
+	 * enough for the FECS to save/unload the context, re-issuing only the
+	 * two GPFIFO_SCHEDULE verbs does not revive dispatch - r154: matmul's
+	 * post-smiley launches acked (qmd_rel/ch_rel) but SKED stayed idle
+	 * (cwd0=0x2086/fecs_cur=0) for every attempt including outcome
+	 * retries, while the same channel executed mail/smiley earlier in the
+	 * boot. Replay the mode-35 lane-enable tail (CILP preempt mode,
+	 * timeslice, device sched) that stage 4 ran when the lane first went
+	 * live - it is proven accepted and is the design's extended re-arm.
+	 * The poison variants (explicit PREEMPT/tail, BIND, PROMOTE) stay out.
+	 */
+	ret = gsp_phys_rmcall_user_lane_lane_enable(bar0);
+	if (ret)
+		pr_info("vgsp-gr: rearm lane-enable rc=%d (continuing to schedules)\n",
+			ret);
+	rpc_result = 0;
+	status = 0;
 	ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_channel,
 				      GSP_PHYS_RMCALL_CTRL_GPFIFO_SCHEDULE,
 				      sched_params, sizeof(sched_params), 16,
