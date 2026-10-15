@@ -2357,6 +2357,7 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_object,
 		return;
 
 	memset(&desc, 0, sizeof(desc));
+	desc.vgpu = ctx->vgpu;
 	desc.h_object = h_object;
 	memcpy(&desc.gpfifo_va, params + GSPRM_CHAN_GPFIFO_OFFSET, 8);
 	memcpy(&desc.gpfifo_entries, params + GSPRM_CHAN_GPFIFO_ENTRIES, 4);
@@ -3244,7 +3245,7 @@ static void gsp_rm_handle_free(struct gsp_emu_context *ctx, const u8 *elem,
 	memcpy(&hObjOld, params + 8, 4);
 	memset(params + 12, 0, 4); /* status = NV_OK */
 
-	gsp_sema_service_channel_del(hObjOld);
+	gsp_sema_service_channel_del(ctx->vgpu, hObjOld);
 
 	/*
 	 * Retire event records that refer to the object being freed. Posting an
