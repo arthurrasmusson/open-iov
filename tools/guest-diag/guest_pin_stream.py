@@ -458,7 +458,9 @@ def _emit_ce_mem_delta(kc, st, out, fresh_map=False):
     nowm = time.monotonic()
     full = nowm >= st.get("full_next", 0.0)
     if full:
-        st["full_next"] = nowm + KC_FULLREM_S
+        age = nowm - st.get("resolved_at", nowm)
+        st["full_next"] = nowm + (KC_FULLREM_S if age < KC_FULLREM_FAST_S
+                                  else KC_FULLREM_SLOW_S)
     if fresh_map:
         for k in range(npages):
             kc._pa_cache.pop(cpu + (k + off) * 0x1000, None)
@@ -680,8 +682,15 @@ KC_REMAP_S = 30.0		# full re-translation sweep (catches remaps)
 # whole translatable pair set regardless of the delta, healing host-side
 # session-flush wipes (see _emit_ce_mem_delta). Must stay well under the
 # host's gsp_sema_ce_grace_ms (8 s) so a wiped-and-needed page is restored
-# inside the hold window.
-KC_FULLREM_S = 1.5
+# inside the hold window. The fast cadence applies to a mem's first
+# KC_FULLREM_FAST_S seconds (the flush race lives at the client switch);
+# after that the re-assert backs off to KC_FULLREM_SLOW_S - a fully
+# fragmented pair set (descending PAs) emits one page per line, and 4 k
+# lines every 2 s saturated a guest under multi-client load (r148: load 19,
+# three scanners from an install race, clients wedged).
+KC_FULLREM_S = float(os.environ.get("STREAM_FULLREM_S", "1.5"))
+KC_FULLREM_FAST_S = float(os.environ.get("STREAM_FULLREM_FAST_S", "45"))
+KC_FULLREM_SLOW_S = float(os.environ.get("STREAM_FULLREM_SLOW_S", "10.0"))
 
 
 def _chain_mems_at(kc, w):
@@ -870,7 +879,8 @@ def resolve_pb_chain(kc, sem, out):
     gpus, cpu, off, npages = params
     st = {"mem": mem, "gpu": gpu, "cpu": cpu, "gpus": gpus,
           "page_va": cpu, "page_pa": kc.va_to_pa(cpu) or 0,
-          "page_off": off, "npages": npages, "last": {}}
+          "page_off": off, "npages": npages, "last": {},
+          "resolved_at": time.monotonic()}
     # Fresh translation for the first sweep: the Kcore PA cache may hold
     # pairs from before this mem's vmap area was (re)populated.
     kc._pa_cache.clear()

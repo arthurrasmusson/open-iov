@@ -62,12 +62,16 @@ def _start_cmd():
                              capture_output=True, text=True).stdout
     prefixes = os.environ.get("CLIENT_PREFIXES", "cdt,va,victory")
     vma_every = os.environ.get("STREAM_VMA_EVERY", "1")
-    return ("echo '%s' | base64 -d > /tmp/guest_pin_stream.py; "
-            "if [ -f /tmp/guest_pin_stream.pid ]; then "
-            "p=$(cat /tmp/guest_pin_stream.pid 2>/dev/null); "
-            "[ -n \"$p\" ] && grep -q guest_pin_stream "
-            "/proc/$p/cmdline 2>/dev/null && sudo kill $p 2>/dev/null; "
-            "fi; "
+    # Kill EVERY existing scanner, not just the pid-file one: a retry after
+    # a partially-failed first attempt (pid file not written yet) used to
+    # leave the first scanner alive, and multiple scanners each re-assert
+    # the whole CE pair set - r148 ran three and drove the guest to load 19
+    # (clients wedged in userspace spins). The pattern is assembled at
+    # runtime via printf so this command's own cmdline (which contains the
+    # literal file path) cannot match the pkill.
+    return ("P=$(printf 'guest_pin_%%s.py' stream); "
+            "sudo pkill -f \"$P\" 2>/dev/null; sleep 1; "
+            "echo '%s' | base64 -d > /tmp/guest_pin_stream.py; "
             "sudo rm -f /tmp/guest_pin_stream.pid; "
             "sudo setsid nohup env CLIENT_PREFIXES='%s' "
             "STREAM_VMA_EVERY='%s' "
