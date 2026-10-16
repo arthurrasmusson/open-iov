@@ -315,7 +315,14 @@ def resolve_va_by_content(kc, va, out):
     """
     if not (PB_CE_LO <= va < PB_CE_HI):
         return False
-    off = (va - PB_CE_LO) & 0xFFFFF
+    # 2026-10-16 fix: the CE push-buffer window is 16 MB (PB_CE_LO..PB_CE_HI)
+    # and each rank is a 1 MB slice of ONE nv_vm_map_pages vmap. The old
+    # `& 0xFFFFF` folded every 1 MB boundary to offset 0, so ranks 0x120700000,
+    # 0x120800000 and 0x120a00000 all resolved to page 0 of the first area -
+    # the same wrong PA - and the host read garbage for every rank but the
+    # first. Keep the full 16 MB offset: the page index is the true offset
+    # into the mem, and the per-area pages bound rejects areas too small.
+    off = (va - PB_CE_LO) & 0xFFFFFF
     k = off >> 12
     for (lo, _hi, pages) in _nv_vmap_areas(kc):
         for adj in (0, 1, -1):
