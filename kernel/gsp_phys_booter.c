@@ -17083,7 +17083,17 @@ gsp_phys_gr_output_retire_wait(const struct gsp_phys_gr_submit *req,
 			why = "";
 			break;
 		}
-		if (changed > 0 && changed == prev && iter >= 3u) {
+		/*
+		 * m162: a partial count must be stable for ~300 ms before it
+		 * counts as settled. The old 3-iteration (~18 ms) window
+		 * accepted a stalled store ramp or an un-dispatched grid as
+		 * "settled": observed 1024-page vecadd outputs copied out with
+		 * only 2 pages written (the client then verified 32736 bad
+		 * elements). A genuinely masked/short kernel costs at most
+		 * 300 ms extra; a ramping engine gets the time its stores
+		 * need.
+		 */
+		if (changed > 0 && changed == prev && iter >= 60u) {
 			why = " (settled)";
 			break;
 		}
@@ -17097,6 +17107,24 @@ gsp_phys_gr_output_retire_wait(const struct gsp_phys_gr_submit *req,
 	pr_info("vgsp-gr: output retirement wait: %u/%u pages changed after %u ms%s\n",
 		changed, n_all, jiffies_to_msecs(jiffies - wait_start), why);
 	return changed;
+}
+
+/*
+ * m161: hardware fetch witness. The host writes GSP_PHYS_GR_QMD_SENTINEL
+ * into the inline-QMD page before every deposit; the engine's QMD fetch is
+ * the only actor that overwrites it (the post-mortem has used this as its
+ * ran/not-run marker since m110). Computing it as a standalone check lets
+ * the outcome-retry path classify a zero-write result beyond the release
+ * word, which the sema service's pending-release sweep can satisfy in
+ * software.
+ */
+static bool gsp_phys_gr_qmd_fetched(const u8 *qmd_mem)
+{
+	if (!qmd_mem)
+		return false;
+	return get_unaligned_le32(qmd_mem +
+				  GSP_PHYS_GR_QMD_SENTINEL_WORD * 4) !=
+	       GSP_PHYS_GR_QMD_SENTINEL;
 }
 
 /*
@@ -18605,6 +18633,13 @@ gr_page_unmapped:
 	if (req->n_data && gsp_phys_gr_data_chunk()->pages) {
 		u32 wrote = gsp_phys_gr_output_retire_wait(req, bounce_csum_in);
 
+		if (wrote == 0) {
+			bool ff = gsp_phys_gr_qmd_fetched(qmd_dst_mem);
+
+			pr_info("vgsp-gr: first-attempt witness: engine fetch %s (qmd sentinel %s)\n",
+				ff ? "OK" : "NONE",
+				ff ? "overwritten" : "intact");
+		}
 		if (gsp_phys_rmcall_gr_nowrite_retry_value()) {
 			while (attempts < GSP_PHYS_RMCALL_GR_ATTEMPTS) {
 				if (wrote > 0)
@@ -18763,6 +18798,35 @@ gr_page_unmapped:
 						rw0, want_qmd, rw1,
 						jiffies_to_msecs(jiffies -
 								 ack_start));
+				}
+				/*
+				 * m161: hardware fetch witness. The fresh-ack
+				 * poll cannot distinguish the engine's release
+				 * from the sema service's software release (its
+				 * pending-release sweep re-applies the payload
+				 * as soon as the word reads below it). The QMD
+				 * page's sentinel word is written only by the
+				 * engine's QMD fetch, so it is the one side
+				 * effect the sweep cannot fake: intact after the
+				 * wait = this deposit never reached the engine.
+				 */
+				if (qmd_dst_mem) {
+					unsigned long wdl = jiffies +
+						msecs_to_jiffies(1500);
+					bool fetched = false;
+
+					while (time_before(jiffies, wdl)) {
+						if (gsp_phys_gr_qmd_fetched(
+								qmd_dst_mem)) {
+							fetched = true;
+							break;
+						}
+						msleep(5);
+					}
+					pr_info("vgsp-gr: outcome retry %u: engine fetch witness %s (qmd sentinel %s)\n",
+						attempts,
+						fetched ? "OK" : "NONE",
+						fetched ? "overwritten" : "intact");
 				}
 				wrote = gsp_phys_gr_output_retire_wait(
 					req, bounce_csum_in);
