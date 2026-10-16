@@ -1740,6 +1740,16 @@ static void nv_vgpu_device_cleanup_work(struct work_struct *work)
     gsp_emu_cleanup(vgpu);
 
     /*
+     * Dual-guest (goal 1.0): release everything the sema service still holds
+     * for this mdev (channel entries, session/scrubber records, a release
+     * hold that names it - quiescing any in-flight forwarding work) and drop
+     * its per-mdev guest-RAM record, BEFORE the vgpu struct can be freed: a
+     * stale pointer in the service's tables must never match a later device.
+     */
+    gsp_sema_service_vgpu_cleanup(vgpu);
+    gsp_phys_guest_ram_vgpu_clear(vgpu);
+
+    /*
      * Last-reference backend teardown: gsp_emu_cleanup() above has stopped
      * this mdev's emulation thread, so no forward can be in flight when the
      * claim is released. The backend session stays up until the last mdev
