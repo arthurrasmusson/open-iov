@@ -14414,6 +14414,37 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 								!ch->engine_type &&
 								ch->gr_rehold_idx ==
 									(u32)idx;
+							/*
+							 * m160: the capture gate used to
+							 * require a host-injected pin. A
+							 * fresh ring entry whose push read
+							 * succeeded and whose bytes parse
+							 * as a plausible method stream is
+							 * the client's actual work - the
+							 * same evidence the untrusted ops
+							 * gate already accepts - and a GR
+							 * capture built from it is exactly
+							 * what the m156 rehold forces for
+							 * deferred launches. Without this,
+							 * a channel whose pages the pin
+							 * stream had not reached yet (the
+							 * streams2 second-channel case:
+							 * entry consumed, no capture, the
+							 * client read zeros) never gets
+							 * its launch forwarded at all.
+							 * Replays stay suppressed: a
+							 * consumed entry must not run its
+							 * work twice.
+							 */
+							bool cap_trust = injected || rehold;
+
+							if (!cap_trust && !entry_replay &&
+							    !ch->engine_type &&
+							    gsp_phys_gr_forward_enabled() &&
+							    !unreadable &&
+							    svc_method_stream_plausible(pb,
+											len))
+								cap_trust = true;
 
 							svc_entry_outcome("decode", ch,
 									  idx, va, len);
@@ -14426,7 +14457,7 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 									  ch,
 									  idx,
 									  va,
-									  injected || rehold,
+									  cap_trust,
 									  entry_replay && !rehold,
 									  (entry_replay && !rehold) ?
 									  NULL :
