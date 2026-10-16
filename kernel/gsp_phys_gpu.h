@@ -352,6 +352,10 @@ int gsp_phys_rmcall_gr_mail_patch_value(void);
 /* m106: pre-install the data PT window pool in stage 3. */
 int gsp_phys_rmcall_gr_data_prewin_value(void);
 
+/* B-2: use the grown 64 MiB boot-fixed data-bounce region (default 1; 0 =
+ * legacy 205-page window). Read by the stage-3 plant and the SVC fill. */
+int gsp_phys_gr_data_region_value(void);
+
 /* m113: re-register the VAS page directory after planting data. */
 int gsp_phys_rmcall_gr_recommit_value(void);
 
