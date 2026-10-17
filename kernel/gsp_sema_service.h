@@ -263,4 +263,16 @@ extern unsigned gsp_sema_push_hold_ms;
  */
 extern unsigned gsp_sema_gr_grace_ms;
 
+/*
+ * m164 CLASS-2: hold window (ms) for a GR launch push whose decode saw QMD
+ * words but built no launch candidate; 0 disables the hold.
+ */
+extern unsigned gsp_sema_gr_nocap_hold_ms;
+
+/*
+ * m165 (D-F2a): skip the post-registration pool hold when a verified
+ * injected pin exists for the VA (default on); 0 restores the blanket 5 s.
+ */
+extern bool gsp_sema_pool_hold_fresh;
+
 #endif /* _GSP_SEMA_SERVICE_H_ */

@@ -17192,6 +17192,7 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	u8 *qmd_dst_mem = NULL;
 	u32 qmd_rel_off = 0, ch_rel_off = 0;
 	u32 poll = 0, w0 = 0, w1 = 0, grpoll_n = 0;
+	bool sem_gated = false;
 	static u32 sked_prev[11];
 	static u32 sked_sample[11];
 	static u32 sked_tick;
@@ -18275,6 +18276,32 @@ gr_page_unmapped:
 				}
 				pr_info("vgsp-gr: rearm after timeout failed rc=%d\n",
 					rr);
+			}
+			/*
+			 * m166: liveness gate before spending the fresh-entry
+			 * retries. The m156 warm sem push (the stage-4 GR sem
+			 * block) is the only proven "engine alive" probe; if
+			 * it times out, the engine is wedged for the boot and
+			 * every further retry is futile - fail fast instead of
+			 * burning ~20 s with the single-inflight slot held
+			 * (r167 memset2d: 8 internal ladder timeouts over 31 s
+			 * for an entry the front-end never fetched). The probe
+			 * itself is bounded by the sem push's own poll.
+			 */
+			if (!sem_gated) {
+				int sp_ret;
+
+				sem_gated = true;
+				mutex_lock(&gsp_phys_rm_lock);
+				sp_ret = gsp_phys_rmcall_gr_sem_push_locked(bar0);
+				mutex_unlock(&gsp_phys_rm_lock);
+				if (sp_ret) {
+					gsp_phys_gr_sem_wedged++;
+					pr_info("vgsp-gr: timeout ladder: warm sem WEDGED (rc=%d) - failing fast instead of fresh-entry retries\n",
+						sp_ret);
+					break;
+				}
+				pr_info("vgsp-gr: timeout ladder: warm sem ALIVE - continuing fresh-entry retries\n");
 			}
 			/*
 			 * The re-arm above only replays the schedule verbs; if the
