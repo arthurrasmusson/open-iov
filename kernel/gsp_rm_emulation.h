@@ -197,11 +197,13 @@ struct gsp_rm_emu {
 		u32	notify_index;
 		u32	data;
 		bool	valid;
+		unsigned long last_post;	/* m171: jiffies of the last posted record */
 	} events[GSPRM_MAX_EVENTS];
 	u32		events_n;
 	u64		events_posted;
 	u64		events_dropped;
-	u32		event_burst;	/* event records written since the last reply */
+	u32		event_burst;	/* event records written in the current window */
+	unsigned long event_burst_at;	/* m171: burst window start (time-based reset) */
 };
 
 int  gsp_rm_emu_init(struct nv_vgpu_device *vgpu, struct gsp_emu_context *ctx);
