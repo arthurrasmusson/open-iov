@@ -3375,11 +3375,19 @@ static void gsp_rm_handle_free(struct gsp_emu_context *ctx, const u8 *elem,
 	 * client's notifier events (hSrcResource 0) linger across runs and the
 	 * fallback wake-up nudge would hit them. Also retire a client's events
 	 * when its root object is freed (hObjOld == hRoot).
+	 *
+	 * m176: the hEvent match must also match the owning client. Handle
+	 * values are recycled across runs, so a late FREE of an old client's
+	 * hEvent must never retire a new client's record with the same numeric
+	 * handle - the new client's completion wake-up would be lost and it
+	 * would wait forever (late-client stall class). hRoot is the freeing
+	 * client's own handle in NVOS00_PARAMETERS.
 	 */
 	for (i = 0; i < rm->events_n; i++) {
 		if (!rm->events[i].valid)
 			continue;
-		if (rm->events[i].h_event == hObjOld ||
+		if ((rm->events[i].h_event == hObjOld &&
+		     (!hRoot || rm->events[i].h_client == hRoot)) ||
 		    (hObjOld && hObjOld == hRoot &&
 		     rm->events[i].h_client == hRoot)) {
 			rm->events[i].valid = false;
@@ -3779,8 +3787,32 @@ void gsp_rm_emu_fini(struct gsp_emu_context *ctx)
 void gsp_rm_emu_reset(struct gsp_emu_context *ctx)
 {
 	struct gsp_rm_emu *rm = ctx->rm_emu;
+	u32 i, stale;
 
-	if (!rm || !rm->parsed)
+	if (!rm)
+		return;
+
+	/*
+	 * m176: a reset means the emulated GSP is gone and every RM client
+	 * with it (probe/unload, engine reset). Event records left valid from
+	 * the previous session would be posted to with stale
+	 * (hClient, hEvent) pairs - the guest RM asserts in CliGetEventInfo
+	 * and drops the record - and a recycled hEvent can absorb a wake-up
+	 * meant for the new client. Drop them regardless of parse state.
+	 */
+	stale = 0;
+	for (i = 0; i < GSPRM_MAX_EVENTS; i++) {
+		if (rm->events[i].valid) {
+			rm->events[i].valid = false;
+			stale++;
+		}
+	}
+	if (stale)
+		nv_vgpu_info(ctx->vgpu,
+			     "vgsp-rm: reset dropped %u stale event record(s)",
+			     stale);
+
+	if (!rm->parsed)
 		return;
 
 	nv_vgpu_info(ctx->vgpu, "vgsp-rm: reset (rpcs=%llu replied=%llu unknown=%llu)",
