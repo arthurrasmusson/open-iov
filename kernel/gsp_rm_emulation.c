@@ -3812,6 +3812,14 @@ void gsp_rm_emu_reset(struct gsp_emu_context *ctx)
 			     "vgsp-rm: reset dropped %u stale event record(s)",
 			     stale);
 
+	/*
+	 * m177: RM reload means a new guest boot: the guest's direct-map base
+	 * and every content-scanned translation may have changed. Raise the
+	 * boot-scoped wipe (executed on the sema svc thread; client session
+	 * flushes intentionally keep that state - see svc_session_flush).
+	 */
+	gsp_sema_service_guest_reset();
+
 	if (!rm->parsed)
 		return;
 
