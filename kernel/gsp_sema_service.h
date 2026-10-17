@@ -275,4 +275,10 @@ extern unsigned gsp_sema_gr_nocap_hold_ms;
  */
 extern bool gsp_sema_pool_hold_fresh;
 
+/*
+ * m169 (AGENT-F R1): hold device-destination copies translated only by a
+ * walk/RAM scan until a pin confirms (default on).
+ */
+extern bool gsp_sema_copy_dst_pin_guard;
+
 #endif /* _GSP_SEMA_SERVICE_H_ */
