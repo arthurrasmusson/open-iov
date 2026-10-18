@@ -393,6 +393,12 @@ int gsp_phys_gr_icache_inv_value(void);
  * attempt counter (default 3, clamped [0,4]). */
 int gsp_phys_gr_nowrite_retries_value(void);
 
+/* STALLFREE: absolute per-launch GR submit wall-clock budget in ms, clamped
+ * [10000,600000]; 0 = only the built-in per-ladder bounds (default 60000).
+ * On expiry the submit fails out immediately with a GR-STALL-wait-max line
+ * and the sema service authors the QMD completion release in software. */
+unsigned int gsp_phys_gr_wait_max_ms_value(void);
+
 /* m73: use host-visible sysmem chunks for V7 instance/RAMFC (m62 shape). */
 int gsp_phys_rmcall_gr_inst_sys_value(void);
 

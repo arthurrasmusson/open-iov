@@ -16202,6 +16202,16 @@ static u64 gsp_phys_gr_pool_exhausted;
 /* m156 (E5): zero-write retries where the warm sem push proved the engine
  * wedged (the persistent-lottery class); further retries are skipped. */
 static u64 gsp_phys_gr_sem_wedged;
+/*
+ * STALLFREE: bounded-completion telemetry. stall_wait_max counts launches
+ * that crossed gsp_phys_gr_wait_max_ms and failed out of the submit ladder
+ * (the sema service then authors the QMD release in software); stall_retry
+ * counts launches whose retirement retry loop stopped early on the same
+ * budget (the launch proceeds with its current outcome). Both are zero on a
+ * green run.
+ */
+static u64 gsp_phys_gr_stall_wait_max;
+static u64 gsp_phys_gr_stall_retry;
 /* m86: program-page override blob (see gsp-phys-gr-override). */
 static u8 gsp_phys_gr_override[GSP_PHYS_PAGE_SIZE];
 static u32 gsp_phys_gr_override_len;
@@ -18249,6 +18259,37 @@ gsp_phys_gr_code_src(const struct gsp_phys_gr_submit *req,
 	return mode;
 }
 
+/*
+ * STALLFREE: the absolute per-launch wait budget. Every ladder phase is
+ * individually bounded, but a launch can chain them (fast re-arm + fresh
+ * entries + retirement retries), so the sum - and with it the time the
+ * single-inflight work item holds the client's completion - is not. This
+ * predicate bounds the whole submit: once it is true, no further re-arm,
+ * re-publish or re-execution runs. Green launches complete in ~0.2-11 s and
+ * never approach the default 60 s.
+ */
+static bool gsp_phys_gr_wait_budget_over(unsigned long start)
+{
+	unsigned int budget = gsp_phys_gr_wait_max_ms_value();
+
+	return budget && time_after_eq(jiffies,
+				       start + msecs_to_jiffies(budget));
+}
+
+/*
+ * STALLFREE: one distinguishable bounded-completion line per stall episode.
+ * `action=fail` means the submit gives up (the sema service's failure edge
+ * authors the QMD completion release in software, so the guest proceeds);
+ * `action=proceed` means the phase gave up but the launch continues with its
+ * current outcome.
+ */
+static void gsp_phys_gr_stall_log(const char *reason, u64 push_va,
+				  unsigned long start, const char *action)
+{
+	pr_warn("vgsp-gr: GR-STALL-%s va=0x%llx waited_ms=%u action=%s\n",
+		reason, push_va, jiffies_to_msecs(jiffies - start), action);
+}
+
 int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 				     struct gsp_phys_backend_copy_result *out)
 {
@@ -19554,6 +19595,24 @@ gr_page_unmapped:
 						   poll_start_us, &sub);
 			break;
 		}
+		/*
+		 * STALLFREE: the whole-launch budget. Checked after the release
+		 * acks (a completed launch always wins) and before any further
+		 * ladder work; on expiry the submit fails out now and the sema
+		 * service's failure edge authors the QMD completion release in
+		 * software, so the guest client is never left waiting on a
+		 * launch this host will not finish.
+		 */
+		if (gsp_phys_gr_wait_budget_over(start)) {
+			gsp_phys_gr_stall_wait_max++;
+			gsp_phys_gr_stall_log("wait-max", req->push_va, start,
+					      "fail");
+			pr_err("vgsp-gr: GR LAUNCH FAILED: wait budget crossed (qmd_rel=0x%08x want=0x%08x ch_rel=0x%08x want=0x%08x) h=0x%x push=0x%llx; ladder stopped\n",
+			       w0, want_qmd, w1, want_ch, req->h_object,
+			       req->push_va);
+			ret = -ETIMEDOUT;
+			goto out;
+		}
 		if ((++grpoll_n % 100) == 0)
 			pr_info("vgsp-gr: poll +%ums qmd_rel=0x%08x ch_rel=0x%08x\n",
 				grpoll_n * GSP_PHYS_RMCALL_POLL_MS, w0, w1);
@@ -20066,6 +20125,22 @@ gr_page_unmapped:
 				(u32)gsp_phys_gr_nowrite_retries_value();
 
 			while (wrote == 0 && nw_attempts < nw_retries) {
+				/*
+				 * STALLFREE: the same whole-launch budget caps
+				 * the retirement retry chain. When it is crossed
+				 * the loop stops and the launch PROCEEDS with
+				 * its current outcome (the zero-write accept
+				 * below restores the release words and logs
+				 * loudly), so a chain of slow dud retries can
+				 * never hold the client past the budget.
+				 */
+				if (gsp_phys_gr_wait_budget_over(start)) {
+					gsp_phys_gr_stall_retry++;
+					gsp_phys_gr_stall_log("retry",
+							      req->push_va, start,
+							      "proceed");
+					break;
+				}
 				nw_attempts++;
 				pr_info("vgsp-gr: outcome retry %u/%u (wrote=%u tracked=%u): refill + re-publish\n",
 					nw_attempts, nw_retries,
@@ -21756,12 +21831,15 @@ static int gsp_phys_state_show(struct seq_file *m, void *v)
 		gsp_phys_backend_gr_counters(&b_sub, &b_ok, &b_refused,
 					     &b_timeout, &b_pool);
 		seq_printf(m,
-			   "work_gr: req=%llu fallback=%llu ok=%llu refused=%llu timeout=%llu fault=%llu submitted=%llu backend_ok=%llu backend_refused=%llu backend_timeout=%llu pool_exhausted=%llu forward_param=%u exec_ok=%u sem_wedged=%llu\n",
+			   "work_gr: req=%llu fallback=%llu ok=%llu refused=%llu timeout=%llu fault=%llu submitted=%llu backend_ok=%llu backend_refused=%llu backend_timeout=%llu pool_exhausted=%llu forward_param=%u exec_ok=%u sem_wedged=%llu stall_wait_max=%llu stall_retry=%llu wait_max_ms=%u\n",
 			   gr_req, gr_fallback, gr_ok, gr_refused, gr_timeout,
 			   gr_fault, b_sub, b_ok, b_refused, b_timeout, b_pool,
 			   gsp_phys_gr_forward_enabled(),
 			   boot_stage.rmcall_gr_exec_ok,
-			   READ_ONCE(gsp_phys_gr_sem_wedged));
+			   READ_ONCE(gsp_phys_gr_sem_wedged),
+			   READ_ONCE(gsp_phys_gr_stall_wait_max),
+			   READ_ONCE(gsp_phys_gr_stall_retry),
+			   gsp_phys_gr_wait_max_ms_value());
 	}
 	{
 		/*
