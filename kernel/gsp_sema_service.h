@@ -268,6 +268,15 @@ extern unsigned gsp_sema_push_hold_ms;
 extern unsigned gsp_sema_gr_grace_ms;
 
 /*
+ * GRFIX FIX1b (r213): absolute per-launch bound (ms) for the GR
+ * data-stalled hold. Keyed by the launch push VA (slot indices are not
+ * stable across pin-batch rewinds); first hold fixes the deadline, nothing
+ * re-arms it, and when it passes the launch proceeds (the pre-8b058884
+ * behaviour) so the guest can never wait unboundedly.
+ */
+extern unsigned gsp_phys_gr_hold_max_ms;
+
+/*
  * m164 CLASS-2: hold window (ms) for a GR launch push whose decode saw QMD
  * words but built no launch candidate; 0 disables the hold.
  */
