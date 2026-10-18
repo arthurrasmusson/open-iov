@@ -304,6 +304,14 @@ extern bool gsp_sema_pool_hold_fresh;
 extern bool gsp_sema_copy_dst_pin_guard;
 
 /*
+ * COPYWIT fail4: per-boot line budget for the sema-bigcopy resolution
+ * witnesses (svc_copy's large-copy VA -> pa proof). Raise it for a
+ * discrimination cycle so the failing clients' H2D/D2H resolutions are
+ * visible; 0 disables the lines.
+ */
+extern unsigned gsp_sema_bigcopy_log_max;
+
+/*
  * F1-b: authorship gate for the GR completion release the forwarded launch's
  * poll waits on. When on (default), a RAM-sweep release whose VA equals the
  * in-flight forward request's gr_rel_va is deferred (skipped, not applied)
