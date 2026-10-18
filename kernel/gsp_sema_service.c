@@ -4290,6 +4290,54 @@ static bool svc_dst_watched(u64 dst)
 }
 
 /*
+ * COPYAUDIT shared budget (see the svc_copy comment for the contract):
+ * every copy at/above SVC_COPY_AUDIT_MIN is logged once with want/done and
+ * gets a first/last-16-bytes destination readback vs the written bytes
+ * (COPY-MISMATCH). One budget covers every copy path in this file so a
+ * whole cycle stays visible.
+ */
+#define SVC_COPY_AUDIT_MIN	(32u << 10)	/* >32 KB copies audited */
+#define SVC_COPY_AUDIT_MAX	2048u		/* per-boot line budget */
+static u64 svc_copy_audit_n;
+
+/* COPYAUDIT for a finished fill: log want/done and check the first 16
+ * destination bytes against the repeated pattern. The readback uses the
+ * accessor matching the aperture the fill wrote through. */
+static void svc_fill_audit(struct nv_vgpu_device *vgpu, u64 va0, u64 addr,
+			   u32 aperture, size_t total, const u8 *pat, u32 elem)
+{
+	u8 exp[16], got[16] = {0};
+	size_t i;
+	bool ok = false;
+
+	if (total < SVC_COPY_AUDIT_MIN || svc_copy_audit_n >= SVC_COPY_AUDIT_MAX)
+		return;
+	/*
+	 * The fill writes the 8-byte pattern group repeatedly (pat is the
+	 * element zero-padded to 8 bytes), so the expectation mirrors that:
+	 * byte i of the destination equals pat[i % 8].
+	 */
+	for (i = 0; i < sizeof(exp); i++)
+		exp[i] = pat[i % 8];
+	if (aperture == CE_APERTURE_VID) {
+		u8 *base = vgpu->bars[1].vaddr;
+
+		if (base && addr + sizeof(got) <= svc_fb_shadow_size(vgpu)) {
+			memcpy(got, base + addr, sizeof(got));
+			ok = true;
+		}
+	} else if (!svc_read(vgpu, addr, got, sizeof(got))) {
+		ok = true;
+	}
+	svc_copy_audit_n++;
+	pr_info("vgsp: COPYAUDIT path=sema-fill va=0x%llx len=0x%llx done=0x%llx\n",
+		va0, (u64)total, (u64)total);
+	if (ok && memcmp(exp, got, sizeof(exp)))
+		pr_info_ratelimited("vgsp: COPY-MISMATCH va=0x%llx off=0x0 path=sema-fill want=%*phN got=%*phN\n",
+				    va0, 16, exp, 16, got);
+}
+
+/*
  * Write `count` elements of `value` (element size `elem`) starting at
  * `addr`, in vidmem or guest RAM depending on the aperture DST_TYPE
  * selected. Returns 0 on success.
@@ -4382,6 +4430,7 @@ static int svc_fill(struct nv_vgpu_device *vgpu, u64 addr, u64 value, u32 elem,
 			memcpy(base + addr + o, pat, 8);
 		if (o < total)
 			memcpy(base + addr + o, pat, total - o);
+		svc_fill_audit(vgpu, va0, addr, aperture, total, pat, elem);
 		return 0;
 	}
 
@@ -4396,10 +4445,15 @@ static int svc_fill(struct nv_vgpu_device *vgpu, u64 addr, u64 value, u32 elem,
 			memcpy(bounce + i, pat, 8);
 		if (i < chunk)
 			memcpy(bounce + i, pat, chunk - i);
-		if (svc_write(vgpu, addr + o, bounce, chunk))
+		if (svc_write(vgpu, addr + o, bounce, chunk)) {
+			if (total >= SVC_COPY_AUDIT_MIN)
+				pr_err_ratelimited("vgsp: COPY-TRUNC va=0x%llx want=0x%llx done=0x%llx path=sema-fill rc=%d\n",
+						   va0, (u64)total, (u64)o, -EIO);
 			return -EIO;
+		}
 		o += chunk;
 	}
+	svc_fill_audit(vgpu, va0, addr, aperture, total, pat, elem);
 	return 0;
 }
 
@@ -4920,6 +4974,48 @@ static void svc_ledger_clear(void)
 	svc_ledger_reloc_diverges = 0;
 }
 
+/*
+ * COPYAUDIT (2026-10-18 copy-completeness audit): every copy at/above
+ * SVC_COPY_AUDIT_MIN is logged once with its want/done byte counts, and
+ * its first/last 16 destination bytes are read back immediately and
+ * compared against the bytes just written (COPY-MISMATCH on difference).
+ * COPY-TRUNC marks a copy that failed after partially writing (want>done),
+ * so a partial transfer can never be silent. Pure diagnostics: no control
+ * flow, locking or timing change; the readback uses the same accessor the
+ * write just used. Definitions live with svc_fill (first user).
+ */
+static void svc_copy_audit_chunk(struct nv_vgpu_device *vgpu, u64 dst_va,
+				 u64 o, const u8 *bounce, size_t chunk,
+				 bool shadow, u64 pa_eff, u32 aper)
+{
+	size_t n = chunk < 16 ? chunk : 16;
+	u8 rb[16] = {0};
+
+	if (shadow) {
+		if (svc_vas_read(dst_va + o, rb, n))
+			return;
+	} else if (aper == CE_APERTURE_VID) {
+		u8 *base = vgpu->bars[1].vaddr;
+
+		if (!base || pa_eff + n > svc_fb_shadow_size(vgpu))
+			return;
+		memcpy(rb, base + pa_eff, n);
+	} else if (svc_read(vgpu, pa_eff, rb, n)) {
+		return;
+	}
+	if (memcmp(rb, bounce, n))
+		pr_info_ratelimited("vgsp: COPY-MISMATCH va=0x%llx off=0x%llx path=ce-soft-copy want=%*phN got=%*phN\n",
+				    dst_va + o, o, (int)n, bounce, (int)n, rb);
+}
+
+#define SVC_COPY_TRUNC_RET(rc_)						\
+	do {								\
+		if (total >= SVC_COPY_AUDIT_MIN)			\
+			pr_err_ratelimited("vgsp: COPY-TRUNC va=0x%llx want=0x%llx done=0x%llx path=ce-soft-copy rc=%d\n",	\
+					   dst_orig, (u64)total, (u64)o, (rc_));	\
+		return (rc_);						\
+	} while (0)
+
 static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 		    u32 dst_phys, u32 dst_aperture, u32 src_phys, u32 src_aperture)
 {
@@ -4931,6 +5027,7 @@ static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 	u64 dst_orig = dst, src_orig = src;
 	u32 dst_prov = 0, src_prov = 0;
 	bool bigcopy_this = false;
+	bool audit = total >= SVC_COPY_AUDIT_MIN;
 	static u64 bigcopy_log;
 
 	if (!total || total > (256ULL << 20))
@@ -5278,7 +5375,7 @@ static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 
 		if (src_shadow) {
 			if (svc_vas_read(src_orig + o, bounce, chunk))
-				return -EIO;
+				SVC_COPY_TRUNC_RET(-EIO);
 		} else if (src_virt) {
 			u64 pa = 0;
 			u32 aper = 0;
@@ -5292,7 +5389,7 @@ static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 				 * table knows where this VA's content landed.
 				 */
 				if (svc_ledger_lookup(src_orig + o, &lpa, &lap))
-					return -ENOENT;
+					SVC_COPY_TRUNC_RET(-ENOENT);
 				pa = lpa;
 				aper = (lap == SVC_APERTURE_FB) ?
 					CE_APERTURE_VID : CE_APERTURE_SYS;
@@ -5320,26 +5417,29 @@ static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 				u8 *base = vgpu->bars[1].vaddr;
 
 				if (!base || pa + chunk > svc_fb_shadow_size(vgpu))
-					return -EINVAL;
+					SVC_COPY_TRUNC_RET(-EINVAL);
 				memcpy(bounce, base + pa, chunk);
 			} else if (svc_read(vgpu, pa, bounce, chunk)) {
-				return -EIO;
+				SVC_COPY_TRUNC_RET(-EIO);
 			}
 		} else if (src_aperture == CE_APERTURE_VID) {
 			u8 *base = vgpu->bars[1].vaddr;
 			size_t size = svc_fb_shadow_size(vgpu);
 
 			if (!base || src + o + chunk > size)
-				return -EINVAL;
+				SVC_COPY_TRUNC_RET(-EINVAL);
 			memcpy(bounce, base + src + o, chunk);
 		} else {
 			if (svc_read(vgpu, src + o, bounce, chunk))
-				return -EIO;
+				SVC_COPY_TRUNC_RET(-EIO);
 		}
 
 		if (dst_shadow) {
 			if (svc_vas_write(dst_orig + o, bounce, chunk))
-				return -ENOMEM;
+				SVC_COPY_TRUNC_RET(-ENOMEM);
+			if (audit && (!o || o + chunk == total))
+				svc_copy_audit_chunk(vgpu, dst_orig, o, bounce,
+						     chunk, true, 0, 0);
 		} else if (dst_virt) {
 			u64 pa = 0;
 			u32 aper = 0;
@@ -5353,7 +5453,7 @@ static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 				 * the whole copy (readers already use it).
 				 */
 				if (svc_ledger_lookup(dst_orig + o, &lpa, &lap))
-					return -ENOENT;
+					SVC_COPY_TRUNC_RET(-ENOENT);
 				pa = lpa;
 				aper = (lap == SVC_APERTURE_FB) ?
 					CE_APERTURE_VID : CE_APERTURE_SYS;
@@ -5382,11 +5482,14 @@ static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 				u8 *base = vgpu->bars[1].vaddr;
 
 				if (!base || pa + chunk > svc_fb_shadow_size(vgpu))
-					return -EINVAL;
+					SVC_COPY_TRUNC_RET(-EINVAL);
 				memcpy(base + pa, bounce, chunk);
 			} else if (svc_write(vgpu, pa, bounce, chunk)) {
-				return -EIO;
+				SVC_COPY_TRUNC_RET(-EIO);
 			}
+			if (audit && (!o || o + chunk == total))
+				svc_copy_audit_chunk(vgpu, dst_orig, o, bounce,
+						     chunk, false, pa, aper);
 			/*
 			 * m171/m180: a large device-dest write records its
 			 * landing page - SYS and VID alike, because the
@@ -5406,11 +5509,19 @@ static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 			size_t size = svc_fb_shadow_size(vgpu);
 
 			if (!base || dst + o + chunk > size)
-				return -EINVAL;
+				SVC_COPY_TRUNC_RET(-EINVAL);
 			memcpy(base + dst + o, bounce, chunk);
+			if (audit && (!o || o + chunk == total))
+				svc_copy_audit_chunk(vgpu, dst_orig, o, bounce,
+						     chunk, false, dst + o,
+						     CE_APERTURE_VID);
 		} else {
 			if (svc_write(vgpu, dst + o, bounce, chunk))
-				return -EIO;
+				SVC_COPY_TRUNC_RET(-EIO);
+			if (audit && (!o || o + chunk == total))
+				svc_copy_audit_chunk(vgpu, dst_orig, o, bounce,
+						     chunk, false, dst + o,
+						     CE_APERTURE_SYS);
 		}
 		(void)i;
 		o += chunk;
@@ -5471,6 +5582,11 @@ static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 		}
 		pr_info("sema-copy-dst:  after dst=0x%llx dst16=%*phN\n",
 			dst, n, da);
+	}
+	if (audit && svc_copy_audit_n < SVC_COPY_AUDIT_MAX) {
+		svc_copy_audit_n++;
+		pr_info("vgsp: COPYAUDIT path=ce-soft-copy va=0x%llx len=0x%llx done=0x%llx\n",
+			dst_orig, (u64)total, (u64)o);
 	}
 	return 0;
 }
@@ -5561,9 +5677,40 @@ write_landing:
 		for (o = 0; o < bytes; o += 4096) {
 			u32 chunk = bytes - o > 4096 ? 4096 : bytes - o;
 
-			if (svc_write(vgpu, pa + o, (void *)(data + o), chunk))
+			if (svc_write(vgpu, pa + o, (void *)(data + o), chunk)) {
+				if (bytes >= SVC_COPY_AUDIT_MIN)
+					pr_err_ratelimited("vgsp: COPY-TRUNC va=0x%llx want=0x%llx done=0x%llx path=grce-inline rc=%d\n",
+							   dst_va, (u64)bytes,
+							   (u64)o, -EIO);
 				return -EIO;
+			}
 		}
+	}
+	/*
+	 * COPYAUDIT (see the svc_copy comment): log the big inline write and
+	 * read the first 16 destination bytes back through the aperture it
+	 * was written to, comparing against the source bytes.
+	 */
+	if (bytes >= SVC_COPY_AUDIT_MIN && svc_copy_audit_n < SVC_COPY_AUDIT_MAX) {
+		u8 rb[16] = {0};
+		bool ok = false;
+
+		if (ap == SVC_APERTURE_FB) {
+			u8 *base = vgpu->bars[1].vaddr;
+
+			if (base && pa + sizeof(rb) <= svc_fb_shadow_size(vgpu)) {
+				memcpy(rb, base + pa, sizeof(rb));
+				ok = true;
+			}
+		} else if (!svc_read(vgpu, pa, rb, sizeof(rb))) {
+			ok = true;
+		}
+		svc_copy_audit_n++;
+		pr_info("vgsp: COPYAUDIT path=grce-inline va=0x%llx len=0x%llx done=0x%llx\n",
+			dst_va, (u64)bytes, (u64)bytes);
+		if (ok && memcmp(rb, data, sizeof(rb)))
+			pr_info_ratelimited("vgsp: COPY-MISMATCH va=0x%llx off=0x0 path=grce-inline want=%*phN got=%*phN\n",
+					    dst_va, 16, data, 16, rb);
 	}
 	/*
 	 * m180: record the landing so the fill/D2H readers of this VA follow
@@ -14878,6 +15025,27 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 						if (p == 0 &&
 						    svc_fwd_req.gr_n_data == before)
 							first_unresolved = true;
+						/*
+						 * COPYAUDIT (2026-10-18): a
+						 * span cut after at least one
+						 * authored page is the
+						 * completeness hazard - the
+						 * rewritten base pointer is
+						 * still handed to the engine,
+						 * whose base+offset reads then
+						 * run past the authored pages
+						 * into later operands' bounce
+						 * pages. Make the truncation
+						 * loud (want is a lower bound:
+						 * the guest asked for >= p+1
+						 * pages; done is the authored
+						 * page count before the cut).
+						 */
+						if (p > 0)
+							pr_info_ratelimited("vgsp: COPY-TRUNC va=0x%llx want>=0x%llx done=0x%llx path=gr-fill-span\n",
+								wins[w],
+								((u64)p + 1) << 12,
+								(u64)p << 12);
 						if (dropped_pages < 4) {
 							drop_va[dropped_pages] = va;
 							drop_kind[dropped_pages] =
