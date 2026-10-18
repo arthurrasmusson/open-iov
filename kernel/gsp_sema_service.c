@@ -12666,6 +12666,7 @@ static unsigned long svc_fwd_state;
 static u64 svc_fwd_requests;
 static u64 svc_fwd_dropped;
 static u32 svc_grvaudit_launches;	/* GRVAUDIT: per-launch audit counter */
+static u32 svc_readdiv_log;		/* r233 READ-DIVERGE-WIT budget */
 /*
  * Pause gate shared by the pump's request path and the backend release path:
  * quiesce takes this lock, sets paused and waits for the in-flight work item;
@@ -14385,6 +14386,41 @@ static void svc_fwd_gr_work(void)
 					ga_used = dg->pa;
 					ga_led = lpa;
 				}
+			}
+		}
+		/*
+		 * r233 READ-DIVERGE-WIT: the engine's read of this VA uses
+		 * exactly what the fill resolved (dg->pa: the page whose
+		 * content was copied into the bounce). The copy paths (H2D
+		 * writes, D2H reads) resolve independently through
+		 * svc_op_translate/ledger. For small launches (the probe
+		 * class) compare the three for the first recs and flag any
+		 * page-level split - the direct witness for a read/write
+		 * permutation. Bounded: first 8 recs, 4 lines per launch,
+		 * boot budget 128.
+		 */
+		if (svc_fwd_req.gr_n_data <= 64u && i < 8u &&
+		    svc_readdiv_log < 128u) {
+			u64 opa = 0, lpa2 = 0;
+			u32 oap = 0, lap2 = 0;
+			bool op_miss, have_led;
+
+			op_miss = svc_op_translate(svc_fwd_req.vgpu, dg->va,
+						   &opa, &oap) != 0;
+			have_led = !svc_ledger_lookup(dg->va, &lpa2, &lap2);
+			if (op_miss || (!op_miss &&
+					(opa & ~(u64)(SEMA_PAGE_SIZE - 1)) !=
+					(dg->pa & ~(u64)(SEMA_PAGE_SIZE - 1))) ||
+			    (have_led &&
+			     (lpa2 & ~(u64)(SEMA_PAGE_SIZE - 1)) !=
+			     (dg->pa & ~(u64)(SEMA_PAGE_SIZE - 1)))) {
+				svc_readdiv_log++;
+				pr_info("vgsp-gr: READ-DIVERGE-WIT va=0x%llx fill_pa=0x%llx op_pa=0x%llx op_src=%u op_rc=%d ledger_pa=0x%llx%s\n",
+					dg->va, dg->pa, opa,
+					op_miss ? 0xffffffffu : svc.op_tr_src,
+					op_miss ? -ENOENT : 0,
+					have_led ? lpa2 : 0,
+					op_miss ? " (op-miss)" : "");
 			}
 		}
 		/*
