@@ -166,6 +166,8 @@ static u32 gsp_phys_gr_outwit_bi[GSP_PHYS_GR_OUTWIT_SLOTS];
 static u32 gsp_phys_gr_outwit_n;
 static u32 gsp_phys_gr_alias_log;	/* boot-wide alias-line budget */
 static u32 gsp_phys_gr_recdump_budget;	/* r233 REC-DUMP boot budget */
+static u32 gsp_phys_gr_rdw_budget;	/* r234 RDW arming-line budget */
+static u32 gsp_phys_gr_atrace_budget;	/* r234 A-TRACE boot budget */
 
 bool gsp_phys_boot_enabled(void)
 {
@@ -18728,6 +18730,18 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 			qmd[15], qmd[17], qmd[18], qmd[19]);
 
 	/*
+	 * r234 RDW arming witness: one line per launch with the rec count,
+	 * so a capture missing REC-DUMP lines can never be confused with
+	 * "the witness did not run" - probe-class launches must show
+	 * nrecs>0 here.
+	 */
+	if (req->n_data && gsp_phys_gr_rdw_budget < 256u) {
+		gsp_phys_gr_rdw_budget++;
+		pr_info("vgsp-gr: RDW nrecs=%u launch_va=0x%llx\n",
+			req->n_data, req->push_va);
+	}
+
+	/*
 	 * REC-DUMP (r229): the probe-class launches (small data sets) get
 	 * their full rec table logged - every (va, hpa, reloc_va) the engine
 	 * will read/write - so the next capture can compare the resolved
@@ -19561,6 +19575,32 @@ gr_page_unmapped:
 		dcopied = gsp_phys_gr_fill_bounce(req, bounce_csum_in);
 		pr_info("vgsp-gr: bounce copy-in: %u pages, %u skipped (pre-publish)\n",
 			dcopied, dfailed);
+		/*
+		 * r234 A-TRACE pt=P3 (engine-read point): small launches get
+		 * the source-page content of their first recs - the exact
+		 * bytes the copy-in stages and the engine will read. The probe
+		 * A buffer is 16 pages of ints 0..16383 (w0=0 w1=1 w2=2 ...);
+		 * any point in the pipeline where that pattern breaks names
+		 * the bug site.
+		 */
+		if (req->n_data <= 64u && gsp_phys_gr_atrace_budget < 128u) {
+			u32 d;
+
+			for (d = 0; d < req->n_data && d < 16u; d++) {
+				const u32 *pp =
+					(const u32 *)__va(req->data[d].hpa);
+
+				if (!pp || gsp_phys_gr_atrace_budget >= 128u)
+					break;
+				gsp_phys_gr_atrace_budget++;
+				pr_info("vgsp: A-TRACE pt=P3 va=0x%llx hpa=0x%llx w0..15=%08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x %08x %08x %08x %08x %08x %08x\n",
+					req->data[d].va, req->data[d].hpa,
+					pp[0], pp[1], pp[2], pp[3], pp[4],
+					pp[5], pp[6], pp[7], pp[8], pp[9],
+					pp[10], pp[11], pp[12], pp[13],
+					pp[14], pp[15]);
+			}
+		}
 		if ((u64)req->n_data << 12 >= GSP_PHYS_GR_AUDIT_MIN)
 			pr_info("vgsp: COPYAUDIT path=gr-bounce-copy-in va=0x%llx len=0x%llx done=0x%llx\n",
 				req->data[0].va, (u64)req->n_data << 12,
