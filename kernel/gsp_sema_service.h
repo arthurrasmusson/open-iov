@@ -277,6 +277,15 @@ extern unsigned gsp_sema_gr_grace_ms;
 extern unsigned gsp_phys_gr_hold_max_ms;
 
 /*
+ * GRFIX FIX1e (r215): master gate for the GR fill hold (default 0 =
+ * log-only, never hold). At 0 the fill logs dropped operand pages
+ * (GRFILL-DROP) and takes the historical forward path immediately; the
+ * GRFILL-HOLD/GRFILL-EXPIRED machinery is skipped. At 1 the page-count
+ * hold and its absolute bound apply.
+ */
+extern unsigned gsp_phys_gr_fill_hold;
+
+/*
  * m164 CLASS-2: hold window (ms) for a GR launch push whose decode saw QMD
  * words but built no launch candidate; 0 disables the hold.
  */
