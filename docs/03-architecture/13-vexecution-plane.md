@@ -1038,6 +1038,53 @@ technical barrier between the project's architecture and its promise.
 
 ---
 
+## m91-class I-fetch faults: capture and icache coherence (2026-10-18)
+
+The physical submit's remaining transient failure class ("m91 class" after the
+trap-decode campaign that first named the SM instruction-fetch signature) has
+two observable faces. In one, the first attempt of a mid-sequence launch
+raises SM warp exceptions ("Illegal Instruction Encoding", "Out Of Range
+Register") on garbage instruction bytes while the engine-authored release
+stays at its failure value, and a retry of the *identical* QMD and shadow
+content succeeds. In the other, the launch reports fetch success but writes
+nothing (dispatch loss). The submit retry that recovers the first face is the
+fast re-arm: the same method block is re-published on a fresh GPFIFO ring
+entry and the mode-35 lane-enable tail plus channel/TSG schedules and the
+doorbell are re-issued — no shadow re-copy, no QMD re-read, no content
+change. Identical content flipping outcome across attempts is the signature
+of stale engine-side fetch state, not a content or relocation error.
+
+Two code changes follow from that:
+
+* **FAULT-CAP (diagnostic).** When a forwarded launch's fault epoch advanced
+  across its window, the submit emits one `vgsp-m91: FAULT-CAP` line per
+  launch (capped at 20 per module-load cycle, then one suppression notice):
+  fault-epoch delta, the forwarded QMD address and first 64 B, the live
+  program pair (word 48/49 read) with its resolved engine-visible VA/PA, the
+  first 64 B at that code address, the retry decision (fast re-arm /
+  resched/fresh-entry / none) and outcome (ok vs timeout), and the newest
+  relay-decoded fault note (exceptType, chid, errString). It is inert on a
+  fault-free launch: one epoch read and one compare.
+* **icache coherence (fix, default on).** The window-0 shadow pool alternates
+  two 8-page banks by submit epoch, so the bytes at a program VA change every
+  two launches, while the captured guest QMDs carry the QMD v2.3
+  cache-control word (word 5) with the
+  `INVALIDATE_INSTRUCTION_CACHE` bit (bit 30) clear — the field the client
+  driver arms only under its forced-invalidate mode. The submit now sets
+  that bit in the forwarded QMD when the QMD carries the driver's standard
+  cache-control signature (word 5 bits 26..29 set), forcing an instruction
+  fetch at dispatch and removing the stale-line window; an unknown QMD
+  revision is never touched, and `gsp_phys_gr_icache_inv=0` restores the
+  exact pre-change QMD for a one-flip A/B. Setting the bit cannot alter
+  instruction bytes or data — it only invalidates cached fetch state — so
+  green launches keep their semantics.
+
+The next physical cycle's evidence is the FAULT-CAP lines (or their absence)
+against the four-client class: zero FAULT-CAP lines with the four clients
+green confirms the stale-fetch mechanism; FAULT-CAP content policies the
+remaining candidates (shadow-VA reuse distance, cross-cycle context state
+left by killed clients).
+
 ## See also
 
 * [`01-system-overview.md`](01-system-overview.md) — principles and layer map
@@ -1057,3 +1104,4 @@ technical barrier between the project's architecture and its promise.
 |---|---|
 | 2026-10-08 | Created: canonical name (vGSP Execution Plane, vEP), four domains, component/data-flow/mode-matrix diagrams, discovery/truth/release/completion/submit reality, GR chain vocabulary, arbitrary-CUDA program, challenges, iteration plan, portability paths, CUDA/architecture mapping, future gaps, 3D interaction, framing. Tree `66388560`. |
 | 2026-10-08 | Review pass: status hash refreshed to `master @ 1f571dda`; drifted line anchors updated for the post-`66388560` code (`svc_thread`, `svc_gr_request`, `svc_pending_add`, H3 guard, readiness gate); GR completion §3.4/§6.1 reconciled with FORENSICS-grv5 (wake-up fires; the counter publication is the leading reading); discovery cadence wording corrected (2-second paced passes, not "milliseconds"); mode-matrix source note corrected. |
+| 2026-10-18 | m91-class I-fetch section: FAULT-CAP first-fault capture (`vgsp-m91: FAULT-CAP`, 20/cycle) and the default-on forwarded-QMD instruction-cache invalidate (`gsp_phys_gr_icache_inv`) with the retry-state analysis (identical content, fresh ring entry + lane-enable replay; stale engine-side fetch state at reused shadow VAs). |
