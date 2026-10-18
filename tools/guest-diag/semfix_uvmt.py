@@ -671,7 +671,12 @@ def main():
         for sem in sorted(sems - known_sems):
             known_sems.add(sem)
 
-        for sem in sorted(known_sems):
+        for hb_i, sem in enumerate(sorted(known_sems)):
+            if hb_i % 16 == 0:
+                # A full pass can run 60-90 s (thousands of QMP reads); keep
+                # the heartbeat fresh inside it (r203: 79 s gap -> supervisor
+                # restarted the tool mid-pass).
+                _hb()
             now = time.time()
             if now < skip_until.get(sem, 0):
                 continue
@@ -793,6 +798,7 @@ def main():
                 qmp_next_try = now + 5.0
 
         for ch in sorted(chans - seen_ch):
+            _hb()  # a resolve can block for tens of seconds
             d = {}
             try:
                 res = resolve_from_channel(q, ch, d)
@@ -807,6 +813,7 @@ def main():
             else:
                 log("semfix: ch=0x%x pushbuf miss [%s]" % (ch, diag_str(d)))
         for pb in sorted(pbs - seen_pb):
+            _hb()  # a resolve can block for tens of seconds
             d = {}
             try:
                 res = resolve_from_pushbuffer(q, pb, d)
@@ -833,6 +840,7 @@ def main():
         if loop % 8 == 0:
             for st in list(pinned_ranges.values()):
                 if not st["done"] and st["tries"] > 0:
+                    _hb()  # pin_range_once can walk thousands of QMP reads
                     pin_range_once(*st["args"])
 
         # Dead-pid detection and the pre-capture stall watchdog. The guest is
