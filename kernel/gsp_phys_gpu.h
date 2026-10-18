@@ -383,6 +383,11 @@ int gsp_phys_gr_retry_fast_value(void);
  * gsp_phys_gr_retry_fast=1 (default 2500). */
 unsigned int gsp_phys_gr_first_poll_ms_value(void);
 
+/* m179: dedicated re-execution budget for a data-bearing GR launch whose
+ * retirement wait saw zero engine writes, independent of the timeout ladder's
+ * attempt counter (default 3, clamped [0,4]). */
+int gsp_phys_gr_nowrite_retries_value(void);
+
 /* m73: use host-visible sysmem chunks for V7 instance/RAMFC (m62 shape). */
 int gsp_phys_rmcall_gr_inst_sys_value(void);
 
