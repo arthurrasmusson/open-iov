@@ -14474,7 +14474,7 @@ static void svc_fwd_gr_work(void)
 		 * permutation. Bounded: first 8 recs, 4 lines per launch,
 		 * boot budget 128.
 		 */
-		if (svc_fwd_req.gr_n_data <= 64u && i < 8u &&
+		if (svc_fwd_req.gr_n_data <= 1024u && i < 8u &&
 		    svc_readdiv_log < 128u) {
 			u64 opa = 0, lpa2 = 0;
 			u32 oap = 0, lap2 = 0;

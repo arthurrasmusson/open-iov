@@ -19583,7 +19583,7 @@ gr_page_unmapped:
 		 * any point in the pipeline where that pattern breaks names
 		 * the bug site.
 		 */
-		if (req->n_data <= 64u && gsp_phys_gr_atrace_budget < 128u) {
+		if (req->n_data <= 1024u && gsp_phys_gr_atrace_budget < 128u) {
 			u32 d;
 
 			for (d = 0; d < req->n_data && d < 16u; d++) {
