@@ -5803,7 +5803,22 @@ static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 			chunk = min_t(size_t, chunk,
 				      0x1000 - ((dst_orig + o) & 0xfff));
 
-		if (src_shadow) {
+		if (snap) {
+			/*
+			 * r314: consume the decode-time staging snapshot.
+			 * The capture machinery existed since cb50282b but
+			 * the execution never read it (lookup at svc_copy's
+			 * top, free on success, NO consumer) - every copy
+			 * read the live staging, which the driver had
+			 * refilled once the push's fence fired (the
+			 * deterministic 786335-bad vector_add output,
+			 * identical across boots). Reading from the
+			 * snapshot also needs no live source translation,
+			 * so the copies execute on their first allowed
+			 * pass instead of storming 60+ rc=-2 retries.
+			 */
+			memcpy(bounce, snap + o, chunk);
+		} else if (src_shadow) {
 			if (svc_vas_read(src_orig + o, bounce, chunk))
 				SVC_COPY_TRUNC_RET(-EIO);
 		} else if (src_virt) {
@@ -8499,6 +8514,37 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 			    st.line_length && st.have_out && st.have_in &&
 			    !DMA_REMAP_ENABLE(dma) &&
 			    st.offset_out >= SVC_VAS_FLOOR) {
+				/*
+				 * r314 (CONT.57 lead 2): capture the staging
+				 * source on the DENIED pass too. This is the
+				 * pipeline-order moment: the push was just
+				 * decoded, the driver has not seen this
+				 * push's fence (it applies later in this same
+				 * pass at the earliest), so the staging still
+				 * holds this chunk's bytes. The old capture
+				 * gate lived in the op-build block, which
+				 * only runs on ALLOWED passes - by then the
+				 * fence had long fired and the staging was
+				 * refilled (r302-r313: captures 0-3/8, the
+				 * late executions read refilled staging, the
+				 * deterministic 786335-bad output). Same
+				 * translation-probe guard as the build-time
+				 * gate: only an SYS-resolving source is
+				 * host staging.
+				 */
+				if (st.line_length <= SVC_COPY_SNAP_MAX) {
+					u64 spa = 0;
+					u32 sap = 0;
+
+					if (!svc_op_translate(vgpu,
+							      st.offset_in,
+							      &spa, &sap) &&
+					    sap == CE_APERTURE_SYS)
+						svc_copy_snap_capture(vgpu,
+								      st.offset_out,
+								      st.offset_in,
+								      st.line_length);
+				}
 				/*
 				 * r308: the `!replay` gate above kept this
 				 * dead on the sw-copy channel: after the first
