@@ -284,6 +284,7 @@ extern unsigned gsp_phys_gr_hold_max_ms;
  * hold and its absolute bound apply.
  */
 extern unsigned gsp_phys_gr_fill_hold;
+extern unsigned gsp_sema_walk_trace;
 
 /*
  * m164 CLASS-2: hold window (ms) for a GR launch push whose decode saw QMD
