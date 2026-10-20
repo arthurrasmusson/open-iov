@@ -312,6 +312,16 @@ extern bool gsp_sema_copy_dst_pin_guard;
 extern bool gsp_sema_wait_gate;
 
 /*
+ * r384 (guest boot-corruption lottery): fill-destination guards (default
+ * on). Large virtual fills whose only authority is the walk/scan resolver
+ * are held through a short bounded window while their VA is demanded
+ * through the pin channel (fail-open after gsp_sema_fill_guard_ms); zero
+ * fills targeting a page-table-shaped guest page are refused loudly.
+ */
+extern bool gsp_sema_fill_guard;
+extern unsigned gsp_sema_fill_guard_ms;
+
+/*
  * r231 READ-ORDER guard (default 0: witness only). Defer a device-src copy
  * whose source VA has a pending device-dst write hold (READ-ORDER-WIT) so
  * the read re-decodes after the write resolves. Opt-in pending an A/B.
