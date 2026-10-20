@@ -302,6 +302,7 @@ extern bool gsp_sema_pool_hold_fresh;
  * walk/RAM scan until a pin confirms (default on).
  */
 extern bool gsp_sema_copy_dst_pin_guard;
+extern bool gsp_sema_wait_gate;
 
 /*
  * r231 READ-ORDER guard (default 0: witness only). Defer a device-src copy
