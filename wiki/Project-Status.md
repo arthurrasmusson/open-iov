@@ -10,7 +10,7 @@
 > (the execution frontier). When this page and the docs disagree, the docs tree
 > wins.
 
-Status: 2026-10-12, tree `master @ 2f066727`. Tags: `[live]` proven with the
+Status: 2026-10-20, tree `master @ 16291c72`. Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented, default-off or behind supervised
 gates; `[wip]` partially implemented; `[wall]` current blocker; `[target]`
 named success state; `[planned]` designed, not built.
@@ -24,9 +24,9 @@ named success state; `[planned]` designed, not built.
 | GSP-RM message queues and RPC transport | `[live]` working |
 | Stock guest driver probe and `nvidia-smi` (TU104) | `[live]` working |
 | CUDA userspace init and the driver-API smoke (`cuInit`, device enumeration, `cuCtxCreate`, allocation, copies, free, destroy) | `[live]` working — the smoke prints `ALL OK` and the 64-byte payload round-trips exactly |
-| Guest CUDA kernel execution on real hardware | `[wall]` a forwarded guest launch reaches the engine queue (the front end deposits the methods and the scheduling path accepts them), but the engine does not yet execute the forwarded launch descriptor — an engine-authored release has not been observed. Emulation-mode kernel runs (executed through the host bridge on a no-claim path) have completed green; reproducibility of the green path across boots is an open issue |
-| Physical backend on real hardware (module-owned GPU running its real GSP-RM) | `[live]` boot, RPC session, object creation and copy-engine work proven; GR execution is the same frontier as above |
-| Multi-tenant isolation (mdev per VM, per-context page directories) | `[wip]` designed; the baseline service-state ownership work is in progress |
+| Guest CUDA kernel execution on real hardware | `[live]` working — verified green on fresh boots: the vector-add (`VADD n=32768 bad=0`), matrix-multiply (`MATMUL n=256 bad=0`) and transformer (`dh=256 seq=64 bad=0`, `FFN4 layers=4 bad=0`) clients print `STATUS OK`, engine-authored completions relay to the guest and its synchronisation waits resolve. Remaining: the large-buffer staged-transfer class is under repair (some large multi-chunk clients still mis-verify); fresh-boot re-measurement is in progress after the boot-poisoning fix; per-guest execution isolation for simultaneous CUDA guests is in progress |
+| Physical backend on real hardware (module-owned GPU running its real GSP-RM) | `[live]` boot, RPC session, object creation, copy-engine work and GR execution proven — the verified guest CUDA kernel clients execute through this backend |
+| Multi-tenant isolation (mdev per VM, per-context page directories) | `[wip]` device-level coexistence works — multiple mediated devices with different emulated VRAM sizes and multiple guests coexist; per-guest execution isolation for simultaneous CUDA guests is in progress |
 | OpenGL / Vulkan (3D), video | `[planned]` |
 | Windows guests | `[planned]` (target) |
 | Xen / Argo / OpenXT / Qubes Air transports | `[planned]` (the emulation core is hypervisor-independent by construction) |
@@ -43,23 +43,32 @@ The project's definition of done for CUDA requires all of the following
 2. Context creation and the full driver-API surface (`cuMemAlloc`, copies,
    free, destroy) — done.
 3. A guest kernel launch that **executes on real hardware** and is proven by an
-   engine-authored completion — the current frontier.
+   engine-authored completion — demonstrated: the verified clients execute on
+   the physical engine and the engine-authored completions relay to the guest.
 4. Memory the guest's work refers to resolving correctly end to end (the VA↔PA
    model) — partially, for the paths exercised so far.
-5. Correct completion, semaphore and fault semantics back to the guest — CE
-   class work has the relay; GR is open.
-6. Reproducibility: every boot, not a lucky one — an open issue.
-7. No ad-hoc default-off parameters required for the canonical path.
+5. Correct completion, semaphore and fault semantics back to the guest — the
+   GR completion path now relays (engine-authored releases wake the guest's
+   synchronisation waits); fault semantics remain partial.
+6. Reproducibility: every boot, not a lucky one — root-caused and fixed (the
+   boot-poisoning defect: the wrong status-queue consumption cursor could
+   desynchronise the reply ring under load and poison the boot);
+   re-measurement across fresh boots is in progress.
+7. No ad-hoc default-off parameters required for the canonical path — still
+   open.
 
-Until every gate holds, the honest formulation is: **initialization and the
-driver-API path work; engine execution is in progress.**
+Until every gate holds, the honest formulation is: **initialization, the
+driver-API path and kernel execution on the physical GPU work and verify;
+hardening (large-buffer transfers, boot-to-boot reproducibility) and
+per-guest isolation remain.**
 
 ## 3. How to see it yourself
 
 The reference setup takes about half an hour from a fresh host
 ([`Install-and-First-Run.md`](Install-and-First-Run.md)); the current expected
 outcome is exactly the ladder above — driver probe, `nvidia-smi`, the full
-driver-API smoke, and the execution frontier where it stands. The
+driver-API smoke, and guest CUDA kernels executing and verifying on the
+physical GPU. The
 risc-v-gsp-rm-debugger workbench
 ([`Riscv-GSP-RM-Debugger.md`](Riscv-GSP-RM-Debugger.md)) is the host-side
 tooling used to study the firmware side of that frontier.
@@ -68,7 +77,7 @@ tooling used to study the firmware side of that frontier.
 
 Every claim above carries a date and a tag, maps to a maintained document in
 the repository, and is refreshed as milestones land. The execution story, with
-its evidence and its open theories, is on
+its evidence, its resolved theories and its open work, is on
 [`Execution-Frontier.md`](Execution-Frontier.md).
 
 ## 5. Related pages

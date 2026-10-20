@@ -19,11 +19,11 @@
  },
  "CUDA Userspace Driver": {
   "file": "CUDA-Userspace-Driver.wiki",
-  "new_revid": 23963,
+  "new_revid": 23998,
   "old_revid": 23963,
-  "source_sha": "31d77a3a672b2943",
-  "summary": "Fix repository links: point to the cgit tree URLs",
-  "timestamp": "2026-10-12T04:40:06Z",
+  "source_sha": "d467dbcd9f323768",
+  "summary": "Status refresh 2026-10-20: guest CUDA kernels execute on the physical GPU (vector-add/matmul/transformer green); boot-poisoning defect fixed",
+  "timestamp": "2026-10-20T09:19:03Z",
   "title": "CUDA Userspace Driver"
  },
  "Community": {
@@ -163,11 +163,11 @@
  },
  "Main Page": {
   "file": "Main-Page.wiki",
-  "new_revid": 23972,
-  "old_revid": 23960,
-  "source_sha": "1b53ef37afca940e",
-  "summary": "Fix repository links to the cgit tree/repo URLs",
-  "timestamp": "2026-10-12T04:40:23Z",
+  "new_revid": 24000,
+  "old_revid": 23972,
+  "source_sha": "2e8171cab56c394c",
+  "summary": "Status table refresh 2026-10-20: guest CUDA kernel execution working",
+  "timestamp": "2026-10-20T09:19:09Z",
   "title": "Main Page"
  },
  "MediaWiki:Sidebar": {
@@ -199,20 +199,20 @@
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 23985,
-  "old_revid": 23951,
-  "source_sha": "4bff4dbfa8b4644e",
-  "summary": "Fix repository links: point to the cgit tree URLs",
-  "timestamp": "2026-10-12T04:40:59Z",
+  "new_revid": 23999,
+  "old_revid": 23985,
+  "source_sha": "d762abd50cef636d",
+  "summary": "Status refresh 2026-10-20: guest CUDA kernels execute on the physical GPU (vector-add/matmul/transformer green); boot-poisoning defect fixed",
+  "timestamp": "2026-10-20T09:19:05Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 23986,
-  "old_revid": 23952,
-  "source_sha": "6d07f2a0c6f524a9",
-  "summary": "Fix repository links: point to the cgit tree URLs",
-  "timestamp": "2026-10-12T04:41:00Z",
+  "new_revid": 23997,
+  "old_revid": 23986,
+  "source_sha": "cb714adeebcfdc33",
+  "summary": "Status refresh 2026-10-20: guest CUDA kernels execute on the physical GPU (vector-add/matmul/transformer green); boot-poisoning defect fixed",
+  "timestamp": "2026-10-20T09:19:01Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -262,11 +262,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 23966,
+  "new_revid": 23996,
   "old_revid": 23966,
-  "source_sha": "b26ce9bb6fe63f6a",
-  "summary": "Fix repository links: point to the cgit tree URLs",
-  "timestamp": "2026-10-12T04:40:07Z",
+  "source_sha": "8c0007ec287387b9",
+  "summary": "Status refresh 2026-10-20: guest CUDA kernels execute on the physical GPU (vector-add/matmul/transformer green); boot-poisoning defect fixed",
+  "timestamp": "2026-10-20T09:19:00Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {

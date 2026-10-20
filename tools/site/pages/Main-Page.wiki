@@ -18,7 +18,7 @@ The only new component is one host kernel module (<code>vgsp.ko</code>), which i
 * '''[[Documentation]]''' — the full index of this wiki.
 * '''[[FAQ]]''' — the questions we get asked most.
 
-== Project status (2026-10-12) ==
+== Project status (2026-10-20) ==
 {| class="wikitable"
 ! Area !! State
 |-
@@ -30,9 +30,9 @@ The only new component is one host kernel module (<code>vgsp.ko</code>), which i
 |-
 | CUDA userspace init and the driver-API smoke (ALL OK, 64-byte payload round-trips) || Working
 |-
-| Guest CUDA kernel execution on real hardware || In progress — a forwarded launch reaches the engine queue; engine execution is the frontier
+| Guest CUDA kernel execution on real hardware || Working — vector-add, matrix-multiply and transformer kernels run green on fresh boots; hardening and breadth in progress
 |-
-| OpenGL / Vulkan, Windows guests, multi-tenancy, migration, performance || Not yet
+| OpenGL / Vulkan, Windows guests, multi-tenancy, migration, performance || Not yet — multiple mediated devices (different emulated VRAM sizes) and multiple guests already coexist; per-guest execution isolation is in progress
 |}
 
 The full story, with evidence and the current wall: [[Project Status]] and [[The Execution Frontier]].
