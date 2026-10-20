@@ -371,4 +371,31 @@ struct gsp_sema_gr_reloc {
 
 int gsp_sema_gr_reloc_resolve(u64 va, struct gsp_sema_gr_reloc *out);
 
+/*
+ * r378 write guards. Both re-validate a guest-memory write target that was
+ * resolved earlier (ledger/pin/walk/counter registration, or the GR submit's
+ * per-page resolution) against the CURRENT resolution before the bytes land,
+ * and return false when a positive disagreement proves the target stale:
+ *
+ *   gsp_sema_gr_write_guard(va, hpa, path): GR backend pages. A fresh
+ *   injected pin is checked first (the r372/r376 pin-wins rule - the guest's
+ *   newest statement), then the trusted resolver chain for a pin-less VA.
+ *   The submit-to-copy-out window is seconds wide (the GR poll), and a guest
+ *   buffer freed/re-homed in it would otherwise receive a full page of
+ *   another buffer's content (the boot-corruption class). The landing table
+ *   is deliberately not the authority: our own launches feed it, so it would
+ *   confirm the target by construction.
+ *
+ *   gsp_sema_write_guard(va, pa, ap, path): service-side SYS/FB targets. A
+ *   fresh injected pin is the guest's newest statement about the VA; a pin
+ *   that disagrees with the recorded target means the page moved (the
+ *   r372/r376 pin-wins rule), so the stale write is skipped.
+ *
+ * Both fail OPEN when no current answer exists (the recorded landing is then
+ * the write authority) and log every skip (bounded, 256 lines) with the path
+ * and the VA/target/current values.
+ */
+bool gsp_sema_gr_write_guard(u64 va, u64 hpa, const char *path);
+bool gsp_sema_write_guard(u64 va, u64 pa, u32 ap, const char *path);
+
 #endif /* _GSP_SEMA_SERVICE_H_ */

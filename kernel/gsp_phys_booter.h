@@ -421,6 +421,9 @@ struct gsp_phys_gr_submit {
 	u64 rel_hpa;		/* guest-visible QMD release0 page, or 0 */
 	u32 rel_off;
 	u32 rel_payload;
+	u64 rel_va;		/* r378: device VA rel_hpa was resolved from,
+				 * for write-target re-validation before the
+				 * release word is zeroed/restored */
 	u64 sem_hpa;		/* guest-visible channel release page, or 0 */
 	u32 sem_off;
 	u32 sem_payload;
