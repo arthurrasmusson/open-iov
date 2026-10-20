@@ -135,6 +135,19 @@ run_one() {
 		r="$(gssh "cat $out 2>/dev/null")" || true
 		[ -n "$r" ] && text="$r"
 		printf '%s' "$text" | grep -q 'EXIT=' && break
+		# The guest wrapper's EXIT= marker can be lost when the guest's
+		# process reaping stalls (observed: the client reached STATUS OK
+		# but its zombie was never reaped and `timeout` never wrote the
+		# marker). A terminal STATUS line is proof of completion by
+		# itself - accept it after a short grace so the EXIT= marker
+		# still wins when it does arrive.
+		if printf '%s' "$text" | grep -qE 'STATUS (OK|FAIL)'; then
+			sleep 10
+			r="$(gssh "cat $out 2>/dev/null")" || true
+			[ -n "$r" ] && text="$r"
+			printf '%s' "$text" | grep -q 'EXIT=' && break
+			break
+		fi
 		tnow=$(date +%s)
 		if [ $((tnow - t0)) -gt $((TMO + 120)) ]; then
 			if client_alive "$bin"; then
