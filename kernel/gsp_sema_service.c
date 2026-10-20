@@ -8050,7 +8050,8 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 					or.va = va;
 					or.payload = payload;
 					or.entry_idx = entry_idx;
-					if (svc_fwd_defer_arm()) {
+					if (svc_fwd_defer_arm() &&
+					    !svc.op_tr_pending) {
 						svc_opdef_drop(vgpu, ch,
 							       entry_idx);
 						if (svc_fwd_rel_n < SVC_FWD_REL_MAX) {
@@ -9570,6 +9571,25 @@ void gsp_sema_service_guest_reset(void)
 	WRITE_ONCE(svc_guest_reset_req, 1);
 	if (svc.task)
 		wake_up_process(svc.task);
+}
+
+/*
+ * r317: queue a pass's recorded forward releases through the pending
+ * machinery instead of applying them at a hold break / fallback while an
+ * op of that pass is still owed. Applying the fence early let the driver
+ * refill the ping-pong staging before the copy read it (the cold-run
+ * capture gap: vector_add run 1 of every cold boot, last ~2 chunks). The
+ * pending store applies each release once the word resolves (the copy has
+ * run by then, since the op execution is what clears the pending state on
+ * the retry).
+ */
+static void svc_fwd_rel_queue_pending(struct svc_fwd_rel *rel, u8 n)
+{
+	u8 i;
+
+	for (i = 0; i < n; i++)
+		svc_pending_add(rel[i].va, rel[i].payload,
+				rel[i].inc_claimed ? 1u : 0u);
 }
 
 /*
