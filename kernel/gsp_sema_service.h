@@ -287,6 +287,12 @@ extern unsigned gsp_phys_gr_fill_hold;
 extern unsigned gsp_sema_walk_trace;
 
 /*
+ * r365: execute fill-shaped CE transfers to VIDMEM-window VAs (the guest's
+ * page-table writes). Off by default; see the definition in the .c.
+ */
+extern bool gsp_sema_winfill;
+
+/*
  * m164 CLASS-2: hold window (ms) for a GR launch push whose decode saw QMD
  * words but built no launch candidate; 0 disables the hold.
  */
