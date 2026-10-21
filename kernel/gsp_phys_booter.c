@@ -9647,7 +9647,7 @@ static u64 gsp_phys_rmcall_pde(u64 pa)
  * a one-flag A/B against the historical 3 (0); the PTEs are planted before
  * the engine's first fetch, so the flag is boot-time only.
  */
-static bool gsp_phys_rmcall_pte_coh_param = true;
+static bool gsp_phys_rmcall_pte_coh_param;
 module_param_named(gsp_phys_rmcall_pte_coh, gsp_phys_rmcall_pte_coh_param,
 		   bool, 0444);
 MODULE_PARM_DESC(gsp_phys_rmcall_pte_coh,
