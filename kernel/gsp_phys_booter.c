@@ -16303,6 +16303,17 @@ static u64 gsp_phys_gr_sem_wedged;
  */
 static u64 gsp_phys_gr_stall_wait_max;
 static u64 gsp_phys_gr_stall_retry;
+/*
+ * r410 wedge quiet window state. nw_streak counts consecutive accepted
+ * zero-write launches with tracked data (reset by any launch that wrote);
+ * the sticky wedge is the state where this grows without bound while the
+ * lane is kept busy. quiet counts the quiet holds issued; heals counts the
+ * quiet retries after which the engine wrote. Single-inflight submit path,
+ * so plain statics.
+ */
+static u32 gsp_phys_gr_nw_streak;
+static u64 gsp_phys_gr_wedge_quiet;
+static u64 gsp_phys_gr_wedge_heals;
 /* m86: program-page override blob (see gsp-phys-gr-override). */
 static u8 gsp_phys_gr_override[GSP_PHYS_PAGE_SIZE];
 static u32 gsp_phys_gr_override_len;
@@ -20500,8 +20511,33 @@ gr_page_unmapped:
 		    gsp_phys_rmcall_gr_nowrite_retry_value()) {
 			u32 nw_retries =
 				(u32)gsp_phys_gr_nowrite_retries_value();
+			/*
+			 * r410: the sticky per-lane wedge (previous launch
+			 * also no-wrote while the lane stays busy) is only
+			 * cleared by idleness (r409 ~37 s, r416 ~52 s), so a
+			 * back-to-back retry is futile and keeps it alive.
+			 * When the streak says the lane is wedged, hold a
+			 * quiet window with NO submissions before the retry
+			 * (base on the first retry, doubled on the second),
+			 * then let the normal fresh-bank + resched retry run.
+			 * The quiet path relaxes the whole-launch budget
+			 * (its own hold is the bound: 2 holds max) - the
+			 * alternative is accepting every launch silently.
+			 */
+			u32 quiet_used = 0;
 
 			while (wrote == 0 && nw_attempts < nw_retries) {
+				u32 quiet_ms = 0;
+
+				if (READ_ONCE(gsp_phys_gr_nw_streak) > 0 &&
+				    nw_attempts <= 1) {
+					quiet_ms =
+						gsp_phys_gr_wedge_quiet_ms_value();
+					if (quiet_ms && nw_attempts)
+						quiet_ms <<= 1;
+					if (quiet_ms > 240000u)
+						quiet_ms = 240000u;
+				}
 				/*
 				 * STALLFREE: the same whole-launch budget caps
 				 * the retirement retry chain. When it is crossed
@@ -20509,9 +20545,13 @@ gr_page_unmapped:
 				 * its current outcome (the zero-write accept
 				 * below restores the release words and logs
 				 * loudly), so a chain of slow dud retries can
-				 * never hold the client past the budget.
+				 * never hold the client past the budget. The
+				 * r410 quiet path is exempt: it is entered only
+				 * for a launch whose previous launch also
+				 * no-wrote, and its own holds are bounded.
 				 */
-				if (gsp_phys_gr_wait_budget_over(start)) {
+				if (!quiet_ms &&
+				    gsp_phys_gr_wait_budget_over(start)) {
 					gsp_phys_gr_stall_retry++;
 					gsp_phys_gr_stall_log("retry",
 							      req->push_va, start,
@@ -20522,6 +20562,17 @@ gr_page_unmapped:
 				pr_info("vgsp-gr: outcome retry %u/%u (wrote=%u tracked=%u): refill + re-publish\n",
 					nw_attempts, nw_retries,
 					wrote, n_tracked);
+				if (quiet_ms) {
+					gsp_phys_gr_wedge_quiet++;
+					pr_warn("vgsp-gr: WEDGE-QUIET hold %u ms before outcome retry %u (push=0x%llx; %u consecutive zero-write launch(es); no submissions in between)\n",
+						quiet_ms, nw_attempts,
+						req->push_va,
+						READ_ONCE(gsp_phys_gr_nw_streak));
+					msleep(quiet_ms);
+					quiet_used = quiet_ms;
+					pr_warn("vgsp-gr: WEDGE-QUIET hold done (push=0x%llx); lanes re-armed by the retry below\n",
+						req->push_va);
+				}
 				/*
 				 * m156 (E5): on the first zero-write retry, push the
 				 * proven stage-4 GR semaphore block before re-publishing.
@@ -20778,6 +20829,20 @@ gr_page_unmapped:
 					req, bounce_csum_in, &n_tracked);
 				pr_info("vgsp-gr: outcome retry %u done: engine wrote %u page(s)\n",
 					nw_attempts, wrote);
+				/* r410: the quiet-window verdict. */
+				if (quiet_used) {
+					if (wrote) {
+						gsp_phys_gr_wedge_heals++;
+						pr_warn("vgsp-gr: WEDGE-QUIET healed: engine wrote %u page(s) after the %u ms hold (streak was %u)\n",
+							wrote, quiet_used,
+							READ_ONCE(
+							gsp_phys_gr_nw_streak));
+					} else {
+						pr_warn("vgsp-gr: WEDGE-QUIET no heal: %u ms quiet and retry %u still wrote 0 page(s)\n",
+							quiet_used, nw_attempts);
+					}
+					quiet_used = 0;
+				}
 			}
 		}
 		/*
@@ -20808,11 +20873,14 @@ gr_page_unmapped:
 			 * may also be a legitimately read-only kernel
 			 * (AMBIGUOUS).
 			 */
-			pr_warn("vgsp-gr: NOWRITE-%s h=0x%x push=0x%llx n_data=%u tracked=%u wrote=0 retries=%u qmd_rel=0x%x (engine fetch %s)\n",
+			pr_warn("vgsp-gr: NOWRITE-%s h=0x%x push=0x%llx n_data=%u tracked=%u wrote=0 retries=%u qmd_rel=0x%x (engine fetch %s) consec=%u quiet=%llu heals=%llu\n",
 				fetched ? "AMBIGUOUS" : "CONFIRMED",
 				req->h_object, req->push_va, req->n_data,
 				n_tracked, nw_attempts, want_qmd,
-				fetched ? "OK" : "NONE");
+				fetched ? "OK" : "NONE",
+				READ_ONCE(gsp_phys_gr_nw_streak) + 1u,
+				gsp_phys_gr_wedge_quiet,
+				gsp_phys_gr_wedge_heals);
 
 			/*
 			 * m180 (lottery discriminator, agent-order H1/H2).
@@ -20928,6 +20996,17 @@ gr_page_unmapped:
 				pr_warn("vgsp-gr: no-write accept: release words restored (qmd=0x%08x ch=0x%08x); client's own check decides\n",
 					want_qmd, want_ch);
 		}
+		/*
+		 * r410: streak bookkeeping for the quiet-window trigger. A
+		 * launch with tracked data that wrote nothing extends the
+		 * zero-write streak; any launch that wrote resets it. Runs
+		 * even when the retry loop is disabled so the streak always
+		 * reflects the accepted-outcome history.
+		 */
+		if (n_tracked)
+			WRITE_ONCE(gsp_phys_gr_nw_streak,
+				   wrote ? 0u :
+				   READ_ONCE(gsp_phys_gr_nw_streak) + 1u);
 	}
 	/*
 	 * m114: the kernel ran against the pre-commit bounce window; copy the
@@ -22399,7 +22478,7 @@ static int gsp_phys_state_show(struct seq_file *m, void *v)
 		gsp_phys_backend_gr_counters(&b_sub, &b_ok, &b_refused,
 					     &b_timeout, &b_pool);
 		seq_printf(m,
-			   "work_gr: req=%llu fallback=%llu ok=%llu refused=%llu timeout=%llu fault=%llu submitted=%llu backend_ok=%llu backend_refused=%llu backend_timeout=%llu pool_exhausted=%llu forward_param=%u exec_ok=%u sem_wedged=%llu stall_wait_max=%llu stall_retry=%llu wait_max_ms=%u\n",
+			   "work_gr: req=%llu fallback=%llu ok=%llu refused=%llu timeout=%llu fault=%llu submitted=%llu backend_ok=%llu backend_refused=%llu backend_timeout=%llu pool_exhausted=%llu forward_param=%u exec_ok=%u sem_wedged=%llu stall_wait_max=%llu stall_retry=%llu wait_max_ms=%u nw_streak=%u wedge_quiet=%llu wedge_heals=%llu\n",
 			   gr_req, gr_fallback, gr_ok, gr_refused, gr_timeout,
 			   gr_fault, b_sub, b_ok, b_refused, b_timeout, b_pool,
 			   gsp_phys_gr_forward_enabled(),
@@ -22407,7 +22486,10 @@ static int gsp_phys_state_show(struct seq_file *m, void *v)
 			   READ_ONCE(gsp_phys_gr_sem_wedged),
 			   READ_ONCE(gsp_phys_gr_stall_wait_max),
 			   READ_ONCE(gsp_phys_gr_stall_retry),
-			   gsp_phys_gr_wait_max_ms_value());
+			   gsp_phys_gr_wait_max_ms_value(),
+			   READ_ONCE(gsp_phys_gr_nw_streak),
+			   READ_ONCE(gsp_phys_gr_wedge_quiet),
+			   READ_ONCE(gsp_phys_gr_wedge_heals));
 	}
 	{
 		/*
