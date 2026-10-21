@@ -18602,6 +18602,7 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	const u8 *guest_param_pg;
 	u32 want_qmd = 0, want_ch = 0;
 	bool qmd_rel = false, ch_rel = false;
+	bool qmd_rel_redirected = false;	/* r420b: release0 -> module sem */
 	u64 qmd_rel_hpa = 0, ch_rel_hpa = 0;
 	u64 ch_sem_va = GSP_PHYS_RMCALL_VA_SEM + 4;
 	u64 qmd_dst = GSP_PHYS_RMCALL_VA_SRC;
@@ -18859,6 +18860,15 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 			 */
 			qmd_rel_hpa = 0;
 			qmd_rel_off = 0;
+			/*
+			 * r420b: the ENGINE will not write the guest's QMD
+			 * release word this launch (rel_mod, or no targetable
+			 * guest release page). Tell the caller so it authors
+			 * the word in software on every outcome - otherwise a
+			 * launch without deferred release records is never
+			 * completed on the guest word (the r414 saxpy hang).
+			 */
+			qmd_rel_redirected = true;
 		}
 	}
 
@@ -21432,6 +21442,7 @@ out:
 		out->elapsed_ms = jiffies_to_msecs(jiffies - start);
 		out->rc = ret;
 		out->fault = fault;
+		out->qmd_rel_redirected = qmd_rel_redirected;
 	}
 	return ret;
 }
