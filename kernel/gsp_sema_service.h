@@ -310,6 +310,9 @@ extern bool gsp_sema_pool_hold_fresh;
  */
 extern bool gsp_sema_copy_dst_pin_guard;
 extern bool gsp_sema_wait_gate;
+/* r401: bounded acquire-wait hold (fail-open) in ms; must exceed the
+ * emulated launch completion latency for copy-after-launch ordering. */
+extern unsigned gsp_sema_wait_hold_ms;
 
 /*
  * r384 (guest boot-corruption lottery): fill-destination guards (default
