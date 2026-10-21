@@ -16009,9 +16009,22 @@ static void svc_opdef_drop(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
  * The ring advanced past a slot's entry (a slot for another entry of the
  * same channel is being processed): its set belongs to a consumed entry.
  * Deliver late (forward-only, so it cannot double-apply) and drop it.
+ *
+ * r406: an entry is only "passed" if the ring actually CONSUMED it
+ * (slot_done_epoch). Without that proof the pin-batch rewind breaks the
+ * invariant: it re-opens lower indices (e.g. 83) while a held entry
+ * (e.g. 91) sits AHEAD in the same epoch, and the old unconditional drop
+ * treated the held entry as consumed and delivered its withheld releases
+ * early. Observed (r406 inplace_scale): the H2D copy's operand was
+ * unresolved (rc=-2), the entry held with its release withheld; a rewind
+ * pass at idx=83 fired drop-stale caller=4 for idx=91 and the release
+ * went out at 104955.751 - while the copy only executed at 104957.418.
+ * The client raced past its blocking memcpy, launched, the launch read
+ * the stale buffer (previous run's data), and the copy landed after the
+ * launch's copy-out: wrong results with 32/1032 "changed".
  */
 static void svc_opdef_drop_stale(struct nv_vgpu_device *vgpu,
-				 struct svc_channel *ch, u32 keep_idx)
+				 struct svc_channel *ch, u32 keep_idx, u32 put)
 {
 	int i;
 
@@ -16021,6 +16034,8 @@ static void svc_opdef_drop_stale(struct nv_vgpu_device *vgpu,
 		if (!e->active || e->vgpu != vgpu ||
 		    e->h_object != ch->h_object || e->entry_idx == keep_idx)
 			continue;
+		if (!svc_replay_seen(ch, e->entry_idx, put))
+			continue;	/* never consumed: not stale (rewind) */
 		if (e->n)
 			svc_fwd_rel_apply_all(vgpu, ch, e->rel, e->n);
 		svc_opdef_clear(e, SVC_OPDEF_CLR_STALE);
@@ -20139,7 +20154,7 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 			 * (forward-only, so it cannot double-apply) and drop
 			 * it before this entry is examined.
 			 */
-			svc_opdef_drop_stale(vgpu, ch, (u32)idx);
+			svc_opdef_drop_stale(vgpu, ch, (u32)idx, put);
 
 			/*
 			 * A pin-batch rewind replays recently consumed
