@@ -388,6 +388,11 @@ unsigned int gsp_phys_gr_first_poll_ms_value(void);
  * (default 1; 0 = pre-m91 QMD words). */
 int gsp_phys_gr_icache_inv_value(void);
 
+/* r433: force QMD RELEASE_MEMBAR_TYPE=FE_SYSMEMBAR (QMDV00_06 word11 bit14)
+ * on forwarded GR launches so the engine flushes pending sysmem stores
+ * before writing the release semaphore (default 0 = guest's FE_NONE). */
+int gsp_phys_gr_rel_membar_value(void);
+
 /* m179: dedicated re-execution budget for a data-bearing GR launch whose
  * retirement wait saw zero engine writes, independent of the timeout ladder's
  * attempt counter (default 3, clamped [0,4]). */
