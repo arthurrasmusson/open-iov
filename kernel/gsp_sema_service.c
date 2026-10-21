@@ -15436,6 +15436,19 @@ static void svc_fwd_soft_copy_inline(struct nv_vgpu_device *vgpu)
  * hardware has not produced yet.
  */
 #define SVC_FWD_GR_HOLD_TIMEOUT_MS	12000u
+/*
+ * r420: hard cap on the WEDGE-QUIET deferral of the GR hold deadline. The
+ * backend's quiet hold is a bounded msleep (its own caps: <=240 s per hold,
+ * two holds per launch), so the pause can only last a few minutes; the cap is
+ * a defence-in-depth bound so a stuck quiet-hold flag can never defer the
+ * client's completion indefinitely.
+ */
+#define SVC_FWD_GR_HOLD_PAUSE_MAX_MS	600000u
+/*
+ * r420: same defence for the per-launch consumption bound pause in
+ * svc_gr_hold_bound_expired().
+ */
+#define SVC_GR_QUIET_PAUSE_MAX_MS	600000u
 
 struct svc_fwd_hold {
 	bool active;
@@ -15471,9 +15484,9 @@ struct svc_fwd_hold {
 	/*
 	 * P6c completion relay: the request selected record relay_index and
 	 * the hardware copy was asked to author it into the guest-visible
-	 * semaphore page. On the success edge the hold re-reads the guest
-	 * word and, when it carries the payload, skips that one record's
-	 * software apply. Cleared with the hold.
+	 * semaphore page. On the success edge the hold re-reads the guest word
+	 * and, when it carries the payload, skips that one record's software
+	 * apply. Cleared with the hold.
 	 */
 	bool relay_armed;
 	u8 relay_index;
@@ -15486,6 +15499,18 @@ struct svc_fwd_hold {
 	struct svc_fwd_rel rel[SVC_FWD_REL_MAX];
 	u64 last_rel_va;
 	unsigned long since;
+	/*
+	 * r420: WEDGE-QUIET deferral state. While the backend deliberately
+	 * holds the in-flight launch in its bounded quiet window
+	 * (gsp_phys_gr_quiet_hold_active), the GR deadline is pushed forward
+	 * (paused_until) so the hold cannot author the launch's release word
+	 * under the hold - the client would then verify data the post-hold
+	 * copy-out has not written yet (the r419 mid-boot escape). The
+	 * deferral is itself bounded by SVC_FWD_GR_HOLD_PAUSE_MAX_MS from
+	 * `since` and is announced once per hold.
+	 */
+	unsigned long paused_until;
+	bool pause_logged;
 };
 
 static struct svc_fwd_hold svc_fwd_hold;
@@ -16288,9 +16313,38 @@ static void svc_fwd_outcome_check(struct nv_vgpu_device *vgpu)
 
 static bool svc_fwd_hold_expired(void)
 {
-	if (svc_fwd_req.gr && !smp_load_acquire(&svc_fwd_req.done))
+	if (svc_fwd_req.gr && !smp_load_acquire(&svc_fwd_req.done)) {
+		/*
+		 * r420: while the backend deliberately holds the in-flight
+		 * launch in its bounded WEDGE-QUIET window, the GR deadline
+		 * must not fire - expiring here authors the launch's release
+		 * word (svc_fwd_hold_gr_release) and applies the recorded
+		 * releases before the post-hold copy-out, so the client
+		 * verifies stale data (the r419 soak's mid-boot
+		 * "matmul fails after time"). Pause instead, bounded by
+		 * SVC_FWD_GR_HOLD_PAUSE_MAX_MS from the hold's start; the
+		 * pause extends the deadline a full GR window past the last
+		 * quiet-hold pass, so the backend's retry/accept can finish
+		 * before the fallback would author. Announced once per hold.
+		 */
+		if (gsp_phys_gr_quiet_hold_active() &&
+		    time_before(jiffies, svc_fwd_hold.since +
+				msecs_to_jiffies(SVC_FWD_GR_HOLD_PAUSE_MAX_MS))) {
+			if (!svc_fwd_hold.pause_logged) {
+				svc_fwd_hold.pause_logged = true;
+				pr_warn("vgsp-gr: GR-HOLD-PAUSE va=0x%llx (backend wedge-quiet hold active; release authorship deferred under the bounded hold)\n",
+					svc_fwd_req.gr_push_va);
+			}
+			svc_fwd_hold.paused_until = jiffies +
+				msecs_to_jiffies(SVC_FWD_GR_HOLD_TIMEOUT_MS);
+			return false;
+		}
+		if (svc_fwd_hold.paused_until &&
+		    time_before(jiffies, svc_fwd_hold.paused_until))
+			return false;
 		return time_after(jiffies, svc_fwd_hold.since +
 				  msecs_to_jiffies(SVC_FWD_GR_HOLD_TIMEOUT_MS));
+	}
 	return time_after(jiffies, svc_fwd_hold.since +
 			  msecs_to_jiffies(SVC_FWD_HOLD_TIMEOUT_MS));
 }
@@ -16324,6 +16378,9 @@ static void svc_fwd_hold_engage(struct nv_vgpu_device *vgpu,
 	svc_fwd_hold.relay_armed = svc_fwd_req.relay;
 	svc_fwd_hold.relay_index = svc_fwd_req.relay_index;
 	svc_fwd_hold.fault_delivered = false;
+	/* r420: a fresh hold starts with no WEDGE-QUIET deferral. */
+	svc_fwd_hold.paused_until = 0;
+	svc_fwd_hold.pause_logged = false;
 	svc.fwd_hold_engaged++;
 	svc.fwd_rel_pending = n;
 }
@@ -16350,6 +16407,8 @@ static void svc_fwd_hold_clear(void)
 	svc_fwd_hold.relay_armed = false;
 	svc_fwd_hold.relay_index = 0;
 	svc_fwd_hold.fault_delivered = false;
+	svc_fwd_hold.paused_until = 0;
+	svc_fwd_hold.pause_logged = false;
 	svc.fwd_rel_pending = 0;
 }
 
@@ -18062,6 +18121,27 @@ static bool svc_gr_hold_bound_expired(struct svc_channel *ch, u64 launch_va)
 		ch->gr_hold_dead_since = jiffies;
 		ch->gr_hold_deadline = jiffies + msecs_to_jiffies(cap_ms);
 		ch->gr_hold_exp_logged = false;
+	}
+	/*
+	 * r420: pause the per-launch consumption bound while the backend
+	 * deliberately holds the in-flight launch in its bounded WEDGE-QUIET
+	 * window. At the bound the pump falls through to the historical
+	 * consume, which authors the capture's QMD completion release in
+	 * software (GR-STALL-hold) - but the backend is still going to
+	 * submit/accept this very launch after the hold and copy its data
+	 * out; authoring now releases the client onto stale data (the r419
+	 * mid-boot escape). The quiet hold is a bounded msleep (the
+	 * backend's own caps), and the deferral here is bounded by
+	 * SVC_GR_QUIET_PAUSE_MAX_MS from the bound's arm time as
+	 * defence-in-depth. Rate-limited announcement.
+	 */
+	if (ch->gr_hold_dead_va && gsp_phys_gr_quiet_hold_active() &&
+	    time_before(jiffies, ch->gr_hold_dead_since +
+			msecs_to_jiffies(SVC_GR_QUIET_PAUSE_MAX_MS))) {
+		ch->gr_hold_deadline = jiffies + msecs_to_jiffies(cap_ms);
+		pr_info_ratelimited("vgsp-gr: GR-HOLD-BOUND-PAUSE launch=0x%llx (backend wedge-quiet hold active; consumption bound deferred)\n",
+				    launch_va);
+		return false;
 	}
 	return time_after_eq(jiffies, ch->gr_hold_deadline);
 }
@@ -20779,7 +20859,22 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 										    svc_gr_launch_va(ch)) &&
 										   (ch->gr_hold_idx != (u32)idx ||
 										    time_before(jiffies,
-												ch->gr_hold_until))) {
+												ch->gr_hold_until) ||
+										    /*
+										     * r420: the backend's
+										     * bounded WEDGE-QUIET
+										     * hold outlives this
+										     * one-shot window; keep
+										     * re-holding (never
+										     * consume-with-sw-release)
+										     * while it is active, so
+										     * the launch is still
+										     * forwarded and copied out
+										     * after the hold instead of
+										     * being released onto stale
+										     * data.
+										     */
+										    gsp_phys_gr_quiet_hold_active())) {
 										u32 hold_ms = gsp_sema_gr_grace_ms ?
 											gsp_sema_gr_grace_ms : 8000;
 

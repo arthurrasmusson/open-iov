@@ -16324,6 +16324,29 @@ static u64 gsp_phys_gr_wedge_heals;
  * either heals (engine writes, client data correct) or is loudly classified.
  */
 static bool gsp_phys_gr_wedge_episode;
+/*
+ * r420: true exactly while a WEDGE-QUIET hold sleeps with NO submission
+ * outstanding. The hold is a deliberate, bounded wait for the sticky wedge to
+ * clear (r410/r411); during it the in-flight forwarded request is NOT done.
+ * The sema service's completion deadlines - the 12 s GR release hold
+ * (SVC_FWD_GR_HOLD_TIMEOUT_MS) and the 3 s per-launch consumption bound
+ * (gsp_phys_gr_hold_max_ms) - are shorter than this hold, so without the
+ * publish they fire UNDER it and author the launch's release word before the
+ * post-hold copy-out: the client then verifies stale data (r419 soak:
+ * `victory_matmul bad=65536` while its launch was held; the authoring paths
+ * are GR-STALL-fwd-hold / the busy-defer inline software release). The
+ * accessor lets both deadlines pause instead; the flag is bounded by the
+ * msleep itself and by the pause caps on the sema side. Single-inflight
+ * submit path, so a plain static.
+ */
+static bool gsp_phys_gr_quiet_hold_on;
+
+bool gsp_phys_gr_quiet_hold_active(void)
+{
+	return READ_ONCE(gsp_phys_gr_quiet_hold_on);
+}
+EXPORT_SYMBOL_GPL(gsp_phys_gr_quiet_hold_active);
+
 /* m86: program-page override blob (see gsp-phys-gr-override). */
 static u8 gsp_phys_gr_override[GSP_PHYS_PAGE_SIZE];
 static u32 gsp_phys_gr_override_len;
@@ -20579,7 +20602,22 @@ gr_page_unmapped:
 						quiet_ms, nw_attempts,
 						req->push_va,
 						READ_ONCE(gsp_phys_gr_nw_streak));
+					/*
+					 * r420: publish the deliberate hold so
+					 * the sema service's completion
+					 * deadlines (the 12 s GR release hold
+					 * and the 3 s per-launch consumption
+					 * bound) pause instead of authoring
+					 * this launch's release word under it -
+					 * the client must not be released
+					 * before the post-hold copy-out
+					 * (gsp_phys_gr_quiet_hold_active).
+					 */
+					WRITE_ONCE(gsp_phys_gr_quiet_hold_on,
+						   true);
 					msleep(quiet_ms);
+					WRITE_ONCE(gsp_phys_gr_quiet_hold_on,
+						   false);
 					quiet_used = quiet_ms;
 					pr_warn("vgsp-gr: WEDGE-QUIET hold done (push=0x%llx); lanes re-armed by the retry below\n",
 						req->push_va);
