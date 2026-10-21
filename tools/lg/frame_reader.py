@@ -30,11 +30,12 @@ def main():
 
     if not args.shm:
         import glob
-        cands = sorted(glob.glob("/dev/shm/kvmfr-*"))
+        cands = [p for p in glob.glob("/dev/shm/kvmfr-*")
+                 if os.path.getsize(p) > 0]
         if not cands:
             print("NO_SHM_FILE", file=sys.stderr)
             return 1
-        args.shm = cands[0]
+        args.shm = max(cands, key=os.path.getsize)
     os.makedirs(args.out, exist_ok=True)
     print("SHM %s" % args.shm)
 
