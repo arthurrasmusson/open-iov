@@ -417,5 +417,6 @@ bool gsp_sema_write_guard(u64 va, u64 pa, u32 ap, const char *path);
  * resolves) is one line instead of a forensics session.
  */
 bool gsp_sema_gr_va_snap(u64 va, u64 *pa, u32 *ap, u64 *val8);
+u8 *gsp_sema_gr_shadow_base(void);
 
 #endif /* _GSP_SEMA_SERVICE_H_ */

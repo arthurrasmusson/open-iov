@@ -6213,10 +6213,10 @@ static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 		} else {
 			svc_read(vgpu, dst, db, sizeof(db));
 		}
-		pr_info("sema-bigcopy: dst_va=0x%llx -> pa=0x%llx ap=%u prov=%u shadow=%u | src_va=0x%llx -> pa=0x%llx ap=%u prov=%u shadow=%u | bytes=%zu\n",
+		pr_info("sema-bigcopy: dst_va=0x%llx -> pa=0x%llx ap=%u prov=%u shadow=%u | src_va=0x%llx -> pa=0x%llx ap=%u prov=%u shadow=%u | bytes=%zu vbase=%px\n",
 			dst_orig, dst, dst_aperture, dst_prov, dst_shadow,
 			src_orig, src, src_aperture, src_prov, src_shadow,
-			total);
+			total, (void *)vgpu->bars[1].vaddr);
 		/*
 		 * r348 diagnostic: for a high-VA SYS source name the exact
 		 * host PA this read will touch (gpa_to_hpa) - the direct
@@ -17498,6 +17498,13 @@ bool gsp_sema_gr_va_snap(u64 va, u64 *pa, u32 *ap, u64 *val8)
 		svc_read(svc_fwd_req.vgpu, *pa, val8, 8);
 	}
 	return true;
+}
+
+/* r391 diagnostic: the shadow base this service resolves through (compare
+ * against the CE copy path's own vgpu->bars[1].vaddr in the same run). */
+u8 *gsp_sema_gr_shadow_base(void)
+{
+	return svc_fwd_req.vgpu ? svc_fwd_req.vgpu->bars[1].vaddr : NULL;
 }
 
 /*

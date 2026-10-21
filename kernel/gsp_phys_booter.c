@@ -20959,7 +20959,7 @@ gr_page_unmapped:
 						&rap, &rval);
 
 					outwit++;
-					pr_info("vgsp-gr: OUT-PAGE-WIT va=0x%llx hpa=0x%llx bi=%u first8=%016llx last8=%016llx pre=%08x post=%08x res=%s pa=0x%llx ap=%u val8=%016llx\n",
+					pr_info("vgsp-gr: OUT-PAGE-WIT va=0x%llx hpa=0x%llx bi=%u first8=%016llx last8=%016llx pre=%08x post=%08x res=%s pa=0x%llx ap=%u val8=%016llx vbase=%px\n",
 						req->data[wbi].va,
 						req->data[wbi].hpa, bi, f8,
 						(u64)get_unaligned_le64(
@@ -20967,7 +20967,8 @@ gr_page_unmapped:
 							8),
 						bounce_csum_in[bi], csum,
 						rhave ? "ledger" : "none",
-						rpa, rap, rval);
+						rpa, rap, rval,
+						(void *)gsp_sema_gr_shadow_base());
 				}
 				/*
 				 * OUT-ALIAS-WIT: identical first 8 bytes as
@@ -21043,10 +21044,11 @@ gr_page_unmapped:
 				if (gsp_sema_gr_va_snap(req->data[wbi].va,
 							&rpa2, &rap2, &rval2)) {
 					outwit++;
-					pr_info("vgsp-gr: OUT-PAGE-POST va=0x%llx hpa=0x%llx res_pa=0x%llx ap=%u val8=%016llx\n",
+					pr_info("vgsp-gr: OUT-PAGE-POST va=0x%llx hpa=0x%llx res_pa=0x%llx ap=%u val8=%016llx vbase=%px\n",
 						req->data[wbi].va,
 						req->data[wbi].hpa, rpa2,
-						rap2, rval2);
+						rap2, rval2,
+						(void *)gsp_sema_gr_shadow_base());
 				}
 			}
 			wrote++;
