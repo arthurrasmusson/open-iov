@@ -4651,6 +4651,7 @@ static struct {
 static u32 svc_fill_guard_next;
 static u32 svc_fill_held;
 static u32 svc_fill_pt_refused;
+static u32 svc_fill_exec_log;	/* r384 FILL-EXEC witness budget */
 
 /* true = the guard may hold this fill; false = fail-open, run it. */
 static bool svc_fill_guard_hold(u64 va)
@@ -4825,16 +4826,19 @@ static int svc_fill(struct nv_vgpu_device *vgpu, u64 addr, u64 value, u32 elem,
 		/*
 		 * r384 net 1 (pin-demand hold for unproven large fills): a
 		 * >= 64 KiB virtual fill whose only authority is the
-		 * walk/scan resolver (no pin, no landing-table entry) is the
-		 * class that zeroed the guest's page-table pages (see the
-		 * guard commentary above svc_fill_guard_hold). Demand the VA
+		 * walk/scan resolver (no pin, no landing-table entry) AND
+		 * which would land in GUEST RAM (SYS aperture) is the class
+		 * that zeroed the guest's page-table pages (see the guard
+		 * commentary above svc_fill_guard_hold). Demand the VA
 		 * through the pin channel and hold the op through a short
 		 * bounded window so the retried decode resolves through the
 		 * guest's own pagemap; fail open with the historical
-		 * behaviour after the bound.
+		 * behaviour after the bound. Vidmem-shadow resolutions are
+		 * the emulation's own memory and stay immediate.
 		 */
 		if (gsp_sema_fill_guard && va0 >= SVC_VAS_FLOOR && !shadow &&
-		    total >= (64u << 10) && prov >= 3) {
+		    total >= (64u << 10) && prov >= 3 &&
+		    aperture == CE_APERTURE_SYS) {
 			svc_log_stalled_va(va0);
 			if (svc_fill_guard_hold(va0)) {
 				svc_fill_held++;
@@ -4867,6 +4871,18 @@ static int svc_fill(struct nv_vgpu_device *vgpu, u64 addr, u64 value, u32 elem,
 				       va0, addr, prov, total);
 			svc_log_stalled_va(va0);
 			return -ENOENT;
+		}
+		/*
+		 * r384 witness: where every >= 4 KiB virtual fill actually
+		 * lands (va, pa, aperture, resolution provenance, pattern) -
+		 * the decisive line for the boot-corruption forensics (the
+		 * large zero fills were invisible until now). Bounded.
+		 */
+		if (va0 >= SVC_VAS_FLOOR && !shadow &&
+		    total >= SEMA_PAGE_SIZE && svc_fill_exec_log < 64) {
+			svc_fill_exec_log++;
+			pr_info("sema-svc: FILL-EXEC va=0x%llx pa=0x%llx ap=%u prov=%u total=%zu value=0x%llx\n",
+				va0, addr, aperture, prov, total, value);
 		}
 	}
 
