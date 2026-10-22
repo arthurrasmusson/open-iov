@@ -402,6 +402,7 @@ int gsp_phys_rmcall_gr_cwd_slot_value(void);
  * retirement wait saw zero engine writes, independent of the timeout ladder's
  * attempt counter (default 3, clamped [0,4]). */
 int gsp_phys_gr_nowrite_retries_value(void);
+int gsp_phys_gr_wedge_rearm_value(void);
 
 /* STALLFREE: absolute per-launch GR submit wall-clock budget in ms, clamped
  * [10000,600000]; 0 = only the built-in per-ladder bounds (default 60000).

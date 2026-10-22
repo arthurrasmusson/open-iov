@@ -15148,6 +15148,39 @@ static int gsp_phys_rmcall_ce_submit_locked(void __iomem *bar0, u64 src_va,
  * semaphore. On timeout the existing status-queue drain runs and the helper
  * returns -ETIMEDOUT; it never retries.
  */
+static int gsp_phys_rmcall_gr_resched_locked(void __iomem *bar0);
+static int gsp_phys_rmcall_gr_sem_push_locked(void __iomem *bar0);
+
+/*
+ * r445 wedge hard re-arm: the outcome-retry's warm semaphore probe proves the
+ * engine refused the channel's proven GR block (the sticky post-dispatch
+ * no-store wedge). One bounded recovery attempt instead of an immediate
+ * break: force a context save/unload with a bWait TSG preempt, re-run the
+ * mode-35 lane-enable tail + schedules (the m155 extended re-arm), then
+ * repeat the warm probe. Caller holds gsp_phys_rm_lock. Returns 0 when the
+ * engine executed the probe after the re-arm.
+ */
+static int gsp_phys_gr_wedge_hard_rearm_locked(void __iomem *bar0)
+{
+	u32 pre[2] = { 1u, 0u };	/* bWait=1, bManualTimeout=0 */
+	u32 rpc_result = 0, status = 0;
+	int ret;
+
+	ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_tsg,
+			GSP_PHYS_RMCALL_CTRL_TSG_PREEMPT,
+			pre, sizeof(pre), sizeof(pre), NULL, 0,
+			&rpc_result, &status,
+			"TSG PREEMPT bWait=1 (r445 wedge hard re-arm)");
+	pr_warn("vgsp-gr: WEDGE-REARM preempt status=0x%x rpc=0x%x ret=%d\n",
+		status, rpc_result, ret);
+	ret = gsp_phys_rmcall_gr_resched_locked(bar0);
+	pr_warn("vgsp-gr: WEDGE-REARM resched ret=%d\n", ret);
+	ret = gsp_phys_rmcall_gr_sem_push_locked(bar0);
+	pr_warn("vgsp-gr: WEDGE-REARM probe rc=%d (engine %s after re-arm)\n",
+		ret, ret ? "still wedged" : "ALIVE");
+	return ret;
+}
+
 static int gsp_phys_rmcall_gr_sem_push_locked(void __iomem *bar0)
 {
 	struct gsp_phys_boot_chunk *userd_c =
@@ -20987,6 +21020,16 @@ gr_page_unmapped:
 					mutex_lock(&gsp_phys_rm_lock);
 					sp_ret = gsp_phys_rmcall_gr_sem_push_locked(
 						bar0);
+					/*
+					 * r445: on a proven wedge, attempt one
+					 * bounded preempt+resched hard re-arm
+					 * before giving up (default off).
+					 */
+					if (sp_ret &&
+					    gsp_phys_gr_wedge_rearm_value())
+						sp_ret =
+						    gsp_phys_gr_wedge_hard_rearm_locked(
+							bar0);
 					mutex_unlock(&gsp_phys_rm_lock);
 					pr_info("vgsp-gr: outcome retry %u: warm sem push rc=%d (engine %s)\n",
 						nw_attempts, sp_ret,
