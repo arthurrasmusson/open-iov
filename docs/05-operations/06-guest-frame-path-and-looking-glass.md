@@ -81,3 +81,22 @@ python3 tools/lg/frame_reader.py --frames 5 --out /tmp/opencode/frames
 gcc -O2 -o egl_frame tools/guest-diag/egl_frame.c -lEGL -lGLESv2
 ./egl_frame
 ```
+
+## 5. Session-13 update (2026-10-21, r432→r441)
+
+* The single-frame path is unchanged and still proven: guest `frame_producer`
+  (CUDA Julia) -> kvmfr ivshmem BAR -> host `frame_reader.py` ->
+  `/tmp/opencode/frames/frame-0001.png` (320x240, 1431 colours).
+* `tools/lg/frame_sequence.sh` captures an **animated** sequence end to end
+  (reader first, then N frames from the guest). It is blocked by the
+  GR no-execute wedge: when the lane is wedged the render launches write zero
+  pages and the producer republishes stale identical frames (observed: 6/6
+  identical MD5s on r438; r439 published 5 identical plus one frame left in
+  the BAR by the previous boot). A multi-frame animation needs a healthy
+  lane; the frame pipeline itself is not the blocker.
+* The GL wall is untouched: `Xorg :0` -> `(EE) NVIDIA(GPU-0): Failed to
+  allocate VASpace object`, guest dmesg `NVRM: vaspaceapiConstruct_IMPL:
+  Could not construct VA space. Status ffff`, i.e. `vmmCreateVaspace` inside
+  the guest's own RM. Next step: reproduce with the guest RM's
+  `ResmanDebugLevel` raised (a guest module reload, the service's m177 path)
+  to capture which inner call returns the generic error.
