@@ -20975,6 +20975,26 @@ gr_page_unmapped:
 				pr_info("vgsp-gr: outcome retry %u/%u (wrote=%u tracked=%u): refill + re-publish\n",
 					nw_attempts, nw_retries,
 					wrote, n_tracked);
+				/*
+				 * r445 wedge hard re-arm (gsp_phys_gr_wedge_rearm,
+				 * default off): the r445 evidence shows every
+				 * post-dispatch no-store episode leaves the warm
+				 * ladder sem probe ALIVE (the ladder block executes)
+				 * while the client launch keeps writing nothing, so
+				 * the plain refill+re-publish retries are futile.
+				 * On the FINAL retry attempt, force one context
+				 * save/unload (TSG PREEMPT bWait=1) and re-run the
+				 * mode-35 lane-enable tail + schedules before the
+				 * re-publish, so the retried launch meets a freshly
+				 * restored context. Bounded: one preempt per launch
+				 * (2 s RPC timeout), only on the last retry.
+				 */
+				if (nw_attempts == nw_retries &&
+				    gsp_phys_gr_wedge_rearm_value()) {
+					mutex_lock(&gsp_phys_rm_lock);
+					gsp_phys_gr_wedge_hard_rearm_locked(bar0);
+					mutex_unlock(&gsp_phys_rm_lock);
+				}
 				if (quiet_ms) {
 					gsp_phys_gr_wedge_quiet++;
 					pr_warn("vgsp-gr: WEDGE-QUIET hold %u ms before outcome retry %u (push=0x%llx; %u consecutive zero-write launch(es); no submissions in between)\n",
@@ -21020,16 +21040,6 @@ gr_page_unmapped:
 					mutex_lock(&gsp_phys_rm_lock);
 					sp_ret = gsp_phys_rmcall_gr_sem_push_locked(
 						bar0);
-					/*
-					 * r445: on a proven wedge, attempt one
-					 * bounded preempt+resched hard re-arm
-					 * before giving up (default off).
-					 */
-					if (sp_ret &&
-					    gsp_phys_gr_wedge_rearm_value())
-						sp_ret =
-						    gsp_phys_gr_wedge_hard_rearm_locked(
-							bar0);
 					mutex_unlock(&gsp_phys_rm_lock);
 					pr_info("vgsp-gr: outcome retry %u: warm sem push rc=%d (engine %s)\n",
 						nw_attempts, sp_ret,
