@@ -393,6 +393,11 @@ int gsp_phys_gr_icache_inv_value(void);
  * before writing the release semaphore (default 0 = guest's FE_NONE). */
 int gsp_phys_gr_rel_membar_value(void);
 
+/* r434: enable the CWD slot count PRI (SKED_DEBUG_1 bit11) and emit
+ * SET_CWD_SLOT_COUNT with this value in the GR init preamble
+ * (-1 = off, default). */
+int gsp_phys_rmcall_gr_cwd_slot_value(void);
+
 /* m179: dedicated re-execution budget for a data-bearing GR launch whose
  * retirement wait saw zero engine writes, independent of the timeout ladder's
  * attempt counter (default 3, clamped [0,4]). */
