@@ -9134,7 +9134,7 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 	 * r481: verbatim method-stream dump for large GR-class pushes
 	 * (default 0 = off). See svc_push_raw_dump.
 	 */
-	if (gsp_sema_push_raw && ch && !ch->engine_type && len >= 1024)
+	if (gsp_sema_push_raw && ch && !ch->engine_type && len >= 512)
 		svc_push_raw_dump(buf, len, push_va, ch->h_object);
 
 	memset(&st, 0, sizeof(st));
