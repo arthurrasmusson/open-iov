@@ -159,3 +159,9 @@ userspace/sdks/
 *.bak-*
 *.orig
 *.rej
+
+# Demo/release videos (task: "0.9.9 release preview" lives in the repo root,
+# never tracked - large binary; the file is produced locally from the host
+# KVMFR capture).
+/*.mp4
+/open-iov-*.mp4
