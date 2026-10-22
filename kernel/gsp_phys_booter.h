@@ -164,6 +164,16 @@ int gsp_phys_backend_static_wait(struct gsp_phys_backend_static_config *out,
 void gsp_phys_backend_static_invalidate(void);
 
 /*
+ * Mode-35 KGR static-data snapshots (see gsp_phys_booter.c): the live GSP's
+ * replies to the real client's KGR query set, captured at backend boot and
+ * served byte-identically by the guest-side emulation. Returns 0 with
+ * *out_len set, -ENODATA when cmd was not captured for the current backend
+ * generation, -ENOSPC when the snapshot exceeds dst_len, -EAGAIN when the
+ * backend is not READY.
+ */
+int gsp_phys_kgr_snap_get(u32 cmd, void *dst, u32 dst_len, u32 *out_len);
+
+/*
  * Run one fn1+fn65 probe on a READY backend to fill the static snapshot
  * cache. Takes gsp_phys_rm_lock inside (via gsp_phys_rm_probe), so it must
  * run on a work item, never inline under a caller-held rm lock or on the mdev

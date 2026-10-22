@@ -6828,6 +6828,35 @@ int gsp_phys_backend_static_wait(struct gsp_phys_backend_static_config *out,
 EXPORT_SYMBOL_GPL(gsp_phys_backend_static_wait);
 
 /*
+ * Mode-35 KGR static-data snapshots. The user-lane query set
+ * (gsp_phys_rmcall_user_lane_kgr_queries) is answered by the LIVE GSP with
+ * the device's true GR static data; the replies are kept here so the
+ * guest-side emulation can serve the identical bytes instead of fabricating
+ * GR values. The concrete consumer is the X driver's 3D-engine selection:
+ * nv3dAllocDevice maps GR_GET_INFO index SM_VERSION (0x0c) through a table
+ * and fails with "Failed to select a 3D engine" when it reads back as
+ * SM_VERSION_NONE (0) - the fabricated fill never set it, while the live
+ * GSP's KGR_GET_INFO reply carries the real value (0x75 for TU104) along
+ * with every other GR static field (warps, caps, topology, ctx buffers).
+ *
+ * One entry per captured cmd; the generation key ties the cache to the
+ * backend session exactly like gsp_phys_backend_static above, and the
+ * getter refuses entries once the session has moved on.
+ */
+#define GSP_PHYS_KGR_SNAP_ENTRIES	10
+#define GSP_PHYS_KGR_SNAP_MAX_SIZE	1664u
+
+struct gsp_phys_kgr_snap {
+	u32 cmd;
+	u32 size;
+	bool valid;
+	u32 generation;
+	u8 data[GSP_PHYS_KGR_SNAP_MAX_SIZE];
+};
+
+static struct gsp_phys_kgr_snap gsp_phys_kgr_snaps[GSP_PHYS_KGR_SNAP_ENTRIES];
+
+/*
  * Drop the cached static-config snapshot. Called when the backend session
  * leaves READY (or a new claim starts): the cache generation key is bumped
  * past the current backend generation so a concurrent getter cannot serve the
@@ -6836,9 +6865,13 @@ EXPORT_SYMBOL_GPL(gsp_phys_backend_static_wait);
  */
 void gsp_phys_backend_static_invalidate(void)
 {
+	unsigned int i;
+
 	mutex_lock(&gsp_phys_rm_lock);
 	gsp_phys_backend_static.valid = false;
 	gsp_phys_backend_static.generation = gsp_phys_backend_generation() + 1;
+	for (i = 0; i < ARRAY_SIZE(gsp_phys_kgr_snaps); i++)
+		gsp_phys_kgr_snaps[i].valid = false;
 	mutex_unlock(&gsp_phys_rm_lock);
 }
 
@@ -6891,6 +6924,71 @@ int gsp_phys_backend_static_get(struct gsp_phys_backend_static_config *out)
 	return 0;
 }
 EXPORT_SYMBOL_GPL(gsp_phys_backend_static_get);
+
+/*
+ * Copy the captured reply for cmd into dst. Returns 0 on success (with
+ * *out_len set), -ENODATA when nothing was captured for cmd (or the entry's
+ * generation no longer matches the backend session), -ENOSPC when the
+ * snapshot does not fit dst_len, -EAGAIN while the backend is not READY.
+ */
+int gsp_phys_kgr_snap_get(u32 cmd, void *dst, u32 dst_len, u32 *out_len)
+{
+	unsigned int i;
+
+	if (!dst || !out_len)
+		return -EINVAL;
+
+	if (gsp_phys_backend_state() != GSP_PHYS_BACKEND_READY)
+		return -EAGAIN;
+
+	for (i = 0; i < ARRAY_SIZE(gsp_phys_kgr_snaps); i++) {
+		struct gsp_phys_kgr_snap *s = &gsp_phys_kgr_snaps[i];
+
+		if (s->cmd != cmd)
+			continue;
+		if (!s->valid ||
+		    s->generation != gsp_phys_backend_generation())
+			return -ENODATA;
+		if (s->size > dst_len)
+			return -ENOSPC;
+		memcpy(dst, s->data, s->size);
+		*out_len = s->size;
+		return 0;
+	}
+	return -ENODATA;
+}
+EXPORT_SYMBOL_GPL(gsp_phys_kgr_snap_get);
+
+/*
+ * Record one mode-35 KGR query reply. Called under the boot thread only
+ * (same thread as the query itself), so no lock is needed beyond the
+ * generation key.
+ */
+static void gsp_phys_kgr_snap_store(u32 cmd, const void *data, u32 size)
+{
+	unsigned int i;
+	struct gsp_phys_kgr_snap *slot = NULL;
+
+	if (size > GSP_PHYS_KGR_SNAP_MAX_SIZE)
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(gsp_phys_kgr_snaps); i++) {
+		if (gsp_phys_kgr_snaps[i].cmd == cmd) {
+			slot = &gsp_phys_kgr_snaps[i];
+			break;
+		}
+		if (!slot && !gsp_phys_kgr_snaps[i].valid)
+			slot = &gsp_phys_kgr_snaps[i];
+	}
+	if (!slot)
+		return;
+
+	slot->cmd = cmd;
+	slot->size = size;
+	slot->generation = gsp_phys_backend_generation();
+	memcpy(slot->data, data, size);
+	slot->valid = true;
+}
 
 /* ============================================================
  * Host RM client ladder (R1): gsp-phys-rm-call
@@ -13606,6 +13704,12 @@ static int gsp_phys_rmcall_user_lane_userd(void __iomem *bar0)
  * (CONTEXT_BUFFERS_INFO in particular) may be prepared by the query. All are
  * zero-in best-effort getters at the capture's payload sizes; a failure
  * warns and the lane continues.
+ *
+ * Every successful reply is retained via gsp_phys_kgr_snap_store(): the
+ * guest-side emulation serves these exact bytes for the same commands, so
+ * the guest's GL/3D stack reads the live GSP's true GR static values
+ * (SM_VERSION in particular - see the snapshot comment near
+ * gsp_phys_backend_static_get).
  */
 static void gsp_phys_rmcall_user_lane_kgr_queries(void __iomem *bar0)
 {
@@ -13644,6 +13748,8 @@ static void gsp_phys_rmcall_user_lane_kgr_queries(void __iomem *bar0)
 				q[i].name);
 		pr_info("vgsp-boot: rm-call: mode 35 KGR query %s: size=%u status=0x%x rpc_result=0x%x ret=%d\n",
 			q[i].name, q[i].size, status, rpc_result, ret);
+		if (ret == 0 && rpc_result == 0 && status == 0)
+			gsp_phys_kgr_snap_store(q[i].cmd, buf, q[i].size);
 		kvfree(buf);
 	}
 }
