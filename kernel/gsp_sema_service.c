@@ -21263,10 +21263,17 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 			 */
 			{
 				u64 ident = (u64)e0 | ((u64)e1 << 32);
-				bool same = ident &&
+				/*
+				 * r505b: the per-slot op bookkeeping arrays are
+				 * SVC_GPFIFO_MAX_BITS (1024) entries; the X/GL
+				 * channel's ring is 8192 slots. Bound every slot
+				 * index here or a large ring writes out of
+				 * bounds.
+				 */
+				bool same = ident && idx < SVC_GPFIFO_MAX_BITS &&
 					ch->slot_ops_ident[idx] == ident;
 
-				entry_ident = ident;
+				entry_ident = (idx < SVC_GPFIFO_MAX_BITS) ? ident : 0;
 				/*
 				 * A complete prior pass suppresses every op.
 				 * A partial pass (an operand's targeted scan
@@ -21720,7 +21727,7 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 								kfree(pb);
 								break;
 							}
-							if (svc.op_tr_pending)
+							if (svc.op_tr_pending) {
 								/*
 								 * Deadline hit: the
 								 * operand never
@@ -21732,6 +21739,34 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 								 */
 								svc_opdef_flush(vgpu, ch,
 										(u32)idx);
+								/*
+								 * r505b: mark the slot's
+								 * ops complete. The op was
+								 * permanently skipped, but
+								 * the decode above stored
+								 * complete=0 (op_tr_pending
+								 * was set), so every pin-
+								 * batch rewind replay of
+								 * this slot re-decoded it,
+								 * re-set op_tr_pending and
+								 * re-held the entry in a
+								 * livelock (multikernel on
+								 * r505: opdef held=18359,
+								 * expired=61, the client
+								 * waiting forever while the
+								 * pump looped on slot 1).
+								 * Nothing is owed after the
+								 * flush, so a replay must
+								 * skip the ops.
+								 */
+								if ((u32)idx <
+								    SVC_GPFIFO_MAX_BITS) {
+									ch->slot_ops_complete[idx] =
+										1;
+									ch->slot_ops_done[idx] =
+										entry_done;
+								}
+							}
 							rel_seen = (svc_rel_count != rel_n_before);
 							{
 								bool fwd_guest_queued;
