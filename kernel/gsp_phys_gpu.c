@@ -1198,6 +1198,36 @@ int gsp_phys_gr_wedge_rearm_value(void)
 EXPORT_SYMBOL_GPL(gsp_phys_gr_wedge_rearm_value);
 
 /*
+ * r449 SHADER-CONSTANT-CACHE invalidate (gsp_phys_gr_ccache_inv; default 0).
+ * The forwarded QMD's cache-control block (QMDV02_03 word 5) carries the
+ * per-cache invalidate bits; the captured guest QMDs always set bits 26..29
+ * (texture header/sampler/data + shader DATA) and the M91 fix adds bit 30
+ * (INSTRUCTION), but bit 31 (SHADER CONSTANT - where a kernel's launch
+ * parameters live) is never set. The forwarded launch's param page is
+ * rewritten in place between launches (the two-bank win0 pool), so a stale
+ * constant-cache line can serve the PREVIOUS launch's parameters - the
+ * kernel then computes with the previous launch's pointers/sizes and the
+ * current launch's tracked output pages stay untouched ("no stores").
+ * Mode: 0 = off, 1 = set bit 31 only, 2 = force the full 0xff000000
+ * invalidate set. Read at submission time, so it can be A/B'd at runtime.
+ */
+static int gsp_phys_gr_ccache_inv_param;
+module_param_named(gsp_phys_gr_ccache_inv, gsp_phys_gr_ccache_inv_param,
+		   int, 0644);
+MODULE_PARM_DESC(gsp_phys_gr_ccache_inv,
+		 "r449: forwarded-QMD shader-constant-cache invalidate: 0=off, 1=bit31, 2=all invalidate bits (default 0)");
+
+unsigned int gsp_phys_gr_ccache_inv_value(void)
+{
+	if (gsp_phys_gr_ccache_inv_param < 0)
+		return 0;
+	if (gsp_phys_gr_ccache_inv_param > 2)
+		return 2;
+	return (unsigned int)gsp_phys_gr_ccache_inv_param;
+}
+EXPORT_SYMBOL_GPL(gsp_phys_gr_ccache_inv_value);
+
+/*
  * r410 wedge quiet window (gsp_phys_gr_wedge_quiet_ms; default 40000, clamped
  * [0,120000]; 0 disables). The sticky per-lane no-execute wedge (100% of
  * launches no-write while kept busy) is proven to CLEAR when the lane stays

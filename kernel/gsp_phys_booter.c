@@ -18574,6 +18574,7 @@ static u32 gsp_phys_m91_fault_start;
 static u32 gsp_phys_m91_cap_used;
 static bool gsp_phys_m91_cap_suppressed;
 static bool gsp_phys_m91_icache_log;
+static bool gsp_phys_r449_ccache_log;
 static bool gsp_phys_gr_rel_membar_log;
 static noinline void
 gsp_phys_gr_m91_fault_cap(const struct gsp_phys_gr_submit *req,
@@ -19081,6 +19082,32 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 			gsp_phys_m91_icache_log = true;
 			pr_info("vgsp-gr: M91 icache-invalidate bit set in the forwarded QMD (w5=0x%08x; QMDV02_03 word5 bit30, the guest driver's forceIcacheInvalidate field)\n",
 				qmd[5]);
+		}
+	}
+	/*
+	 * r449 SHADER-CONSTANT-CACHE invalidate (gsp_phys_gr_ccache_inv; default
+	 * 0 = off): the same cache-control word's bit 31 (the V01_06-layout
+	 * SHADER_CONSTANT_CACHE position) is never set by the captured guest
+	 * QMDs. The forwarded param page is rewritten in place between launches
+	 * (the two-bank win0 pool), so a stale constant-cache line can serve
+	 * the PREVIOUS launch's parameters and the current launch's output
+	 * pages stay untouched - the post-dispatch no-store signature. Mode 1
+	 * sets bit 31; mode 2 forces the whole invalidate set (bits 24..31).
+	 * Only when the QMD carries the driver's standard cache-control
+	 * signature (bits 26..29) so an unknown QMD revision is never touched.
+	 */
+	if (gsp_phys_gr_ccache_inv_value() &&
+	    (qmd[5] & 0x3c000000u) == 0x3c000000u) {
+		u32 mode = gsp_phys_gr_ccache_inv_value();
+
+		if (mode == 2)
+			qmd[5] |= 0xff000000u;
+		else
+			qmd[5] |= 1u << 31;
+		if (!gsp_phys_r449_ccache_log) {
+			gsp_phys_r449_ccache_log = true;
+			pr_info("vgsp-gr: r449 constant-cache invalidate mode=%u applied (w5=0x%08x)\n",
+				mode, qmd[5]);
 		}
 	}
 	/*
