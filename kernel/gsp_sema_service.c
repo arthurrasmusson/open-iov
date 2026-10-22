@@ -21467,10 +21467,55 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 							 * through to the historical
 							 * consume so the channel can
 							 * never livelock.
+							 *
+							 * r470: an ALL-ZERO push page is
+							 * the same "not the client's work
+							 * yet" condition - the ring entry
+							 * is written (the previous
+							 * session's or the client's own
+							 * slot reuse) but the push
+							 * CONTENT has not landed, so the
+							 * decode sees no QMD and the
+							 * entry would be consumed as a
+							 * no-op; the end-of-pass counter
+							 * publish then advances the
+							 * guest's completion word while
+							 * the real push was never read,
+							 * and the client drains a
+							 * staging buffer that still holds
+							 * the PREVIOUS copy's bytes
+							 * (streams_events: h_c[2] = c0
+							 * because the c2 D2H's
+							 * completion was published 4.5 s
+							 * before its copy ran, the ring
+							 * slots having been decoded as
+							 * all-zero pushes). Deliberately
+							 * NARROWER than the CE-shaped
+							 * plausibility verdict: compute
+							 * pushes legitimately fail that
+							 * matcher, so only an entirely
+							 * zero page counts as unwritten.
 							 */
+							{
+								bool all_zero = false;
+
+								if (!ch->engine_type &&
+								    va && len) {
+									u32 zi;
+
+									all_zero = true;
+									for (zi = 0; zi < len;
+									     zi++)
+										if (pb[zi]) {
+											all_zero =
+												false;
+											break;
+										}
+								}
 							if (!ch->engine_type && va && len &&
 							    gsp_phys_gr_forward_enabled() &&
-							    svc_gr_qmd_seen > 0 &&
+							    (svc_gr_qmd_seen > 0 ||
+							     all_zero) &&
 							    !entry_replay &&
 							    !(svc_gr_cand.valid &&
 							      svc_gr_cand.h_object ==
@@ -21521,6 +21566,7 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 								pr_info_ratelimited("sema-chan: GR no-capture hold expired h=0x%x entry=%u va=0x%llx len=%u (consuming without a launch)\n",
 									ch->h_object,
 									(u32)idx, va, len);
+							}
 							}
 							/*
 							 * A CE push that should carry this
