@@ -3764,14 +3764,18 @@ static void gsp_rm_handle_element(struct gsp_emu_context *ctx, const u8 *elem)
 		return;
 
 	case GSPRM_RPC_FUNC_CONTINUATION_RECORD:
-		/* CONTINUATION_RECORD: driver expects a reply. Send SUCCESS. */
-		nv_vgpu_info(ctx->vgpu, "vgsp-rm: async RPC %s(%u) seq=%u len=%u -> SUCCESS reply",
-			     gsp_rm_rpc_name(function), function, sequence,
-			     hdr->length);
-		if (gsp_rm_send(ctx, function, sequence, 0, NULL, 0))
-			nv_vgpu_err(ctx->vgpu, "vgsp-rm: reply send failed fn=%u", function);
-		else
-			rm->rpcs_replied++;
+		/*
+		 * r489: a CONTINUATION_RECORD from the driver is ONE-WAY data
+		 * - the tail of a multi-frame request (its _issueRpcLarge
+		 * sends frame 1 then continuation records). The old reply
+		 * here was a guess ("driver expects a reply"); it injected an
+		 * extra fn-71 record into the reply stream that the driver
+		 * drained as an event ("Unexpected RPC event from GPU0: 0x47")
+		 * and it corrupted the framing of our own large replies
+		 * (which use fn-71 continuations the other way). Consume
+		 * silently: the driver waits only for the reply to frame 1.
+		 */
+		rm->rpcs_replied++;
 		return;
 
 	case GSPRM_RPC_FUNC_SET_GUEST_SYSTEM_INFO:
