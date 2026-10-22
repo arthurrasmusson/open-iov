@@ -1640,6 +1640,90 @@ void gsp_sema_service_channel_del(struct nv_vgpu_device *vgpu, u32 h_object)
  * the page tables itself and hands their base address to the GPU). Store it so
  * the service can translate that space's VAs directly.
  */
+/*
+ * r496j: unverified page-directory candidates from COPY_SERVER_PDES. A
+ * kernel-RM internal VAS publishes its chain there, but registering every
+ * client's directory directly lets a stale kernel directory answer another
+ * client's VA in the walker's first-success order (the r459 stale-directory
+ * class; observed as a CUDA client hanging after DEVICE). Candidates are
+ * parked here and registered only after a walk of the client's own
+ * content-validated ring VA through the candidate reproduces that ring's PA
+ * (svc_gr_ram_ring_scan's latch calls svc_vas_candidates_verify).
+ */
+#define SVC_VAS_CAND_MAX	16
+static struct {
+	bool valid;
+	u32 h_vaspace;
+	u64 pdb;
+	u32 entries;
+	bool vidmem;
+} svc_vas_cand[SVC_VAS_CAND_MAX];
+
+static int svc_gmmu_walk(struct nv_vgpu_device *vgpu, u64 pdb, u32 entries,
+			 u64 va, int tap, u64 *addr, int *ap, bool trace);
+
+void gsp_sema_service_vaspace_candidate_add(u32 h_vaspace, u64 pdb,
+					    u32 entries, bool vidmem)
+{
+	int i;
+
+	if (!pdb || entries < 2 || entries > 4096)
+		return;
+	for (i = 0; i < SVC_VAS_CAND_MAX; i++) {
+		if (svc_vas_cand[i].valid &&
+		    svc_vas_cand[i].h_vaspace == h_vaspace &&
+		    svc_vas_cand[i].pdb == pdb)
+			return;	/* already parked */
+		if (!svc_vas_cand[i].valid) {
+			svc_vas_cand[i].valid = true;
+			svc_vas_cand[i].h_vaspace = h_vaspace;
+			svc_vas_cand[i].pdb = pdb;
+			svc_vas_cand[i].entries = entries;
+			svc_vas_cand[i].vidmem = vidmem;
+			return;
+		}
+	}
+}
+
+/*
+ * Verify each parked candidate against one content-validated translation
+ * (the ring VA -> PA the RAM scan just proved): walk the ring page through
+ * the candidate and register only the directory that reproduces it. Runs on
+ * the service thread from the ring-scan latch; the walk itself is cheap (a
+ * few table reads).
+ */
+static void svc_vas_candidates_verify(struct nv_vgpu_device *vgpu, u64 va,
+				      u64 pa)
+{
+	int i;
+
+	for (i = 0; i < SVC_VAS_CAND_MAX; i++) {
+		u64 wpa = 0;
+		int wap = 0;
+		int ap = svc_vas_cand[i].vidmem ? SVC_APERTURE_FB
+						: SVC_APERTURE_SYS;
+		struct sema_vaspace_desc d;
+
+		if (!svc_vas_cand[i].valid)
+			continue;
+		if (svc_gmmu_walk(vgpu, svc_vas_cand[i].pdb,
+				  svc_vas_cand[i].entries, va & ~0xfffULL,
+				  ap, &wpa, &wap, false) ||
+		    (wpa & ~0xfffULL) != (pa & ~0xfffULL))
+			continue;
+		memset(&d, 0, sizeof(d));
+		d.h_vaspace = svc_vas_cand[i].h_vaspace;
+		d.pdb = svc_vas_cand[i].pdb;
+		d.num_entries = svc_vas_cand[i].entries;
+		d.b_vidmem = svc_vas_cand[i].vidmem;
+		gsp_sema_service_vaspace_add(&d);
+		svc_vas_cand[i].valid = false;
+		pr_info("sema-svc: VAS 0x%x page directory registered after verified ring walk (pdb=0x%llx entries=%u ap=%d)\n",
+			d.h_vaspace, d.pdb, d.num_entries, ap);
+		break;
+	}
+}
+
 void gsp_sema_service_vaspace_add(const struct sema_vaspace_desc *desc)
 {
 	struct svc_vaspace *vs = NULL;
@@ -13056,6 +13140,9 @@ static int svc_chan_userd(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 	if (!ch->engine_type && ch->userd_scans < 8 && ring_pa) {
 		u64 off, lim;
 		u8 *base = vgpu->bars[1].vaddr;
+		u64 best = 0, best_dist = ~0ULL;
+		u32 best_put = 0, best_get = 0;
+		bool best_pending = false;
 
 		ch->userd_scans++;
 		lim = min_t(u64, svc_fb_shadow_size(vgpu), 0x20000000ULL);
@@ -13064,6 +13151,8 @@ static int svc_chan_userd(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 				u32 hp, hg;
 				bool ok = true;
 				u32 k;
+				u64 dist;
+				bool pending;
 
 				memcpy(&hp, base + off + SVC_USERD_GP_PUT, 4);
 				memcpy(&hg, base + off + SVC_USERD_GP_GET, 4);
@@ -13106,13 +13195,43 @@ static int svc_chan_userd(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 				}
 				if (!ok)
 					continue;
-				ch->userd_pa = off;
+				/*
+				 * Several blocks can validate: a previous
+				 * session leaves its old USERD holding the same
+				 * put/entry values while the new channel's block
+				 * sits elsewhere (observed r504: the re-
+				 * registered channel re-scanned, adopted the
+				 * stale block, and its DMA test timed out).
+				 * Prefer a block with work PENDING (get < put);
+				 * among equals prefer the one nearest the
+				 * registered memdesc offset (the driver's own
+				 * hint). The pump's GP_GET write-back goes to
+				 * the adopted block, so a stale adoption strands
+				 * the client's poll.
+				 */
+				dist = off > ch->userd_pa ? off - ch->userd_pa
+							  : ch->userd_pa - off;
+				pending = hg < hp;
+				if (best &&
+				    (best_pending > pending ||
+				     (best_pending == pending && dist >= best_dist)))
+					continue;
+				best = off;
+				best_dist = dist;
+				best_put = hp;
+				best_get = hg;
+				best_pending = pending;
+			}
+			if (best) {
+				ch->userd_pa = best;
 				ch->userd_as = SVC_APERTURE_FB;
 				ch->userd_ok = true;
-				*put = hp;
-				*get = hg;
-				pr_info("sema-chan: GR USERD h=0x%x rank=%u found by VRAM shape scan at fb 0x%llx (put=%u get=%u, ring-validated)\n",
-					ch->h_object, ch->gr_index, off, hp, hg);
+				*put = best_put;
+				*get = best_get;
+				pr_info("sema-chan: GR USERD h=0x%x rank=%u found by VRAM shape scan at fb 0x%llx (put=%u get=%u%s, ring-validated)\n",
+					ch->h_object, ch->gr_index, best,
+					best_put, best_get,
+					best_pending ? "" : ", idle");
 				return 0;
 			}
 		}
@@ -14638,13 +14757,17 @@ static void svc_gr_ring_autopin(struct nv_vgpu_device *vgpu,
 			set_bit(ch->gr_index, &svc_gr_ring_done);
 			svc_ring_n++;
 			/*
-			 * r496f: with the ring content-validated, discover the
-			 * client VAS's page directory in vidmem so the
-			 * channel's other VAs (pushbuffer pages, the progress
-			 * semaphore the driver polls) resolve through the
-			 * walker. Runs before the pins below matter and only
-			 * once per channel (the bitmap is set).
+			 * r496j: with the ring content-validated, verify the
+			 * parked COPY_SERVER_PDES candidates against it and
+			 * register the directory that reproduces the ring's
+			 * PA; its walk then resolves the client's other VAs
+			 * (pushbuffer pages, the progress semaphore the
+			 * driver polls). r496f's blind vidmem sweep stays as
+			 * a fallback for directories the control never
+			 * published.
 			 */
+			svc_vas_candidates_verify(vgpu, ch->gpfifo_va,
+						  hit_pa);
 			svc_xvas_pdb_discover(vgpu, ch->gpfifo_va, hit_pa);
 			/*
 			 * Persist the latch immediately: a later stalled

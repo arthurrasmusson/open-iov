@@ -81,6 +81,14 @@ struct sema_vaspace_desc {
 
 void gsp_sema_service_vaspace_add(const struct sema_vaspace_desc *desc);
 void gsp_sema_service_vaspace_del(u32 h_vaspace);
+/*
+ * r496j: park a page-directory candidate (from COPY_SERVER_PDES) until a
+ * content-validated walk proves it belongs to a live client; only then is
+ * it registered (a blind registration let stale kernel directories answer
+ * other clients' VAs in the walker's first-success order).
+ */
+void gsp_sema_service_vaspace_candidate_add(u32 h_vaspace, u64 pdb,
+					    u32 entries, bool vidmem);
 /* m177: guest RM reload = new guest boot; wipe boot-scoped discovery state
  * (direct-map base, content-scanned tables) on the svc thread. Client
  * session flushes keep that state - see svc_session_flush. */
