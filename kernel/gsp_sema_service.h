@@ -313,6 +313,9 @@ extern bool gsp_sema_wait_gate;
 /* r401: bounded acquire-wait hold (fail-open) in ms; must exceed the
  * emulated launch completion latency for copy-after-launch ordering. */
 extern unsigned gsp_sema_wait_hold_ms;
+/* r481: verbatim method-stream dump for the first N large GR pushes
+ * (default 0 off). Diagnostic only; no behaviour change. */
+extern unsigned gsp_sema_push_raw;
 
 /*
  * r384 (guest boot-corruption lottery): fill-destination guards (default
