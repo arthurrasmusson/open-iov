@@ -2554,6 +2554,19 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_object,
 	memcpy(&desc.gpfifo_va, params + GSPRM_CHAN_GPFIFO_OFFSET, 8);
 	memcpy(&desc.gpfifo_entries, params + GSPRM_CHAN_GPFIFO_ENTRIES, 4);
 	memcpy(&desc.engine_type, params + GSPRM_CHAN_ENGINE_TYPE, 4);
+	/*
+	 * The wire carries NV2080_ENGINE_TYPE_*: NULL = 0, GR0 (== GRAPHICS)
+	 * = 1, COPY0 = 9, NVDEC0 = 0x13, ... The progress service's
+	 * convention is "engine_type == 0 means the GR channel" (CUDA's
+	 * kernel-RM GR channels arrive with engineType NULL), so an X/GL 3D
+	 * channel - which carries the real NV2080_ENGINE_TYPE_GRAPHICS = 1 -
+	 * was misclassified as a CE and its push never executed ("Failed to
+	 * initialize DMA" in the X driver's pushbuffer NOP test). Normalize
+	 * GR0..GR7 (1..8) to 0: the emulated device has a single GR and every
+	 * other engine id is >= COPY0 (9), so this cannot capture a CE.
+	 */
+	if (desc.engine_type >= 1 && desc.engine_type <= 8)
+		desc.engine_type = 0;
 	memcpy(&desc.cid, params + GSPRM_CHAN_CID, 4);
 	memcpy(&desc.instance_pa, params + GSPRM_CHAN_INSTANCE_MEM, 8);
 	memcpy(&desc.userd_pa, params + GSPRM_CHAN_USERD_MEM, 8);

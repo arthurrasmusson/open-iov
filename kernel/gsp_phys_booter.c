@@ -6844,7 +6844,7 @@ EXPORT_SYMBOL_GPL(gsp_phys_backend_static_wait);
  * getter refuses entries once the session has moved on.
  */
 #define GSP_PHYS_KGR_SNAP_ENTRIES	10
-#define GSP_PHYS_KGR_SNAP_MAX_SIZE	1664u
+#define GSP_PHYS_KGR_SNAP_MAX_SIZE	3712u	/* KGR_GET_INFO: 8 engines x 58 x 8 */
 
 struct gsp_phys_kgr_snap {
 	u32 cmd;
