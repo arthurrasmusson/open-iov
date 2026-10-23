@@ -7950,6 +7950,36 @@ static void svc_dstpend_note(u64 va)
 	svc_dstpend[i].since = jiffies;
 }
 
+/*
+ * r566: note the destinations of every COLLECTED device-dst copy that did
+ * not execute this pass, whenever the entry is being held (op_tr_pending).
+ * The r541 launch guard could only see copies that FAILED with -ENOENT
+ * (svc_dstpend_note at the failure site); the r568 mail failure is the
+ * missing case: the b H2D's COPY op was collected but never attempted while
+ * its entry was held for another operand, the launch's copy-in ran 0.6 s
+ * before the copy executed, and the engine computed c = a + 0 (the
+ * readback page held a's values). With the destination noted, the launch
+ * guard defers until the copy runs (its success path clears the record),
+ * bounded by the same dstpend TTL + busy-defer machinery as every other
+ * guard.
+ */
+static void svc_dstpend_note_ops(struct svc_memset_op *ops, u32 n, u32 base,
+				 u64 *ops_done)
+{
+	u32 i;
+
+	for (i = 0; i < n; i++) {
+		struct svc_memset_op *m = &ops[i];
+		u32 seq = base + i;
+
+		if (m->type != 1 || m->phys || m->dst < SVC_VAS_FLOOR)
+			continue;
+		if (ops_done && seq < 64 && ((*ops_done >> seq) & 1))
+			continue;	/* executed (this pass or earlier) */
+		svc_dstpend_note(m->dst);
+	}
+}
+
 static void svc_dstpend_clear(u64 va)
 {
 	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
@@ -10334,6 +10364,12 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 					svc.ring_ops++;
 					ops_runs++;
 				}
+				/* r566: a held entry's unexecuted device-dst
+				 * copies must be visible to the launch guard. */
+				if (svc.op_tr_pending)
+					svc_dstpend_note_ops(ops, n_ops,
+							     ops_seq - n_ops,
+							     ops_done);
 				n_ops = 0;
 				/*
 				 * A release to a GR completion counter must go
@@ -10535,6 +10571,10 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 					svc.ring_ops++;
 					ops_runs++;
 				}
+					if (svc.op_tr_pending)
+						svc_dstpend_note_ops(ops, n_ops,
+								     ops_seq - n_ops,
+								     ops_done);
 					n_ops = 0;
 					/*
 					 * ISSUE-0002 (r62/r65): a captured
