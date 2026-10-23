@@ -22649,7 +22649,27 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 							 * data), so the hold and the
 							 * deferral move together.
 							 */
+							/*
+							 * r558: the opdef hold is the one
+							 * pump hold path without the
+							 * absolute per-launch bound. r557
+							 * STALL-DUMP evidence: the pump
+							 * consumed NOTHING for 20+ s while
+							 * held/opdef counters climbed
+							 * (opdef=3880/16/64, held=155) -
+							 * a held entry whose operand never
+							 * resolves was re-held every pass
+							 * and the whole pump froze on it.
+							 * Consult the same absolute
+							 * per-launch-VA bound the GR hold
+							 * paths use (svc_gr_hold_bound_
+							 * expired, one-shot r509): once it
+							 * fires the entry flushes and is
+							 * consumed instead of held again.
+							 */
 							if (svc.op_tr_pending &&
+							    !svc_gr_hold_bound_expired(ch,
+								    svc_gr_launch_va(ch)) &&
 							    svc_opdef_hold(vgpu, ch,
 									   (u32)idx,
 									   va)) {
