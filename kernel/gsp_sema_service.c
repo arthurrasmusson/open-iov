@@ -11180,6 +11180,35 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 			}
 
 			/*
+			 * r567: a trusted, transfer-shaped push that decoded
+			 * NO op this pass (its operands are not resolved yet:
+			 * the r569 mail b-copy needed have_in, which the
+			 * staging upload had not produced) must (a) keep its
+			 * slot incomplete so a later pass runs the copy
+			 * instead of replay-suppressing it forever (op_owed,
+			 * the r540 rule), and (b) make its stale destination
+			 * visible to the r541 launch guard, which defers any
+			 * launch reading that page until the copy runs or the
+			 * dstpend window expires. The release still applies
+			 * (no hold is armed: a push whose trust never arrives
+			 * must not wedge the pump) - the guard, not the
+			 * release, provides the ordering.
+			 */
+			if (allow_ops && transfer != 0 && trusted && ch &&
+			    n_ops == n_ops_before && st.have_out &&
+			    st.offset_out >= SVC_VAS_FLOOR) {
+				svc_dstpend_note(st.offset_out);
+				svc.op_owed = 1;
+				if (svc.op_owed_log < 64) {
+					svc.op_owed_log++;
+					pr_info("sema-pend: OWED-PUSH h=0x%x push=0x%llx out=0x%llx line=%u (transfer-shaped, no op; dst noted for the launch guard)\n",
+						ch->h_object, push_va,
+						st.offset_out,
+						st.line_length);
+				}
+			}
+
+			/*
 			 * r365 FILL-RAW: the fill class that still decodes no
 			 * op (window VA, no remap const decoded) - dump the
 			 * raw push and decode its method stream so the true
