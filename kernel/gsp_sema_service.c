@@ -24492,17 +24492,32 @@ static bool svc_va_hits_chan_ring(u64 va)
 	return hit;
 }
 
+/*
+ * r561: the drain is BOUNDED per call. r559 soak evidence (victory_saxpy,
+ * 167 s at 100% CPU, pump alive but consuming nothing): the guest pin
+ * stream flooded the injection queue (svc_handle_map_add: 1867-6101
+ * callbacks suppressed per burst) and the old unbounded for(;;) drain
+ * spent every service pass processing injections - the ring walk never
+ * ran, no GPFIFO entry was consumed, and the client spun. The queue is
+ * drained again on every pass (and from svc_gr_request / svc_run_ops), so
+ * a bounded batch loses nothing; it just guarantees the ring walk gets
+ * its cycles under an injection flood.
+ */
+#define SVC_MAP_ADD_BATCH	64u
 static void svc_handle_map_add(void)
 {
 	unsigned long flags;
 	bool rewound = false;
 	u32 i;
+	u32 batch = 0;
 
 	for (;;) {
 		struct svc_map_add_req req;
 		u32 ap;
 		u64 off;
 
+		if (batch++ >= SVC_MAP_ADD_BATCH)
+			break;
 		spin_lock_irqsave(&svc_map_add_lock, flags);
 		if (svc_map_add_tail == svc_map_add_head) {
 			spin_unlock_irqrestore(&svc_map_add_lock, flags);
