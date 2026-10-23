@@ -2956,6 +2956,17 @@ gsp_rm_handle_promote_fault_method_buffers(struct gsp_emu_context *ctx,
 }
 
 /*
+ * r519 experiment switch, independent of the P3 whitelist: forward ONLY the
+ * BINAPI reserved-interface query 0x20810107 to the live GSP session. The P3
+ * whitelist may be off (its mixed real/emulated device answers perturb the
+ * boot); this one command is what the GL surface init needs answered.
+ */
+static bool gsp_rm_binapi07_fwd_param;
+module_param_named(gsp_rm_binapi07_fwd, gsp_rm_binapi07_fwd_param, bool, 0644);
+MODULE_PARM_DESC(gsp_rm_binapi07_fwd,
+	"Forward only the guest GL core's BINAPI 0x20810107 query to the live GSP session (default 0; diagnostic/experiment)");
+
+/*
  * Bounded logging for the P3 forward counters: the first four fallbacks (so a
  * session that cannot forward is visible) and every 64th event. Never called
  * when the parameter is off.
@@ -3012,6 +3023,8 @@ static bool gsp_rm_ctrl_forward(struct gsp_emu_context *ctx,
 	case TU104_CTRL_BUS_GET_INFO_V2:
 	case TU104_CTRL_FB_GET_INFO_V2:
 	case TU104_CTRL_INTERNAL_GMMU_GET_STATIC_INFO:
+		if (!gsp_phys_ctrl_forward_enabled())
+			return false;
 		break;
 	case 0x20810107:	/* NV2081_BINAPI reserved-interface method 7 */
 		/*
@@ -3025,8 +3038,11 @@ static bool gsp_rm_ctrl_forward(struct gsp_emu_context *ctx,
 		 * subdevice: the GSP-side handler is expected to key off the
 		 * client session, not the caller's handle. The reply is
 		 * logged either way; an error falls back to the emulated
-		 * generic success until the semantics are known.
+		 * generic success until the semantics are known. Gated by its
+		 * own parameter so the P3 whitelist can stay off.
 		 */
+		if (!gsp_rm_binapi07_fwd_param)
+			return false;
 		guest_handles = true;
 		break;
 	default:
@@ -3277,7 +3293,7 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 	 * return means nothing was sent and the emulated switch below runs
 	 * byte-identically to the parameter-off path.
 	 */
-	if (gsp_phys_ctrl_forward_enabled() &&
+	if ((gsp_phys_ctrl_forward_enabled() || gsp_rm_binapi07_fwd_param) &&
 	    gsp_rm_ctrl_forward(ctx, &req, req_data + GSP_RM_CTRL_HDR_SIZE,
 				reply, reply_data_len, sequence)) {
 		kfree(reply);
