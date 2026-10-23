@@ -20946,6 +20946,46 @@ static bool svc_gr_dstpend_overlap(void)
 	return false;
 }
 
+/*
+ * r568: a CE channel entry with a withheld release is a device write that
+ * has NOT executed yet. A GR launch must not read any of the client's
+ * device pages while such a write is pending. The page-level dstpend guard
+ * cannot cover this when the launch's argument base was dropped
+ * (GRFILL-DROP): the launch's data set then does not contain the buffer's
+ * pages, so the overlap check is blind to them - the r571 mail VADD read b
+ * 1.5 s before the b H2D executed (copy-in 319818.68, b copy 319820.16) and
+ * computed c = a + 0. Gate the launch on the coarser but complete
+ * condition: any active opdef slot whose channel is a CE channel means at
+ * least one copy/fill is unexecuted. Bounded by the same busy-defer +
+ * absolute 15 s cap machinery as every other guard, so a genuinely stuck
+ * copy delays a launch by the cap and no more. GR channels are excluded
+ * (a launch's own withheld release must not defer itself).
+ */
+static bool svc_copy_pending(void)
+{
+	unsigned long flags;
+	bool pending = false;
+	u32 i, c;
+
+	for (i = 0; i < SVC_OPDEF_SLOTS && !pending; i++) {
+		struct svc_opdef_ent *e = &svc_opdef[i];
+
+		if (!e->active || !e->n)
+			continue;
+		spin_lock_irqsave(&svc.chan_lock, flags);
+		for (c = 0; c < SVC_MAX_CHANNELS; c++)
+			if (svc.chan[c].valid &&
+			    svc.chan[c].vgpu == e->vgpu &&
+			    svc.chan[c].h_object == e->h_object) {
+				if (svc.chan[c].engine_type)
+					pending = true;
+				break;
+			}
+		spin_unlock_irqrestore(&svc.chan_lock, flags);
+	}
+	return pending;
+}
+
 static bool svc_gr_request(struct nv_vgpu_device *vgpu,
 			   const struct svc_channel *ch)
 {
@@ -21066,6 +21106,26 @@ static bool svc_gr_request(struct nv_vgpu_device *vgpu,
 		if (svc.fwd_gr_dstpend_log < 32) {
 			svc.fwd_gr_dstpend_log++;
 			pr_info("vgsp-work: GR forward deferred h=0x%x push=0x%llx (data page has an unexecuted device write; bounded retry)\n",
+				ch->h_object, svc_gr_cand.push_va);
+		}
+		return false;
+	}
+	/*
+	 * r568: the coarse companion gate - any unexecuted CE write at all
+	 * (see svc_copy_pending). Covers the dropped-argument-base case the
+	 * page-level guard cannot see (the r571 mail b-copy).
+	 */
+	if (svc_copy_pending() &&
+	    (svc_fwd_req.gr_arg_partial || svc_fwd_req.gr_dropped > 0) &&
+	    !svc_gr_defer_expired(svc_gr_cand.push_va)) {
+		clear_bit_unlock(SVC_FWD_INFLIGHT, &svc_fwd_state);
+		mutex_unlock(&svc_fwd_lock);
+		svc_gr_busy_defer = true;
+		svc.fwd_gr_refused++;
+		svc.fwd_gr_dstpend++;
+		if (svc.fwd_gr_dstpend_log < 32) {
+			svc.fwd_gr_dstpend_log++;
+			pr_info("vgsp-work: GR forward deferred h=0x%x push=0x%llx (a CE write is unexecuted; bounded retry)\n",
 				ch->h_object, svc_gr_cand.push_va);
 		}
 		return false;
