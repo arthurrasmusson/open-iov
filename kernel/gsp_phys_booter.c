@@ -19442,6 +19442,8 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 		u32 one_word = (qmd[24] >> 31) & 1;
 		bool rel_mod = gsp_phys_rmcall_gr_rel_mod_value() != 0;
 
+		int rel_map_ret = 0;
+
 		if (!rel_mod && req->rel_hpa && one_word && !red_en &&
 		    n_shadow < GSP_PHYS_RMCALL_GR_SHADOW_PAGES) {
 			u64 sh_va = 0;
@@ -19461,6 +19463,7 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 					   0xffu);
 				qmd[25] = req->rel_payload;
 			} else {
+				rel_map_ret = ret;
 				ret = 0;
 			}
 		}
@@ -19489,6 +19492,23 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 			 * completed on the guest word (the r414 saxpy hang).
 			 */
 			qmd_rel_redirected = true;
+			/*
+			 * r633 diag: name the exact redirect cause. rel_hpa==0
+			 * means the caller could not resolve the release page
+			 * (capture resolution or PA->HPA); map_ret!=0 means the
+			 * page was resolved but its shadow mapping failed.
+			 */
+			{
+				static u32 qmdrel_redir_log;
+
+				if (qmdrel_redir_log < 32) {
+					qmdrel_redir_log++;
+					pr_info("vgsp-gr: qmd-rel redirect: rel_hpa=0x%llx map_ret=%d one_word=%u red_en=%u rel_mod=%d n_shadow=%u pay=%u\n",
+						req->rel_hpa, rel_map_ret,
+						one_word, red_en, rel_mod ? 1 : 0,
+						n_shadow, req->rel_payload);
+				}
+			}
 		}
 	}
 
