@@ -230,6 +230,12 @@ int  gsp_rm_emu_init(struct nv_vgpu_device *vgpu, struct gsp_emu_context *ctx);
 void gsp_rm_emu_fini(struct gsp_emu_context *ctx);
 int  gsp_rm_post_channel_event(struct nv_vgpu_device *vgpu, u32 h_src);
 int  gsp_rm_force_post(struct nv_vgpu_device *vgpu, u32 idx);
+/*
+ * r623: deliver a synthetic OS_ERROR_LOG (0x1006) record to the guest's RM
+ * queue (the engine-fault report a real GSP sends). Debug/experiment only.
+ */
+int  gsp_rm_send_os_error_log(struct nv_vgpu_device *vgpu, u32 except_type,
+			      u32 runlist_id, u32 chid, const char *engine);
 int  gsp_rm_post_all_events(struct nv_vgpu_device *vgpu);
 int  gsp_rm_dump_state(struct nv_vgpu_device *vgpu);
 int  gsp_rm_scan_guest_ram(struct nv_vgpu_device *vgpu, u64 needle,
