@@ -329,6 +329,10 @@ extern bool gsp_sema_pool_hold_fresh;
  * walk/RAM scan until a pin confirms (default on).
  */
 extern bool gsp_sema_copy_dst_pin_guard;
+/* r609: after a device-dst guard window expires WITHOUT a pin, skip the
+ * window for further first-write device-dst pages of the same channel for
+ * this long (ms). 0 restores the per-page windows (pre-r609). */
+extern unsigned gsp_sema_copy_dst_age_ms;
 extern bool gsp_sema_wait_gate;
 /* r401: bounded acquire-wait hold (fail-open) in ms; must exceed the
  * emulated launch completion latency for copy-after-launch ordering. */
