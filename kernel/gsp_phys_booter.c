@@ -20544,6 +20544,28 @@ gr_page_unmapped:
 		gsp_phys_rmcall_gr_qmdvirt_value(),
 		boot_stage.rmcall_token,
 		qmd_rel, want_ch, poll_ms, qmdwin_note);
+	{
+		/*
+		 * r596 diag: the raw-prelude geometry the verbatim gate tests.
+		 * The verbatim replay needs
+		 *   raw && raw_words >= hdr + 67 &&
+		 *   raw_qmd_end == hdr + 67 &&
+		 *   INIT_WORDS + hdr + 67 + TAIL_WORDS <= METHOD_WORDS
+		 * Bounded to the first eight launches so the geometry is on
+		 * record without flooding a battery run.
+		 */
+		static u32 prelude_geom_log;
+
+		if (gsp_phys_rmcall_gr_prelude_value() && prelude_geom_log < 8) {
+			prelude_geom_log++;
+			pr_info("vgsp-gr: prelude geom raw=%u raw_words=%u hdr=%u end=%u want_end=%u v=%d\n",
+				req->raw ? 1u : 0u, req->raw_words,
+				req->raw_qmd_hdr, req->raw_qmd_end,
+				req->raw_qmd_hdr +
+					GSP_PHYS_RMCALL_GR_QMD_WINDOW_WORDS,
+				gsp_phys_rmcall_gr_prelude_value());
+		}
+	}
 	if (qmd_win_diag)
 		pr_info("vgsp-gr: qmd dest va=0x%llx pdeIndex=%u installed=%u win_mask=0x%llx ensure_ret=%d\n",
 			qmd_dst, qmd_win_pde, qmd_win_installed,
