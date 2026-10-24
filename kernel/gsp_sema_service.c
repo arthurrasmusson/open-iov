@@ -5448,7 +5448,34 @@ static int svc_fill_1d(struct nv_vgpu_device *vgpu, u64 addr, u64 value, u32 ele
 		u32 aper;
 		u32 prov = 0;	/* r384: 1 pin, 2 ledger, 3 walk/scan */
 
-		if (svc_vas_has(addr)) {
+		/*
+		 * r584: a VID-aperture fill whose destination is a vidmem
+		 * WINDOW VA (the guest's 0x2xxxxxxxx family) is offset-
+		 * mapped by construction: VA - SVC_VIDMEM_VA_BASE is the
+		 * FB offset into the emulated BAR1 shadow (the svc_lookup
+		 * window convention; see also the 0x200080000 rationale at
+		 * SVC_VIDMEM_VA_BASE). The generic chain below (pin ->
+		 * ledger -> translate) answered SYS for the r583 boot's CE
+		 * channel-setup fill to 0x204820000 (a stale landing), the
+		 * r369 below-floor guard refused it, the fill never ran,
+		 * and its DSTPEND note stalled GR launches to the fail-
+		 * closed cap. Window VAs resolve structurally - no guest
+		 * page table can express an "engineering window" offset.
+		 */
+		if (aperture == CE_APERTURE_VID &&
+		    va0 >= SVC_VIDMEM_VA_BASE &&
+		    va0 - SVC_VIDMEM_VA_BASE + total <=
+			    svc_fb_shadow_size(vgpu)) {
+			addr = va0 - SVC_VIDMEM_VA_BASE;
+			/* aperture stays CE_APERTURE_VID: the whole-range
+			 * contiguity block below writes it into the shadow */
+			prov = 4;	/* structural window convention */
+			if (svc_lowfill_log < 64) {
+				svc_lowfill_log++;
+				pr_info("sema-lowfill-window va=0x%llx -> fb offset 0x%llx (vidmem window convention) elem=%u count=%u value=0x%llx\n",
+					va0, addr, elem, count, value);
+			}
+		} else if (svc_vas_has(addr)) {
 			shadow = true;
 		} else if (!svc_pin_lookup_any(addr, &pa, &aper)) {
 			u64 lpa = 0;
