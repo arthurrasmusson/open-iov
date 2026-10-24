@@ -2756,15 +2756,6 @@ module_param_named(sema_ce_grace_ms, gsp_sema_ce_grace_ms, uint, 0644);
 MODULE_PARM_DESC(sema_ce_grace_ms, "CE pending-entry grace window in ms (default 25000)");
 
 /*
- * r595b: bounded stream-order settle for a GR launch whose device rings
- * still hold unconsumed entries (0 disables the guard's deferral).
- */
-module_param_named(gsp_phys_gr_cewm_settle_ms, gsp_phys_gr_cewm_settle_ms,
-		   uint, 0644);
-MODULE_PARM_DESC(gsp_phys_gr_cewm_settle_ms,
-		 "GR launch stream-order settle window in ms (default 2000)");
-
-/*
  * Bounded work-before-release hold (ms) for an unreadable CE entry; the
  * deferred retry probe shows translations/pins land 0.5-2 s late. Absolute
  * per-entry deadline, never reset; 0 disables.
