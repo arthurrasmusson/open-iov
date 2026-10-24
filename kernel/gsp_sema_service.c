@@ -11410,8 +11410,34 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 			 * soon as the trust (or the operand translation)
 			 * arrives; the bounded SVC_OPDEF_HOLD_MS expiry keeps
 			 * the pre-existing skip as the last resort.
+			 *
+			 * r610: a REPLAY pass must be exempt. A replay is the
+			 * pump re-walking an entry whose ops were already
+			 * recorded complete for this identity (entry_replay =
+			 * same && slot_ops_complete): re-marking it as pending
+			 * re-arms a 3 s opdef hold for a copy that HAS run,
+			 * and the fresh pass that follows re-executes the op -
+			 * a replay/fresh/replay cycle (r609 boot, idx=94: the
+			 * d_b H2D re-marked and re-run every ~0.3 s from
+			 * 368841 while the vadd launch waited; the r606
+			 * captured held chain is the same shape). Measured
+			 * r604-r609: 100% of op_tr_pending marks (27/27,
+			 * 71/71, 72/72) came from replay passes of already-
+			 * executed copies - each one stalled the whole copy
+			 * channel behind it, which is the held-chain class.
+			 * The r308 rationale (pre-r595 the eng==0 copy
+			 * channel's fresh passes never admitted ops, so the
+			 * replay re-mark WAS the retry hatch) no longer
+			 * applies: r595's cap_trust admission runs a plausible
+			 * copy on its fresh pass, and a genuinely failed copy
+			 * keeps its slot incomplete through op_owed / the
+			 * rc!=0 pending rule. The whole accounting block is
+			 * skipped on replay: no dstpend note (the write ran),
+			 * no staging re-snapshot, no hold. A fresh
+			 * (non-replay) denied pass marks pending exactly as
+			 * before.
 			 */
-			if (!allow_ops && trusted &&
+			if (!allow_ops && trusted && !replay &&
 			    !ch->engine_type && transfer != 0 &&
 			    st.line_length && st.have_out && st.have_in &&
 			    !DMA_REMAP_ENABLE(dma) &&
