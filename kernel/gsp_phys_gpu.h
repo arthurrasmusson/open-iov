@@ -295,6 +295,7 @@ int gsp_phys_rmcall_gr_promote_value(void);
  * init+window+PCAS+sem shape); 1 replays the verbatim prelude.
  */
 int gsp_phys_rmcall_gr_prelude_value(void);
+int gsp_phys_rmcall_gr_acq_value(void);
 
 /*
  * gsp_phys_rmcall_gr_qmdvirt (default 1): emit

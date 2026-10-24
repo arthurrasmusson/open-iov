@@ -16744,6 +16744,61 @@ static u32 *gsp_phys_rmcall_build_gr_init(u32 *p)
 }
 
 /*
+ * r597: extract the SEM_EXECUTE ACQUIRE groups from the captured guest
+ * prelude and copy them, verbatim, ahead of the rebuilt inline-QMD window.
+ * Two encodings are recognised:
+ *   - C46F host-semaphore group: INC_METHOD addr 0x5c count>=5, words
+ *     {LO, HI, PAYLOAD_LO, PAYLOAD_HI, EXECUTE}; EXECUTE & 7 != 1 is an
+ *     acquire (the pump's own op decode).
+ *   - C5C0 SET_REPORT_SEMAPHORE A..D: addr 0x1b00 count>=4, word D's low
+ *     two bits select release (0) / acquire (non-zero).
+ * Only the wait methods are taken, so the proven window (init + inline QMD
+ * + PCAS + release) is untouched. Returns the number of words emitted.
+ */
+static u32 gsp_phys_rmcall_gr_emit_acquires(u32 *p,
+					    const struct gsp_phys_gr_submit *req,
+					    u32 budget)
+{
+	u32 off = 0, words = 0;
+
+	if (!gsp_phys_rmcall_gr_acq_value() || !req || !req->raw)
+		return 0;
+	while (off < req->raw_qmd_hdr && words + 8 < budget) {
+		u32 hdr = req->raw[off];
+		u32 op = (hdr >> 29) & 0x7;
+		u32 count = (hdr >> 16) & 0xfff;
+		u32 addr = (hdr & 0x1fff) << 2;
+		u32 n = 1 + count;
+
+		if ((op != 1 && op != 3) || !count ||
+		    off + n > req->raw_qmd_hdr) {
+			off++;
+			continue;
+		}
+		if (addr == 0x5c && count >= 5) {
+			u32 v4 = req->raw[off + 5];
+			u64 va = ((u64)(req->raw[off + 2] & 0xff) << 32) |
+				 (u64)(req->raw[off + 1] & 0xfffffffc);
+
+			if ((v4 & 0x7) != 1 && va) {
+				memcpy(p + words, &req->raw[off], n * 4);
+				words += n;
+			}
+		} else if (addr >= 0x1b00 && addr <= 0x1b0c &&
+			   count >= 4) {
+			u32 d = req->raw[off + 4] & 0x3;
+
+			if (d != 0) {
+				memcpy(p + words, &req->raw[off], n * 4);
+				words += n;
+			}
+		}
+		off += n;
+	}
+	return words;
+}
+
+/*
  * GR launch method block: the inline QMD run at its original shape and the
  * channel REPORT_SEMAPHORE release. The stock guest push does NOT emit
  * SET_OBJECT before the inline run (the compute class is bound on the
@@ -16775,6 +16830,25 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 		p = gsp_phys_rmcall_push_gr(p,
 				GSP_PHYS_RMCALL_GR_SET_QMD_VIRT_CONTROL,
 				GSP_PHYS_RMCALL_GR_QMD_VIRT_IQ2M_SEND_PCAS);
+	/*
+	 * r597: the prelude's acquire groups (if any) go before the QMD run
+	 * so the engine cannot read the launch's data pages until the copy
+	 * channel's semaphore has advanced.
+	 */
+	{
+		u32 w = gsp_phys_rmcall_gr_emit_acquires(p, req,
+							 128u);
+		static u32 acq_log;
+
+		if (w) {
+			p += w;
+			if (acq_log < 16) {
+				acq_log++;
+				pr_info("vgsp-gr: prelude acquire groups emitted words=%u h=0x%x push=0x%llx\n",
+					w, req->h_object, req->push_va);
+			}
+		}
+	}
 	/*
 	 * Verbatim replay: copy the captured GRCE prelude and the guest's
 	 * own inline-QMD run, keeping the method headers, and relocate only
