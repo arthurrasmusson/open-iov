@@ -4181,6 +4181,7 @@ static int svc_sem_write(struct nv_vgpu_device *vgpu, u32 h, u64 va, u32 val)
 	int wap, rc;
 	bool verified = false;
 	bool rb_ok = false;
+	static u32 sem_sw_dev_log;	/* r619: non-pool device-VA write budget */
 
 	/*
 	 * Pool semaphores resolve pin -> verified cache -> targeted rm_mem
@@ -4240,10 +4241,21 @@ static int svc_sem_write(struct nv_vgpu_device *vgpu, u32 h, u64 va, u32 val)
 	 * sysmem semaphore range (0x792..), with the resolver provenance and
 	 * the read-back, so the second session's translations can be
 	 * compared with the first session's for the same VA. Bounded.
+	 *
+	 * r619 diag: the same proof for NON-pool device-VA writes (>= the VAS
+	 * floor; e.g. 0x20480fef0 push releases, 0x204827f7c QMD releases).
+	 * The r618 hung math client read 0 at 0x20480fef0 while the host's
+	 * deferred releases logged `cur` 97..105 on its own target - a
+	 * write-target divergence that was invisible because this range
+	 * never printed `pa`. Bounded per boot (512).
 	 */
-	if (va >= 0x79240000000ULL && va < 0x79260000000ULL &&
-	    svc.sem_sw_log < 8192) {
-		svc.sem_sw_log++;
+	if (((va >= 0x79240000000ULL && va < 0x79260000000ULL &&
+	      svc.sem_sw_log < 8192) ||
+	     (va >= SVC_VAS_FLOOR && !is_pool && sem_sw_dev_log < 512))) {
+		if (va >= 0x79240000000ULL && va < 0x79260000000ULL)
+			svc.sem_sw_log++;
+		else
+			sem_sw_dev_log++;
 		pr_info("sema-sw: h=0x%x va=0x%llx pa=0x%llx ap=%d src=%s val=0x%x rc=%d rb_ok=%d back=0x%x pool=%d\n",
 			h, va, addr, wap, src, val, rc, rb_ok, back, is_pool);
 	}
