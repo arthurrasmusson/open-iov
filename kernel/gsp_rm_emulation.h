@@ -224,6 +224,7 @@ extern unsigned gsp_rm_ev_log_max;
 extern unsigned gsp_rm_ev_seq;
 extern unsigned gsp_rm_ev_nlist;
 extern unsigned gsp_rm_ev_cl;
+extern unsigned gsp_rm_ev_func;
 
 int  gsp_rm_emu_init(struct nv_vgpu_device *vgpu, struct gsp_emu_context *ctx);
 void gsp_rm_emu_fini(struct gsp_emu_context *ctx);
