@@ -18360,6 +18360,74 @@ static void svc_fwd_hold_gr_release(struct nv_vgpu_device *vgpu,
  * applies the recorded releases AND the QMD word, bounded by the existing
  * hold timeout), so this check stands down for it.
  */
+
+/*
+ * r618: synth-fault for a refused/failed GR launch. The r616 experiment
+ * (manual grfaultpoke on the live r616b matmul wedge - fill `0/5 high
+ * argument ptr(s)`, `GR submit refused: degenerate data set n_data=2
+ * (min 16)`, sw release authored, client spun in cudaDeviceSynchronize
+ * forever) proved the edge: the channel error-notifier write
+ * (status=0xffff + channel event) ends the client's wait with
+ * `CUDA_ERROR unspecified launch failure` in seconds. Deliver the same
+ * edge automatically on every FAILED forward so a refused launch is an
+ * observable error, never an unbounded hang. One-line rollback:
+ * gsp_sema_refusal_fault=0.
+ */
+bool gsp_sema_refusal_fault = true;
+module_param_named(sema_refusal_fault, gsp_sema_refusal_fault, bool, 0644);
+MODULE_PARM_DESC(sema_refusal_fault,
+	"Deliver a synthetic channel error edge on a failed/refused GR forward (default 1; 0 = legacy silent sw release)");
+
+static void svc_gr_fault_synth(struct nv_vgpu_device *vgpu, u32 h_object)
+{
+	u8 notif[SVC_NOTIFY_SIZE] = {0};
+	u16 status = SVC_NOTIFY_ERROR_STATUS;
+	u32 info32 = 0x1;	/* generic engine exception, as proven live */
+	unsigned long flags;
+	struct svc_channel *ch = NULL;
+	u64 pa;
+	u32 as, eng;
+	int i;
+
+	if (!gsp_sema_refusal_fault || !h_object)
+		return;
+	spin_lock_irqsave(&svc.chan_lock, flags);
+	for (i = 0; i < SVC_MAX_CHANNELS; i++) {
+		if (svc.chan[i].valid && svc.chan[i].vgpu == vgpu &&
+		    svc.chan[i].h_object == h_object &&
+		    svc.chan[i].notifier_pa) {
+			ch = &svc.chan[i];
+			break;
+		}
+	}
+	if (!ch) {
+		spin_unlock_irqrestore(&svc.chan_lock, flags);
+		return;
+	}
+	pa = ch->notifier_pa;
+	as = ch->notifier_as;
+	eng = ch->engine_type;
+	ch->notifier_err = true;
+	ch->notifier_err_until = jiffies + SVC_NOTIFIER_ERR_HOLD;
+	ch->notifier_err_put = ch->put_prev;
+	spin_unlock_irqrestore(&svc.chan_lock, flags);
+
+	memcpy(notif + SVC_NOTIFY_INFO32_OFF, &info32, 4);
+	{
+		u16 info16 = (u16)eng;
+
+		memcpy(notif + SVC_NOTIFY_INFO16_OFF, &info16, 2);
+	}
+	memcpy(notif + SVC_NOTIFY_STATUS_OFF, &status, 2);
+	if (svc_write_ap(vgpu, pa, as, notif, sizeof(notif))) {
+		pr_info_ratelimited("vgsp-fault: SYNTH-FAULT notifier write failed ch=0x%x pa=0x%llx as=%u\n",
+				    h_object, pa, as);
+		return;
+	}
+	pr_warn("vgsp-fault: SYNTH-FAULT ch=0x%x engine=%u pa=0x%llx status=0x%x except=0x%x (refused forwarded launch -> client-visible error)\n",
+		h_object, eng, pa, status, info32);
+	gsp_rm_post_channel_event(vgpu, h_object);
+}
 static void svc_fwd_outcome_check(struct nv_vgpu_device *vgpu)
 {
 	bool done = smp_load_acquire(&svc_fwd_req.done);
@@ -18393,10 +18461,18 @@ static void svc_fwd_outcome_check(struct nv_vgpu_device *vgpu)
 			  svc_fwd_req.gr_rel_va,
 			  svc_fwd_req.gr_rel_payload);
 	svc.fwd_gr_stall_swrel++;
-	if (svc_fwd_req.hw_rc != 0)
+	if (svc_fwd_req.hw_rc != 0) {
 		pr_warn("vgsp-gr: GR-STALL-backend va=0x%llx waited_ms=%lu action=proceed (failed forwarded launch, rc=%d; QMD release authored in software)\n",
 			svc_fwd_req.gr_push_va, waited, svc_fwd_req.hw_rc);
-	else
+		/*
+		 * r618: the software release alone completes only launches the
+		 * engine actually ran; a refused/failed one left the client in
+		 * an unbounded cudaDeviceSynchronize. Deliver the synthetic
+		 * engine-error edge (proven live by the r616 grfaultpoke test)
+		 * so the failed launch is client-observable.
+		 */
+		svc_gr_fault_synth(vgpu, svc_fwd_req.gr_h_object);
+	} else
 		pr_warn("vgsp-gr: GR-STALL-backend va=0x%llx waited_ms=%lu action=proceed (successful launch whose release0 could not target the guest page; QMD release authored in software)\n",
 			svc_fwd_req.gr_push_va, waited);
 	pr_info("vgsp-gr: GR-COMPLETE-SW h=0x%x push=0x%llx rel=0x%llx pay=0x%x waited_ms=%lu n=%llu (backend outcome without a hold)\n",
