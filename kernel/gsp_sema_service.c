@@ -4270,7 +4270,7 @@ static int svc_sem_write(struct nv_vgpu_device *vgpu, u32 h, u64 va, u32 val)
 	 */
 	if (((va >= 0x79240000000ULL && va < 0x79260000000ULL &&
 	      svc.sem_sw_log < 8192) ||
-	     (va >= 0x200000000ULL && !is_pool && sem_sw_dev_log < 512))) {
+	     (va >= 0x200000000ULL && !is_pool && sem_sw_dev_log < 4096))) {
 		if (va >= 0x79240000000ULL && va < 0x79260000000ULL)
 			svc.sem_sw_log++;
 		else
@@ -18710,6 +18710,19 @@ static void svc_fwd_hold_engage(struct nv_vgpu_device *vgpu,
 	svc_fwd_hold.relay_armed = svc_fwd_req.relay;
 	svc_fwd_hold.relay_index = svc_fwd_req.relay_index;
 	svc_fwd_hold.fault_delivered = false;
+	/*
+	 * r633 diag: the held record set, so a later release-delivery gap
+	 * (the streams2 spin class) can be told apart from a hold that
+	 * engaged empty / with another entry's records. Bounded.
+	 */
+	if (svc_grpark_log < 64) {
+		svc_grpark_log++;
+		pr_info("vgsp-work: hold engage h=0x%x entry=%u nrel=%u va0=0x%llx pay0=%u gr=%d\n",
+			ch->h_object, entry_idx, n,
+			n ? svc_fwd_hold.rel[0].va : 0ull,
+			n ? svc_fwd_hold.rel[0].payload : 0u,
+			svc_fwd_req.gr ? 1 : 0);
+	}
 	/* r420: a fresh hold starts with no WEDGE-QUIET deferral. */
 	svc_fwd_hold.paused_until = 0;
 	svc_fwd_hold.pause_logged = false;
