@@ -5942,6 +5942,13 @@ struct svc_gr_data {
 	u64 pa;		/* guest PA, page aligned (0 = unresolved) */
 	u64 reloc_va;	/* m102: server-managed VA the page maps to */
 	u8 ap;		/* SVC_APERTURE_* of pa */
+	/*
+	 * r632: the page is served from the VA shadow lane instead of a guest
+	 * page (no resolver and no landing answered for it). The submit build
+	 * hands the shadow page's host address to the bounce machinery - see
+	 * the fill's shadow-serve branch and the r632 note there.
+	 */
+	u8 shadow;
 };
 
 /*
@@ -19246,11 +19253,34 @@ static void svc_fwd_gr_work(void)
 		u64 dhpa = 0;
 		u32 doff = 0;
 
-		if (!dg->pa)
-			continue;
-		if (svc_fwd_operand_hpa(svc_fwd_req.vgpu, dkind, dg->pa, 0,
-					SEMA_PAGE_SIZE, &dhpa, &doff) || doff)
-			continue;
+		if (dg->shadow) {
+			/*
+			 * r632: the page was served from the VA shadow lane
+			 * (no resolver and no landing answered for it). The
+			 * shadow page is the page's storage: hand its host
+			 * address to the bounce machinery exactly like a
+			 * resolved guest page. The copy-in stages the client's
+			 * own bytes (H2D'd or zeroed) from it, and the
+			 * copy-out writes the engine's results back into it -
+			 * the same page the D2H copies read through the
+			 * shadow-first rule. Module-owned memory throughout;
+			 * no guest page is involved.
+			 */
+			struct svc_vas_rec *vr = svc_vas_find(dg->va);
+
+			if (!vr || !vr->data)
+				continue;
+			dhpa = (u64)virt_to_phys(vr->data) &
+			       ~(u64)(SEMA_PAGE_SIZE - 1);
+			dkind = SVC_APERTURE_SYS;
+		} else {
+			if (!dg->pa)
+				continue;
+			if (svc_fwd_operand_hpa(svc_fwd_req.vgpu, dkind,
+						dg->pa, 0, SEMA_PAGE_SIZE,
+						&dhpa, &doff) || doff)
+				continue;
+		}
 		if (gs.n_data >= SVC_GR_DATA_MAX)
 			break;
 		data[gs.n_data].va = dg->va;
@@ -19900,6 +19930,19 @@ static bool svc_gr_page_inline_covers(u64 page)
 
 static u32 svc_gr_data_log;	/* m142: bounded per-page attribution log */
 static u32 svc_gr_src_log;	/* m150: bounded per-candidate source log */
+static u32 svc_gr_shadow_fill_log;	/* r632: bounded shadow-serve log */
+/*
+ * r632 (the red-draw resolution class): caps on SYNTHETIC shadow pages a
+ * launch may create for argument candidates whose VAs no resolver answers
+ * (the output-buffer class). Existing shadow content (the client's own H2D
+ * writes) serves without a quota. The per-candidate cap bounds how far a
+ * span may guess past a buffer's true end (the first page past the cap ends
+ * the span through the historical drop path); the per-launch cap keeps the
+ * bounce window (16384 pages) safe. The real output operands are argument
+ * candidates and are collected first.
+ */
+#define SVC_GR_SHADOW_SYNTH_PER_CAND	1024u
+#define SVC_GR_SHADOW_SYNTH_MAX		4096u
 static bool svc_gr_data_stalled;	/* m150: high data args unresolved */
 /*
  * m156 (R1): the GR request was refused because a forward was already
@@ -20140,6 +20183,16 @@ bool gsp_sema_gr_write_guard(u64 va, u64 hpa, const char *path)
 	int ret;
 
 	if (!va || !hpa)
+		return true;
+	/*
+	 * r632: a VA with a shadow page uses the shadow as its storage (the
+	 * copy paths resolve it there before any other source, and the launch
+	 * path serves its pages from it). The engine's writeback targets
+	 * exactly that page, so a later pin or discovery answer must not skip
+	 * the write - skipping it would strand the engine's output in the
+	 * bounce while the D2H copies still read the shadow.
+	 */
+	if (svc_vas_has(va))
 		return true;
 	if (!svc_ipin_lookup(page, &ipa, &iap)) {
 		u32 kind = svc_ap_of(iap) == SVC_APERTURE_FB ?
@@ -20403,6 +20456,61 @@ static bool svc_gr_hold_bound_expired(struct svc_channel *ch, u64 launch_va)
 	return false;
 }
 
+/*
+ * r632 (the red-draw resolution class): serve a data page from the VA shadow
+ * lane when the resolution chain (ipin > resolver > ledger) misses.
+ *
+ * The red draw's chain is: a client session whose device VAs no source
+ * answers (the FB-aperture directory walk returns rc=-2 for every published
+ * VA space, the pin stream delivers no pair, the discovery re-validation
+ * fails) - the client's H2D copies then land in the shadow lane (the copy's
+ * documented fallback), and the launch fill drops every operand, the hold
+ * expires, the data set is degenerate and the refusal faults the client.
+ *
+ * Serving the page from the shadow instead keeps one story across the whole
+ * pipeline: the copy paths already read/write a shadowed VA in the shadow
+ * (svc_vas_has is checked before every resolver there), so the fill hands the
+ * engine the client's own H2D bytes (or a zeroed page for an output the
+ * client never wrote), and the submit build passes the shadow page's host
+ * address to the bounce machinery. The engine's writeback lands back in that
+ * same page, which is exactly what the D2H copies read. The shadow is
+ * module-owned memory: no guest page is ever touched on this path, and the
+ * pages are freed with the session like every other shadow page.
+ *
+ * Existing shadow content serves unconditionally (the client wrote it).
+ * A synthetic page (an output buffer no copy has touched) is created only
+ * for argument candidates, under both a per-candidate cap (the span has no
+ * other way to know where the buffer ends - the cap bounds the guess and the
+ * first page failing the cap ends the span through the historical drop path)
+ * and a per-launch cap (the bounce window must survive). With
+ * sema_no_shadow=1 every fallback is refused and the caller keeps its
+ * historical -ENOENT/drop path.
+ */
+static bool svc_gr_shadow_fill_serve(u64 va, bool is_arg, u32 *synth_n,
+				     u32 *synth_cand)
+{
+	bool have;
+
+	if (!svc_vas_can_shadow(va))
+		return false;
+	have = svc_vas_has(va);
+	if (!have && (!is_arg || *synth_n >= SVC_GR_SHADOW_SYNTH_MAX ||
+		      *synth_cand >= SVC_GR_SHADOW_SYNTH_PER_CAND))
+		return false;
+	if (!svc_vas_get(va, true))
+		return false;
+	if (!have) {
+		(*synth_n)++;
+		(*synth_cand)++;
+	}
+	if (svc_gr_shadow_fill_log < 32) {
+		svc_gr_shadow_fill_log++;
+		pr_info("sema-svc: gr data page served from the shadow lane va=0x%llx (%s)\n",
+			va, have ? "content" : "synthetic");
+	}
+	return true;
+}
+
 static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			     struct svc_channel *ch)
 {
@@ -20456,6 +20564,11 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 	 * retry instead of forwarded (svc_gr_data_stalled).
 	 */
 	u32 n_arg_hi = 0, n_arg_hi_res = 0;
+	/*
+	 * r632: synthetic shadow pages created by this launch (see
+	 * svc_gr_shadow_fill_serve); bounded per launch.
+	 */
+	u32 synth_n = 0;
 	/*
 	 * GRFIX FIX1 (full-page fail-closed): every page of every tracked
 	 * span whose resolution chain (ipin > resolve > ledger) misses is
@@ -20641,6 +20754,7 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 		u64 base = wins[w];
 		u32 p;
 		u32 before = svc_fwd_req.gr_n_data;
+		u32 synth_cand = 0;	/* r632: synthetic pages this candidate */
 		bool first_unresolved = false;	/* m170: span's first page failed */
 		u64 pba = 0;
 		u32 pba_ap = 0;
@@ -20714,6 +20828,7 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			u64 pa = 0;
 			u32 ap = 0, x;
 			struct svc_gr_data *rec;
+			bool shadow_serve = false;
 
 			if (va >= (1ULL << 47))
 				break;
@@ -20756,6 +20871,25 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 					if (!svc_ledger_lookup(va, &lpa, &lap)) {
 						pa = lpa;
 						ap = lap;
+					} else if (svc_gr_shadow_fill_serve(va,
+									    is_arg[w],
+									    &synth_n,
+									    &synth_cand)) {
+						/*
+						 * r632: no resolver, no
+						 * landing - serve the page
+						 * from the shadow lane
+						 * instead of dropping it.
+						 * The rec is created with
+						 * pa=0 + shadow=1 below;
+						 * the submit build hands
+						 * the shadow page to the
+						 * bounce machinery. Never
+						 * breaks the span: a
+						 * shadow-served page is a
+						 * resolved page.
+						 */
+						shadow_serve = true;
 					} else {
 						/*
 						 * m170 (R4a): the very first
@@ -20899,10 +21033,13 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			}
 			rec = &svc_fwd_req.gr_data[svc_fwd_req.gr_n_data];
 			rec->va = va;
-			rec->pa = pa & ~(u64)(SEMA_PAGE_SIZE - 1);
+			rec->pa = shadow_serve ? 0 :
+				  (pa & ~(u64)(SEMA_PAGE_SIZE - 1));
 			rec->reloc_va = reloc_base +
 					((u64)svc_fwd_req.gr_n_data << 12);
-			rec->ap = (u8)svc_ap_of(ap);
+			rec->ap = shadow_serve ? SVC_APERTURE_SYS :
+						 (u8)svc_ap_of(ap);
+			rec->shadow = shadow_serve ? 1 : 0;
 			svc_fwd_req.gr_n_data++;
 			/*
 			 * r349: record the launch's own resolution as the
@@ -20916,8 +21053,12 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			 * said SYS 0x7c00000; the D2H read followed the
 			 * ledger and returned zeros while the correct sum
 			 * sat on the written page).
+			 *
+			 * r632: a shadow-served rec has no guest page to
+			 * record - the shadow is its storage, and the copy
+			 * paths already prefer the shadow for these VAs.
 			 */
-			if (va >= SVC_VAS_FLOOR)
+			if (!shadow_serve && va >= SVC_VAS_FLOOR)
 				svc_ledger_store(va, rec->pa, rec->ap);
 			/*
 			 * m142: bounded per-page attribution log. A wrong data
@@ -20927,8 +21068,9 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			 */
 			if (svc_gr_data_log < 192) {
 				svc_gr_data_log++;
-				pr_info("vgsp-sema: svc-gr data page va=0x%llx -> pa=0x%llx ap=%u\n",
-					va, rec->pa, rec->ap);
+				pr_info("vgsp-sema: svc-gr data page va=0x%llx -> pa=0x%llx ap=%u%s\n",
+					va, rec->pa, rec->ap,
+					shadow_serve ? " (shadow lane)" : "");
 			}
 		}
 		(void)base;
