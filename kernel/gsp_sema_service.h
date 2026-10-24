@@ -259,6 +259,7 @@ extern u64 gsp_sema_copy_dst2;
 
 /* CE pending-entry grace window in ms before the release fallback fires. */
 extern unsigned gsp_sema_ce_grace_ms;
+extern u32 gsp_phys_gr_peek;
 
 /*
  * Bounded work-before-release hold (ms) for an unreadable CE entry whose
