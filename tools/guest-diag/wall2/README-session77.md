@@ -205,3 +205,34 @@
   spin hang with no output; two gdb chains had to be killed by PID
   (never a pattern) and the client SIGCONT'd. Probe only while the
   client is in do_poll.
+
+## ADDENDUM (r687, session 83) — THE A8 COUNTER SOURCE DECODED: a client readback window the host can write (first live read-back confirmed)
+
+* The A8 loop calls `a82f30(obj)` per entry; a82f30 calls the object's
+  method pointer at ***(obj+0x19b8)** = eglcore+0xb250f0, which returns
+  `(hi<<32)|count`. The count comes from **b1bf00**:
+  - fast path (obj+0x224 != 0): `*(u32*)(obj+0x1078) - 1`;
+  - slow path (observed: obj+0x224 == 0): **b27c90(obj, 0x800000bb/0xbc)**
+    which reads `*(u32*)(*(*(obj+0x1480)+0x58) + idx*16)` - a **client
+    READBACK WINDOW** (idx = 0xbb..0xbb+n, n = *(u32*)(obj+0x22efc));
+    the loop takes the MIN of those reads.
+* Live (r687, object handle 0xbeec0100): the window = VA
+  0x7827e6c12000 (a /dev/nvidiactl mapping), all zeros; obj+0x224=0
+  (slow path active), obj+0x1078=7 (fast-path field unused).
+* **The host CAN write it**: resolving the window's PA via the client's
+  pagemap and writing 0x100 into the window (offsets 0xbb0..0x1ff0, via
+  the RAM file) made the client read it - **obj+0x1070 = 0x100** (the
+  method stores the returned count there) and the A8 "actual" table
+  entry became `0xffffffff00000100`. FIRST LIVE PROOF that the client's
+  completion counter can be driven from the host.
+* The wait still spins: the A8 loop's first scan (compare
+  a85e1d: actual vs want, want observed 0) passes with our value, but
+  the loop continues into a second scan (compare a85ec1, driven by
+  b29dc0) and the `*(rsp+0x38)` branch (a85e60). NEXT: decode those
+  (the second scan's actual source and the rsp+0x38 flag), and whether
+  the other objects (entries 0-2 of the A8 table) need the same window
+  writes.
+* The other objects' windows were not observed (only 0xbeec0100 called
+  a82f30 in the sampled window); the nvidia0-side window (obj+0x1478)
+  is NOT present in the pagemap (VM_IO; host cannot write it via the
+  RAM file).
