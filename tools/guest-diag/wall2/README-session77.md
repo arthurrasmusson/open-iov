@@ -183,3 +183,25 @@
 * The rank slots for the GL client's channels (handles 0xbeec0100,
   0xbeec0104, 0xbeee0100 -> ranks 0,1,2): 0x20400ffd0 / 0x20400ffc0 /
   0x20400ffb0.
+
+## ADDENDUM (r686, session 82) — the counter-page PA hunt: pagemap route confirmed dead, vidmem-window hypothesis tested and not supported
+
+* The client's own pagemap does NOT contain the counter pool: the
+  semfix_uvmt tool's resolver (`guest_pmap_win.py <pid> 0x20400f000
+  0x204010000 64`) returns NOTHING, as does the UVM pool range
+  (`0x121000000 0x121100000`). The tool's `pin_counter_page` has
+  therefore never succeeded for these clients (the STALL WATCHDOG's
+  "re-pin counter" attempts across sessions produced no "counter:
+  pinned" line).
+* VIDMEM-window hypothesis tested: the counter VA 0x20400f000 is in the
+  emulated vidmem window (>= SVC_VIDMEM_VA_BASE 0x200080000), so its
+  window offset is 0x3F87000 (0x20400f000 - 0x200080000). The shadow
+  there is reachable and all-zero (`sema_vidmem_dump 0x3f87000,64`);
+  poking the rank slots (+0xfd0/+0xfc0/+0xfb0 = ranks 0/1/2) with 6 and
+  then 0x40 via `poke_vidmem` changed the shadow (verified by dump) but
+  did NOT move the client's wait. The vidmem route is not (or not only)
+  the completion path; the A8 loop's tables have another source.
+* gdb-attach hazard (again): attaches to the client in its post-device
+  spin hang with no output; two gdb chains had to be killed by PID
+  (never a pattern) and the client SIGCONT'd. Probe only while the
+  client is in do_poll.
