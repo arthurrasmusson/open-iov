@@ -27,6 +27,8 @@
 #define FRAME_OFFSET  0x100000UL
 #define HDR_MAGIC     0x4b564d46u
 
+static VkImageTiling g_tiling = VK_IMAGE_TILING_OPTIMAL;
+
 struct frame_hdr {
 	uint32_t magic;
 	uint32_t version;
@@ -59,6 +61,11 @@ static uint64_t now_ns(void)
 
 int main(int argc, char **argv)
 {
+	if (argc > 7 && atoi(argv[7]) == 1) {
+		g_tiling = VK_IMAGE_TILING_LINEAR;
+		printf("TILING linear\n");
+	}
+
 	int frames = argc > 1 ? atoi(argv[1]) : 60;
 	uint32_t W = argc > 2 ? (uint32_t)atoi(argv[2]) : 640;
 	uint32_t H = argc > 3 ? (uint32_t)atoi(argv[3]) : 480;
@@ -179,7 +186,7 @@ int main(int argc, char **argv)
 		ci.mipLevels = 1;
 		ci.arrayLayers = 1;
 		ci.samples = VK_SAMPLE_COUNT_1_BIT;
-		ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+		ci.tiling = g_tiling;
 		ci.usage = VK_IMAGE_USAGE_STORAGE_BIT |
 			   VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 		ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -244,7 +251,25 @@ int main(int argc, char **argv)
 					break;
 				}
 		}
-		VKC(vkAllocateMemory(dev, &ma, NULL, &buf_mem));
+		{
+		int rc_ = vkAllocateMemory(dev, &ma, NULL, &buf_mem);
+		if (rc_ != VK_SUCCESS) {
+			VkPhysicalDeviceMemoryProperties mp2;
+			uint32_t k2;
+			vkGetPhysicalDeviceMemoryProperties(phys, &mp2);
+			for (k2 = 0; k2 < mp2.memoryTypeCount && rc_ != VK_SUCCESS; k2++) {
+				if (!(mr.memoryTypeBits & (1u << k2)))
+					continue;
+				ma.memoryTypeIndex = k2;
+				rc_ = vkAllocateMemory(dev, &ma, NULL, &buf_mem);
+				printf("BUF retry type=%u rc=%d\n", k2, rc_);
+			}
+		}
+		if (rc_ != VK_SUCCESS) {
+			printf("VKFAIL vkAllocateMemory(buf) -> %d (line %d)\n", rc_, __LINE__);
+			return 1;
+		}
+	}
 		VKC(vkBindBufferMemory(dev, buf, buf_mem, 0));
 	}
 	/* shader + pipeline */
