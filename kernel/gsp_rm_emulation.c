@@ -2665,6 +2665,20 @@ static void gsp_rm_handle_kgr_get_context_buffers_info(
  * L2/LTC topology from here. Echo the requested indices and fill in the
  * emulated TU104 values.
  */
+/*
+ * m113: FB_GET_INFO_V2 COMPRESSION_SIZE (index 0x01, bytes). The header:
+ * "A return value of 0 indicates the GPU does not support compression" -
+ * but the guest driver still attempts a COMPR-enabled, 64 KB-aligned
+ * comptag allocation (vendor VidHeap alloc, attr COMPR=2) and fails it
+ * NV_ERR_NO_MEMORY (0x51) when the comptag pool has no space, which
+ * libcuda maps to VK_ERROR_OUT_OF_DEVICE_MEMORY (the vkAllocateMemory -2
+ * gate). Report a comptag pool sized like the real Turing parts (~fb/16).
+ * 0 = the historic "no compression" reply.
+ */
+static uint gsp_rm_fb_compr_mb = 128;
+module_param_named(wall2_fb_compr_mb, gsp_rm_fb_compr_mb, uint, 0644);
+MODULE_PARM_DESC(wall2_fb_compr_mb, "FB_GET_INFO_V2 COMPRESSION_SIZE in MiB (default 128, 0 = none)");
+
 static u32 tu104_fb_info_data(struct gsp_emu_context *ctx, u32 index)
 {
 	u64 fb = nv_vgpu_fb_emul_size(ctx->vgpu);
@@ -2673,7 +2687,8 @@ static u32 tu104_fb_info_data(struct gsp_emu_context *ctx, u32 index)
 	case TU104_FB_INFO_IDX_TILE_REGION_COUNT:
 		return 0;
 	case TU104_FB_INFO_IDX_COMPRESSION_SIZE:
-		return 0;
+		/* m113: non-zero comptag pool (bytes) - see gsp_rm_fb_compr_mb. */
+		return gsp_rm_fb_compr_mb << 20;
 	case TU104_FB_INFO_IDX_PARTITION_COUNT:
 		return 1;
 	case TU104_FB_INFO_IDX_BAR1_SIZE:
@@ -3536,6 +3551,7 @@ static uint gsp_rm_9096_ent_type = 3;	/* entry +0x28 (u32) */
 module_param_named(wall2_9096_ent_type, gsp_rm_9096_ent_type, uint, 0644);
 MODULE_PARM_DESC(wall2_9096_ent_type, "0x90960107 entry word at +0x28 (default 3)");
 static uint gsp_rm_9096_ent_flag = 1;	/* entry +0x30 (u8) */
+
 module_param_named(wall2_9096_ent_flag, gsp_rm_9096_ent_flag, uint, 0644);
 MODULE_PARM_DESC(wall2_9096_ent_flag, "0x90960107 entry flag byte at +0x30 (default 1)");
 
