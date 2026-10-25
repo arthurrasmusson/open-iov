@@ -111,3 +111,44 @@ as the proven CUDA `frame_producer`), the host reader decodes them
 (`tools/lg/frame_reader.py`) and ffmpeg assembles video. The missing
 piece is a *working* graphics API on the guest GPU - the two subsystems
 above.
+## 6. UPDATE 2026-10-25 (RESUME #56): the wall is now fully bisected
+
+Three new instruments settled the remaining questions:
+
+* **An `LD_PRELOAD` nvKms ioctl logger** (`tools/guest-diag/nvkmstrace.c`)
+  decodes the failing `NVKMS_IOCTL_ALLOC_DEVICE` reply: status **5 =
+  `NVKMS_ALLOC_DEVICE_STATUS_CORE_CHANNEL_ALLOC_FAILED`**.
+* **The QEMU gdb stub (`-gdb tcp::1234`) as a guest-kernel microscope**
+  (the guest kernel's `nvidia_modeset` symbols are in `/proc/kallsyms`):
+  breaking inside `nvAllocCoreChannelEvo` (the blob's offsets were mapped
+  from a disassembly of the shipped `nv-modeset-kernel.o_binary`) dumped
+  the driver's class list (42 classes; all `NVC57x` display classes are
+  present; **`NV927C_BASE_CHANNEL_DMA` (0x927c) is not** - it exists in no
+  HAL class list, so the "base channel" fallback path can never succeed).
+  Breaking at the capability parse showed the **capability notifier buffer
+  is all zeros** (nothing emulates the display engine that would fill it).
+* **The caps-fill experiment**: with gdb writing `SYS_CAP = HEAD0_EXISTS`
+  and `SYS_CAPB = WINDOW0..7_EXISTS` into the caps buffer right before the
+  parse, the driver flips from the dead base path to the **window path**
+  (`nvRMAllocateWindowChannels`) - the hypothesis that `numWindows > 0`
+  unblocks the flow is confirmed.
+
+The window path then fails one step later: `nvRmApiAlloc(display,
+class=0xc57e NVC57E_WINDOW_CHANNEL_DMA)` returns **`NV_ERR_NOT_SUPPORTED`
+(0x56) locally in the guest kernel** (it never reaches the emulated
+GSP - no ALLOC RPC is logged). This matches the shipped driver's vGPU
+architecture: the guest runs in vGPU mode (`IS_VIRTUAL`), where the
+display/modeset channel classes are rejected (the reference source's
+`_rpcAllocObjectPrologue` documents "Display classes are added for DCE,
+vGPU Guest does not support those") - a vGPU guest's display is meant to
+be emulated by the **host-side vGPU display service** (the vGPU RPC
+display path), which the emulation does not implement.
+
+**Consequence for the roadmap.** Guest Xorg/GL/Vulkan on this emulated
+vGPU needs (a) the display capability fill on the host side (mechanics
+proven by the gdb experiment) and (b) a vGPU display service: the
+display-engine MMIO/RPC backend the guest expects from its host (the
+equivalent of NVIDIA's vGPU display plugin), or the specific vGPU
+configuration that makes the kernel accept the display channel class.
+Until (b) exists the guest's NVIDIA display path is closed by design, and
+GZDOOM-class workloads cannot render on the guest GPU.
