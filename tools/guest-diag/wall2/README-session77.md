@@ -103,3 +103,28 @@
   never arrives. Next: the GR forward/capture path for these channels
   (operand capture + release decode for the GR shape), then the client
   proceeds to VKFRAME.
+
+## ADDENDUM (r686, session 79) — the low-VA release fix and the corrected injection recipe
+
+* The GR/GL init releases decode only with the low-aperture acceptance
+  (`SEMA_VA_LO` bound relaxed to >= 0x4000000 in both release forms,
+  commit cb8b75c5): live `rel=0x4b19b10 pay=1` (REPORT_SEM group
+  `200426c0 00000000 04b19b10 00000001 10000000`), `rel=0x4b17bb0
+  pay=3` and `rel=0x4b17e30 pay=1` (0x5c-form `2005c017 04923060 ...
+  02000001`); `have_rel=1`, `applied` rising, un-translated releases
+  queue in svc_pending (417 observed).
+* Corrected pair-specific push injections for r686:
+  `0x4480000 -> 0x125692000` (record page 0x1163c9000, live desc),
+  `0x4ca0000 -> 0x131649000` (page 0x122f20000), plus
+  `0x4b16000 -> 0x12a76a000` (the {0x4b16000,0x1000} window).
+  CAUTION: resolver7 injects each page's descs for BOTH pairs (union
+  loop) - fix it to keep per-pair pages or inject manually from the
+  per-pair scan. The window-record layout is {tag, VA, SIZE, 0,
+  "tail", ...} stride 0x40 (search the VA u64 with size at +8 and
+  "tail" at +0x10).
+* Remaining: the semaphore VAs (0x4b17bb0/0x4b17e30/0x4b19b10) have no
+  window records in the known record pages; the service cannot resolve
+  them (targeted rm_mem miss) so the releases stay pending and the
+  NvOgl wait spins. Find their PAs (client mapping pages / RM
+  VA-tracker / live poll-watch), inject, and the pending releases
+  should apply.
