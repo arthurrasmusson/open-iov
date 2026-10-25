@@ -24484,7 +24484,70 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 									kfree(fb);
 								}
 							} else {
-								unreadable = true;
+								/*
+								 * r707v: a primary-source
+								 * hit (injected pin, window
+								 * guess, lat cache) whose
+								 * content is implausible
+								 * must not shadow the
+								 * registered VAS walk - a
+								 * stale pin otherwise makes
+								 * every push read "resolve"
+								 * to the wrong page, fail
+								 * plausibility and turn the
+								 * entry unreadable forever.
+								 * Retry once with the pins
+								 * bypassed so the trusted
+								 * walk (svc_walk_vaspaces)
+								 * answers; accept only a
+								 * plausible stream.
+								 */
+								u8 *vb = kmalloc(len,
+										 GFP_KERNEL);
+
+								if (vb) {
+									u64 wpa = 0;
+									int wap = SVC_APERTURE_SYS;
+									bool ok = false;
+
+									/*
+									 * r707w: consult ONLY the
+									 * registered VAS walk (the
+									 * exact path walk_probe
+									 * proves) - not
+									 * svc_lookup_trusted, whose
+									 * pin/lat hits would answer
+									 * with the same wrong page
+									 * again and keep the entry
+									 * unreadable.
+									 */
+									if (!svc_walk_vaspaces(vgpu,
+										va & ~0xfffULL,
+										&wpa, &wap) &&
+									    !svc_read_ap(vgpu,
+										wpa + (va & 0xfff),
+										wap == SVC_APERTURE_FB ?
+											SVC_APERTURE_FB :
+											SVC_APERTURE_SYS,
+										vb, len) &&
+									    svc_method_stream_plausible(vb, len)) {
+										memcpy(pb, vb, len);
+										svc.pushpg_fallback++;
+										ok = true;
+										if (gsp_sema_dbg &&
+										    svc_pushpg_fb_log < 64) {
+											svc_pushpg_fb_log++;
+											pr_info("sema-pushpg: h=0x%x va=0x%llx viawalk ok pa=0x%llx\n",
+												ch->h_object, va,
+												wpa + (va & 0xfff));
+										}
+									}
+									kfree(vb);
+									if (!ok)
+										unreadable = true;
+								} else {
+									unreadable = true;
+								}
 							}
 							/*
 							 * Still implausible (or
