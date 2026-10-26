@@ -2634,6 +2634,18 @@ EXPORT_SYMBOL_GPL(gsp_phys_boot_rm_flags);
 static void *gsp_phys_chunk_page_va(const struct gsp_phys_boot_chunk *c,
 				    u32 page)
 {
+	/*
+	 * SESSION 141: an unallocated chunk (no per-page array AND no base
+	 * va) must answer NULL. It previously returned
+	 * (u8 *)NULL + page*PAGE_SIZE - a small non-NULL garbage pointer -
+	 * so the caller's NULL guard passed and the empty-set post-mortem
+	 * print dereferenced it: Oops #2 RIP
+	 * gsp_phys_backend_guest_gr_submit+0x4394, CR2=0x1e93c with slot 30
+	 * (0x1e000 = 30*0x1000 + 0x900 off). min_data=0's no-external-data
+	 * forward hit this on its first pass.
+	 */
+	if (!c->page_va && !c->va)
+		return NULL;
 	if (c->page_va)
 		return c->page_va[page];
 	return (u8 *)c->va + (size_t)page * GSP_PHYS_PAGE_SIZE;
