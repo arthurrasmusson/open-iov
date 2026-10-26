@@ -21613,6 +21613,14 @@ static void svc_gr_scan_cand(u64 *wins, u32 *n_cand, const u8 *data, u32 bytes)
 
 		if (v < 0x10000000ULL || v >= (1ULL << 47) || (v & 3))
 			continue;
+		/* SESSION 139: float-shaped words are scalars, not device VAs
+		 * (see the scan-site note; r789's 480.0f = 0x43f00000). */
+		{
+			u32 fexp = (u32)(v >> 23) & 0xffu;
+
+			if (fexp >= 0x6cu && fexp <= 0x8fu)
+				continue;
+		}
 		wv = v & ~(u64)(SEMA_PAGE_SIZE - 1);
 		for (w = 0; w < *n_cand; w++)
 			if (wins[w] == wv)
@@ -22137,6 +22145,23 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			if (v < 0x10000000ULL || v >= (1ULL << 47) ||
 			    (v & 3))
 				continue;
+			/*
+			 * SESSION 139: reject float-shaped words. The launch
+			 * param page carries f32 scalars (r789: 0.2f, 640.0f,
+			 * 480.0f at +0x630) whose bit patterns pass the
+			 * VA-shape filter (0x43f00000 = 480.0f) and were the
+			 * fill's only candidate - an unresolvable "arg base".
+			 * A plausible f32 magnitude has an exponent byte in
+			 * ~[0x6c..0x8f] (2^-19..2^16); device VAs (2^28..2^47)
+			 * as f32 land in subnormal/tiny exponents, so this
+			 * does not reject pointers.
+			 */
+			{
+				u32 fexp = (u32)(v >> 23) & 0xffu;
+
+				if (fexp >= 0x6cu && fexp <= 0x8fu)
+					continue;
+			}
 			wv = v & ~(u64)(SEMA_PAGE_SIZE - 1);
 			for (w = 0; w < n_cand; w++)
 				if (wins[w] == wv)
@@ -22192,6 +22217,23 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			if (v < 0x10000000ULL || v >= (1ULL << 47) ||
 			    (v & 3))
 				continue;
+			/*
+			 * SESSION 139: reject float-shaped words. The launch
+			 * param page carries f32 scalars (r789: 0.2f, 640.0f,
+			 * 480.0f at +0x630) whose bit patterns pass the
+			 * VA-shape filter (0x43f00000 = 480.0f) and were the
+			 * fill's only candidate - an unresolvable "arg base".
+			 * A plausible f32 magnitude has an exponent byte in
+			 * ~[0x6c..0x8f] (2^-19..2^16); device VAs (2^28..2^47)
+			 * as f32 land in subnormal/tiny exponents, so this
+			 * does not reject pointers.
+			 */
+			{
+				u32 fexp = (u32)(v >> 23) & 0xffu;
+
+				if (fexp >= 0x6cu && fexp <= 0x8fu)
+					continue;
+			}
 			wv = v & ~(u64)(SEMA_PAGE_SIZE - 1);
 			for (w = 0; w < n_cand; w++)
 				if (wins[w] == wv)
@@ -22206,7 +22248,11 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 		const u8 *page;
 		u32 k;
 
-		if (pp->qmd_word < 32 || pp->qmd_word > 47 ||
+		/* SESSION 139: include word 48 (see the r788 finding: the
+		 * word-34 pointer dedupes into the program's 4K page whose
+		 * entry carries qmd_word=48; the old 32..47-even filter left
+		 * that page unscanned). */
+		if (pp->qmd_word < 32 || pp->qmd_word > 48 ||
 		    (pp->qmd_word & 1) || !pp->pa)
 			continue;
 		kind = (pp->ap == SVC_APERTURE_FB) ? SVC_APERTURE_FB :
@@ -22229,6 +22275,23 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			if (v < 0x10000000ULL || v >= (1ULL << 47) ||
 			    (v & 3))
 				continue;
+			/*
+			 * SESSION 139: reject float-shaped words. The launch
+			 * param page carries f32 scalars (r789: 0.2f, 640.0f,
+			 * 480.0f at +0x630) whose bit patterns pass the
+			 * VA-shape filter (0x43f00000 = 480.0f) and were the
+			 * fill's only candidate - an unresolvable "arg base".
+			 * A plausible f32 magnitude has an exponent byte in
+			 * ~[0x6c..0x8f] (2^-19..2^16); device VAs (2^28..2^47)
+			 * as f32 land in subnormal/tiny exponents, so this
+			 * does not reject pointers.
+			 */
+			{
+				u32 fexp = (u32)(v >> 23) & 0xffu;
+
+				if (fexp >= 0x6cu && fexp <= 0x8fu)
+					continue;
+			}
 			wv = v & ~(u64)(SEMA_PAGE_SIZE - 1);
 			for (w = 0; w < n_cand; w++)
 				if (wins[w] == wv)
