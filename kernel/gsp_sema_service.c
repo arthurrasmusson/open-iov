@@ -22126,18 +22126,33 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 		const struct svc_gr_page *pp = &svc_fwd_req.gr_pages[i];
 		u64 hpa = 0;
 		const u8 *page;
+		u8 pbuf[SEMA_PAGE_SIZE];
 		u32 k;
 
 		if (pp->qmd_word != 32u || !pp->pa)
 			continue;
-		kind = (pp->ap == SVC_APERTURE_FB) ? SVC_APERTURE_FB :
-						     SVC_APERTURE_SYS;
-		if (svc_fwd_operand_hpa(vgpu, kind, pp->pa, 0,
-					SEMA_PAGE_SIZE, &hpa, &off) || off)
-			continue;
-		page = (const u8 *)__va(hpa);
-		if (!page)
-			continue;
+		/*
+		 * SESSION 140: read the page through the pin-aware reader
+		 * first. The r791 evidence: the QMD page (va 0x4b85000)
+		 * resolves to a vidmem shadow that reads empty, while the
+		 * content the capture decoded comes from the push-buffer
+		 * discovery's pinned staging copy - so a raw host mapping of
+		 * pp->pa sees zeros and the pointer values never become
+		 * candidates. svc_read_va consults ipin/pin/lat before the
+		 * walk and returns the staged bytes.
+		 */
+		if (!svc_read_va(vgpu, pp->va, pbuf, sizeof(pbuf))) {
+			page = pbuf;
+		} else {
+			kind = (pp->ap == SVC_APERTURE_FB) ? SVC_APERTURE_FB :
+							     SVC_APERTURE_SYS;
+			if (svc_fwd_operand_hpa(vgpu, kind, pp->pa, 0,
+						SEMA_PAGE_SIZE, &hpa, &off) || off)
+				continue;
+			page = (const u8 *)__va(hpa);
+			if (!page)
+				continue;
+		}
 		for (k = 0x150u / 8u; k < 256; k++) {
 			u64 v = get_unaligned_le64(page + k * 8);
 			u64 wv;
@@ -22196,18 +22211,33 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 		const struct svc_gr_page *pp = &svc_fwd_req.gr_pages[i];
 		u64 hpa = 0;
 		const u8 *page;
+		u8 pbuf[SEMA_PAGE_SIZE];
 		u32 k;
 
 		if (pp->qmd_word != 32u || !pp->pa)
 			continue;
-		kind = (pp->ap == SVC_APERTURE_FB) ? SVC_APERTURE_FB :
-						     SVC_APERTURE_SYS;
-		if (svc_fwd_operand_hpa(vgpu, kind, pp->pa, 0,
-					SEMA_PAGE_SIZE, &hpa, &off) || off)
-			continue;
-		page = (const u8 *)__va(hpa);
-		if (!page)
-			continue;
+		/*
+		 * SESSION 140: read the page through the pin-aware reader
+		 * first. The r791 evidence: the QMD page (va 0x4b85000)
+		 * resolves to a vidmem shadow that reads empty, while the
+		 * content the capture decoded comes from the push-buffer
+		 * discovery's pinned staging copy - so a raw host mapping of
+		 * pp->pa sees zeros and the pointer values never become
+		 * candidates. svc_read_va consults ipin/pin/lat before the
+		 * walk and returns the staged bytes.
+		 */
+		if (!svc_read_va(vgpu, pp->va, pbuf, sizeof(pbuf))) {
+			page = pbuf;
+		} else {
+			kind = (pp->ap == SVC_APERTURE_FB) ? SVC_APERTURE_FB :
+							     SVC_APERTURE_SYS;
+			if (svc_fwd_operand_hpa(vgpu, kind, pp->pa, 0,
+						SEMA_PAGE_SIZE, &hpa, &off) || off)
+				continue;
+			page = (const u8 *)__va(hpa);
+			if (!page)
+				continue;
+		}
 		for (k = 0; k < SEMA_PAGE_SIZE / 8; k++) {
 			u64 v, wv;
 
@@ -22246,6 +22276,7 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 		const struct svc_gr_page *pp = &svc_fwd_req.gr_pages[i];
 		u64 hpa = 0;
 		const u8 *page;
+		u8 pbuf[SEMA_PAGE_SIZE];
 		u32 k;
 
 		/* SESSION 139: include word 48 (see the r788 finding: the
@@ -22255,14 +22286,28 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 		if (pp->qmd_word < 32 || pp->qmd_word > 48 ||
 		    (pp->qmd_word & 1) || !pp->pa)
 			continue;
-		kind = (pp->ap == SVC_APERTURE_FB) ? SVC_APERTURE_FB :
-						     SVC_APERTURE_SYS;
-		if (svc_fwd_operand_hpa(vgpu, kind, pp->pa, 0,
-					SEMA_PAGE_SIZE, &hpa, &off) || off)
-			continue;
-		page = (const u8 *)__va(hpa);
-		if (!page)
-			continue;
+		/*
+		 * SESSION 140: read the page through the pin-aware reader
+		 * first. The r791 evidence: the QMD page (va 0x4b85000)
+		 * resolves to a vidmem shadow that reads empty, while the
+		 * content the capture decoded comes from the push-buffer
+		 * discovery's pinned staging copy - so a raw host mapping of
+		 * pp->pa sees zeros and the pointer values never become
+		 * candidates. svc_read_va consults ipin/pin/lat before the
+		 * walk and returns the staged bytes.
+		 */
+		if (!svc_read_va(vgpu, pp->va, pbuf, sizeof(pbuf))) {
+			page = pbuf;
+		} else {
+			kind = (pp->ap == SVC_APERTURE_FB) ? SVC_APERTURE_FB :
+							     SVC_APERTURE_SYS;
+			if (svc_fwd_operand_hpa(vgpu, kind, pp->pa, 0,
+						SEMA_PAGE_SIZE, &hpa, &off) || off)
+				continue;
+			page = (const u8 *)__va(hpa);
+			if (!page)
+				continue;
+		}
 		/*
 		 * relfix PART 3: whole page, matching the rewrite's scan
 		 * range (it walks 0x0..0xfff qword-pairs); the old 0..0x7ff
@@ -22302,6 +22347,49 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 		/* m144: bank pages carry their own pointers too; scan the fresh
 		 * inline-captured bytes as well (see svc_gr_scan_inline). */
 		svc_gr_scan_inline(wins, &n_cand, pp->va);
+	}
+	/*
+	 * SESSION 140 (the n_data wiring): seed the candidate set with the
+	 * launch's OWN QMD pointer pairs (words 34..47, already decoded into
+	 * gr_qmd from the push's inline-QMD run). These ARE the launch's
+	 * data-window pointers - the r792 evidence: the capture holds
+	 * ptr[0]=0xdff0febc00 but the fill's page scans read only empty
+	 * shadow pages (the QMD page's vidmem shadow is zero; its content
+	 * never arrives - the invisible-vidmem-write class), so the pointer
+	 * values could never become candidates and n_data stayed 0 (refused
+	 * degenerate). The values need no page scan - use them directly.
+	 */
+	{
+		u32 w2;
+
+		for (w2 = 0; w2 + 1 < 16; w2 += 2) {
+			u64 pv = (u32)svc_fwd_req.gr_qmd[34 + w2] |
+				 ((u64)(svc_fwd_req.gr_qmd[35 + w2] &
+					0x1ffffu) << 32);
+			u64 pw;
+			u32 fexp;
+
+			if (pv < 0x10000000ULL || pv >= (1ULL << 47) ||
+			    (pv & 3))
+				continue;
+			fexp = (u32)(pv >> 23) & 0xffu;
+			if (fexp >= 0x6cu && fexp <= 0x8fu)
+				continue;
+			pw = pv & ~(u64)(SEMA_PAGE_SIZE - 1);
+			for (w = 0; w < n_cand; w++)
+				if (wins[w] == pw)
+					break;
+			if (w == n_cand && n_cand < ARRAY_SIZE(wins)) {
+				wins[n_cand++] = pw;
+				is_arg[n_cand - 1] = true;
+				if (svc_gr_pages_log < 64) {
+					svc_gr_pages_log++;
+					pr_info("sema-gr: qmd-ptr seed va=0x%llx (word %u) h=0x%x\n",
+						pw, 34 + w2,
+						svc_fwd_req.gr_h_object);
+				}
+			}
+		}
 	}
 	if (gsp_sema_dbg && svc_gr_pages_log < 48) {
 		svc_gr_pages_log++;
@@ -23016,6 +23104,17 @@ static int svc_gr_req_fill(struct nv_vgpu_device *vgpu,
 		svc_gr_page_note(vgpu, svc_gr_cand.param_va, 32);
 	if (svc_gr_cand.prog_va)
 		svc_gr_page_note(vgpu, svc_gr_cand.prog_va, 48);
+	/*
+	 * SESSION 140: the QMD page itself carries the launch's pointer
+	 * VALUES (QMD words 32..49 live inside it - the param, the
+	 * pointer-region pairs and the program). Without this note the fill
+	 * never scans it, so the pointer values (r790: word 34 =
+	 * 0xdff0febc00) can never become candidates and n_data stays 0
+	 * (refused: degenerate data set). Noted under word 34 so the
+	 * 32..48-even bank-page scan covers it.
+	 */
+	if (svc_gr_cand.qmd_dev_va)
+		svc_gr_page_note(vgpu, svc_gr_cand.qmd_dev_va, 34);
 	for (i = 0; i < svc_gr_cand.n_pointer; i++)
 		svc_gr_page_note(vgpu, svc_gr_cand.pointer_va[i],
 				 svc_gr_cand.pointer_word[i]);
