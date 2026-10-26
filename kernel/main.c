@@ -3482,6 +3482,47 @@ static int nv_vgpu_dump_vidmem_set(const char *val, const struct kernel_param *k
 		mutex_unlock(&nv_vgpu_driver.lock);
 		return 0;
 	}
+	if (!strncmp(buf, "map", 3)) {
+		/*
+		 * Coarse non-zero map: one line per 1 MB block that holds
+		 * any non-zero dword (SESSION 131: locate the live client's
+		 * uploaded content - the image BO, the code heap, the rings -
+		 * inside the 256 MB aperture without 65536 range dumps).
+		 */
+		mutex_lock(&nv_vgpu_driver.lock);
+		list_for_each_entry(vgpu, &nv_vgpu_driver.devices, list) {
+			u8 *base = vgpu->bars[1].vaddr;
+			size_t size = vgpu->bars[1].size;
+			size_t blk, nblk = (size + (1 << 20) - 1) >> 20;
+			size_t o;
+
+			if (!base || !size)
+				continue;
+			for (blk = 0; blk < nblk; blk++) {
+				size_t start = blk << 20;
+				size_t end = start + (1 << 20);
+				u32 nz = 0, first = 0;
+
+				if (end > size)
+					end = size;
+				for (o = start; o + 4 <= end; o += 4) {
+					u32 v;
+
+					memcpy(&v, base + o, 4);
+					if (v) {
+						if (!nz)
+							first = (u32)(o & 0xFFFFF);
+						nz++;
+					}
+				}
+				if (nz)
+					pr_info("vgsp: vidmem map blk 0x%zx nz=%u first=0x%x\n",
+						start, nz, first);
+			}
+		}
+		mutex_unlock(&nv_vgpu_driver.lock);
+		return 0;
+	}
 
 	comma = strchr(buf, ',');
 	if (comma)
