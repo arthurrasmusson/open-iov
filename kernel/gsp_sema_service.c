@@ -3104,6 +3104,17 @@ static u32 svc_pushfail_log;
 static u32 svc_util_dec_log;
 static u32 svc_gr_util_log;
 static struct { u64 va; u64 h; } svc_util_dec_keys[32];
+/*
+ * SESSION 143 (r803): per-channel sweep VISIBILITY. The r802 evidence could
+ * not say whether the Vulkan client's copy-class channels (0xbeef0101/2,
+ * eng 11/12) were swept at all: the per-pass log capped at 24 rows and the
+ * early return (no gpfifo/entries) prints nothing. These one-shot (per
+ * client, reset in svc_session_flush) keys name the first sweep of EVERY
+ * channel - begin or skip + reason - so "channel absent from the log" can
+ * never again be confused with "channel not in the table".
+ */
+static u32 svc_util_seen_keys[32];
+static u32 svc_util_seen_n;
 
 static int svc_ipin_alt_lookup(u64 va, u64 *pa, int *ap)
 {
@@ -12901,6 +12912,9 @@ static void svc_session_flush(void)
 	svc_util_dec_log = 0;
 	svc_gr_util_log = 0;
 	memset(svc_util_dec_keys, 0, sizeof(svc_util_dec_keys));
+	/* SESSION 143: the per-channel sweep-visibility keys are per-client. */
+	svc_util_seen_n = 0;
+	memset(svc_util_seen_keys, 0, sizeof(svc_util_seen_keys));
 	unsigned long flags;
 	u32 i;
 
@@ -25671,10 +25685,42 @@ static void svc_gr_util_sweep(struct nv_vgpu_device *vgpu,
 					 * the subset that yielded non-zero) */
 	u32 i, maxent = min_t(u32, gsp_sema_gr_util_scan, 64);
 	u32 swept = 0, nmade = 0;
+	bool first_sight = false;
 
-	if (!gsp_sema_gr_xlate || !gsp_sema_gr_util_scan ||
-	    !ch->gpfifo_va || !ch->gpfifo_entries)
+	if (!gsp_sema_gr_xlate || !gsp_sema_gr_util_scan)
 		return;
+	if (!ch->gpfifo_va || !ch->gpfifo_entries) {
+		/* SESSION 143: name every channel the sweep cannot cover. */
+		u32 k;
+
+		for (k = 0; k < svc_util_seen_n; k++)
+			if (svc_util_seen_keys[k] == ch->h_object)
+				break;
+		if (k == svc_util_seen_n &&
+		    svc_util_seen_n < ARRAY_SIZE(svc_util_seen_keys)) {
+			svc_util_seen_keys[svc_util_seen_n++] = ch->h_object;
+			pr_info("sema-utilsweep: skip h=0x%x eng=%u reason=no-gpfifo gpfifo=0x%llx entries=%u userd=%d\n",
+				ch->h_object, ch->engine_type, ch->gpfifo_va,
+				ch->gpfifo_entries, ch->userd_ok ? 1 : 0);
+		}
+		return;
+	}
+	{
+		u32 k;
+
+		for (k = 0; k < svc_util_seen_n; k++)
+			if (svc_util_seen_keys[k] == ch->h_object)
+				break;
+		if (k == svc_util_seen_n &&
+		    svc_util_seen_n < ARRAY_SIZE(svc_util_seen_keys)) {
+			svc_util_seen_keys[svc_util_seen_n++] = ch->h_object;
+			first_sight = true;
+			pr_info("sema-utilsweep: begin h=0x%x eng=%u gpfifo=0x%llx entries=%u userd=%d cid=%u\n",
+				ch->h_object, ch->engine_type, ch->gpfifo_va,
+				ch->gpfifo_entries, ch->userd_ok ? 1 : 0,
+				ch->cid);
+		}
+	}
 	for (i = 0; i < maxent && i < ch->gpfifo_entries; i++) {
 		u8 ent[SVC_GPFIFO_ENTRY_SIZE], nent[SVC_GPFIFO_ENTRY_SIZE];
 		u32 e0, e1, len, rlen;
@@ -25887,7 +25933,10 @@ static void svc_gr_util_sweep(struct nv_vgpu_device *vgpu,
 	}
 	svc_gr_util_entries += swept;
 	svc_gr_util_writes += nmade;
-	if (swept && (nmade || svc_gr_util_log < 24)) {
+	if (first_sight && !swept)
+		pr_info("sema-utilsweep: read=none h=0x%x gpfifo=0x%llx entries=%u\n",
+			ch->h_object, ch->gpfifo_va, ch->gpfifo_entries);
+	if (swept && (nmade || svc_gr_util_log < 128)) {
 		svc_gr_util_log++;
 		pr_info("sema-utilsweep: h=0x%x swept=%u writes=%u (total %llu/%llu)\n",
 			ch->h_object, swept, nmade, svc_gr_util_entries,
