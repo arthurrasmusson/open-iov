@@ -3089,6 +3089,15 @@ static u64 svc_read_last_pa;
 static u32 svc_pushdec_log;
 /* r707d: bounded push-read failure witness (see svc_read_va_push_ex). */
 static u32 svc_pushfail_log;
+/*
+ * SESSION 132: the util-sweep witnesses are per-CLIENT budgets (reset in
+ * svc_session_flush), not per-boot: on a multi-client boot the driver-init
+ * reads of an earlier client exhausted the boot budget and hid the later
+ * clients' rows (the same fix the r707x/r715 pump witnesses got).
+ */
+static u32 svc_util_dec_log;
+static u32 svc_gr_util_log;
+static struct { u64 va; u64 h; } svc_util_dec_keys[32];
 
 static int svc_ipin_alt_lookup(u64 va, u64 *pa, int *ap)
 {
@@ -7060,6 +7069,20 @@ static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 		    u64 *done_out, u32 rows, u32 dpitch, u32 spitch,
 		    u32 owner_ch, u32 owner_idx, u64 owner_hash)
 {
+	/*
+	 * fail4: name every copy the executor is asked to run (pre-
+	 * resolution), so a copy that fails or is held before any witness
+	 * still has an entry record. SESSION 132: one record per COPY OP,
+	 * not per row - a 480-row frame copy logged 480 rows and exhausted
+	 * the per-session budget (128) inside the first op, hiding every
+	 * later copy (including any SASS upload).
+	 */
+	if (gsp_sema_dbg && svc.copyent_log < 128) {
+		svc.copyent_log++;
+		pr_info("sema-copyent: h=0x%x dst=0x%llx src=0x%llx total=%zu rows=%u dpitch=0x%x spitch=0x%x dphys=%u dap=%u sphys=%u sap=%u\n",
+			svc.cur_ch, dst, src, total, rows, dpitch, spitch,
+			dst_phys, dst_aperture, src_phys, src_aperture);
+	}
 	if (rows > 1 && dpitch) {
 		u64 done = 0;
 		int rc = 0;
@@ -7109,17 +7132,6 @@ static int svc_copy_1d(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t tot
 		*done_out = 0;	/* 0 until the first byte lands */
 	if (!total || total > (256ULL << 20))
 		return -EINVAL;
-	/*
-	 * fail4: name every copy the executor is asked to run (pre-
-	 * resolution), so a copy that fails or is held before any witness
-	 * still has an entry record.
-	 */
-	if (gsp_sema_dbg && svc.copyent_log < 128) {
-		svc.copyent_log++;
-		pr_info("sema-copyent: h=0x%x dst=0x%llx src=0x%llx total=%zu dphys=%u dap=%u sphys=%u sap=%u\n",
-			svc.cur_ch, dst, src, total, dst_phys, dst_aperture,
-			src_phys, src_aperture);
-	}
 	snap = svc_copy_snap_lookup(dst_orig, src_orig, total, owner_ch,
 				    owner_idx, owner_hash);
 
@@ -12859,6 +12871,10 @@ static void svc_session_flush(void)
 	svc_pushfail_log = 0;
 	svc_rdw_log = 0;
 	svc_pushdec_log = 0;
+	/* SESSION 132: util-sweep witnesses + their dedup keys are per-client. */
+	svc_util_dec_log = 0;
+	svc_gr_util_log = 0;
+	memset(svc_util_dec_keys, 0, sizeof(svc_util_dec_keys));
 	unsigned long flags;
 	u32 i;
 
@@ -14785,6 +14801,62 @@ static int svc_chan_entry0(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 bool gsp_sema_gr_rings = true;
 
 /*
+ * SESSION 132 dead-entry guard for ring candidates.
+ *
+ * The r759 false positive: a vidmem candidate (0xa0000) whose first GPFIFO
+ * entry (push 0x120100000/40) passed the plausibility gate - the USERD
+ * probe hit the channel's REAL USERD at 0xb0000, which the VRAM shape scan
+ * had just found 0x10000 after the candidate by coincidence - was pinned
+ * as the GR ring while the client's own page tables resolve the ring VA to
+ * a guest-RAM page (0x11623d000) whose entry0 is live (push 0x4000000/
+ * 0x8bc, decoded by the util sweep). The pump then read the pinned page,
+ * could not fetch the entry's push (all-zero through every source), and
+ * skipped the entry after 39 failed rescues - the live ring stayed
+ * undrained and every upload behind it invisible.
+ *
+ * A candidate whose first entry cannot deliver a method stream is not this
+ * channel's ring. The push head is read through the client's own page
+ * tables (guest truth); a push that cannot be resolved at all does NOT
+ * mark the entry dead (the VAS may not be registered yet on an early
+ * pass, and vidmem-backed pushes are not in the client's tables at all).
+ */
+static bool svc_ring_entry_dead(struct nv_vgpu_device *vgpu, u32 e0, u32 e1)
+{
+	u64 va = ((u64)(e1 & 0xff) << 32) | (u64)(e0 & 0xfffffffc);
+	u32 len = ((e1 >> 10) & 0x1fffff) << 2;
+	u8 head[16];
+
+	if (!va || len < 8 || len > 0x10000)
+		return false;	/* unusable entry; the gate rejects it */
+	if (svc_read_va_trusted(vgpu, va, head, sizeof(head)))
+		return false;	/* cannot tell: do not reject */
+	return !memchr_inv(head, 0, sizeof(head));
+}
+
+/*
+ * SESSION 132: does the client's own page table (VAS walk only - never the
+ * pin/lat/map sources, so a bad pin cannot vote for itself) resolve the
+ * ring VA to a page whose first entry is LIVE? Used to reject a dead
+ * candidate only when a live alternative provably exists.
+ */
+static bool svc_ring_walk_live(struct nv_vgpu_device *vgpu, u64 gpfifo_va)
+{
+	u64 wpa = 0;
+	int wap = SVC_APERTURE_SYS;
+	u8 we[8];
+	u32 w0, w1;
+
+	if (svc_walk_vaspaces(vgpu, gpfifo_va & ~(u64)(SEMA_PAGE_SIZE - 1),
+			      &wpa, &wap))
+		return false;	/* walk cannot resolve: no verdict */
+	if (svc_read_ap(vgpu, wpa, wap, we, sizeof(we)))
+		return false;
+	memcpy(&w0, we, 4);
+	memcpy(&w1, we + 4, 4);
+	return !svc_ring_entry_dead(vgpu, w0, w1);
+}
+
+/*
  * Validate a candidate translation for a GR ring: the first GPFIFO entry
  * must decode to a 1 MB aligned push in the client VA window with a sane
  * length, and the USERD at +SVC_GR_USERD_OFF must be readable through the
@@ -14811,6 +14883,14 @@ static bool svc_gr_ring_candidate(struct nv_vgpu_device *vgpu,
 	    *len < 4 || *len > 0x10000)
 		return false;
 	/*
+	 * SESSION 132: a candidate whose entry0 push provably reads all-zero
+	 * through the client's own page tables cannot deliver a method
+	 * stream (the pump's rescue path eventually skips exactly these) -
+	 * reject it so the autopin falls through to a live candidate.
+	 */
+	if (svc_ring_entry_dead(vgpu, e0, e1))
+		return false;
+	/*
 	 * Gate: the USERD must be readable. rc==0 is an active get/put
 	 * pair; rc==-EAGAIN is a readable idle (0/0) block, accepted so a
 	 * freshly created channel is not rejected. -EINVAL (implausible
@@ -14820,6 +14900,20 @@ static bool svc_gr_ring_candidate(struct nv_vgpu_device *vgpu,
 	*get = 0;
 	prc = svc_userd_probe(vgpu, cand_pa + SVC_GR_USERD_OFF, cand_ap,
 			      ch->gpfifo_entries, put, get);
+	/*
+	 * SESSION 132: the driver places the GPFIFO and the USERD
+	 * independently (r759: ring in guest RAM 0x11623d000, USERD in
+	 * vidmem 0xb0000), so a walk-resolved ring cannot pass a
+	 * same-aperture USERD probe. Accept the channel's own USERD when
+	 * one is already known - the put/get liveness gate is unchanged.
+	 */
+	if (prc != 0 && prc != -EAGAIN && ch->userd_ok && ch->userd_pa &&
+	    ch->userd_pa != cand_pa + SVC_GR_USERD_OFF) {
+		*put = 0;
+		*get = 0;
+		prc = svc_userd_probe(vgpu, ch->userd_pa, ch->userd_as,
+				      ch->gpfifo_entries, put, get);
+	}
 	return prc == 0 || prc == -EAGAIN;
 }
 
@@ -16036,6 +16130,15 @@ static void svc_gr_ring_autopin(struct nv_vgpu_device *vgpu,
 						    ch->gpfifo_entries, &put,
 						    &get))
 					continue;
+				/*
+				 * SESSION 132: reject a dead candidate when
+				 * the client's own page tables provably
+				 * resolve the ring VA to a live page (the
+				 * r759 vidmem false positive).
+				 */
+				if (svc_ring_entry_dead(vgpu, e0, e1) &&
+				    svc_ring_walk_live(vgpu, ch->gpfifo_va))
+					continue;
 				svc_pin_store(ch->gpfifo_va, cand, cap);
 				svc_lat_store(ch->gpfifo_va, cand, cap);
 				ch->userd_as = cap;
@@ -16071,7 +16174,9 @@ static void svc_gr_ring_autopin(struct nv_vgpu_device *vgpu,
 		    len >= 4 && len <= 0x10000 &&
 		    !svc_userd_probe(vgpu, pa + SVC_GR_USERD_OFF,
 				     SVC_APERTURE_FB, ch->gpfifo_entries,
-				     &put, &get)) {
+				     &put, &get) &&
+		    !(svc_ring_entry_dead(vgpu, e0, e1) &&
+		      svc_ring_walk_live(vgpu, ch->gpfifo_va))) {
 			svc_pin_store(ch->gpfifo_va, pa, SVC_APERTURE_FB);
 			svc_lat_store(ch->gpfifo_va, pa, SVC_APERTURE_FB);
 			ch->userd_pa = pa + SVC_GR_USERD_OFF;
@@ -16109,7 +16214,9 @@ static void svc_gr_ring_autopin(struct nv_vgpu_device *vgpu,
 			     (u64)(e0 & 0xfffffffc);
 			len = ((e1 >> 10) & 0x1fffff) << 2;
 			if (!(va & 0xfffff) && va >= SEMA_VA_LO &&
-			    va < SEMA_VA_HI && len >= 4 && len <= 0x10000) {
+			    va < SEMA_VA_HI && len >= 4 && len <= 0x10000 &&
+			    !(svc_ring_entry_dead(vgpu, e0, e1) &&
+			      svc_ring_walk_live(vgpu, ch->gpfifo_va))) {
 				/*
 				 * Best effort only: a wrapped GP_PUT
 				 * legitimately exceeds the entry count, so a
@@ -24120,8 +24227,6 @@ struct svc_util_wit {
 };
 static struct svc_util_wit svc_util_wit;
 static u64 svc_util_pending_zero;
-static u32 svc_util_dec_log;
-static struct { u64 va; u64 h; } svc_util_dec_keys[32];
 
 /*
  * SESSION 127 C5C0 translator, bounded tail materialization buffer: a
@@ -24910,7 +25015,6 @@ static void svc_gr_util_sweep(struct nv_vgpu_device *vgpu,
 	static u8 tbuf[SVC_UTIL_BUF];
 	static u64 svc_gr_util_entries;
 	static u64 svc_gr_util_writes;
-	static u32 svc_gr_util_log;
 	static u64 svc_util_tail_alt;	/* SESSION 130: tails re-read through
 					 * the direct walk because the
 					 * channel read was zero-headed */
@@ -24942,6 +25046,43 @@ static void svc_gr_util_sweep(struct nv_vgpu_device *vgpu,
 			continue;
 		if (va < SVC_LOW_REL_VA_LO || va >= SEMA_VA_HI)
 			continue;
+		/*
+		 * SESSION 132 stale-translation arbitration: when the
+		 * channel-path entry is dead (its push provably reads
+		 * all-zero through the client's page tables) while the
+		 * direct VAS walk answers a live entry on the same ring
+		 * slot, the channel path is reading a stale page (the r759
+		 * pin false positive) - the walk's entry is the channel's
+		 * ring. A dead entry with no live walk alternative is left
+		 * to the existing push arbitration below.
+		 */
+		if (svc_ring_entry_dead(vgpu, e0, e1)) {
+			u8 went[SVC_GPFIFO_ENTRY_SIZE];
+
+			if (!svc_util_walk_read(vgpu,
+						ch->gpfifo_va +
+						(u64)i * SVC_GPFIFO_ENTRY_SIZE,
+						went, sizeof(went))) {
+				u32 we0, we1;
+				u64 wva;
+				u32 wlen;
+
+				memcpy(&we0, went, 4);
+				memcpy(&we1, went + 4, 4);
+				wva = ((u64)(we1 & 0xff) << 32) |
+				      (u64)(we0 & 0xfffffffc);
+				wlen = ((we1 >> 10) & 0x1fffff) << 2;
+				if (!svc_ring_entry_dead(vgpu, we0, we1) &&
+				    wva && wlen && wlen <= SVC_PUSH_MAX &&
+				    wva >= SVC_LOW_REL_VA_LO &&
+				    wva < SEMA_VA_HI) {
+					e0 = we0;
+					e1 = we1;
+					va = wva;
+					len = wlen;
+				}
+			}
+		}
 		rlen = min_t(u32, len, sizeof(ubuf));
 		/*
 		 * SESSION 129 read arbitration + bounded witness (see the
