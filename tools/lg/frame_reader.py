@@ -46,7 +46,11 @@ def main():
 
     deadline = time.time() + args.timeout
     saved = 0
-    last_seq = 0
+    mm.seek(FRAME_OFFSET)
+    magic, _v, _w, _h, _s, _f, last_seq, _r, _t = HDR.unpack(mm.read(HDR.size))
+    if magic != MAGIC:
+        last_seq = 0
+    print("SEED last_seq=%d" % last_seq)
     while saved < args.frames and time.time() < deadline:
         mm.seek(FRAME_OFFSET)
         magic, ver, w, h, stride, fmt, seq, _res, ts = HDR.unpack(
