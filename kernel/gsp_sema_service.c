@@ -10897,6 +10897,72 @@ static void svc_notify2d_write(struct nv_vgpu_device *vgpu,
 	}
 }
 
+/*
+ * SESSION 148 perf (r862/r864): the RC watchdog's class2d notify cycle
+ * keep-alive that needs no push decode and no captured VA. Under the
+ * mirrored frame flow the watchdog ring reads go unreadable (rc=-2) for
+ * stretches, SET_NOTIFY never re-captures, notify2d_va stays 0, and the
+ * put != get gate of the r832 path misses - the guest's krcWatchdog then
+ * declares "GPU is probably locked" (Notify Timeout Seconds: 7) every
+ * ~8.2 s and the whole X/GL stack wedges (glxgears poll() never returns,
+ * late XOOM death as buffers pile up).
+ *
+ * Ground truth (r864, live RAM scan while wedged): BOTH the watchdog
+ * channel (0x31415900) and the X/GL channel (0x1000013) sit with their
+ * class2d notification ARMED - u16 status 0xFFFF at notifier_pa + 0x3E,
+ * i.e. the 16-byte NvNotification struct at slot 3 (notifier_pa + 0x30,
+ * status at +14 within the struct) - and NOTHING ever clears them
+ * (X channel notified=0 after 459 submissions). Slots 0..3 cover the
+ * error notifier (0), the work-submit token (1) and the class2d notify
+ * slot (3); the armed test is EXACTLY 0xFFFF so the fault-notifier
+ * payload slots (nonzero engine/exception codes) are never touched.
+ *
+ * Every pass, for every GR channel with a registered notifier (driver
+ * truth, always known): read slots 0..3; for each slot whose status is
+ * armed, write the zeroed 16-byte NvNotification (the GPU's completion
+ * write) and post the channel event - the same two effects
+ * svc_notify_complete() produces, but reached without any ring read.
+ * Idempotent: only an armed slot is written.
+ */
+#define SVC_NOTIFY_SCAN_SLOTS	4
+
+static void svc_notify2d_keepalive(struct nv_vgpu_device *vgpu,
+				   struct svc_channel *ch)
+{
+	u8 slots[16 * SVC_NOTIFY_SCAN_SLOTS];
+	u8 zero[16] = { 0 };
+	int slot;
+
+	if (!ch->notifier_pa)
+		return;
+	if (svc_read_ap(vgpu, ch->notifier_pa, ch->notifier_as,
+			slots, sizeof(slots)))
+		return;
+	for (slot = 0; slot < SVC_NOTIFY_SCAN_SLOTS; slot++) {
+		u16 st;
+
+		memcpy(&st, slots + slot * 16 + 14, 2);
+		if (st != 0xffff)
+			continue;	/* not armed - nothing to ack */
+		if (svc_write_ap(vgpu, ch->notifier_pa + slot * 16,
+				 ch->notifier_as, zero, sizeof(zero)))
+			continue;
+		svc_notify2d_done++;
+		/*
+		 * The GPU consumed the submission: post the channel event so
+		 * the client's CPU-side RM signals the OS event the
+		 * submitting thread waits on (a real GPU would raise an
+		 * interrupt here). Mirrors svc_notify_complete().
+		 */
+		gsp_rm_post_channel_event(vgpu, ch->h_object);
+		if (gsp_sema_dbg && svc_notify2d_log < 16) {
+			svc_notify2d_log++;
+			pr_info("sema-notify2d: h=0x%x notifier_pa=0x%llx slot=%d armed -> zeroed (registration-based ack)\n",
+				ch->h_object, ch->notifier_pa, slot);
+		}
+	}
+}
+
 static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 			      u32 len, u64 page_pa, bool allow_ops,
 			      struct svc_channel *ch, u32 entry_idx,
@@ -27154,6 +27220,14 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 		 */
 		if (!ch->engine_type && ch->notify2d_va && put != get)
 			svc_notify2d_write(vgpu, ch);
+		/*
+		 * SESSION 148 (r864): registration-based keep-alive that
+		 * needs no decode - ack the driver-registered notifier when
+		 * it is armed. Catches the stretches where the watchdog ring
+		 * reads go unreadable and notify2d_va was never captured.
+		 */
+		if (!ch->engine_type)
+			svc_notify2d_keepalive(vgpu, ch);
 
 		/*
 		 * ISSUE-0002 diag: put snapshots for CE channels, bounded per
