@@ -3120,6 +3120,20 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_object,
 	 */
 	if (desc.engine_type >= 1 && desc.engine_type <= 8)
 		desc.engine_type = 0;
+	/*
+	 * r835: the channel's own address space (NV_CHANNEL_ALLOC_PARAMS:
+	 * hContextShare @24, hVASpace @28 - confirmed by this struct's own
+	 * known offsets: engineType @128 = 32 + 8 handles + 8 subdevice
+	 * handles + 8 u64 userd offsets). Two clients map different objects
+	 * at overlapping VAs (everyone's RM window sits at 0x1200xxxxx), so
+	 * the global VA-keyed translation maps conflate them: the X server's
+	 * ring VA resolved through the GL client's page tables (walk-probe:
+	 * vas h=0xcaf00005 answered 0x120090000 with a zero page) and its
+	 * push stream decoded as empty, wedging X exactly like the RC
+	 * watchdog's ring. The service resolves a channel's VAs through this
+	 * VAS first.
+	 */
+	memcpy(&desc.h_vaspace, params + 28, 4);
 	memcpy(&desc.cid, params + GSPRM_CHAN_CID, 4);
 	memcpy(&desc.instance_pa, params + GSPRM_CHAN_INSTANCE_MEM, 8);
 	memcpy(&desc.userd_pa, params + GSPRM_CHAN_USERD_MEM, 8);

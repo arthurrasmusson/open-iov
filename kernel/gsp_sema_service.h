@@ -31,6 +31,7 @@ struct sema_channel_desc {
 	u32 h_object;
 	u32 engine_type;
 	u32 cid;		/* RM channel id (the doorbell token vector) */
+	u32 h_vaspace;		/* r835: VAS handle the channel was allocated in */
 	u64 gpfifo_va;
 	u32 gpfifo_entries;
 	u64 userd_pa;		/* NvA06FControl: GPGet @0x88, GPPut @0x8c */
