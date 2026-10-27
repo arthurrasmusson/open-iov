@@ -3052,8 +3052,21 @@ static bool gsp_rm_is_channel_class(u32 class_id)
 	case 0x906f:	/* MAXWELL_CHANNEL_GPFIFO_A */
 	case 0xa06f:	/* KEPLER_CHANNEL_GPFIFO_A */
 	case 0xb06f:	/* PASCAL_CHANNEL_GPFIFO_A */
-	case 0xc06f:	/* VOLTA_CHANNEL_GPFIFO_A */
+	case 0xc06f:	/* VOLTA_CHANNEL_GPFIFO_A (PRE-TURING NAME) */
+	case 0xc36f:	/* VOLTA_CHANNEL_GPFIFO_A */
+		/*
+		 * r828: the RC watchdog's channel allocates 0xc36f on this
+		 * device (the driver's gpfifoMapping loop picks the first
+		 * class the gpu reports supported) - without it in this set
+		 * the channel never reaches the progress service, its class2d
+		 * notifier cycle (SET_NOTIFY_A/B + NOTIFY) never executes and
+		 * the guest's krcWatchdog declares the GPU locked after its
+		 * 7 s timeout as soon as robust channels are in play.
+		 */
 	case 0xc46f:	/* TURING_CHANNEL_GPFIFO_A */
+	case 0xc56f:	/* AMPERE_CHANNEL_GPFIFO_A */
+	case 0xc86f:	/* HOPPER_CHANNEL_GPFIFO_A */
+	case 0xc96f:	/* BLACKWELL_CHANNEL_GPFIFO_A */
 		return true;
 	default:
 		return false;
@@ -3075,8 +3088,18 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_object,
 {
 	struct sema_channel_desc desc;
 
-	if (params_size < GSPRM_CHAN_NOTIFIER_MEM + 8)
+	if (params_size < GSPRM_CHAN_NOTIFIER_MEM + 8) {
+		/*
+		 * r828 diag: a channel-class alloc whose params are shorter
+		 * than the notifier field is not registered, silently. The
+		 * RC watchdog channel (hObject 0x31415900) never appeared in
+		 * the sema table; name every such skip with its size so the
+		 * shape question is answered by a log, not inference.
+		 */
+		pr_info("vgsp-rm: channel alloc hObject=0x%x params_size=%u too short (< %u); NOT registered\n",
+			h_object, params_size, GSPRM_CHAN_NOTIFIER_MEM + 8);
 		return;
+	}
 
 	memset(&desc, 0, sizeof(desc));
 	desc.vgpu = ctx->vgpu;
