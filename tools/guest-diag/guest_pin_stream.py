@@ -1428,7 +1428,8 @@ def pid_line(tag, pid, start):
 
 def cdt_pid():
     prefixes = tuple(p for p in os.environ.get("CLIENT_PREFIXES",
-                                               "cdt,va,victory").split(",") if p)
+                                               "cdt,va,victory,Xorg,X,glxgears,"
+                                               "gzdoom").split(",") if p)
     # Processes that hold a /dev/nvidia* fd but are not CUDA clients; the
     # scanner must never commit to them (a transient nvidia-smi at boot was
     # picked once and its exited pagemap read back EOF forever).

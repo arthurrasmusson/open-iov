@@ -136,7 +136,8 @@ def _start_cmd():
         b64 = subprocess.run(["base64", "-w0"], stdin=f,
                              capture_output=True, text=True,
                              timeout=10).stdout
-    prefixes = os.environ.get("CLIENT_PREFIXES", "cdt,va,victory")
+    prefixes = os.environ.get("CLIENT_PREFIXES",
+                              "cdt,va,victory,Xorg,X,glxgears,gzdoom")
     vma_every = os.environ.get("STREAM_VMA_EVERY", "1")
     # Kill EVERY existing scanner, not just the pid-file one: a retry after
     # a partially-failed first attempt (pid file not written yet) used to
