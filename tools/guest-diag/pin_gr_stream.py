@@ -220,6 +220,14 @@ def _demand_loop():
     that was not yet written when first asked is picked up on a retry.
     This closes the stall class where the one-shot #sem kprobe event was
     lost and the chain resolver never learns the client.
+
+    r908: the GR ring VA itself ('GR ring h=0x... ... (va=0x...)', the
+    path-B "RAM content scan found no candidate" and "not at fb" rows) is
+    harvested too - the ring page is a kernel allocation the userspace
+    pagemap cannot cover, so the guest's content resolver is the only
+    source, and the pump needs the ring readable to decode its entries.
+    Same bounded/deduped tracking (distinct VAs, 20 s resend, 300 s
+    expiry) as the stalled-VA class.
     """
     track = {}			# va -> [first_seen, last_sent]
     while True:
@@ -230,8 +238,12 @@ def _demand_loop():
         except Exception:
             continue
         now = time.time()
-        for m in re.finditer(r"(?:stalled VA #\d+[:=]\s*|pending release starved va=)(0x[0-9a-f]+)",
-                             (r.stdout or "")[-200000:]):
+        for m in re.finditer(
+                r"(?:stalled VA #\d+[:=]\s*"
+                r"|pending release starved va="
+                r"|GR ring h=0x[0-9a-f]+ rank=\d+[^\n]*?\(va=)"
+                r"(0x[0-9a-f]+)",
+                (r.stdout or "")[-200000:]):
             va = int(m.group(1), 16)
             track.setdefault(va, [now, 0.0])
         for va in list(track):
