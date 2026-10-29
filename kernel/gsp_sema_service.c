@@ -6525,7 +6525,13 @@ static struct svc_fwd_cand svc_fwd_cand;
  * so the hand-off array is never the binding limit.
  */
 #define SVC_GR_DATA_MAX		32768
-#define SVC_GR_PUSH_WORDS	256
+/*
+ * r929: 256 -> 512 dwords (2 KB) so a whole GL 3D section push (the X
+ * server's one-shot stream is 1524 B = 381 dwords) survives in raw[] - the
+ * 3D stream replay needs the window verbatim, not just its tail. Must equal
+ * GSP_PHYS_GR_RAW_WORDS (static_assert below).
+ */
+#define SVC_GR_PUSH_WORDS	512
 #define SVC_GR_QMD_WORD_NONE	0xffffffffu
 /* svc_gr_cand.rel_flags bits (decoded from qmd[24] and qmd[4]). */
 #define SVC_GR_REL_REDUCTION	0x1u
@@ -6594,6 +6600,17 @@ struct svc_gr_cand_rec {
 	u32 push_n;		/* raw tail words kept in raw[] */
 	u32 push_qmd_hdr;	/* raw[] offset of the 0x318 run header */
 	u32 push_qmd_end;	/* raw[] offset just past that run */
+	/*
+	 * r929 (GL 3D path): this capture is a real C597 method stream (the
+	 * section carried its own operands, op_src=stream) whose whole push
+	 * fits in raw[]. The backend replays raw[stream_off..stream_off+
+	 * stream_n) verbatim as a 3D method window (SET_OBJECT TURING_A +
+	 * the engine's own uploads/binds) instead of running the synthesized
+	 * compute QMD. The window is sliced from the section's C597 bind.
+	 */
+	bool stream_3d;
+	u32 stream_off;		/* dword offset of the window inside raw[] */
+	u32 stream_n;		/* dwords of the replayable window */
 	u32 raw[SVC_GR_PUSH_WORDS];
 	u32 qmd[SVC_GR_QMD_WORDS];
 	u64 qmd_dev_va;
@@ -6960,6 +6977,11 @@ struct svc_gl_up {
 struct svc_gl_sec {
 	bool seen;
 	u32 subch;
+	u32 start_off;	/* byte offset of the C597 SET_OBJECT that opened the
+			 * section - the 3D replay window starts here (r929:
+			 * the prelude before it carries the channel's own
+			 * host-sem/2D ops whose VAs are not mapped in the
+			 * replay channel and FAULT the method walk) */
 	u64 prog_va;	/* SET_PIPELINE_PROGRAM_ADDRESS_A/B(j) upper|lower */
 	u64 param_va;	/* SET_TEX_HEADER_POOL_A/B/C upper|lower */
 	u32 param_size;	/* observed pool value word (0x10 on the r882 stream) */
@@ -7097,12 +7119,18 @@ static void svc_gl_prog_apply_param(void)
  *   1. a per-channel operand HOLD: the last valid prog/param/rel operands
  *      seen in a section on this channel are remembered and adopted by a
  *      later draw section on the same channel (still marked src=hold);
- *   2. a dev fallback (gsp_sema_gl_draw_synth, default 1): when the client
+ *   2. a dev fallback (gsp_sema_gl_draw_synth): when the client
  *      never supplied operands at all, the draw section captures with the
  *      operand values the X server's one-shot GL section supplied in the
- *      same boot class (r891/r923). Every such capture is marked
- *      src=draw-synth in the witness so it is never mistaken for a
- *      stream-derived capture.
+ *      same boot class (r891/r923), marked src=draw-synth.
+ *
+ * r929 (Path A): the dev fallback is now OFF by default. The stream
+ * captures (real operands, src=stream) are the primary 3D path and replay
+ * verbatim; a draw-synth capture synthesizes a compute QMD from fake/dev
+ * operands, and on this boot class its launches never completed
+ * (qmd_rel=0x600df00d / ch_rel miss -> SYNTH-FAULT + GR-COMPLETE-SW every
+ * ~19 s per kick, GZDoom wedged). Set sema_gl_draw_synth=1 to A/B the old
+ * fallback.
  */
 #define SVC_GL_HOLD_MAX		8
 struct svc_gl_hold {
@@ -7116,10 +7144,10 @@ struct svc_gl_hold {
 static struct svc_gl_hold svc_gl_hold_tab[SVC_GL_HOLD_MAX];
 static u32 svc_gl_open_log;	/* bounded section-open witness */
 static u32 svc_gl_skip_log;	/* bounded flush-skip witness */
-static bool gsp_sema_gl_draw_synth = true;
+static bool gsp_sema_gl_draw_synth;
 module_param_named(sema_gl_draw_synth, gsp_sema_gl_draw_synth, bool, 0644);
 MODULE_PARM_DESC(sema_gl_draw_synth,
-	"Capture a draw-shaped C597 section with the dev fallback operands when the client supplied none (default 1; witness marks src=draw-synth)");
+	"Capture a draw-shaped C597 section with the dev fallback operands when the client supplied none (default 0 since r929; witness marks src=draw-synth)");
 #define SVC_GL_SYNTH_PROG_VA	0x121201b00ULL
 #define SVC_GL_SYNTH_PARAM_VA	0x1214fa220ULL
 #define SVC_GL_SYNTH_PARAM_SIZE	0x10u
@@ -7559,7 +7587,14 @@ static void svc_gl_flush(struct nv_vgpu_device *vgpu,
 		memcpy(blob, svc_gl.blob, blob_n);
 		blob_src = "lid-fallback";
 	}
-	if (blob_n) {
+	/*
+	 * r929 (Path A): a stream-derived capture is a 3D method window - the
+	 * backend replays the raw push verbatim and the engine runs the real
+	 * uploads/binds, so the synthesized compute attachments (the inline
+	 * program record, and with it the prog-hex fallback) do not apply.
+	 * Draw-synth/hold captures keep the old compute path unchanged.
+	 */
+	if (blob_n && op_src[0] != 's') {
 		memset(&pr, 0, sizeof(pr));
 		pr.dst_va = svc_gl.prog_va;
 		pr.len = blob_n;
@@ -7604,6 +7639,34 @@ static void svc_gl_flush(struct nv_vgpu_device *vgpu,
 	}
 	svc_gr_cand_capture(ch, &s2, n_recs ? &pr : NULL, n_recs, buf, len,
 			    push_va);
+	/*
+	 * r929 (Path A): a stream-derived capture (op_src=stream: the section
+	 * carried its own operands) is a raw 3D method window. Mark it for
+	 * verbatim replay - but only when the WHOLE push survived in raw[]
+	 * (len == push_n*4): a truncated window would feed the engine a
+	 * half-method stream. The window is SLICED from the section's own
+	 * C597 SET_OBJECT (svc_gl.start_off) through the section close: the
+	 * prelude before the bind carries the X server channel's own
+	 * host-sem + 2D/CE ops, whose semaphore VAs belong to that client's
+	 * VM and are unmapped in the replay channel (r929 v1: the first
+	 * host-sem write faulted FAULT_PDE @ 0x1_2000b000 and the method
+	 * walk died before any 3D method). Every VA the sliced window
+	 * references is covered by the candidate's own mapped pages. The
+	 * 448-word cap leaves headroom for the backend's 512-word method
+	 * block (2 bind words + the window + the 8-word release tail).
+	 * Draw-synth/hold captures are never marked.
+	 */
+	if (op_src[0] == 's' && svc_gr_cand.valid &&
+	    len == svc_gr_cand.push_n * 4 &&
+	    svc_gl.start_off + 8u <= at_off &&
+	    (at_off - svc_gl.start_off) / 4u <= 448u) {
+		svc_gr_cand.stream_3d = true;
+		svc_gr_cand.stream_off = svc_gl.start_off / 4u;
+		svc_gr_cand.stream_n = (at_off - svc_gl.start_off) / 4u;
+		pr_info("sema-gl: 3D stream marked h=0x%x push=0x%llx window=%u words @off=0x%x (verbatim replay from the C597 bind)\n",
+			ch->h_object, push_va, svc_gr_cand.stream_n,
+			svc_gl.start_off);
+	}
 out:
 	/*
 	 * SESSION 149 R15 (M1.1a): preserve the last valid release across
@@ -12384,6 +12447,7 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 				memset(&svc_gl, 0, sizeof(svc_gl));
 				svc_gl.seen = true;
 				svc_gl.subch = subch;
+				svc_gl.start_off = off;
 				svc_gl.rel_va = keep_rel;
 				svc_gl.rel_payload = keep_pay;
 				/*
@@ -20970,6 +21034,14 @@ struct svc_fwd_req {
 	u32 gr_push_n;
 	u32 gr_push_qmd_hdr;
 	u32 gr_push_qmd_end;
+	/*
+	 * r929 (GL 3D path): the captured raw 3D method window (gr_raw
+	 * words gr_stream_off..gr_stream_off+gr_stream_n) replays verbatim;
+	 * see struct gsp_phys_gr_submit.stream.
+	 */
+	bool gr_stream_3d;
+	u32 gr_stream_off;
+	u32 gr_stream_n;
 	u32 gr_raw[SVC_GR_PUSH_WORDS];
 	u64 gr_qmd_dev_va;
 	/*
@@ -23407,6 +23479,16 @@ static void svc_fwd_gr_work(void)
 	gs.raw_words = svc_fwd_req.gr_push_n;
 	gs.raw_qmd_hdr = svc_fwd_req.gr_push_qmd_hdr;
 	gs.raw_qmd_end = svc_fwd_req.gr_push_qmd_end;
+	/*
+	 * r929 (Path A): a 3D stream capture replays its raw window verbatim;
+	 * the backend emits SET_OBJECT C597 + the window + the release tail
+	 * instead of the compute prelude/QMD. The window is sliced from the
+	 * section's C597 bind; see svc_gl_flush.
+	 */
+	if (svc_fwd_req.gr_stream_3d) {
+		gs.stream = svc_fwd_req.gr_raw + svc_fwd_req.gr_stream_off;
+		gs.stream_n = svc_fwd_req.gr_stream_n;
+	}
 	gs.h_object = svc_fwd_req.gr_h_object;
 
 	/*
@@ -25750,6 +25832,10 @@ static int svc_gr_req_fill(struct nv_vgpu_device *vgpu,
 	svc_fwd_req.gr_push_n = svc_gr_cand.push_n;
 	svc_fwd_req.gr_push_qmd_hdr = svc_gr_cand.push_qmd_hdr;
 	svc_fwd_req.gr_push_qmd_end = svc_gr_cand.push_qmd_end;
+	/* r929 (Path A): carry the 3D method-window identity to the backend. */
+	svc_fwd_req.gr_stream_3d = svc_gr_cand.stream_3d;
+	svc_fwd_req.gr_stream_off = svc_gr_cand.stream_off;
+	svc_fwd_req.gr_stream_n = svc_gr_cand.stream_n;
 	memcpy(svc_fwd_req.gr_raw, svc_gr_cand.raw,
 	       sizeof(svc_fwd_req.gr_raw));
 	svc_fwd_req.gr_qmd_dev_va = svc_gr_cand.qmd_dev_va;
