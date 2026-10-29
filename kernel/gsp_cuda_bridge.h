@@ -15,7 +15,7 @@ struct nv_vgpu_device;
  * targeted resolve).
  */
 #define GSP_BRIDGE_INLINE_MAX	16
-#define GSP_BRIDGE_INLINE_BYTES	64
+#define GSP_BRIDGE_INLINE_BYTES	256
 
 struct gsp_bridge_inline {
 	u64 dst_va;

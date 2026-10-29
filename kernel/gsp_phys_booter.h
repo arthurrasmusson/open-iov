@@ -354,7 +354,7 @@ void gsp_phys_backend_relay_counters(u64 *requested, u64 *ok, u64 *verify_fail,
  */
 #define GSP_PHYS_GR_MAX_PAGES		16u
 #define GSP_PHYS_GR_MAX_INLINE		8u
-#define GSP_PHYS_GR_INLINE_BYTES	64u
+#define GSP_PHYS_GR_INLINE_BYTES	256u
 #define GSP_PHYS_GR_QMD_WORDS		64u
 /*
  * IQ2M sentinel: written to the inline-QMD destination's word 63 after the
