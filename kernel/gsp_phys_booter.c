@@ -1428,6 +1428,17 @@ bool gsp_phys_boot_requested(void)
 #define GSP_PHYS_RMCALL_HANDLE_USER_LANE_PM_FB		0xcaf000b8u
 #define GSP_PHYS_RMCALL_HANDLE_USER_LANE_FAULT_MEM0	0xcaf000c0u
 #define GSP_PHYS_RMCALL_HANDLE_USER_LANE_FAULT_MEM1	0xcaf000c4u
+/*
+ * Mode 35, graphics-execution plan §F first experiment: the TURING_A
+ * (0xc597, GR_OBJECT_TYPE_3D) class object constructed on the V7
+ * user-lane channel AFTER its promote - the missing half the mode-35
+ * capture never provided ("mode 35: ... the capture carries no 0xc597 on
+ * the user lane"). Best-effort like the TURING_COMPUTE_A: a rejection is
+ * logged and the lane keeps running; a construction on V7 must not hit
+ * the wired-golden deadlock class (m3a-m3g, that channel). 0xcaf00094 is
+ * free between 0xcaf00090 and 0xcaf000a0.
+ */
+#define GSP_PHYS_RMCALL_HANDLE_USER_LANE_GR3D		0xcaf00094u
 
 /*
  * Mode-35 V7 channel flags/privilege and fault/PM geometry, decoded from the
@@ -14777,6 +14788,35 @@ static int gsp_phys_rmcall_stage3(void __iomem *bar0)
 			} else {
 				boot_stage.rmcall_gr_object =
 					GSP_PHYS_RMCALL_HANDLE_USER_LANE_GR_OBJ;
+			}
+			/*
+			 * Graphics-execution plan §F first 3D-lane experiment:
+			 * construct the TURING_A (0xc597) class object on V7
+			 * after the accepted promote, through the same generic
+			 * alloc helper the golden lanes use. The plan's open
+			 * question is whether a 0xc597 construct on the
+			 * execution lane is accepted without the wired-golden
+			 * deadlock class; the result line below is the
+			 * experiment's evidence either way, and the construct
+			 * never gates the lane.
+			 */
+			{
+				u32 g3_rpc = 0, g3_status = 0;
+				int g3_ret = gsp_phys_rmcall_alloc_gr_object_class(bar0,
+						GSP_PHYS_RMCALL_CLASS_GR_3D,
+						GSP_PHYS_RMCALL_HANDLE_USER_LANE_GR3D,
+						GSP_PHYS_RMCALL_HANDLE_USER_LANE,
+						"mode 35 TURING_A on V7 (plan-F first 3D-lane experiment, after promote)",
+						&g3_rpc, &g3_status);
+
+				pr_info("vgsp-boot: rm-call: mode 35 plan-F experiment: TURING_A (0xc597) on V7 hChannel=0x%x -> ret=%d hObject=0x%x status=0x%x rpc_result=0x%x (%s)\n",
+					GSP_PHYS_RMCALL_HANDLE_USER_LANE,
+					g3_ret,
+					g3_ret ? 0 :
+						GSP_PHYS_RMCALL_HANDLE_USER_LANE_GR3D,
+					g3_status, g3_rpc,
+					g3_ret ? "rejected/absent; lane continues" :
+					"accepted; V7 carries a 3D class object for the method-stream replay");
 			}
 			pr_info("vgsp-boot: rm-call: mode 35: execution channel switched from V6 0x%x to V7 0x%x (captured flags=0x%x internalFlags=0x%x hContextShare=0x%x hVASpace=0, gpFifoVa=0x%llx entries=%u, sysmem USERD, sysmem instance/ramfc (m62 readback), TURING_COMPUTE_A 0x%x); V6 stays allocated and unscheduled, stage 4 + forwarding run on V7\n",
 				boot_stage.rmcall_channel,
