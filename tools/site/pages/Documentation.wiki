@@ -3,10 +3,11 @@
 This is the index of the Open-IOV wiki. If you are new, read '''[[Project Status]]''' first, then '''[[System Overview]]'''. The wiki is a curated public view of the project's maintained documentation; each page names its canonical document in the [https://git.vgpu.io/open-iov.git/ repository].
 
 == Start here ==
+* [[Project Goals]] — what Open-IOV is for, and the status of each goal
 * [[Project Status]] — what works today, what is in progress, what is not started
 * [[Install and First Run]] — build, load, and a stock guest driver in about half an hour
 * [[System Overview]] — the architecture in one page
-* [[FAQ]] — common questions, including "why is nvidia-smi working but CUDA not?"
+* [[FAQ]] — common questions, including the current state of CUDA and 3D
 
 == Architecture ==
 * [[System Overview]] — principle, layer map, data flows
@@ -19,10 +20,18 @@ This is the index of the Open-IOV wiki. If you are new, read '''[[Project Status
 * [[GMMU Multi-Tenant Protection]] — isolation design for multiple VMs and tenants
 * [[Physical GPU Backend and Guest Wiring]] — how guest work reaches real hardware
 * [[Guest Driver Lifecycle: A Field Guide]] — boot to CUDA, with real control IDs and log signatures
+* [[Performance]] — the cost model, tracing, gaps and improvement programme
+* [[Interfaces and Stability]] — which surfaces are contracts, which may change
 
 == CUDA ==
 * [[CUDA Userspace Driver]] — the <code>libcuda.so</code> deep dive
-* [[The Execution Frontier]] — the GR compute-launch chain and its current wall
+* [[The Execution Frontier]] — the GR compute-launch chain and its leading edge
+
+== Graphics ==
+* [[Graphics Execution]] — how OpenGL/Vulkan draw commands reach the physical engines
+* [[OpenGL]] — the stock guest GL stack on the emulated vGPU
+* [[Vulkan]] — the guest Vulkan pipeline on the emulated vGPU
+* [[DirectX]] — the Windows/DirectX target
 
 == Firmware interoperability ==
 * [[GSP 570.144W Firmware Analysis]] — how the 28.5 MB image was decompiled and mapped

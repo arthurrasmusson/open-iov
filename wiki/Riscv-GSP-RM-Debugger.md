@@ -4,7 +4,7 @@
 >
 > **Development-only.** Host-side tooling that is never shipped, never a driver dependency and never present in a guest; interfaces and file formats may change without notice.
 >
-> Status: 2026-10-12, tree `master @ 2f066727`. Tags: `[live]` recorded QEMU sessions; `[design]` device model and custom simulator are roadmap.
+> Status: 2026-10-30, tree `master @ b4930168`. Tags: `[live]` recorded QEMU sessions; `[wip]` partial device model; `[design]` full device model and custom simulator are roadmap.
 
 ## 1. What it is
 
@@ -21,7 +21,15 @@ Its purpose is **capturing how the firmware server behaves, repeatably and safel
 
 ## 2. What it is not
 
-* **Not a GSP boot environment.** QEMU `virt` has no falcon windows, WPR2, CSB/TRANSCOM, PMU, timers or FB DMA. `probe` reports exactly where the real image first diverges (for the TU104 570.144 image: a load-access fault at firmware vaddr `0x4009014` reading `0x2000000000000A00`) — expected data, not a boot. A device model is a roadmap item, not a claim.
+* **Not a complete GSP boot environment.** QEMU `virt` has no falcon windows,
+  WPR2, CSB/TRANSCOM, PMU, timers or FB DMA. `probe` reports exactly where the
+  real image first diverges (for the TU104 570.144 image: a load-access fault
+  at firmware vaddr `0x4009014` reading `0x2000000000000A00`) — expected data,
+  not a boot. A **partial device model** ("S1") exists and boots the real
+  image natively through its relocation copy on the simulator's boot ladder
+  ([`../debug/risc-v-gsp-rm-vm/docs/36-GSP-DEVICE-MODEL.md`](../debug/risc-v-gsp-rm-vm/docs/36-GSP-DEVICE-MODEL.md));
+  the message-loop rungs and the remaining device environment are roadmap,
+  not claims.
 * **Not a timing model.** Do not infer latency, jitter or concurrency behaviour from it; its in-scope conclusions are execution flow and memory side effects.
 * **Not a replacement for Ghidra or the guest diagnostics.** Ghidra answers *what is the code*; risc-v-gsp-rm-debugger answers *what did it do*; the guest driver remains the oracle for guest-side behaviour.
 * **Not a hardware or security tool.** It never attaches to a real GPU, a guest, a kernel module or an mdev, and it is never a security or confidentiality boundary.
@@ -112,7 +120,15 @@ Rules that make a session usable as evidence:
 * **Bounded everywhere.** Runs have durations and stop caps; reads and snapshots have size caps; a wedged target is left stopped and restarted clean rather than poked.
 * **Local only.** The Ghidra bridge is a localhost transport, unauthenticated by design; never expose it on a network interface.
 * **No confidentiality claims.** The tool is a study environment; never use injection to defeat a hardware security boundary.
-* **Status.** The audited v0.1 surfaces are the CLI and the session format. Working and live-verified: hooks/watchpoints, memory tools, sessions, declarative probes, plugins, remote calls, run-to-cursor, the injection SDK, the Ghidra bridges, the first-fault probe and the instruction/access trace. The device model, the custom simulator and serving full host message traffic remain roadmap; porting and packaging scaffolds are pilot-status. Treat interface changes as reviewed events.
+* **Status.** The audited surfaces are the CLI and the session format.
+  Working and live-verified: hooks/watchpoints, memory tools, sessions,
+  declarative probes, plugins, remote calls, run-to-cursor, the injection
+  SDK, the Ghidra bridges, the first-fault probe and the instruction/access
+  trace. A partial device model boots the real GSP image through its
+  relocation-copy rung deterministically; the message loop, the custom
+  simulator and serving full host message traffic remain roadmap; porting and
+  packaging scaffolds are pilot-status. Treat interface changes as reviewed
+  events.
 
 ## 9. Related documentation
 

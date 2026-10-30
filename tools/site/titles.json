@@ -16,6 +16,9 @@
     "vGPU-IO-Integration-Guide.md": "VGPU-IO Integration Guide",
     "WPR-Management.md": "WPR Management",
     "Project-Status.md": "Project Status",
+    "Project-Goals.md": "Project Goals",
+    "Performance.md": "Performance",
+    "Interfaces-and-Stability.md": "Interfaces and Stability",
     "Install-and-First-Run.md": "Install and First Run",
     "FAQ.md": "FAQ",
     "System-Overview.md": "System Overview",
@@ -23,6 +26,10 @@
     "Glossary.md": "Glossary",
     "Reference-Glossary.md": "Glossary",
     "Execution-Frontier.md": "The Execution Frontier",
+    "Graphics-Execution.md": "Graphics Execution",
+    "OpenGL.md": "OpenGL",
+    "Vulkan.md": "Vulkan",
+    "DirectX.md": "DirectX",
     "Host-Module.md": "The Host Module (vgsp.ko)",
     "Guest-Stack-and-CUDASW.md": "The Guest Stack and CUDASW",
     "UVM-in-the-Guest.md": "UVM in the Guest",
@@ -33,7 +40,9 @@
     "HAAEEP-and-Collaboration.md": "HAAEEP and Collaboration"
   },
   "mermaid_images": {
-    "Execution-Plane.md": "[[File:The-vGSP-Execution-Plane-diagram.png|frameless|center|upright=2.2|The vGSP execution plane (vEP): one CUDA launch, end to end.]]"
+    "Execution-Plane.md": "[[File:The-vGSP-Execution-Plane-diagram.png|frameless|center|upright=2.2|The vGSP execution plane (vEP): one CUDA launch, end to end.]]",
+    "Graphics-Execution.md": "[[File:Open-IOV-graphics-execution-paths.png|frameless|center|upright=2.2|The graphics execution paths: guest OpenGL/Vulkan/CUDA commands to the physical engines, and completions back.]]",
+    "Vulkan.md": "[[File:Open-IOV-vulkan-submit-path.png|frameless|center|upright=2.2|One Vulkan queue submit end to end on the emulated vGPU.]]"
   },
   "doc_pages": {    "docs/README.md": "Documentation",
     "docs/03-architecture/01-system-overview.md": "System Overview",

@@ -19,11 +19,11 @@
  },
  "CUDA Userspace Driver": {
   "file": "CUDA-Userspace-Driver.wiki",
-  "new_revid": 23998,
-  "old_revid": 23963,
-  "source_sha": "d467dbcd9f323768",
-  "summary": "Status refresh 2026-10-20: guest CUDA kernels execute on the physical GPU (vector-add/matmul/transformer green); boot-poisoning defect fixed",
-  "timestamp": "2026-10-20T09:19:03Z",
+  "new_revid": 24014,
+  "old_revid": 23998,
+  "source_sha": "8703a12fa11674f0",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:25Z",
   "title": "CUDA Userspace Driver"
  },
  "Community": {
@@ -35,13 +35,22 @@
   "timestamp": "2026-10-12T04:40:27Z",
   "title": "Community"
  },
+ "DirectX": {
+  "file": "DirectX.wiki",
+  "new_revid": 24007,
+  "old_revid": null,
+  "source_sha": "0b5540b83a100148",
+  "summary": "New page (2026-10-30 wiki refresh): DirectX",
+  "timestamp": "2026-10-30T17:05:03Z",
+  "title": "DirectX"
+ },
  "Documentation": {
   "file": "Documentation.wiki",
-  "new_revid": 23974,
-  "old_revid": 23930,
-  "source_sha": "28a5145b53d94c28",
-  "summary": "Fix repository links to the cgit tree/repo URLs",
-  "timestamp": "2026-10-12T04:40:25Z",
+  "new_revid": 24026,
+  "old_revid": 23974,
+  "source_sha": "62069a87325561c8",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:43Z",
   "title": "Documentation"
  },
  "Error Codes": {
@@ -55,11 +64,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 23968,
+  "new_revid": 24017,
   "old_revid": 23968,
-  "source_sha": "02b90d88b6c94c84",
-  "summary": "Fix repository links: point to the cgit tree URLs",
-  "timestamp": "2026-10-12T04:40:08Z",
+  "source_sha": "c1c84bf09feb6acb",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:29Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -100,11 +109,11 @@
  },
  "GSP and GSP-RM": {
   "file": "GSP-and-GSP-RM.wiki",
-  "new_revid": 23977,
-  "old_revid": 23943,
-  "source_sha": "e9bd4bdc8de69c62",
-  "summary": "Fix repository links: point to the cgit tree URLs",
-  "timestamp": "2026-10-12T04:40:55Z",
+  "new_revid": 24010,
+  "old_revid": 23977,
+  "source_sha": "0019a098ff128830",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:19Z",
   "title": "GSP and GSP-RM"
  },
  "Glossary": {
@@ -116,31 +125,40 @@
   "timestamp": "2026-10-12T04:41:01Z",
   "title": "Glossary"
  },
+ "Graphics Execution": {
+  "file": "Graphics-Execution.wiki",
+  "new_revid": 24004,
+  "old_revid": null,
+  "source_sha": "c3418a7220f62d10",
+  "summary": "New page (2026-10-30 wiki refresh): Graphics Execution",
+  "timestamp": "2026-10-30T17:04:57Z",
+  "title": "Graphics Execution"
+ },
  "Guest Driver Lifecycle: A Field Guide": {
   "file": "Driver-Lifecycle-Field-Guide.wiki",
-  "new_revid": 23964,
+  "new_revid": 24019,
   "old_revid": 23964,
-  "source_sha": "518c07ce20d3b840",
-  "summary": "Fix repository links: point to the cgit tree URLs",
-  "timestamp": "2026-10-12T04:40:06Z",
+  "source_sha": "f24d66bd99dce76f",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:32Z",
   "title": "Guest Driver Lifecycle: A Field Guide"
  },
  "HAAEEP and Collaboration": {
   "file": "HAAEEP-and-Collaboration.wiki",
-  "new_revid": 23979,
-  "old_revid": 23945,
-  "source_sha": "cd1d9dfd41b1e6b6",
-  "summary": "Fix repository links: point to the cgit tree URLs",
-  "timestamp": "2026-10-12T04:40:56Z",
+  "new_revid": 24023,
+  "old_revid": 23979,
+  "source_sha": "20990217e179badc",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:38Z",
   "title": "HAAEEP and Collaboration"
  },
  "Hardware and Software Matrix": {
   "file": "Hardware-Software-Matrix.wiki",
-  "new_revid": 23980,
-  "old_revid": 23946,
-  "source_sha": "899c86d3ae612537",
-  "summary": "Fix repository links: point to the cgit tree URLs",
-  "timestamp": "2026-10-12T04:40:57Z",
+  "new_revid": 24022,
+  "old_revid": 23980,
+  "source_sha": "fc7ff074320feafb",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:37Z",
   "title": "Hardware and Software Matrix"
  },
  "Install and First Run": {
@@ -151,6 +169,15 @@
   "summary": "Fix repository links: point to the cgit tree URLs",
   "timestamp": "2026-10-12T04:40:58Z",
   "title": "Install and First Run"
+ },
+ "Interfaces and Stability": {
+  "file": "Interfaces-and-Stability.wiki",
+  "new_revid": 24009,
+  "old_revid": null,
+  "source_sha": "5e16ac6f098129ce",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:17Z",
+  "title": "Interfaces and Stability"
  },
  "Introduction to GMMU": {
   "file": "Introduction-to-GMMU.wiki",
@@ -163,20 +190,20 @@
  },
  "Main Page": {
   "file": "Main-Page.wiki",
-  "new_revid": 24000,
-  "old_revid": 23972,
-  "source_sha": "2e8171cab56c394c",
-  "summary": "Status table refresh 2026-10-20: guest CUDA kernel execution working",
-  "timestamp": "2026-10-20T09:19:09Z",
+  "new_revid": 24025,
+  "old_revid": 24000,
+  "source_sha": "2418a3483e61245d",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:41Z",
   "title": "Main Page"
  },
  "MediaWiki:Sidebar": {
   "file": "MediaWiki-Sidebar.wiki",
-  "new_revid": 23976,
-  "old_revid": 23906,
-  "source_sha": "73777ab1026c6dc6",
-  "summary": "Fix repository links to the cgit tree/repo URLs",
-  "timestamp": "2026-10-12T04:40:28Z",
+  "new_revid": 24027,
+  "old_revid": 23976,
+  "source_sha": "677c7b51253fd6a5",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:44Z",
   "title": "MediaWiki:Sidebar"
  },
  "Migration Protocol": {
@@ -190,29 +217,56 @@
  },
  "Open-IOV:About": {
   "file": "Open-IOV-About.wiki",
-  "new_revid": 23973,
-  "old_revid": 23929,
-  "source_sha": "2cba9bbf3ab93ecf",
-  "summary": "Fix repository links to the cgit tree/repo URLs",
-  "timestamp": "2026-10-12T04:40:24Z",
+  "new_revid": 24028,
+  "old_revid": 23973,
+  "source_sha": "78307e495e4241ab",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:46Z",
   "title": "Open-IOV:About"
+ },
+ "OpenGL": {
+  "file": "OpenGL.wiki",
+  "new_revid": 24005,
+  "old_revid": null,
+  "source_sha": "9b1bdc8f09c43277",
+  "summary": "New page (2026-10-30 wiki refresh): OpenGL",
+  "timestamp": "2026-10-30T17:04:59Z",
+  "title": "OpenGL"
+ },
+ "Performance": {
+  "file": "Performance.wiki",
+  "new_revid": 24008,
+  "old_revid": null,
+  "source_sha": "f2b44ad5e7ccaeb0",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:16Z",
+  "title": "Performance"
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 23999,
-  "old_revid": 23985,
-  "source_sha": "d762abd50cef636d",
-  "summary": "Status refresh 2026-10-20: guest CUDA kernels execute on the physical GPU (vector-add/matmul/transformer green); boot-poisoning defect fixed",
-  "timestamp": "2026-10-20T09:19:05Z",
+  "new_revid": 24015,
+  "old_revid": 23999,
+  "source_sha": "059030d7cb01f248",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:26Z",
   "title": "Physical GPU Backend and Guest Wiring"
+ },
+ "Project Goals": {
+  "file": "Project-Goals.wiki",
+  "new_revid": 24003,
+  "old_revid": null,
+  "source_sha": "8392f8beadbe9b45",
+  "summary": "New page (2026-10-30 wiki refresh): Project Goals",
+  "timestamp": "2026-10-30T17:04:55Z",
+  "title": "Project Goals"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 23997,
-  "old_revid": 23986,
-  "source_sha": "cb714adeebcfdc33",
-  "summary": "Status refresh 2026-10-20: guest CUDA kernels execute on the physical GPU (vector-add/matmul/transformer green); boot-poisoning defect fixed",
-  "timestamp": "2026-10-20T09:19:01Z",
+  "new_revid": 24011,
+  "old_revid": 23997,
+  "source_sha": "eb7a5ff2ceed506d",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:21Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -226,11 +280,11 @@
  },
  "System Overview": {
   "file": "System-Overview.wiki",
-  "new_revid": 23990,
-  "old_revid": 23956,
-  "source_sha": "f2658a051178f477",
-  "summary": "Fix repository links: point to the cgit tree URLs",
-  "timestamp": "2026-10-12T04:41:02Z",
+  "new_revid": 24016,
+  "old_revid": 23990,
+  "source_sha": "262f756d3638e4a4",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:28Z",
   "title": "System Overview"
  },
  "Template:About message": {
@@ -262,47 +316,47 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 23996,
-  "old_revid": 23966,
-  "source_sha": "8c0007ec287387b9",
-  "summary": "Status refresh 2026-10-20: guest CUDA kernels execute on the physical GPU (vector-add/matmul/transformer green); boot-poisoning defect fixed",
-  "timestamp": "2026-10-20T09:19:00Z",
+  "new_revid": 24012,
+  "old_revid": 23996,
+  "source_sha": "b204f91275834f9f",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:22Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
   "file": "Guest-Stack-and-CUDASW.wiki",
-  "new_revid": 23978,
-  "old_revid": 23944,
-  "source_sha": "40480b8806fd7de5",
-  "summary": "Fix repository links: point to the cgit tree URLs",
-  "timestamp": "2026-10-12T04:40:56Z",
+  "new_revid": 24018,
+  "old_revid": 23978,
+  "source_sha": "2683360ca15b4995",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:31Z",
   "title": "The Guest Stack and CUDASW"
  },
  "The Host Module (vgsp.ko)": {
   "file": "Host-Module.wiki",
-  "new_revid": 23981,
-  "old_revid": 23947,
-  "source_sha": "ede82920d8920b8f",
-  "summary": "Fix repository links: point to the cgit tree URLs",
-  "timestamp": "2026-10-12T04:40:57Z",
+  "new_revid": 24021,
+  "old_revid": 23981,
+  "source_sha": "e2af9d5d4ca0d65f",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:35Z",
   "title": "The Host Module (vgsp.ko)"
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 23967,
+  "new_revid": 24013,
   "old_revid": 23967,
-  "source_sha": "f2b7e219c1b3b18a",
-  "summary": "Fix repository links: point to the cgit tree URLs",
-  "timestamp": "2026-10-12T04:40:08Z",
+  "source_sha": "f6df28da809fbc57",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:23Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {
   "file": "UVM-in-the-Guest.wiki",
-  "new_revid": 23991,
-  "old_revid": 23957,
-  "source_sha": "46ea1e4d85c342e5",
-  "summary": "Fix repository links: point to the cgit tree URLs",
-  "timestamp": "2026-10-12T04:41:02Z",
+  "new_revid": 24020,
+  "old_revid": 23991,
+  "source_sha": "70774393afbe8e1f",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:34Z",
   "title": "UVM in the Guest"
  },
  "VGPU-IO Integration Guide": {
@@ -313,6 +367,15 @@
   "summary": "Fix repository links: point to the cgit tree URLs",
   "timestamp": "2026-10-12T04:41:03Z",
   "title": "VGPU-IO Integration Guide"
+ },
+ "Vulkan": {
+  "file": "Vulkan.wiki",
+  "new_revid": 24006,
+  "old_revid": null,
+  "source_sha": "d94fa2d2b85e4057",
+  "summary": "New page (2026-10-30 wiki refresh): Vulkan",
+  "timestamp": "2026-10-30T17:05:01Z",
+  "title": "Vulkan"
  },
  "WPR Management": {
   "file": "WPR-Management.wiki",
@@ -325,11 +388,11 @@
  },
  "risc-v-gsp-rm-debugger": {
   "file": "Riscv-GSP-RM-Debugger.wiki",
-  "new_revid": 23989,
-  "old_revid": 23955,
-  "source_sha": "5482a72b81b0e4e6",
-  "summary": "Fix repository links: point to the cgit tree URLs",
-  "timestamp": "2026-10-12T04:41:01Z",
+  "new_revid": 24024,
+  "old_revid": 23989,
+  "source_sha": "fcd6dc67e49c8d1f",
+  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
+  "timestamp": "2026-10-30T17:06:40Z",
   "title": "risc-v-gsp-rm-debugger"
  }
 }

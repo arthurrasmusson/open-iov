@@ -1,5 +1,6 @@
 * navigation
 ** mainpage|mainpage-description
+** Project Goals
 ** Project Status
 ** Documentation
 ** FAQ
@@ -15,6 +16,13 @@
 ** UVM in the Guest
 ** Physical GPU Backend and Guest Wiring
 ** The Execution Frontier
+** Performance
+** Interfaces and Stability
+* Graphics
+** Graphics Execution
+** OpenGL
+** Vulkan
+** DirectX
 * Project
 ** Open-IOV:About|About Open-IOV
 ** Install and First Run
