@@ -184,6 +184,10 @@ struct gsp_rm_emu {
 	u64		ctrl_fwd_fallback;	/* forward attempt used emulation */
 	u64		ctrl_fwd_timeout;	/* fallbacks caused by a backend timeout */
 
+	/* NV2080_CTRL_CMD_INTERNAL_INIT_USER_SHARED_DATA bookkeeping */
+	u64		rusd_phys_addr;	/* last registered RUSD phys address */
+	bool		rusd_init_seen;	/* a registration was acknowledged */
+
 	/*
 	 * NV01_EVENT objects (class 0x5, allocated via class 0x79 in the
 	 * guest ABI). Each carries {hSrcResource, notifyIndex, data}; the
