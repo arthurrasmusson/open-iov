@@ -372,8 +372,12 @@ void gsp_phys_backend_relay_counters(u64 *requested, u64 *ok, u64 *verify_fail,
  * r929: grown 256 -> 512 dwords so a whole GL 3D section push (the observed
  * X server one-shot is 1524 B = 381 dwords) survives in the captured raw
  * tail; the raw window is the source of the 3D method-stream replay.
+ * SESSION 153-CONTINUED-45: 512 -> 2048 dwords (8 KB) for the DIRECT GL
+ * client's 5016-7144 B render pushes (glcore); the raw window must carry
+ * the whole push for the section capture's `len == push_n*4` gate. Must
+ * equal SVC_GR_PUSH_WORDS (static_assert in gsp_sema_service.c).
  */
-#define GSP_PHYS_GR_RAW_WORDS		512u
+#define GSP_PHYS_GR_RAW_WORDS		2048u
 
 /*
  * B-2 (large-operand data path): the grown, boot-fixed GR data-bounce region.

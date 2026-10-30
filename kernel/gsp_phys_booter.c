@@ -5010,7 +5010,7 @@ static void gsp_phys_pbdma_fault_dump(u32 chid)
 		u32 pbcnt = readl(bar0 + b + 0x088u);
 		u32 pbd0 = readl(bar0 + b + 0x08cu);
 		u32 hdrsh = readl(bar0 + b + 0x118u);
-		u32 fetch64 = ((pbfhi & 0xffu) << 32) | (pbf & ~3u);
+		u32 fetch64 = ((u64)(pbfhi & 0xffu) << 32) | (pbf & ~3u);
 
 		if (!intr0 && !pbf && !hdrsh && !pbhd)
 			continue;
@@ -17072,6 +17072,26 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 				pr_info("vgsp-gr: 3D STREAM replay h=0x%x push=0x%llx class=0xc597 window=%u words=%u verbatim (no prelude/QMD)\n",
 					req->h_object, req->push_va,
 					win3d_n, (u32)(p - pb));
+			}
+			/*
+			 * SESSION 153-CONTINUED-45 diag: the exact block the
+			 * PBDMA fetches (first/last window words). The beef
+			 * family's replay schedule-stalls (grfifo frozen) while
+			 * the X family's retires; this dump is the content A/B
+			 * behind that divergence. Bounded per boot.
+			 */
+			if (gr3d_log < 16) {
+				u32 wi;
+
+				pr_info("vgsp-gr: 3DSTREAM hdr=%08x %08x win0..9=",
+					pb[0], pb[1]);
+				for (wi = 0; wi < 10 && wi < win3d_n; wi++)
+					pr_cont("%08x ", win3d[wi]);
+				pr_cont("| tail=");
+				for (wi = (win3d_n > 10 ? win3d_n - 10 : 0);
+				     wi < win3d_n; wi++)
+					pr_cont("%08x ", win3d[wi]);
+				pr_cont("\n");
 			}
 		}
 		return (u32)(p - pb);
