@@ -46,11 +46,11 @@
  },
  "Documentation": {
   "file": "Documentation.wiki",
-  "new_revid": 24026,
-  "old_revid": 23974,
-  "source_sha": "62069a87325561c8",
-  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
-  "timestamp": "2026-10-30T17:06:43Z",
+  "new_revid": 24031,
+  "old_revid": 24026,
+  "source_sha": "04de62980311a5e4",
+  "summary": "2026-10-30 wiki refresh: add Project Plan page (phases, gates, workstreams, next steps)",
+  "timestamp": "2026-10-30T17:12:05Z",
   "title": "Documentation"
  },
  "Error Codes": {
@@ -190,20 +190,20 @@
  },
  "Main Page": {
   "file": "Main-Page.wiki",
-  "new_revid": 24025,
-  "old_revid": 24000,
-  "source_sha": "2418a3483e61245d",
-  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
-  "timestamp": "2026-10-30T17:06:41Z",
+  "new_revid": 24030,
+  "old_revid": 24025,
+  "source_sha": "73ae8e2c1f093423",
+  "summary": "2026-10-30 wiki refresh: add Project Plan page (phases, gates, workstreams, next steps)",
+  "timestamp": "2026-10-30T17:12:04Z",
   "title": "Main Page"
  },
  "MediaWiki:Sidebar": {
   "file": "MediaWiki-Sidebar.wiki",
-  "new_revid": 24027,
-  "old_revid": 23976,
-  "source_sha": "677c7b51253fd6a5",
-  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
-  "timestamp": "2026-10-30T17:06:44Z",
+  "new_revid": 24032,
+  "old_revid": 24027,
+  "source_sha": "290bc8a24b8ab97c",
+  "summary": "2026-10-30 wiki refresh: add Project Plan to sidebar",
+  "timestamp": "2026-10-30T17:12:10Z",
   "title": "MediaWiki:Sidebar"
  },
  "Migration Protocol": {
@@ -259,6 +259,15 @@
   "summary": "New page (2026-10-30 wiki refresh): Project Goals",
   "timestamp": "2026-10-30T17:04:55Z",
   "title": "Project Goals"
+ },
+ "Project Plan": {
+  "file": "Project-Plan.wiki",
+  "new_revid": 24029,
+  "old_revid": null,
+  "source_sha": "0440c98d1b4927fa",
+  "summary": "2026-10-30 wiki refresh: add Project Plan page (phases, gates, workstreams, next steps)",
+  "timestamp": "2026-10-30T17:12:02Z",
+  "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",

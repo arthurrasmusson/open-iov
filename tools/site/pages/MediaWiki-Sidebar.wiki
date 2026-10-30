@@ -1,6 +1,7 @@
 * navigation
 ** mainpage|mainpage-description
 ** Project Goals
+** Project Plan
 ** Project Status
 ** Documentation
 ** FAQ

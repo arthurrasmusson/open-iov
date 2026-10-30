@@ -4,6 +4,7 @@ This is the index of the Open-IOV wiki. If you are new, read '''[[Project Status
 
 == Start here ==
 * [[Project Goals]] — what Open-IOV is for, and the status of each goal
+* [[Project Plan]] — the phases, gates, workstreams and what is next
 * [[Project Status]] — what works today, what is in progress, what is not started
 * [[Install and First Run]] — build, load, and a stock guest driver in about half an hour
 * [[System Overview]] — the architecture in one page

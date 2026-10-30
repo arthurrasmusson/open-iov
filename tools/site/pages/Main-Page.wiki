@@ -13,6 +13,7 @@ The only new component is one host kernel module (<code>vgsp.ko</code>), which i
 
 == Start here ==
 * '''[[Project Goals]]''' — what Open-IOV is for, and the status of each goal.
+* '''[[Project Plan]]''' — how the work is sequenced, gated, and what is next.
 * '''[[Project Status]]''' — the honest, dated state of the project.
 * '''[[Install and First Run]]''' — fresh host to a stock guest driver in about half an hour.
 * '''[[System Overview]]''' — how Open-IOV works, in one page.
