@@ -369,6 +369,16 @@ void gsp_phys_backend_relay_counters(u64 *requested, u64 *ok, u64 *verify_fail,
 #define GSP_PHYS_GR_QMD_SENTINEL_WORD	63u
 #define GSP_PHYS_GR_QMD_WORD_NONE	0xffffffffu
 /*
+ * SESSION 153-CONTINUED-61: dedicated backend verdict for the 3D-window
+ * MISS-ABORT (gsp_phys_rmcall_gr_miss_abort): the launch was NOT submitted
+ * because a window/attr operand's page is still unresolved. The sema
+ * service uses this code to keep the captured candidate armed (re-arm)
+ * instead of consuming it with a software completion, so the forward path
+ * retries the same chunk once the pin demand resolves the page. -ENOMSG
+ * is returned by no other path on this interface.
+ */
+#define GSP_PHYS_GR_RC_MISSABORT	(-ENOMSG)
+/*
  * r929: grown 256 -> 512 dwords so a whole GL 3D section push (the observed
  * X server one-shot is 1524 B = 381 dwords) survives in the captured raw
  * tail; the raw window is the source of the 3D method-stream replay.
