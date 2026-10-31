@@ -21878,6 +21878,46 @@ gr_page_unmapped:
 			}
 		}
 		/*
+		 * SESSION 153-CONTINUED-56: bounded RAW (pre-drop, pre-reloc)
+		 * window dump so the emitted window can be diffed against the
+		 * client's authentic bytes. r1091 faulted at method 0x1168
+		 * (SET_VERTEX_ATTRIBUTE_A(2)) with Data 00000000 in the emitted
+		 * stream; this copy tells whether that zero is the client's own
+		 * value or an emission artifact (drop/reloc/align).
+		 */
+		{
+			static u32 gr3d_raw_log;
+			u32 wi;
+
+			if (gr3d_raw_log < 8) {
+				gr3d_raw_log++;
+				pr_info("vgsp-gr: 3D raw dump h=0x%x push=0x%llx words=%u\n",
+					req->h_object, req->push_va,
+					req->stream_n);
+				for (wi = 0;
+				     wi + 16 <= req->stream_n && wi < 448;
+				     wi += 16)
+					pr_info("vgsp-gr: 3D raw[%3u]: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
+						wi,
+						req->stream[wi + 0],
+						req->stream[wi + 1],
+						req->stream[wi + 2],
+						req->stream[wi + 3],
+						req->stream[wi + 4],
+						req->stream[wi + 5],
+						req->stream[wi + 6],
+						req->stream[wi + 7],
+						req->stream[wi + 8],
+						req->stream[wi + 9],
+						req->stream[wi + 10],
+						req->stream[wi + 11],
+						req->stream[wi + 12],
+						req->stream[wi + 13],
+						req->stream[wi + 14],
+						req->stream[wi + 15]);
+			}
+		}
+		/*
 		 * SESSION 153-CONTINUED-11: bounded raw window dump - the
 		 * exact C597 method stream the engine walks (program binds
 		 * 0x2014/0x2018+j*0x40, SET_PIPELINE_SHADER 0x2000+j*0x40,
