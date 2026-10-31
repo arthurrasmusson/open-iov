@@ -1954,6 +1954,41 @@ bool gsp_phys_guest_ram_active(void)
 EXPORT_SYMBOL_GPL(gsp_phys_guest_ram_active);
 
 /*
+ * Highest GPA any registered guest-RAM range covers. Conservative global
+ * bound (max across the legacy and every per-mdev record) for consumers that
+ * only need to reject translations pointing past RAM - e.g. the sema push
+ * read's PA ceiling (r1127: a stale VAS walk answered 0x23921d000 = 8.89 GB
+ * for the beef setup push; with the 8/10 GB guest layout the answer is
+ * inside the registered ranges and reads padding zeros, so no bound alone
+ * fixes it - the repeated-zero invalidation does - but any answer ABOVE
+ * this top can never read content). 0 when nothing is registered.
+ */
+u64 gsp_phys_guest_ram_top(void)
+{
+	u64 top = 0;
+	unsigned int i, j;
+
+	mutex_lock(&guest_ram_lock);
+	for (i = 0; i < GSP_PHYS_GUEST_RAM_MDEVS + 1; i++) {
+		const struct gsp_phys_guest_ram_rec *rec =
+			(i == 0) ? &guest_ram_legacy : &guest_ram_mdevs[i - 1];
+
+		if (!rec->file)
+			continue;
+		for (j = 0; j < rec->ranges_n; j++) {
+			u64 end = rec->ranges[j].gpa_base +
+				  rec->ranges[j].size;
+
+			if (end > top)
+				top = end;
+		}
+	}
+	mutex_unlock(&guest_ram_lock);
+	return top;
+}
+EXPORT_SYMBOL_GPL(gsp_phys_guest_ram_top);
+
+/*
  * Lock-safe one-line snapshot for the gsp-phys-state dump: active flag,
  * path, range count and every range (gpa/offset/size). With only the legacy
  * record configured (the one-mdev campaign) the output is byte-identical to

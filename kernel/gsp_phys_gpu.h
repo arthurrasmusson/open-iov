@@ -516,6 +516,15 @@ bool gsp_phys_guest_ram_active(void);
 void gsp_phys_guest_ram_state(char *buf, size_t len);
 
 /*
+ * Highest GPA any registered guest-RAM range covers (max of gpa_base+size
+ * across every active record; 0 when nothing is registered). A GPA at or
+ * above this can never hold guest content - the backing file's padding
+ * reads as zeros - so translation consumers use it to reject walk/pin
+ * answers that point past the registered RAM.
+ */
+u64 gsp_phys_guest_ram_top(void);
+
+/*
  * Open-mdev helpers for the per-mdev debugfs selector and the single-guest
  * guards: count the mdevs whose VFIO device is open, or resolve one open
  * mdev by its device name (the mdev UUID). The returned device is not
