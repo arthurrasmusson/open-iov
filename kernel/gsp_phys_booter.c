@@ -17503,14 +17503,37 @@ MODULE_PARM_DESC(sema_gl_mme_call_drop,
 	"Drop CALL_MME_MACRO/DATA runs of stubbed slots from emitted 3D windows (prevents the noop-stub parameter-port stall; default 1)");
 
 /*
+ * SESSION 153-CONTINUED-70: per-slot macro re-enable mask, one slot at a
+ * time. The r1142-r1144 state drops EVERY stubbed-slot CALL run: the window
+ * retires on real HW (~94 us) but the macros that expand the driver's
+ * per-draw state (vertex stream binds, constant binds, ...) never execute,
+ * so no state the draw needs exists and every launch still stores 0 pages.
+ * A slot named in this mask is never treated as stubbed: its
+ * CALL_MME_MACRO/DATA words stay in the emitted window and the engine
+ * executes the macro against the replayed context (SA RAM + IR program as
+ * the client's own uploads left them; a slot the client never uploaded
+ * reads SA=0 exactly like silicon and lands in macro 0). A/B one bit per
+ * cycle; keep the proven-good set empty until the offline MME64 sim has
+ * shown the slot's macro emits sane methods for its caller args.
+ */
+static u64 gsp_phys_rmcall_gr_keep_mask;
+module_param_named(sema_gl_mme_keep_mask, gsp_phys_rmcall_gr_keep_mask,
+		   ullong, 0644);
+MODULE_PARM_DESC(sema_gl_mme_keep_mask,
+	"Slots whose CALL_MME_MACRO/DATA runs are never dropped/stubbed (u64 bitmask; one slot at a time for macro re-enable)");
+
+/*
  * The same stubbed-slot predicate the launch builder applies (see the
  * sa_stub emit decision): a slot is stubbed when stubbing is on and either
  * the all-slots knob is set, the capture holds no SA entry, or the IR
- * instruction the entry names never entered the replay.
+ * instruction the entry names never entered the replay. A kept slot
+ * (sema_gl_mme_keep_mask) is never stubbed.
  */
 static bool gsp_phys_gr_slot_stubbed(u32 j, u64 sa_mask, const u32 *sa_ent)
 {
 	if (j >= 64u || !gsp_sema_gr_sa_stub_value())
+		return false;
+	if (READ_ONCE(gsp_phys_rmcall_gr_keep_mask) & (1ull << j))
 		return false;
 	if (READ_ONCE(gsp_phys_rmcall_gr_sa_stub_all))
 		return true;
@@ -17599,6 +17622,7 @@ static u32 gsp_phys_gr_mme_drop_calls(u32 *win, u32 n, u64 sa_mask,
  */
 static u32 gsp_phys_gr_mme_prelude_gen;
 static u32 gsp_phys_gr_mme_prelude_h;
+static u32 gsp_phys_gr_mme_pre_full_dump;
 
 /*
  * SESSION 153-CONTINUED-57: attr/pipeline state prelude. The r1091
@@ -17818,6 +17842,28 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 					if (j >= 64u)
 						continue;
 					/*
+					 * SESSION 153-CONTINUED-70: a kept slot
+					 * (sema_gl_mme_keep_mask) is never
+					 * stubbed - its real macro must run
+					 * against the context exactly as the
+					 * client's own SA/IR uploads left it.
+					 * Logged in the covered list for the
+					 * census; no stub pair is emitted.
+					 */
+					if (READ_ONCE(gsp_phys_rmcall_gr_keep_mask) &
+					    (1ull << j)) {
+						for (t = 0; t < sa_ncov; t++)
+							if (sa_cov[t] == j)
+								have = true;
+						if (!have && sa_ncov < 40u) {
+							sa_cov[sa_ncov] = j;
+							sa_cov_ent[sa_ncov] =
+								sa_ent[j];
+							sa_ncov++;
+						}
+						continue;
+					}
+					/*
 					 * SESSION 153-CONTINUED-68: a slot is only
 					 * usable when the capture holds its SA entry
 					 * AND the IR instruction that entry names
@@ -17980,6 +18026,42 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 				pr_info("vgsp-gr: MME-PRELUDE emitted gen=%u words=%u window=%u h=0x%x push=0x%llx sdm_drop=%u\n",
 					g0, pwords, win3d_n, req->h_object,
 					req->push_va, sdrop);
+				/*
+				 * SESSION 153-CONTINUED-70: one full dump of the
+				 * replayed MME context-setup program per boot
+				 * (the offline MME64 sim needs the same words the
+				 * engine will execute). Also list the SA table
+				 * with per-entry IR coverage so the slot-by-slot
+				 * macro re-enable has its proof in one place.
+				 */
+				if (!gsp_phys_gr_mme_pre_full_dump) {
+					u32 k, sj;
+					u32 sa_ent[64];
+					u64 sa_mask;
+					u32 cov_n = 0;
+
+					gsp_phys_gr_mme_pre_full_dump = 1;
+					sa_mask = gsp_sema_mme_sa_get(sa_ent, 64);
+					for (sj = 0; sj < 64u; sj++)
+						if ((sa_mask & (1ull << sj)) &&
+						    gsp_sema_mme_ir_covered(sa_ent[sj]))
+							cov_n++;
+					pr_info("vgsp-gr: MME-PRE-DUMP words=%u gen=%u h=0x%x ir_end=0x%x sa_mask=0x%llx covered=%u code_words=%u keep_mask=0x%llx\n",
+						pl_n, g0, req->h_object,
+						gsp_sema_mme_ir_end_get(),
+						(unsigned long long)sa_mask,
+						cov_n, gsp_sema_mme_code_words_get(),
+						(unsigned long long)READ_ONCE(gsp_phys_rmcall_gr_keep_mask));
+					for (k = 0; k + 4u <= pl_n; k += 4u)
+						pr_info("vgsp-gr: MME-PRE[%03u] %08x %08x %08x %08x\n",
+							k, pl[k], pl[k + 1],
+							pl[k + 2], pl[k + 3]);
+					for (sj = 0; sj < 64u; sj++)
+						if (sa_mask & (1ull << sj))
+							pr_info("vgsp-gr: MME-PRE-SA[%u] entry=0x%x cov=%u\n",
+								sj, sa_ent[sj],
+								gsp_sema_mme_ir_covered(sa_ent[sj]));
+				}
 			} else {
 				pr_info("vgsp-gr: MME-PRELUDE copy raced an append (gen %u->%u); emitted words=%u, will re-emit next launch\n",
 					g0, g1, pl_n);
