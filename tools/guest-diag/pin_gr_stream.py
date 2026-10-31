@@ -258,7 +258,7 @@ def _demand_loop():
                 # cannot, the guest content resolver is the last source -
                 # harvest the VA so it resolves and injects the real page.
                 r"|sema-pushzero: h=0x[0-9a-f]+ va=(0x[0-9a-f]+)",
-                (r.stdout or "")[-200000:]):
+                (r.stdout or "")[-2000000:]):
             va = int(m.group(1) or m.group(2) or m.group(3), 16)
             track.setdefault(va, [now, 0.0])
         # SESSION 153-CONTINUED-51: the pushzero line now carries the
@@ -268,7 +268,7 @@ def _demand_loop():
         # whole push at once (bulk demand instead of one page per cycle).
         for m in re.finditer(
                 r"sema-pushzero: h=0x[0-9a-f]+ va=(0x[0-9a-f]+) len=(\d+)",
-                (r.stdout or "")[-200000:]):
+                (r.stdout or "")[-2000000:]):
             zva = int(m.group(1), 16)
             zlen = int(m.group(2))
             for zoff in range(0, min(zlen, 0x8000), 0x1000):
