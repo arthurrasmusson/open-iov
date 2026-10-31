@@ -13821,6 +13821,162 @@ static void svc_mme_census(const u8 *buf, u32 len, u64 push_va, u32 h_object)
 	}
 }
 
+/*
+ * SESSION 153-CONTINUED-53: MME context-setup prelude buffer.
+ *
+ * The draw-window replay raises a real MME ILLEGAL_OPCODE
+ * (NV_PGRAPH_PRI_MME_HWW_ESR bit 2) on CALL_MME_MACRO(2)=0x3810 with
+ * mme_pc=0/mme_ir=1: the MME executed a macro call with no macro program
+ * loaded. The client DOES upload the program (the census records the
+ * 0x11c/0x114 pointer pairs and the 0x124 shadow-control runs), but the
+ * replay only ever forwards draw-window slices, so the ladder context
+ * never sees the setup. This buffer captures the setup runs verbatim -
+ * every method run whose id is in the C597 MME setup families:
+ *
+ *   0x114 LOAD_MME_INSTRUCTION_RAM_POINTER
+ *   0x118 LOAD_MME_INSTRUCTION_RAM          (the macro code words)
+ *   0x11c LOAD_MME_START_ADDRESS_RAM_POINTER
+ *   0x120 LOAD_MME_START_ADDRESS_RAM        (per-macro entry pc)
+ *   0x124 SET_MME_SHADOW_RAM_CONTROL        (METHOD_TRACK[_WITH_FILTER])
+ *   0x234 SET_MME_VERSION
+ *   0x550..0x568 MME mem address / data RAM / DMA / reduction
+ *   0x3400..0x34fc SET_MME_SHADOW_SCRATCH
+ *
+ * - in first-encounter order, so the booter can preplay them ahead of the
+ * first 3D window replay of a capture generation (see
+ * gsp_sema_mme_prelude_get and the gsp_phys_rmcall_gr_mme_prelude knob).
+ * Identical runs (a re-upload of the same program) are skipped by an
+ * exact-run signature table, so repeated setup pushes do not grow the
+ * buffer; genuinely new content appends and bumps the generation so the
+ * next window re-preplays. The writer is the single service thread and
+ * appends strictly in order; the generation only increments after a
+ * capture that appended, giving the booter a seqcheck against torn views.
+ */
+#define SVC_MME_PRELUDE_WORDS	512u
+#define SVC_MME_PRELUDE_SIGS	256u
+static u32 svc_mme_prelude_buf[SVC_MME_PRELUDE_WORDS];
+static u32 svc_mme_prelude_n;
+static u32 svc_mme_prelude_gen;
+static u64 svc_mme_prelude_sigs[SVC_MME_PRELUDE_SIGS];
+static u32 svc_mme_prelude_sig_n;
+static u32 svc_mme_prelude_dump_n;
+static u32 svc_mme_prelude_flag = 1;
+module_param_named(sema_mme_prelude_cap, svc_mme_prelude_flag, uint, 0644);
+MODULE_PARM_DESC(sema_mme_prelude_cap,
+	"Capture the client's MME context-setup method runs (0x114..0x124, 0x234, 0x550..0x568, 0x3400..0x34fc) from trusted beef pushes for the GR launch builder's one-time preplay (default 1)");
+
+static bool svc_mme_setup_run_addr(u32 addr)
+{
+	return (addr >= 0x114u && addr <= 0x124u) || addr == 0x234u ||
+	       (addr >= 0x550u && addr <= 0x568u) ||
+	       (addr >= 0x3400u && addr <= 0x34fcu);
+}
+
+static u64 svc_mme_run_sig(const u8 *p, u32 span, u32 hdr)
+{
+	u64 h = 1469598103934665603ULL ^ hdr;
+	u32 i;
+
+	for (i = 1u; i < span; i++) {
+		u32 v;
+
+		memcpy(&v, p + 4u * i, 4);
+		h ^= v;
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+const u32 *gsp_sema_mme_prelude_get(u32 *n, u32 *gen)
+{
+	if (n)
+		*n = READ_ONCE(svc_mme_prelude_n);
+	if (gen)
+		*gen = READ_ONCE(svc_mme_prelude_gen);
+	return svc_mme_prelude_buf;
+}
+
+static void svc_mme_prelude_capture(const u8 *buf, u32 len, u64 push_va,
+				    u32 h_object)
+{
+	u32 off = 0, added = 0, dups = 0, full = 0;
+	u32 words0 = svc_mme_prelude_n;
+
+	if (!READ_ONCE(svc_mme_prelude_flag))
+		return;
+	if ((h_object & 0xfffff000u) != 0xbeef0000u)
+		return;
+	while (off + 4u <= len) {
+		u32 hdr, op, cnt, addr, span = 1u, i;
+		u64 sig;
+		bool dup = false;
+
+		memcpy(&hdr, buf + off, 4);
+		op = (hdr >> 29) & 7u;
+		cnt = (hdr >> 16) & 0xfffu;
+		addr = (hdr & 0x1fffu) << 2;
+		if ((op == 1u || op == 3u || op == 5u) && cnt) {
+			if ((u64)off + 4u + (u64)cnt * 4u > (u64)len)
+				break;
+			span = 1u + cnt;
+		}
+		if (!svc_mme_setup_run_addr(addr)) {
+			off += span * 4u;
+			continue;
+		}
+		sig = svc_mme_run_sig(buf + off, span, hdr);
+		for (i = 0; i < svc_mme_prelude_sig_n; i++) {
+			if (svc_mme_prelude_sigs[i] == sig) {
+				dup = true;
+				break;
+			}
+		}
+		if (dup) {
+			dups++;
+			off += span * 4u;
+			continue;
+		}
+		if (svc_mme_prelude_n + span > SVC_MME_PRELUDE_WORDS ||
+		    svc_mme_prelude_sig_n >= SVC_MME_PRELUDE_SIGS) {
+			full++;
+			off += span * 4u;
+			continue;
+		}
+		memcpy(&svc_mme_prelude_buf[svc_mme_prelude_n], buf + off,
+		       span * 4u);
+		svc_mme_prelude_n += span;
+		svc_mme_prelude_sigs[svc_mme_prelude_sig_n++] = sig;
+		added++;
+		off += span * 4u;
+	}
+	if (added) {
+		WRITE_ONCE(svc_mme_prelude_gen, svc_mme_prelude_gen + 1);
+		if (svc_mme_prelude_dump_n < 4) {
+			u32 k;
+
+			svc_mme_prelude_dump_n++;
+			pr_info("sema-mme-prelude: capture h=0x%x va=0x%llx len=%u added=%u words=%u gen=%u (was %u)\n",
+				h_object, push_va, len, added,
+				svc_mme_prelude_n, svc_mme_prelude_gen,
+				words0);
+			for (k = 0; k + 4u <= svc_mme_prelude_n &&
+			     k < 512u; k += 4u)
+				pr_info("sema-mme-prelude[%03u] %08x %08x %08x %08x\n",
+					k, svc_mme_prelude_buf[k],
+					svc_mme_prelude_buf[k + 1],
+					svc_mme_prelude_buf[k + 2],
+					svc_mme_prelude_buf[k + 3]);
+		}
+		if (full)
+			pr_info("sema-mme-prelude: buffer full=%u words=%u dup=%u\n",
+				full, svc_mme_prelude_n, dups);
+	} else if (dups && svc_mme_prelude_dump_n < 8) {
+		svc_mme_prelude_dump_n++;
+		pr_info("sema-mme-prelude: re-upload all-duplicate h=0x%x va=0x%llx dup=%u words=%u\n",
+			h_object, push_va, dups, svc_mme_prelude_n);
+	}
+}
+
 static void svc_push_raw_dump(const u8 *buf, u32 len, u64 push_va,
 			      u32 h_object)
 {
@@ -14550,6 +14706,14 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 	/* SESSION 153-CONTINUED-52: MME-family census for the beef channel. */
 	if (ch)
 		svc_mme_census(buf, len, push_va, ch->h_object);
+
+	/*
+	 * SESSION 153-CONTINUED-53: MME context-setup prelude capture. Only a
+	 * trusted resolution feeds the buffer (the bytes are replayed into a
+	 * hardware context); identical re-uploads are deduped inside.
+	 */
+	if (ch && trusted)
+		svc_mme_prelude_capture(buf, len, push_va, ch->h_object);
 
 	memset(&st, 0, sizeof(st));
 	st.push_va = push_va;
