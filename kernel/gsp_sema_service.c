@@ -1531,10 +1531,24 @@ struct sema_svc {
 	 * rotate out of the ring before the 3 s harvest reads them, so the
 	 * setup-push pages were lost (r1090 needed a manual demand); the pin
 	 * tool now reads this file directly each pass instead.
+	 *
+	 * SESSION 153-CONTINUED-60: the set is a RING. At 64 entries the
+	 * r1106 MISS wall (push=0xcf3d724 miss=11..17/pass, abort loop
+	 * n=2..9) never converged because every later gsp_sema_demand_note
+	 * (the MISS pages themselves, the attr-prelude program pages) was
+	 * silently dropped once the 64 slots were exhausted -> the pin tool
+	 * never demanded them -> never resolved -> perpetual pre-doorbell
+	 * abort. Capacity is raised to 512 and a full set overwrites the
+	 * oldest slot instead of refusing the note, so the resident set is
+	 * the demand-paging working set and a later note is never lost;
+	 * total/evicted counters are published for observability.
 	 */
-#define SVC_SETUP_DEMAND_MAX	64
+#define SVC_SETUP_DEMAND_MAX	512
 	u64			setup_demand_vas[SVC_SETUP_DEMAND_MAX];
 	u32			setup_demand_count;
+	u32			setup_demand_head;	/* ring write cursor (valid once full) */
+	u64			setup_demand_total;	/* notes accepted (dedup hits excluded) */
+	u64			setup_demand_evicted;	/* oldest-slot overwrites */
 };
 
 static struct sema_svc svc;
@@ -1573,6 +1587,12 @@ static void svc_log_stalled_va(u64 va)
  * thread); the debugfs reader publishes entries with a write barrier on the
  * count, so a reader can never observe a torn entry (the count never
  * decreases and an entry is stable once its slot is covered by the count).
+ *
+ * SESSION 153-CONTINUED-60: full-set behaviour is ring overwrite (oldest
+ * slot) instead of drop, so the r1106 MISS pages can never be refused a
+ * slot by a stale 64-entry set; see the member comment. Entry stores are
+ * aligned u64 on a 64-bit kernel, so the in-place overwrite cannot tear for
+ * the seq reader (worst case it sees the previous resident VA once more).
  */
 static void svc_setup_demand_record(u64 va)
 {
@@ -1583,11 +1603,25 @@ static void svc_setup_demand_record(u64 va)
 	for (i = 0; i < n; i++)
 		if (svc.setup_demand_vas[i] == va)
 			return;
-	if (n >= SVC_SETUP_DEMAND_MAX)
-		return;
-	svc.setup_demand_vas[n] = va;
-	smp_wmb();
-	svc.setup_demand_count = n + 1;
+	if (n < SVC_SETUP_DEMAND_MAX) {
+		svc.setup_demand_vas[n] = va;
+		smp_wmb();
+		svc.setup_demand_count = n + 1;
+	} else {
+		static u32 ring_log;
+		u32 w = svc.setup_demand_head;
+
+		svc.setup_demand_vas[w] = va;
+		svc.setup_demand_head = (w + 1u) % SVC_SETUP_DEMAND_MAX;
+		svc.setup_demand_evicted++;
+		if (ring_log < 4u || !(svc.setup_demand_evicted % 4096u)) {
+			ring_log++;
+			pr_info("sema-svc: demand ring full; evicting oldest slot %u for va=0x%llx (evicted=%llu total=%llu)\n",
+				w, va, svc.setup_demand_evicted,
+				svc.setup_demand_total + 1u);
+		}
+	}
+	svc.setup_demand_total++;
 }
 
 /*
@@ -1606,15 +1640,19 @@ void gsp_sema_demand_note(u64 va)
 
 /*
  * Read-only view of the setup-hold demand set for the pin tool:
- *   # sema setup-hold demand VAs (page-aligned): N
+ *   # sema setup-hold demand VAs (page-aligned): N total=T evicted=E
  *   0x4021000
  *   ...
+ * `total` counts every accepted note (dedup hits excluded); `evicted` counts
+ * ring overwrites of the oldest slot (SESSION 153-CONTINUED-60).
  */
 static int svc_setup_demand_show(struct seq_file *m, void *v)
 {
 	u32 i, n = READ_ONCE(svc.setup_demand_count);
 
-	seq_printf(m, "# sema setup-hold demand VAs (page-aligned): %u\n", n);
+	seq_printf(m, "# sema setup-hold demand VAs (page-aligned): %u total=%llu evicted=%llu\n",
+		   n, (unsigned long long)svc.setup_demand_total,
+		   (unsigned long long)svc.setup_demand_evicted);
 	for (i = 0; i < n && i < SVC_SETUP_DEMAND_MAX; i++)
 		seq_printf(m, "0x%llx\n",
 			   (unsigned long long)svc.setup_demand_vas[i]);
@@ -27577,7 +27615,19 @@ static void svc_fwd_outcome_check(struct nv_vgpu_device *vgpu)
 			  svc_fwd_req.gr_rel_va,
 			  svc_fwd_req.gr_rel_payload);
 	svc.fwd_gr_stall_swrel++;
-	if (svc_fwd_req.hw_rc != 0) {
+	if (svc_fwd_req.hw_rc == -EBADMSG) {
+		/*
+		 * SESSION 153-CONTINUED-60: the backend skipped an all-zero 3D
+		 * window (ZEROWIN-SKIP) - nothing was submitted, so there is no
+		 * engine error to report. Author the software release and do
+		 * NOT raise the synthetic fault: the client sees a clean
+		 * completion for a frame whose window had no content, and the
+		 * engine is never handed the zero method stream that used to
+		 * poison it (trap 0x1168 -> grfifo=0xbadf1201, r1107).
+		 */
+		pr_warn("vgsp-gr: GR-STALL-backend va=0x%llx waited_ms=%lu action=proceed (zero window skipped; QMD release authored in software, no synth fault)\n",
+			svc_fwd_req.gr_push_va, waited);
+	} else if (svc_fwd_req.hw_rc != 0) {
 		pr_warn("vgsp-gr: GR-STALL-backend va=0x%llx waited_ms=%lu action=proceed (failed forwarded launch, rc=%d; QMD release authored in software)\n",
 			svc_fwd_req.gr_push_va, waited, svc_fwd_req.hw_rc);
 		/*
