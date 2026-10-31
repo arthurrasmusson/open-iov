@@ -421,6 +421,356 @@ def resolve_va_by_content(kc, va, out):
     return False
 
 
+# SESSION 153-CONTINUED-64: candidate adjacencies for the strict window scan.
+_STRICT_ADJ = (0, 1, -1, 2, -2, 3, -3, 4, -4, 6, -6, 8, -8, 14, -14, 16, -16)
+
+
+def _stream_parse_full(buf):
+    """Exact port of the host's svc_stream_parse (gsp_sema_service.c), plus
+    the MME-setup content requirements the bare parse lacks.
+
+    Zero words are NOP padding (skipped anywhere in the stream), ops 1/3/5
+    are INC/NON_INC/ONE_INC runs with a 12-bit count (1..0xfff) and count
+    data words, ops 0/2/4/7 are header-only, anything else fails. The buffer
+    parses only when at least one method was seen and the walk lands exactly
+    on the end (trailing zero padding allowed).
+
+    SESSION 153-CONTINUED-64b: the bare exact-end parse accepted a GMMU
+    page-table window - PTEs are {pfn<<12, flags} u32 pairs whose values sit
+    below 0x20000000, so every word reads as op 0 (header-only) and the walk
+    lands exactly on the end (r1122 pinned pa=0x11dbb0000: all 32 words of
+    every page op 0, zero data runs, host read `sema-bigrun hdr=0x1dbb7000`).
+    A window is now only accepted when it carries at least one data run AND
+    at least one run addressing an MME-setup method (0x114..0x124 / 0x234 /
+    0x550..0x568 / 0x3400..0x34fc - the same windows the host's
+    svc_mme_setup_run_addr classifies with). A page table can never satisfy
+    either; the held setup push always carries both (the r1116 capture's
+    first run `20020047` = INC run @0x11c).
+    """
+    off = 0
+    methods = 0
+    data_runs = 0
+    mme_hits = 0
+    code_words = 0
+    n = len(buf)
+    while off + 4 <= n:
+        hdr = struct.unpack_from('<I', buf, off)[0]
+        if hdr == 0:
+            off += 4
+            continue
+        op = (hdr >> 29) & 7
+        count = (hdr >> 16) & 0xFFF
+        if op in (1, 3, 5):
+            if not count or off + 4 + count * 4 > n:
+                return False
+            data_runs += 1
+            addr = (hdr & 0x1FFF) << 2
+            if (0x114 <= addr <= 0x124 or addr == 0x234 or
+                    0x550 <= addr <= 0x568 or 0x3400 <= addr <= 0x34FC):
+                mme_hits += 1
+            if addr == 0x114 and count >= 1:
+                code_words += count
+            off += 4 + count * 4
+        elif op in (0, 2, 4, 7):
+            off += 4
+        else:
+            return False
+        methods += 1
+        if methods > 8192:
+            return False
+    while off < n and buf[off] == 0:
+        off += 1
+    return (methods > 0 and off == n and data_runs > 0 and mme_hits > 0
+            and code_words >= 8)
+
+
+def _prefix_walk_ok(buf, off):
+    """Cheap first-page pre-filter for a strict window candidate.
+
+    Walks the method shapes from `off` to the end of `buf` WITHOUT requiring
+    the end to land on a boundary (runs may cross into the next page and a
+    run header near the page end declares data we cannot see yet). Fails on
+    the first header no method shape can produce; this kills arbitrary data
+    pages after a few words so the full parse only runs on survivors.
+    """
+    n = len(buf)
+    while off + 4 <= n:
+        hdr = struct.unpack_from('<I', buf, off)[0]
+        if hdr == 0:
+            off += 4
+            continue
+        op = (hdr >> 29) & 7
+        count = (hdr >> 16) & 0xFFF
+        if op in (1, 3, 5):
+            if not count:
+                return False
+            off += 4 + count * 4
+        elif op in (0, 2, 4, 7):
+            off += 4
+        else:
+            return False
+    return True
+
+
+def _read_window(kc, cpu, off, ln):
+    """Read [cpu+off, cpu+off+ln) page-by-page through kcore.
+
+    A vmap area's pages are contiguous in the kernel VA but arbitrary in
+    physical memory, so the window is assembled one page at a time.
+    """
+    out = b""
+    a = cpu + off
+    left = ln
+    while left > 0:
+        n = min(left, 0x1000 - (a & 0xFFF))
+        d = kc.read(a, n)
+        if not d:
+            return None
+        out += d
+        a += n
+        left -= n
+    return out
+
+
+def _mme_run_in_page(d):
+    """True when a 4K page contains a run addressing an MME-setup method.
+
+    The strict-window prefilter for client-mapping candidates (cheap: one
+    page read rejects the ~511/512 wrong shifts before the full parse).
+    """
+    n = len(d)
+    off = 0
+    while off + 4 <= n:
+        hdr = struct.unpack_from('<I', d, off)[0]
+        if hdr == 0:
+            off += 4
+            continue
+        op = (hdr >> 29) & 7
+        count = (hdr >> 16) & 0xFFF
+        if op in (1, 3, 5):
+            if not count:
+                off += 4
+                continue
+            addr = (hdr & 0x1FFF) << 2
+            if (0x114 <= addr <= 0x124 or addr == 0x234 or
+                    0x550 <= addr <= 0x568 or 0x3400 <= addr <= 0x34FC):
+                return True
+            off += 4 + count * 4
+        else:
+            off += 4
+    return False
+
+
+def resolve_va_client_mem(pid, ent_va, off, ln, out):
+    """Strict pin for a setup push whose pages live in CLIENT sysmem.
+
+    SESSION 153-CONTINUED-64c: when the setup push's allocation is UVM
+    sysmem it has NO kernel vmap (r1122: no nv_vm_map_pages area held the
+    `a0100045` 0x114 upload runs anywhere on the boot - the content exists
+    only in the client's `rw-s` /dev/nvidia mappings, and the host's
+    GPU-page-table walk answered an unrelated page-table buffer for the
+    held VA). The client's CPU mappings + /proc/<pid>/pagemap are the only
+    ground truth for those pages. Scan the client's readable+writable
+    mappings: for each candidate page shift, read the exact [va, va+len)
+    window via /proc/<pid>/mem, validate with the host's own full parse,
+    and emit pins for every page of the validated window from the
+    pagemap. The cheap per-page MME-run prefilter rejects wrong shifts.
+    """
+    if not pid:
+        return False
+    try:
+        pfd = os.open('/proc/%d/pagemap' % pid, os.O_RDONLY)
+        mfd = os.open('/proc/%d/mem' % pid, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        gl_base = next((lo for lo, hi in PB_GL_FAMILIES
+                        if lo <= (ent_va & ~0xFFF) < hi), None)
+        k = ((ent_va & ~0xFFF) - gl_base) >> 12 if gl_base is not None else None
+        if ln <= 0 or ln > 0x40000:
+            return False
+        need = (off + ln + 0xFFF) // 0x1000
+        if need > 64:
+            return False
+        try:
+            maps = open('/proc/%d/maps' % pid).read().splitlines()
+        except OSError:
+            return False
+        tried = 0
+        for line in maps:
+            parts = line.split()
+            if len(parts) < 5 or 'rw' not in parts[1]:
+                continue
+            # SESSION 153-CONTINUED-64e: any rw mapping may carry the
+            # sysmem push (observed as pathless rw-s /dev/nvidia mappings;
+            # memfd-backed buffers cannot be excluded either - the strict
+            # parse + MME prefilter are the safety gates, not the path).
+            try:
+                lo, hi = [int(x, 16) for x in parts[0].split('-')]
+            except ValueError:
+                continue
+            if hi - lo < (need + 4) * 0x1000 or hi - lo > (64 << 20):
+                continue
+            pages = (hi - lo) >> 12
+            if k is None:
+                # Unknown family (SESSION 153-CONTINUED-64e: the hold moved
+                # to the 0x3200000 window): no identity page index to key
+                # on, so sweep every page start of the mapping (bounded).
+                adjs = range(0, max(1, pages - need + 1))
+            else:
+                adjs = (0, 1, -1, 2, -2, 4, -4, 8, -8, 16, -16, 32, -32,
+                        64, -64, 128, -128, 256, -256)
+            for adj in adjs:
+                idx = (k + adj) if k is not None else adj
+                if idx < 0 or idx + need > pages:
+                    continue
+                win = lo + idx * 0x1000 + off
+                tried += 1
+                if tried > (8192 if k is None else 192):
+                    break
+                try:
+                    first = os.pread(mfd, 0x1000 - off, win)
+                except OSError:
+                    continue
+                if not first or not _mme_run_in_page(first):
+                    continue
+                buf = b''
+                left = ln
+                a = win
+                ok = True
+                while left > 0:
+                    n = min(left, 0x1000 - (a & 0xFFF))
+                    try:
+                        d = os.pread(mfd, n, a)
+                    except OSError:
+                        ok = False
+                        break
+                    if not d or len(d) != n:
+                        ok = False
+                        break
+                    buf += d
+                    a += n
+                    left -= n
+                if not ok or not _stream_parse_full(buf):
+                    continue
+                pas = []
+                for j in range(need):
+                    vpg = (ent_va & ~0xFFF) + j * 0x1000
+                    cpg = lo + (idx + j) * 0x1000
+                    os.lseek(pfd, (cpg >> 12) * 8, 0)
+                    e = int.from_bytes(os.read(pfd, 8), 'little')
+                    if not (e >> 63) & 1:
+                        pas = None
+                        break
+                    pas.append(((e & ((1 << 55) - 1)) << 12))
+                if not pas:
+                    continue
+                for j, pa in enumerate(pas):
+                    out.append("0x%x,0x%x,1\n"
+                               % ((ent_va & ~0xFFF) + j * 0x1000, pa))
+                dbg("demand-va: 0x%x -> pa=0x%x (strict client-mem parse"
+                    " %u B ok pages=%u map=0x%x idx=%d)"
+                    % (ent_va & ~0xFFF, pas[0], ln, need, lo, idx))
+                return True
+            if tried > 192:
+                break
+        return False
+    finally:
+        os.close(pfd)
+        os.close(mfd)
+
+
+def resolve_va_strict(kc, ent_va, off, ln, out, pid=None):
+    """Demand pin validated by the host's exact full-parse of [ent_va, +ln).
+
+    SESSION 153-CONTINUED-64: the content heuristic learned a GL family from
+    ONE page's weak 0x200-byte prefix test and then served every family page
+    from that (area, adj) with NO content check at all; r1120 pinned
+    0x4001000 -> a page whose bytes (`00040000 00001000...`) failed the
+    host's stream parse for the whole boot (`plausible=0 unreadable=1`), so
+    the setup push was never captured and the prelude gate deferred every
+    launch. This path runs the HOST'S OWN full parse on the exact bytes the
+    host will read before any pin is emitted, then pins EVERY page of the
+    validated window and learns the family from it. A family is never
+    served from an unvalidated learn.
+    """
+    page = ent_va & ~0xFFF
+    gl_base = next((lo for lo, hi in PB_GL_FAMILIES if lo <= page < hi), None)
+    if ln <= 0 or ln > 0x40000:
+        return False
+    if gl_base is None:
+        # SESSION 153-CONTINUED-64e: an anchor outside the known families
+        # (r1124: the hold moved to a 153600-byte push at 0x3200000) has no
+        # identity page index; only the client-mapping sweep can resolve it.
+        try:
+            if resolve_va_client_mem(pid, ent_va, off, ln, out):
+                return True
+        except Exception:
+            pass
+        dbg("demand-va: 0x%x strict unknown-family client-mem failed" % page)
+        return False
+    gl_hi = next(hi for lo, hi in PB_GL_FAMILIES if lo <= page < hi)
+    k = (page - gl_base) >> 12
+    need = (off + ln + 0xFFF) // 0x1000
+    if need > 64 or page + need * 0x1000 > gl_hi:
+        return False
+    areas = _nv_vmap_areas(kc)
+    cands = []
+    fam = _gl_fam.get(gl_base)
+    if fam is not None and any(a_lo == fam[0] for (a_lo, _h, _p) in areas):
+        cands.append(fam)
+    for (lo, _hi, pages) in areas:
+        for adj in _STRICT_ADJ:
+            c = (lo, adj)
+            if c not in cands:
+                cands.append(c)
+    tried = 0
+    for (lo, adj) in cands:
+        pages = next(p for (a_lo, _h, p) in areas if a_lo == lo)
+        idx = k + adj
+        if idx < 0 or idx + need > pages:
+            continue
+        tried += 1
+        if tried > 128:
+            break
+        cpu = lo + idx * 0x1000
+        first = kc.read(cpu, 0x1000)
+        if not first or not any(first):
+            continue
+        if not _prefix_walk_ok(first, off):
+            continue
+        buf = _read_window(kc, cpu, off, ln)
+        if buf is None or not _stream_parse_full(buf):
+            continue
+        pas = []
+        for j in range(need):
+            vpa = kc.va_to_pa(cpu + j * 0x1000)
+            if vpa is None:
+                pas = None
+                break
+            pas.append(vpa)
+        if not pas:
+            continue
+        for j, vpa in enumerate(pas):
+            out.append("0x%x,0x%x,1\n" % (page + j * 0x1000, vpa))
+        _area_off[lo] = adj
+        _gl_fam[gl_base] = (lo, adj)
+        dbg("demand-va: 0x%x -> pa=0x%x (strict parse %u B ok pages=%u"
+            " area=0x%x adj=%+d)" % (page, pas[0], ln, need, lo, adj))
+        return True
+    dbg("demand-va: 0x%x strict parse failed (%u B, %u windows tried)"
+        % (page, ln, tried))
+    # SESSION 153-CONTINUED-64c: no kernel vmap held the content - the
+    # allocation is UVM sysmem visible only in the client's own mappings.
+    try:
+        if resolve_va_client_mem(pid, ent_va, off, ln, out):
+            return True
+    except Exception:
+        pass
+    dbg("demand-va: 0x%x strict client-mem parse failed too" % page)
+    return False
+
+
 def resolve_mem_pins(kc, mem, out, default_pages=16, va_lo=0, va_hi=0,
                      page_off=0):
     """uvm_rm_mem kptr -> GPU-VA/GPA runs (direct map or page-table walk).
@@ -878,7 +1228,8 @@ PB_CE_HI = 0x121000000
 # original families did not cover, so the content resolver answered
 # nothing and the read lottery could never be won for it (the
 # 0x4020000-family hold re-armed for its whole 20 s window).
-PB_GL_FAMILIES = ((0x4000000, 0x4100000), (0x4200000, 0x4210000),
+PB_GL_FAMILIES = ((0x3200000, 0x3300000), (0x4000000, 0x4100000),
+                  (0x4200000, 0x4210000),
                   (0x42000000, 0x43000000))
 # m165 (D-F1a): UVM semaphore-pool page range. The pool is a 4 KB sysmem
 # uvm_rm_mem placed by the UVM arena right after the 16 MB CE push buffer;
@@ -1744,7 +2095,7 @@ def main():
     # deinit), so the set deliberately persists across client switches.
     pool_pages = {}
     pool_reemit_next = 0.0
-    _want_state = {"mtime": None, "done": set()}
+    _want_state = {"mtime": None, "done": set(), "strict_pending": {}}
     loop = 0
     while True:
         pid = cdt_pid()
@@ -1860,6 +2211,65 @@ def main():
                         # a bad token is skipped, never fatal.
                         text = fw.read()
                     _want_state["mtime"] = st_d.st_mtime
+                    # SESSION 153-CONTINUED-64: strict demand anchors first.
+                    # A line `S 0x<entry_va> 0x<off> <len>` (written by
+                    # pin_gr_stream from the service's anchored debugfs
+                    # demand record) asks for the exact [entry_va, +len)
+                    # read window to be validated with the host's own full
+                    # stream parse before a pin is injected. Loose lines
+                    # (plain `0x<va>`) keep the content/pagemap paths, but
+                    # a GL family with a pending anchor is deferred so its
+                    # learn can only come from the strict validation.
+                    strict = []
+                    loose_tokens = []
+                    for line in text.splitlines():
+                        ms = re.match(
+                            r"\s*S\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)"
+                            r"\s+(\d+)\s*$", line)
+                        if ms:
+                            try:
+                                strict.append((int(ms.group(1), 16),
+                                               int(ms.group(2), 16),
+                                               int(ms.group(3))))
+                            except ValueError:
+                                pass
+                            continue
+                        loose_tokens += re.findall(r"0x[0-9a-fA-F]+", line)
+                    now_d = time.time()
+                    for epage in list(_want_state["strict_pending"]):
+                        if now_d - _want_state["strict_pending"][epage] > 300.0:
+                            del _want_state["strict_pending"][epage]
+                    for (ev, eoff, eln) in reversed(strict):
+                        epage = ev & ~0xFFF
+                        if epage in _want_state["done"]:
+                            continue
+                        got = []
+                        try:
+                            ok = resolve_va_strict(kc, ev, eoff, eln, got,
+                                                   pid)
+                        except Exception:
+                            ok = False
+                            got = []
+                        if ok and got:
+                            lines.extend(got)
+                            for g in got:
+                                try:
+                                    _want_state["done"].add(
+                                        int(g.split(",", 1)[0], 16))
+                                except ValueError:
+                                    pass
+                            _want_state["done"].add(epage)
+                            _want_state["strict_pending"].pop(epage, None)
+                        else:
+                            _want_state["strict_pending"].setdefault(
+                                epage, now_d)
+                    # Loose VAs in a family whose strict anchor is still
+                    # pending are deferred to the strict path only.
+                    pend_bases = set()
+                    for epage in _want_state["strict_pending"]:
+                        for lo, hi in PB_GL_FAMILIES:
+                            if lo <= epage < hi:
+                                pend_bases.add((lo, hi))
                     # SESSION 153-CONTINUED-55: process the NEWEST VAs first,
                     # not the deduped head. The file is append-only and grows
                     # to hundreds of lines (every stalled-VA row is appended
@@ -1871,7 +2281,7 @@ def main():
                     # backwards, newest instruction first, skipping resolved
                     # VAs, up to a bounded batch.
                     wvas = []
-                    for t in reversed(re.findall(r"0x[0-9a-fA-F]+", text)):
+                    for t in reversed(loose_tokens):
                         try:
                             v = int(t, 16)
                         except ValueError:
@@ -1882,6 +2292,9 @@ def main():
                             break
                     for wv in wvas:
                         if wv in _want_state["done"]:
+                            continue
+                        if any(lo <= (wv & ~0xFFF) < hi
+                               for lo, hi in pend_bases):
                             continue
                         got = []
                         if POOL_SEM_LO <= (wv & ~0xFFF) < POOL_SEM_HI:
