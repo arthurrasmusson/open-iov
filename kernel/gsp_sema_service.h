@@ -450,6 +450,16 @@ struct gsp_sema_gr_reloc {
 int gsp_sema_gr_reloc_resolve(u64 va, struct gsp_sema_gr_reloc *out);
 
 /*
+ * SESSION 153-CONTINUED-59: record one VA (page-aligned internally) in the
+ * pin-demand set exposed at /sys/kernel/debug/vgsp/sema_setup_demand, so
+ * pin_gr_stream demands its page in the guest. The GR launch builder calls
+ * this when a window/attr operand page cannot be resolved at build time
+ * (the r1104/r1105 MISS -> MMU-fault class); the demand gives the next
+ * forward a resolvable page instead of a lane-killing raw guest VA.
+ */
+void gsp_sema_demand_note(u64 va);
+
+/*
  * SESSION 153-CONTINUED-53: MME context-setup prelude accessor for the GR
  * launch builder. Returns the captured setup runs (C597 MME family
  * 0x114..0x124/0x234/0x550..0x568/0x3400..0x34fc, verbatim, first-
