@@ -303,6 +303,8 @@ extern u32 gsp_phys_gr_peek;
  * retry probe). Absolute deadline per entry, never reset; 0 disables.
  */
 extern unsigned gsp_sema_push_hold_ms;
+/* SESSION 153-CONTINUED-54: GR setup-push (MME-setup / >=12 KB) hold. */
+extern unsigned gsp_sema_gr_setup_hold_ms;
 
 /*
  * Grace window (ms) an untranslatable GR GPFIFO entry is left pending before
