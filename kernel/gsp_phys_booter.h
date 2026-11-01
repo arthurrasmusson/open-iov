@@ -485,6 +485,24 @@ struct gsp_phys_gr_submit {
 	 */
 	const u32 *stream;
 	u32 stream_n;		/* dwords */
+	/*
+	 * SESSION 153-CONTINUED-87: the first program VA the captured
+	 * window binds (SET_PIPELINE_PROGRAM_ADDRESS pair; 0 when none).
+	 * The launch builder uses its 4K page as the program family for
+	 * the client's missing stage binds (sema_gl_sph_bind).
+	 */
+	u64 prog_va;
+	/*
+	 * SESSION 153-CONTINUED-87: every program bind the captured window
+	 * itself carries (VA + pipeline slot). The launch builder re-emits
+	 * them AHEAD of the window: the window's own draws (BEGIN 0x1618)
+	 * precede its binds (measured word 93 vs 184), and on the replay
+	 * channel's fresh context the early draws would validate an unbound
+	 * stage and latch the Shader Program Header fault.
+	 */
+	u32 n_prog_binds;
+	u64 prog_bind_va[8];
+	u32 prog_bind_slot[8];
 };
 
 /* True when gsp_phys_gr_forward is set and the ladder is a live GR channel

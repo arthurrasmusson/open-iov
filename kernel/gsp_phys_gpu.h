@@ -340,6 +340,14 @@ int gsp_phys_rmcall_faultbuf_sys_value(void);
  * (proven small-PT line) instead of the window-1 scratch range (default 0). */
 int gsp_phys_rmcall_gr_shadow_win0_value(void);
 
+/*
+ * SESSION 153-CONTINUED-87: emit the client's missing TESS_CONTROL (j=2)
+ * and PIXEL (j=5) pipeline program binds ahead of replayed 3D windows
+ * (sema_gl_sph_bind, default 1). The sema service uses the same value to
+ * author the matching program images at those family VAs.
+ */
+bool gsp_phys_rmcall_gr_sph_bind_value(void);
+
 /* m91: keep the forwarded QMD pointer pairs at the guest VAs (default 0). */
 int gsp_phys_rmcall_gr_ptr_guest_value(void);
 
