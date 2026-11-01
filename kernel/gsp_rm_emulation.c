@@ -4395,6 +4395,20 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 				 */
 				gsp_sema_service_promote_add(eva, pa, esz,
 							     attr, bid);
+				/*
+				 * SESSION 153-CONTINUED-95: keep the latest
+				 * MAIN (0) / PATCH (2) statement per engine
+				 * for the launch-time CTX-BIND receipt (the
+				 * bInitialize flag is the client's "server,
+				 * initialize this buffer" request; the
+				 * emulation answers OK but never installs
+				 * the buffer on the engine channel - the
+				 * receipt makes that visible).
+				 */
+				gsp_sema_service_ctx_promote_note(engine_type,
+								  bid, pa, eva,
+								  esz, attr,
+								  e[30]);
 			}
 		}
 		out_status = 0;
