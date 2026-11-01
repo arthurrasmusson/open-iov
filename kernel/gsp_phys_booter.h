@@ -354,7 +354,13 @@ void gsp_phys_backend_relay_counters(u64 *requested, u64 *ok, u64 *verify_fail,
  */
 #define GSP_PHYS_GR_MAX_PAGES		16u
 #define GSP_PHYS_GR_MAX_INLINE		8u
-#define GSP_PHYS_GR_INLINE_BYTES	256u
+/*
+ * SESSION 153-CONTINUED-88: 256 -> 2048 (must stay equal to the sema
+ * service's SVC_GR_INLINE_BYTES and the bridge's GSP_BRIDGE_INLINE_BYTES -
+ * static_asserts enforce it). The GL window's real program uploads are
+ * 1536 B / 1408 B and must be carried whole to the engine-visible page.
+ */
+#define GSP_PHYS_GR_INLINE_BYTES	2048u
 #define GSP_PHYS_GR_QMD_WORDS		64u
 /*
  * IQ2M sentinel: written to the inline-QMD destination's word 63 after the
