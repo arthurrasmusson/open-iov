@@ -14637,6 +14637,84 @@ static void svc_mme_census(const u8 *buf, u32 len, u64 push_va, u32 h_object)
 }
 
 /*
+ * SESSION 153-CONTINUED-94: client init-push capture + local-memory census.
+ *
+ * CONT-93's "single most concrete next fix" was that the GL driver's
+ * download-state LOCAL MEMORY push (SET_SHADER_LOCAL_MEMORY_A/B/C/D,
+ * 0x790-0x79c) is the last channel-init class missing from the replayed
+ * context. The claim is directly decidable at this decode site: every
+ * client push that reaches the service is walked once, so any INC run at
+ * 0x790..0x79c is counted and logged with its values (bounded). The
+ * guest-RAM scrape alone cannot settle it: the client's pushbuffer is
+ * transient (the staging copies observed at init read back all-zero
+ * minutes later), so the first large beef push of a boot is preserved
+ * host-side and dumped through the gsp-phys-init-push debugfs file.
+ * Read-only instrumentation; beef channels only.
+ */
+#define SVC_INIT_CAP_BYTES (64u * 1024u)
+static u8 svc_init_cap[SVC_INIT_CAP_BYTES];
+static u32 svc_init_cap_len;
+static u32 svc_init_cap_h;
+static u64 svc_init_cap_va;
+static bool svc_init_cap_done;
+static u32 svc_lmem_hits;
+static u32 svc_lmem_seen;
+
+static void svc_init_push_scan(const u8 *buf, u32 len, u64 push_va, u32 h_object)
+{
+	u32 off = 0;
+
+	if ((h_object & 0xfffff000u) != 0xbeef0000u)
+		return;
+	while (off + 4u <= len) {
+		u32 hdr, op, cnt, m;
+
+		memcpy(&hdr, buf + off, 4);
+		op = (hdr >> 29) & 7u;
+		cnt = (hdr >> 16) & 0xfffu;
+		m = (hdr & 0x1fffu) << 2;
+		if (m >= 0x790u && m <= 0x79cu &&
+		    (op == 1u || op == 3u || op == 5u) &&
+		    cnt >= 1u && cnt <= 8u && off + 4u + cnt * 4u <= len) {
+			svc_lmem_seen++;
+			if (svc_lmem_hits < 16u) {
+				u32 k, v[4] = {0, 0, 0, 0};
+
+				for (k = 0; k < cnt && k < 4u; k++)
+					memcpy(&v[k], buf + off + 4u + k * 4u, 4);
+				svc_lmem_hits++;
+				pr_info("vgsp-sema: INIT-LMEM h=0x%x va=0x%llx m=0x%x cnt=%u vals=%08x,%08x,%08x,%08x\n",
+					h_object, push_va, m, cnt,
+					v[0], v[1], v[2], v[3]);
+			}
+		}
+		if ((op == 1u || op == 3u || op == 5u) && cnt && cnt <= 0xfffu)
+			off += 4u + cnt * 4u;
+		else
+			off += 4u;
+	}
+	if (!svc_init_cap_done && len >= 4096u &&
+	    memchr_inv(buf, 0, min_t(u32, len, 64u))) {
+		svc_init_cap_len = min_t(u32, len, SVC_INIT_CAP_BYTES);
+		memcpy(svc_init_cap, buf, svc_init_cap_len);
+		svc_init_cap_h = h_object;
+		svc_init_cap_va = push_va;
+		svc_init_cap_done = true;
+		pr_info("vgsp-sema: INIT-CAP h=0x%x va=0x%llx len=%u lmem_runs=%u (gsp-phys-init-push)\n",
+			h_object, push_va, svc_init_cap_len, svc_lmem_seen);
+	}
+}
+
+const u8 *gsp_sema_init_cap_get(u32 *len, u32 *h, u64 *va, u32 *lmem_seen)
+{
+	*len = svc_init_cap_len;
+	*h = svc_init_cap_h;
+	*va = svc_init_cap_va;
+	*lmem_seen = svc_lmem_seen;
+	return svc_init_cap;
+}
+
+/*
  * SESSION 153-CONTINUED-53: MME context-setup prelude buffer.
  *
  * The draw-window replay raises a real MME ILLEGAL_OPCODE
@@ -16061,6 +16139,10 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 	/* SESSION 153-CONTINUED-52: MME-family census for the beef channel. */
 	if (ch)
 		svc_mme_census(buf, len, push_va, ch->h_object);
+
+	/* SESSION 153-CONTINUED-94: init-push capture + local-memory census. */
+	if (ch)
+		svc_init_push_scan(buf, len, push_va, ch->h_object);
 
 	/*
 	 * SESSION 153-CONTINUED-53: MME context-setup prelude capture. Only a

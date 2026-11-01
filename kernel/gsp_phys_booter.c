@@ -30621,6 +30621,54 @@ static const struct file_operations gsp_phys_pgraph_fops = {
 	.write = gsp_phys_pgraph_write,
 };
 
+/*
+ * SESSION 153-CONTINUED-94: gsp-phys-init-push - the first large beef push
+ * captured at decode time (see svc_init_push_scan). Prints a header with
+ * the push address/length, the local-memory-run count (SET_SHADER_LOCAL_
+ * MEMORY_A..D seen in ANY beef push so far; 0 = the client never emitted
+ * the download-state local-memory block) and the bytes as 16-byte rows.
+ */
+static int gsp_phys_init_push_show(struct seq_file *m, void *unused)
+{
+	const u8 *buf;
+	u32 len, h, lmem, off;
+	u64 va;
+
+	buf = gsp_sema_init_cap_get(&len, &h, &va, &lmem);
+	if (!len) {
+		seq_puts(m, "vgsp-init-push: empty (no >=4 KiB beef push with non-zero head captured yet)\n");
+		return 0;
+	}
+	seq_printf(m, "vgsp-init-push: h=0x%x va=0x%llx len=%u lmem_runs=%u\n",
+		   h, va, len, lmem);
+	for (off = 0; off + 4u <= len; off += 16u) {
+		u32 k, n = min_t(u32, 4u, (len - off) / 4u);
+
+		seq_printf(m, "%06x:", off);
+		for (k = 0; k < n; k++) {
+			u32 w;
+
+			memcpy(&w, buf + off + k * 4u, 4);
+			seq_printf(m, " %08x", w);
+		}
+		seq_putc(m, '\n');
+	}
+	return 0;
+}
+
+static int gsp_phys_init_push_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, gsp_phys_init_push_show, NULL);
+}
+
+static const struct file_operations gsp_phys_init_push_fops = {
+	.owner = THIS_MODULE,
+	.open = gsp_phys_init_push_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
 int gsp_phys_boot_debugfs_init(void)
 {
 	struct dentry *file;
@@ -30801,6 +30849,17 @@ int gsp_phys_boot_debugfs_init(void)
 				   &gsp_phys_pgraph_fops);
 	if (IS_ERR_OR_NULL(file))
 		pr_warn("vgsp-boot: debugfs file gsp-phys-pgraph-rw creation failed (PGRAPH register lab unavailable)\n");
+	/*
+	 * SESSION 153-CONTINUED-94: the captured first large beef push (the
+	 * GL client's channel-init stream) verbatim, so the local-memory
+	 * census and any other method in it can be verified offline after
+	 * the guest's transient pushbuffer is gone. Diagnostic only.
+	 */
+	file = debugfs_create_file("gsp-phys-init-push", 0444,
+				   gsp_phys_debugfs_root, NULL,
+				   &gsp_phys_init_push_fops);
+	if (IS_ERR_OR_NULL(file))
+		pr_warn("vgsp-boot: debugfs file gsp-phys-init-push creation failed (init-push capture unavailable)\n");
 	pr_info("vgsp-boot: debugfs files /sys/kernel/debug/vgsp/{gsp-phys-state read-only, gsp-phys-log-dump read-only, gsp-phys-status-drain read-only, gsp-phys-reg-probe read-only, gsp-phys-ds-spy read-only, gsp-phys-unload-rpc write-only, gsp-phys-rm-probe write-only, gsp-phys-rm-call write-only, gsp-phys-guest-gpa write-only, gsp-phys-guest-ram write-only} ready\n");
 	return 0;
 }
