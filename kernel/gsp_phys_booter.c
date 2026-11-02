@@ -18228,6 +18228,41 @@ MODULE_PARM_DESC(sema_sph_region_base,
 	"Program-region base override (0 = launch program family page; nonzero = explicit engine-side base)");
 
 /*
+ * SESSION 153-CONTINUED-101: MME fixed-constant-buffer scratch seed
+ * (SET_MME_SHADOW_SCRATCH(0x18), method 0x3460).
+ *
+ * mmeCodeOGL_C597_SETUP_FIXED_CONST (macro slot 0) reads shadow scratch
+ * 0x18/0xd18 via STATE and unconditionally emits its high/low halves as
+ * SET_CONSTANT_BUFFER_SELECTOR_B/C (the compiled C597 form carries NO
+ * bug2548370 branch: the config table says no972630). With the replay
+ * context's scratch at 0 the macro emits selector B/C = 0 and the draw's
+ * constant fetch has no address. The client's own write (gf100Init-
+ * ConstantBuffers: (u32)(fixed CB VA >> 8)) is a once-per-channel event
+ * the ladder never receives, so the builder seeds it ahead of the
+ * window. Value source: sema_gl_mme_seed_val when nonzero, else the
+ * client's own captured write (gsp_sema_mme_scratch18_get). With
+ * sema_gl_mme_seed_xlat (default 1) the page is translated through the
+ * launch's own page set / shadow mapping first (the same relocator the
+ * window operand pairs use) so the emitted selector resolves in the
+ * engine's address space; on MISS the raw value is emitted (the A/B
+ * control). Default off; live-tunable.
+ */
+static bool gsp_phys_rmcall_gr_mme_seed;
+module_param_named(sema_gl_mme_seed, gsp_phys_rmcall_gr_mme_seed, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_seed,
+	"Seed MME shadow scratch 0x18 (method 0x3460) with the fixed-CB base>>8 ahead of replayed 3D windows (default 0)");
+static u32 gsp_phys_rmcall_gr_mme_seed_val;
+module_param_named(sema_gl_mme_seed_val, gsp_phys_rmcall_gr_mme_seed_val,
+		   uint, 0644);
+MODULE_PARM_DESC(sema_gl_mme_seed_val,
+	"Explicit scratch 0x18 value (fixed CB VA>>8); 0 = use the client's captured 0x3460 write");
+static bool gsp_phys_rmcall_gr_mme_seed_xlat = true;
+module_param_named(sema_gl_mme_seed_xlat, gsp_phys_rmcall_gr_mme_seed_xlat,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_seed_xlat,
+	"Translate the seed value's page to the engine-side shadow/identity VA before emitting (default 1; 0 = raw)");
+
+/*
  * SESSION 153-CONTINUED-93: additionally emit the legacy program-region
  * pair (0x1608/0x160c) beside the MME shadow pair (see the emission site).
  * Default 0 (A/B; the DS snapshot registers share the legacy pair's names).
@@ -18558,8 +18593,7 @@ MODULE_PARM_DESC(sema_gl_surf_prelude,
  * seen on the client's 0x402094c push) does not count - the surface
  * prelude is injected for it too.
  */
-static bool gsp_phys_gr_window_has_surface(const u32 *win, u32 n)
-{
+static bool gsp_phys_gr_window_has_surface(const u32 *win, u32 n){
 	u32 off = 0;
 
 	while (off < n) {
@@ -18597,6 +18631,13 @@ static bool gsp_phys_gr_window_has_surface(const u32 *win, u32 n)
  * channel long before the launch), so the replay must not either.
  * Returns the block size in dwords.
  */
+/* SESSION 153-CONTINUED-101: forward declaration - the seed emission in
+ * gsp_phys_rmcall_build_gr_launch (below) translates the seed page through
+ * the same relocator the window operand pairs use (defined further down). */
+static bool gsp_phys_rmcall_gr_3d_reloc(u32 *up_w, u32 *lo_w,
+					const struct gsp_phys_gr_submit *req,
+					u32 *n_shadow);
+
 static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 					   const struct gsp_phys_gr_submit *req,
 					   const u32 *qmd, u64 qmd_va,
@@ -19109,6 +19150,61 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 				sph_reg_log++;
 				pr_info("vgsp-gr: SPH-REGION emitted base=0x%llx (scratch 0x78/0x79) h=0x%x push=0x%llx\n",
 					base, req->h_object, req->push_va);
+			}
+		}
+		/*
+		 * SESSION 153-CONTINUED-101: MME fixed-constant-buffer scratch
+		 * seed (see the sema_gl_mme_seed* knobs). mmeCodeOGL_C597_
+		 * SETUP_FIXED_CONST (slot 0) emits SET_CONSTANT_BUFFER_
+		 * SELECTOR_B/C from shadow scratch 0x18/0xd18; the replay
+		 * context never received the client's once-per-channel write
+		 * (gf100InitConstantBuffers pushes method 0x3460), so the
+		 * macro read 0 and the selector went empty. Emit the seed
+		 * ahead of the window; the value is the fixed CB address>>8,
+		 * page-translated to the launch's shadow/identity mapping when
+		 * sema_gl_mme_seed_xlat is set (see gsp_phys_rmcall_gr_3d_
+		 * reloc - same machinery as the operand pairs).
+		 */
+		if (READ_ONCE(gsp_phys_rmcall_gr_mme_seed)) {
+			static u32 mme_seed_log;
+			u32 sv = READ_ONCE(gsp_phys_rmcall_gr_mme_seed_val);
+			bool have = sv != 0u;
+
+			if (!have)
+				have = gsp_sema_mme_scratch18_get(&sv);
+			if (have && sv &&
+			    (u32)(p - pb) + 8u < GSP_PHYS_RMCALL_GR_METHOD_WORDS) {
+				u64 va = (u64)sv << 8;
+				bool xl = false;
+
+				if (READ_ONCE(gsp_phys_rmcall_gr_mme_seed_xlat)
+				    && va) {
+					u32 up_w = (u32)((va >> 32) & 0xffu);
+					u32 lo_w = (u32)va & 0xfffffffcu;
+					u32 n_sh = 0;
+
+					if (gsp_phys_rmcall_gr_3d_reloc(
+						    &up_w, &lo_w, req, &n_sh)) {
+						va = ((u64)(up_w & 0xffu)
+						      << 32) |
+						     (u64)(lo_w & 0xfffffffcu);
+						sv = (u32)(va >> 8);
+						xl = true;
+					}
+				}
+				*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM << 29) |
+				       (1u << 16) | (0x3460u >> 2);
+				*p++ = sv;
+				if (mme_seed_log < 16u) {
+					mme_seed_log++;
+					pr_info("vgsp-gr: MME-SEED scratch 0x18 <- 0x%08x (va=0x%llx xlat=%u) h=0x%x push=0x%llx\n",
+						sv, va, xl, req->h_object,
+						req->push_va);
+				}
+			} else if (mme_seed_log < 16u) {
+				mme_seed_log++;
+				pr_info("vgsp-gr: MME-SEED no value (client 0x3460 not seen yet; set sema_gl_mme_seed_val) h=0x%x\n",
+					req->h_object);
 			}
 		}
 		/*
