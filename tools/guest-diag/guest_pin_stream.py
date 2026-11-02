@@ -316,6 +316,17 @@ _area_off = {}
 # zero pages included); cleared when the area disappears (context rebuild).
 _gl_fam = {}
 
+# SESSION 153-r1397b: strict-validated window pins are re-emitted every few
+# seconds. The one-shot emission loses pages: a burst can be dropped under
+# host load, and the `done` latch then means the lost pages are never
+# retried - the 60216 B GL setup push needs all 15 pages, so one missing
+# page keeps the whole entry unreadable (r1397: pages 0x4007000..0x4009000
+# re-landed via the loose path but 0x400a000..0x400e000 never did; every
+# 60216 B read answered src=255 unreadable=1 and the entry was skipped).
+# The pairs are content-validated, so a repeat is idempotent; the host
+# re-asserts GL-family pairs on receipt. epage -> [pairs, next_ts].
+_strict_reemit = {}
+
 
 def resolve_va_by_content(kc, va, out):
     """Demand pin: find the page carrying GPU VA 'va' by content match.
@@ -2581,6 +2592,12 @@ def main():
                                 got = got2
                         if ok and got:
                             lines.extend(got)
+                            # SESSION 153-r1397b: keep re-emitting this
+                            # content-validated window so a page lost in
+                            # burst delivery heals without waiting for a
+                            # new resolution (see _strict_reemit).
+                            _strict_reemit[epage] = [list(got),
+                                                     time.time() + 4.0]
                             for g in got:
                                 try:
                                     _want_state["done"].add(
@@ -2592,6 +2609,12 @@ def main():
                         else:
                             _want_state["strict_pending"].setdefault(
                                 epage, now_d)
+                    _rr_now = time.time()
+                    for _epg in list(_strict_reemit):
+                        _pairs, _nxt = _strict_reemit[_epg]
+                        if _rr_now >= _nxt:
+                            lines.extend(_pairs)
+                            _strict_reemit[_epg][1] = _rr_now + 4.0
                     # Loose VAs in a family whose strict anchor is still
                     # pending are deferred to the strict path only.
                     pend_bases = set()
