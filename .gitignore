@@ -165,3 +165,4 @@ userspace/sdks/
 # KVMFR capture).
 /*.mp4
 /open-iov-*.mp4
+kernel/golden-mme-tu104.h
