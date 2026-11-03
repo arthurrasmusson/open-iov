@@ -568,6 +568,17 @@ u64 gsp_sema_mme_sa_get(u32 *entries, u32 n);
 bool gsp_sema_mme_scratch18_get(u32 *val);
 
 /*
+ * SESSION 153-CONTINUED-115: the client's own SET_MME_SHADOW_SCRATCH(0x19)
+ * write (method 0x3464) - STATE 0xD19, the constant-buffer selector B/C
+ * (address>>8) the bug2548370 loadConstantBuffer macro's in-band update
+ * emits from once the fast path is refused. Companion of scratch 0x18
+ * above; returns true (and stores the value exactly as pushed) once any
+ * decoded client push carried the write. false until then (never observed
+ * live so far; sema_mme_state_d19 can supply the seed value instead).
+ */
+bool gsp_sema_mme_scratch19_get(u32 *val);
+
+/*
  * SESSION 153-CONTINUED-87: the SPH VERSION of the live program images
  * (sema_gl_vs/ps_hex blobs), so the GR launch builder emits a
  * SET_SPH_VERSION window that MATCHES the images the engine will fetch
