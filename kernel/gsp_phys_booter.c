@@ -19268,6 +19268,20 @@ MODULE_PARM_DESC(sema_gl_mme_hold_settle,
 	"CONT-118: hold real CALL runs for one extra launch after a generation's split prelude latches (default 1; 0 = release on the first post-latch launch)");
 
 /*
+ * r1445 3b: strict variant of the CONT-118 settled release. With this on,
+ * the armed release additionally requires a launch that carried NO prelude
+ * words, an idle front-end (0x400504 == 1) and the carrier's FETCH-WIT
+ * promotion (live_gen == pl_gen), so the real calls resume only after the
+ * completing carrier has provably executed against a settled MME. The
+ * rg/rh gen-h match machinery is unchanged; default 1, A/B with 0.
+ */
+static bool gsp_phys_rmcall_gr_mme_hold_strict = true;
+module_param_named(sema_gl_mme_hold_strict,
+		   gsp_phys_rmcall_gr_mme_hold_strict, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_hold_strict,
+	"CONT-118 strict: release the held CALL runs only on a no-emission launch with the front-end idle and the carrier's generation proven live (default 1; 0 = the plain settled release)");
+
+/*
  * SESSION 153-CONTINUED-107: readback-failure counter + give-up bound for
  * the load-only starvation (see the mme_load_only comment). 0 = unlimited;
  * default 24.
@@ -19450,6 +19464,84 @@ static bool gsp_phys_gr_fe_idle(void)
 	void __iomem *bar0 = gsp_phys_gpu_bar0();
 
 	return !bar0 || ioread32(bar0 + 0x00400504u) == 0x00000001u;
+}
+
+/*
+ * r1445 5c: submit-side FE-busy deferral of the load-only carrier. The
+ * r1444 first-poison class submitted its first load-only carrier while the
+ * front-end was mid-fetch and the packed-program fetch poisoned the lane.
+ * This predicate is evaluated at the service's request gate BEFORE any
+ * emission/submission: when the launch would become a load-only carrier
+ * (the sema_gl_mme_iram_gate decision in build_gr_launch) and the FE is NOT
+ * idle, the request is busy-deferred (candidate survives, pump retries;
+ * nothing is emitted and no release is authored) and the carrier goes out
+ * once the FE has settled. Bounded: at most GSP_PHYS_GR_MME_FE_DEFER_MAX
+ * consecutive defers per prelude generation - the next attempt submits the
+ * carrier as before, so a never-idle FE cannot starve the lane. The caller
+ * passes a 3D stream launch (h_object / win3d_n); knob 0 = no-op.
+ */
+#define GSP_PHYS_GR_MME_FE_DEFER_MAX	4u
+static bool gsp_phys_rmcall_gr_mme_fe_defer = true;
+module_param_named(sema_gl_mme_fe_defer,
+		   gsp_phys_rmcall_gr_mme_fe_defer, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_fe_defer,
+	"Busy-defer a 3D launch that would be a load-only MME carrier while the GR front-end is not idle, so the packed program is not loaded mid-fetch (default 1; 0 = submit the carrier as before)");
+static u32 gsp_phys_gr_mme_fe_defer_gen;
+static u32 gsp_phys_gr_mme_fe_defer_n;
+static u32 gsp_phys_gr_mme_fe_defer_giveup_gen;
+
+bool gsp_phys_gr_mme_fe_defer_wanted(u32 h_object, u32 win3d_n)
+{
+	u32 pl_n = 0, pl_gen = 0;
+	bool latch_now, live_now;
+
+	if (!READ_ONCE(gsp_phys_rmcall_gr_mme_fe_defer) ||
+	    !gsp_phys_rmcall_gr_3d)
+		return false;
+	if (!win3d_n || win3d_n + 13u > GSP_PHYS_RMCALL_GR_METHOD_WORDS)
+		return false;
+	if (!READ_ONCE(gsp_phys_rmcall_gr_mme_prelude) ||
+	    !READ_ONCE(gsp_phys_rmcall_gr_mme_iram_gate) ||
+	    !READ_ONCE(gsp_phys_rmcall_gr_mme_prelude_pack) ||
+	    !READ_ONCE(gsp_phys_rmcall_gr_mme_hold_calls))
+		return false;
+	if (gsp_phys_gr_mme_iram_gate_giveup())
+		return false;
+	if (!gsp_sema_mme_prelude_get(&pl_n, &pl_gen) || !pl_n || !pl_gen)
+		return false;
+	if (gsp_phys_gr_mme_fe_defer_gen != pl_gen) {
+		gsp_phys_gr_mme_fe_defer_gen = pl_gen;
+		gsp_phys_gr_mme_fe_defer_n = 0;
+	}
+	/*
+	 * Same (post-emission-equivalent) load-only predicate as
+	 * build_gr_launch: a launch is a load-only carrier until its
+	 * generation is both latched and proven live.
+	 */
+	latch_now = (pl_gen == READ_ONCE(gsp_phys_gr_mme_prelude_gen) &&
+		     h_object == READ_ONCE(gsp_phys_gr_mme_prelude_h));
+	live_now = (READ_ONCE(gsp_phys_rmcall_gr_mme_live_skip) &&
+		    READ_ONCE(gsp_phys_gr_mme_live_gen) == pl_gen);
+	if (latch_now && live_now) {
+		gsp_phys_gr_mme_fe_defer_n = 0;
+		return false;	/* calls-bearing launch, no carrier */
+	}
+	if (gsp_phys_gr_fe_idle()) {
+		gsp_phys_gr_mme_fe_defer_n = 0;
+		return false;	/* FE settled: the carrier may go out now */
+	}
+	if (gsp_phys_gr_mme_fe_defer_n >= GSP_PHYS_GR_MME_FE_DEFER_MAX) {
+		if (gsp_phys_gr_mme_fe_defer_giveup_gen != pl_gen) {
+			gsp_phys_gr_mme_fe_defer_giveup_gen = pl_gen;
+			pr_warn("vgsp-gr: MME-FE-DEFER-GIVEUP gen=%u h=0x%x n=%u (front-end still busy; loading anyway)\n",
+				pl_gen, h_object, gsp_phys_gr_mme_fe_defer_n);
+		}
+		return false;	/* bounded: historical carrier stands */
+	}
+	gsp_phys_gr_mme_fe_defer_n++;
+	pr_info_ratelimited("vgsp-gr: MME-FE-DEFER gen=%u h=%#x n=%u\n",
+			    pl_gen, h_object, gsp_phys_gr_mme_fe_defer_n);
+	return true;
 }
 
 static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
@@ -20792,12 +20884,27 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				u32 rh = READ_ONCE(gsp_phys_gr_mme_release_h);
 				bool settle = READ_ONCE(
 					gsp_phys_rmcall_gr_mme_hold_settle);
+				bool strict = READ_ONCE(
+					gsp_phys_rmcall_gr_mme_hold_strict);
 
+				/*
+				 * r1445 3b: the strict variant strengthens the
+				 * settled release - it only releases on a launch
+				 * that emitted nothing, with the FE idle and the
+				 * generation proven live (FETCH-WIT). strict=0
+				 * reduces to the exact rg/rh clause.
+				 */
 				mme_hold_calls = !latch_after ||
 						 (pre_words_out && !latch_before) ||
 						 (settle &&
 						  !(rg == pl_gen &&
-						    rh == req->h_object));
+						    rh == req->h_object &&
+						    (!strict ||
+						     (pre_words_out == 0 &&
+						      READ_ONCE(
+						       gsp_phys_gr_mme_live_gen) ==
+						       pl_gen &&
+						      gsp_phys_gr_fe_idle()))));
 				/*
 				 * CONT-118: a launch that carries no prelude
 				 * words but sees a valid latch is the first

@@ -528,6 +528,15 @@ bool gsp_phys_gr_quiet_hold_active(void);
 int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 				     struct gsp_phys_backend_copy_result *out);
 
+/*
+ * r1445 5c: true when a 3D stream launch (h_object / win3d_n identify the
+ * window) would become a load-only MME carrier while the GR front-end is
+ * not idle; the service's request gate then busy-defers (nothing emitted
+ * or submitted, no release authored, candidate retried). Bounded per
+ * prelude generation internally; sema_gl_mme_fe_defer=0 makes it a no-op.
+ */
+bool gsp_phys_gr_mme_fe_defer_wanted(u32 h_object, u32 win3d_n);
+
 /* GR forwarding counters (submitted/verified/cancelled), plain reads. */
 void gsp_phys_backend_gr_counters(u64 *submitted, u64 *ok, u64 *refused,
 				  u64 *timed_out, u64 *pool_exhausted);
