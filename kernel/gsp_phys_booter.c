@@ -20767,12 +20767,17 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 						 win3d[wo + 1u] : 0u;
 					u32 d1 = (wo + 2u < win3d_n) ?
 						 win3d[wo + 2u] : 0u;
+					u32 d2 = (wo + 3u < win3d_n) ?
+						 win3d[wo + 3u] : 0u;
+					u32 d3 = (wo + 4u < win3d_n) ?
+						 win3d[wo + 4u] : 0u;
 
 					if ((op == 1u || op == 3u || op == 5u) &&
 					    cnt && wo + 1u + cnt <= win3d_n)
 						span = 1u + cnt;
-					pr_info("vgsp-gr: MME-WINRUN off=%x op=%u cnt=%u mthd=%x d0=%x d1=%x\n",
-						wo * 4u, op, cnt, addr, d0, d1);
+					pr_info("vgsp-gr: MME-WINRUN off=%x op=%u cnt=%u mthd=%x d0=%x d1=%x d2=%x d3=%x\n",
+						wo * 4u, op, cnt, addr, d0, d1,
+						d2, d3);
 					wo += span;
 					wr++;
 				}
