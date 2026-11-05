@@ -25510,7 +25510,9 @@ static void gsp_phys_gr_sph_alias_receipt(u64 page, u64 va, u64 sh, u64 hpa,
 {
 	static u32 sph_alias_n;
 	u32 w[8] = { 0 };
+	u32 c[4] = { 0 };
 	u32 off = (u32)(va & (GSP_PHYS_PAGE_SIZE - 1u));
+	u32 coff = off + 0x80u;	/* SPH code starts 0x80 B into the image */
 	bool rd = false;
 
 	if (sph_alias_n >= 48u)
@@ -25522,11 +25524,18 @@ static void gsp_phys_gr_sph_alias_receipt(u64 page, u64 va, u64 sh, u64 hpa,
 
 		for (i = 0; i < 8u; i++)
 			w[i] = get_unaligned_le32(p + (size_t)i * 4u);
+		if (coff + sizeof(c) <= GSP_PHYS_PAGE_SIZE) {
+			const u8 *cp = (const u8 *)__va(hpa + coff);
+
+			for (i = 0; i < 4u; i++)
+				c[i] = get_unaligned_le32(cp + (size_t)i * 4u);
+		}
 		rd = true;
 	}
-	pr_info("vgsp-gr: SPH-ALIAS-%s page=0x%llx va=0x%llx off=0x%x shadow=0x%llx hpa=0x%llx rd=%u w8=%08x %08x %08x %08x %08x %08x %08x %08x\n",
+	pr_info("vgsp-gr: SPH-ALIAS-%s page=0x%llx va=0x%llx off=0x%x shadow=0x%llx hpa=0x%llx rd=%u w8=%08x %08x %08x %08x %08x %08x %08x %08x code4=%08x %08x %08x %08x\n",
 		via, page, va, off, sh, hpa, rd ? 1u : 0u,
-		w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+		w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7],
+		c[0], c[1], c[2], c[3]);
 }
 
 /*
@@ -26875,6 +26884,25 @@ static u32 gsp_phys_rmcall_gr_3d_patch_window(const u32 *in, u32 n, u32 *out,
 						mme_log++;
 						pr_info("vgsp-gr: mme-reloc addr=0x%x wi=%u w=0x%x -> 0x%x\n",
 							addr, wi, wv, lo);
+					}
+				}
+				/*
+				 * r1491: the VERTEX_STREAM macro
+				 * (CALL_MME_MACRO(2)=0x3810) carries
+				 * [stream, limit_hi, limit_lo, addr_hi,
+				 * addr_lo]; log the post-relocation words so
+				 * the VTG stream base the engine will program
+				 * is provable from the log. Bounded.
+				 */
+				if (addr == 0x3810u && cnt >= 5u) {
+					static u32 vstream_log;
+
+					if (vstream_log < 8u) {
+						vstream_log++;
+						pr_info("vgsp-gr: MME-VSTREAM h=0x%x stream=%u limit=%08x:%08x addr=%08x:%08x (post-reloc)\n",
+							req ? req->h_object : 0u,
+							d[0], d[1], d[2],
+							d[3], d[4]);
 					}
 				}
 			}
