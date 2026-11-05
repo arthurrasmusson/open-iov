@@ -20316,6 +20316,88 @@ bool gsp_phys_gr_mme_fe_defer_wanted(u32 h_object, u32 win3d_n)
 	return true;
 }
 
+/*
+ * r1487 STREAM-DAMAGE: a client 3D section is sliced into method-aligned
+ * chunks replayed as separate launches (svc_gl_stream_chunks). The channel
+ * state accumulates across those launches, so a chunk that is *dropped*
+ * (MME-LOAD-ONLY carrier while the prelude is not resident, or the r1447
+ * arming window-hold) permanently removes that slice of the method stream.
+ * A later chunk of the same push then executes CALL_MME_MACRO runs against a
+ * channel missing the dropped state: r1485's 81-word tail called
+ * LOAD_CONSTANT_BUFFER_BUG2548370 after chunks 1..3 had been dropped, the
+ * macro emitted method 0x2390 (LOAD_CONSTANT_BUFFER(0)) without a valid
+ * constant-buffer selector, the 3D class raised
+ * "Offset 00002390, Data bf800000, ErrorCode 00000003", and the FECS
+ * priv-error sentinel 0xbadf1201 wedged the lane (pc=513/mac=0xf1 are
+ * artifacts of that sentinel: 0xbadf1201 & 0xfff == 0x201).
+ *
+ * Fail closed per stream: remember the lowest dropped stream-relative offset
+ * for a push; while a later chunk of that push arrives, force the calls-held
+ * emission (CALL runs elided, the proven-safe shape) so no macro can run
+ * against the incomplete state. A chunk at stream_rel 0 is the start of a
+ * fresh client section and clears the record, so the next frame replays its
+ * whole window in order and draws normally.
+ */
+#define GSP_PHYS_GR_STREAM_DAMAGE_SLOTS 8
+struct gsp_phys_gr_stream_damage {
+	u64 push_va;
+	u32 rel;
+	bool valid;
+};
+static struct gsp_phys_gr_stream_damage
+	gsp_phys_gr_stream_damage[GSP_PHYS_GR_STREAM_DAMAGE_SLOTS];
+static u32 gsp_phys_gr_stream_damage_next;
+static u32 gsp_phys_gr_stream_damage_hits;
+static u32 gsp_phys_gr_stream_damage_notes;
+
+static bool gsp_phys_gr_stream_damaged(u64 push_va, u32 rel)
+{
+	u32 i;
+
+	for (i = 0; i < GSP_PHYS_GR_STREAM_DAMAGE_SLOTS; i++) {
+		struct gsp_phys_gr_stream_damage *d =
+			&gsp_phys_gr_stream_damage[i];
+
+		if (d->valid && d->push_va == push_va)
+			return rel > d->rel;
+	}
+	return false;
+}
+
+static void gsp_phys_gr_stream_damage_note(u64 push_va, u32 rel)
+{
+	u32 i;
+
+	for (i = 0; i < GSP_PHYS_GR_STREAM_DAMAGE_SLOTS; i++) {
+		struct gsp_phys_gr_stream_damage *d =
+			&gsp_phys_gr_stream_damage[i];
+
+		if (d->valid && d->push_va == push_va) {
+			if (rel < d->rel)
+				d->rel = rel;
+			return;
+		}
+	}
+	i = gsp_phys_gr_stream_damage_next++ %
+	    GSP_PHYS_GR_STREAM_DAMAGE_SLOTS;
+	gsp_phys_gr_stream_damage[i].push_va = push_va;
+	gsp_phys_gr_stream_damage[i].rel = rel;
+	gsp_phys_gr_stream_damage[i].valid = true;
+}
+
+static void gsp_phys_gr_stream_damage_clear(u64 push_va)
+{
+	u32 i;
+
+	for (i = 0; i < GSP_PHYS_GR_STREAM_DAMAGE_SLOTS; i++) {
+		struct gsp_phys_gr_stream_damage *d =
+			&gsp_phys_gr_stream_damage[i];
+
+		if (d->valid && d->push_va == push_va)
+			d->valid = false;
+	}
+}
+
 static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 					   const struct gsp_phys_gr_submit *req,
 					   const u32 *qmd, u64 qmd_va,
@@ -20362,6 +20444,7 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 		bool mme_hold_fe_busy = false;
 		bool mme_load_only = false;
 		bool latch_before = false;
+		bool stream_damaged = false;
 		u32 pre_words_out = 0;
 		u32 win_emit_off = 0;
 		const u32 *pl = NULL;
@@ -20381,6 +20464,16 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 		 */
 		if (block_cap > GSP_PHYS_RMCALL_GR_METHOD_WORDS - 128u)
 			block_cap = GSP_PHYS_RMCALL_GR_METHOD_WORDS - 128u;
+		/*
+		 * r1487 STREAM-DAMAGE: stream_rel 0 starts a fresh client
+		 * section, so any dropped-chunk record for this push is
+		 * stale; a later chunk keeps the record and is emitted
+		 * calls-held below (see the table comment).
+		 */
+		if (req->stream_rel == 0u)
+			gsp_phys_gr_stream_damage_clear(req->push_va);
+		stream_damaged = gsp_phys_gr_stream_damaged(req->push_va,
+							    req->stream_rel);
 		/*
 		 * SESSION 153-CONTINUED-63: MME START-ADDRESS RAM completion.
 		 * The prelude capture is capped at 512 words, so the client's
@@ -21854,6 +21947,7 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				 */
 				if (settle && latch_after && !pre_words_out &&
 				    !(rg == pl_gen && rh == req->h_object) &&
+				    !stream_damaged &&
 				    READ_ONCE(
 				     gsp_phys_rmcall_gr_mme_hold_window)) {
 					WARN_ON_ONCE(mme_load_only);
@@ -21928,6 +22022,26 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				mme_hold_calls = true;
 				mme_hold_fe_busy = true;
 			}
+		}
+		/*
+		 * r1487 STREAM-DAMAGE: an earlier chunk of this same push was
+		 * dropped (LOAD-ONLY carrier or the arming window hold), so
+		 * the channel no longer holds the state that chunk carried.
+		 * Run this chunk's CALL_MME_MACRO/DATA runs held (elided) -
+		 * the same proven-safe shape as the prelude-hold path - so no
+		 * macro can emit LOAD_CONSTANT_BUFFER against the incomplete
+		 * state and class-error into the FECS priv-error poison. The
+		 * window's non-CALL state methods still execute, and the next
+		 * client section (stream_rel 0) clears the record.
+		 */
+		if (stream_damaged && !mme_load_only) {
+			if (!mme_hold_calls && gsp_phys_gr_stream_damage_hits < 32u) {
+				gsp_phys_gr_stream_damage_hits++;
+				pr_info("vgsp-gr: STREAM-DAMAGE h=0x%x push=0x%llx rel=%u window=%u (calls held: earlier chunk dropped)\n",
+					req->h_object, req->push_va,
+					req->stream_rel, win3d_n);
+			}
+			mme_hold_calls = true;
 		}
 		/*
 		 * SESSION 153-CONTINUED-107: IRAM readback gate (see the
@@ -22227,7 +22341,8 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		 * (the r1443b shape); the strict grace budget restarts with the
 		 * next generation cycle.
 		 */
-		if (mme_hold_window && !mme_load_only && !mme_hold_calls) {
+		if (mme_hold_window && !mme_load_only &&
+		    (!mme_hold_calls || stream_damaged)) {
 			WRITE_ONCE(gsp_phys_gr_mme_window_hold_gen, 0);
 			WRITE_ONCE(gsp_phys_gr_mme_window_hold_h, 0);
 			WRITE_ONCE(gsp_phys_gr_mme_strict_holds, 0);
@@ -22243,6 +22358,23 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		win_emit_off = (u32)(p - pb);
 		if (mme_load_only || mme_hold_window) {
 			/*
+			 * r1487 STREAM-DAMAGE: this window slice never reaches
+			 * the engine. Record the push/offset so the remaining
+			 * chunks of the same client section hold their CALL
+			 * runs instead of executing a macro against the lost
+			 * state (see the damage table comment).
+			 */
+			gsp_phys_gr_stream_damage_note(req->push_va,
+						       req->stream_rel);
+			if (gsp_phys_gr_stream_damage_notes < 32u) {
+				gsp_phys_gr_stream_damage_notes++;
+				pr_info("vgsp-gr: STREAM-DAMAGE-NOTE h=0x%x push=0x%llx rel=%u window=%u (%s)\n",
+					req->h_object, req->push_va,
+					req->stream_rel, win3d_n,
+					mme_hold_window ? "window-hold" :
+					"load-only");
+			}
+			/*
 			 * r1465 PAIR-ORPHAN-DROP: the FE consumed none of
 			 * this window, so the pair projection is a no-op:
 			 * restore the launch-entry snapshot the fixer took
@@ -22257,9 +22389,9 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 					   READ_ONCE(gsp_phys_gr_mme_pair_open_entry_split));
 			}
 			if (mme_hold_window && !mme_load_only) {
-				pr_info_ratelimited("vgsp-gr: MME-WINDOW-HOLD gen=%u h=%#x window=%u dropped (r1447 arming hold) push=0x%llx\n",
+				pr_info_ratelimited("vgsp-gr: MME-WINDOW-HOLD gen=%u h=%#x window=%u rel=%u dropped (r1447 arming hold) push=0x%llx\n",
 					pl_gen, req->h_object, win3d_n,
-					req->push_va);
+					req->stream_rel, req->push_va);
 			} else {
 				/*
 				 * SESSION 153-CONTINUED-107: no window on a
@@ -22274,9 +22406,10 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 
 				load_only_log++;
 				if (load_only_log <= 24u)
-					pr_info("vgsp-gr: MME-LOAD-ONLY carrier h=0x%x gen=%u window=%u dropped until the IRAM gate verifies (log %u) push=0x%llx\n",
+					pr_info("vgsp-gr: MME-LOAD-ONLY carrier h=0x%x gen=%u window=%u rel=%u dropped until the IRAM gate verifies (log %u) push=0x%llx\n",
 						req->h_object, pl_gen,
-						win3d_n, load_only_log,
+						win3d_n, req->stream_rel,
+						load_only_log,
 						req->push_va);
 			}
 		} else if (mme_hold_calls) {
