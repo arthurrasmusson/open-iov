@@ -375,6 +375,12 @@ u32 gsp_phys_rmcall_gr_sph_gs_mode_value(void);
 bool gsp_phys_rmcall_gr_raster_pre_value(void);
 
 /*
+ * SESSION 155 CONT 18: follow a migrated screen page in the copy-out
+ * (sema_gl_stale_write).
+ */
+bool gsp_phys_rmcall_gr_stale_write_value(void);
+
+/*
  * SESSION 155 CONT 15: synthesized GS SPH placement/maps/context A/B.
  */
 u32 gsp_phys_rmcall_gr_sph_gs_addr_value(void);
