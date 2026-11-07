@@ -363,6 +363,12 @@ bool gsp_phys_rmcall_gr_sph_gs_img_value(void);
 u32 gsp_phys_rmcall_gr_sph_gs_maps_value(void);
 
 /*
+ * SESSION 155 CONT 13: GS-mode bits for the synthesized GS SPH
+ * (1=FASTGS header + SET_GS_MODE/skip-mask, 2=enable the stage).
+ */
+u32 gsp_phys_rmcall_gr_sph_gs_mode_value(void);
+
+/*
  * r1512: the viewport state the 3D replay injects for the current launch
  * (sema_gl_vp_prelude mode + its literal words). Read-only; used by the
  * sema service's draw-coverage receipt.
