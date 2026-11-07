@@ -2845,6 +2845,11 @@ static void gsp_rm_handle_clk_domain_info(struct gsp_emu_context *ctx, u32 cmd,
  * sysmem connection type"). Report a PCIe Gen3 x16 link for the emulated
  * vGPU and echo every requested index.
  */
+static u32 gsp_rm_bus_gart_mb = 4096;
+module_param_named(bus_gart_mb, gsp_rm_bus_gart_mb, uint, 0644);
+MODULE_PARM_DESC(bus_gart_mb,
+	"BUS_GET_INFO_V2 GPU_GART_SIZE in MiB (default 4096; 0 = historical zero reply, A/B)");
+
 static u32 tu104_bus_info_data(u32 index)
 {
 	switch (index) {
@@ -2865,6 +2870,14 @@ static u32 tu104_bus_info_data(u32 index)
 		return TU104_PCIE_LINK_CTRL_STATUS_GEN3_X16;
 	case TU104_BUS_INFO_IDX_SYSMEM_CONNECTION_TYPE:
 		return TU104_BUS_INFO_SYSMEM_CONN_PCIE;
+	case TU104_BUS_INFO_IDX_GPU_GART_SIZE:
+		return READ_ONCE(gsp_rm_bus_gart_mb);
+	case TU104_BUS_INFO_IDX_GPU_GART_SIZE_ALT:
+		return 0;
+	case TU104_BUS_INFO_IDX_GPU_GART_DMA_FLAGS_0:
+	case TU104_BUS_INFO_IDX_GPU_GART_DMA_FLAGS_1:
+		/* GPUGART | CTXDMA (bits 0 | 2). */
+		return 0x5u;
 	default:
 		return 0;
 	}
