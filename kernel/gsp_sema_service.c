@@ -10657,7 +10657,9 @@ static void svc_gl_flush(struct nv_vgpu_device *vgpu,
 				};
 				u32 gs_maps =
 					gsp_phys_rmcall_gr_sph_gs_maps_value();
-				u64 dst = fam + 0x780u;
+				u64 dst = fam +
+					(gsp_phys_rmcall_gr_sph_gs_addr_value() ?
+					 0xe80u : 0x780u);
 				bool dup = false;
 				u32 pi4;
 
@@ -10677,6 +10679,19 @@ static void svc_gl_flush(struct nv_vgpu_device *vgpu,
 					gs_words[13] = 0x0000f000u;
 					gs_words[17] = 0u;
 				} else if (gs_maps == 3u) {
+					gs_words[17] = 0u;
+				} else if (gs_maps == 4u) {
+					/* IMAP = previous OMAP; OMAP =
+					 * PS IMAP exactly (POSITION.W). */
+					gs_words[5] = 0xf0000000u;
+					gs_words[10] = 0x0000000fu;
+					gs_words[13] = 0x00008000u;
+					gs_words[17] = 0u;
+				} else if (gs_maps == 5u) {
+					/* mesh-dummy IMAP, OMAP POSITION.W. */
+					gs_words[5] = 0u;
+					gs_words[10] = 0u;
+					gs_words[13] = 0x00008000u;
 					gs_words[17] = 0u;
 				}
 				/* SESSION 155 CONT 13: mesh-dummy FASTGS
