@@ -19810,6 +19810,18 @@ bool gsp_phys_rmcall_gr_sph_bind_value(void)
 }
 
 /*
+ * SESSION 155 CONT 25: the synth slot mask must be readable by the sema
+ * service so it authors exactly the stage images the booter binds. With
+ * sema_gl_sph_bind=0 + sema_sph_bind_mask=0x35 the booter emits j0/j2/j5,
+ * but the service's PS/TCS authoring loop was gated on the all-slots bool,
+ * so the PS image could be left stale/zero at draw time (r1575).
+ */
+u32 gsp_phys_rmcall_gr_sph_bind_mask_value(void)
+{
+	return READ_ONCE(gsp_phys_rmcall_gr_sph_bind_mask);
+}
+
+/*
  * SESSION 154c (viewport wall): the replayed 3D window carries no
  * viewport family state - the colour target, raster enable, shader
  * binds, attributes, index buffer and draws are present, but the

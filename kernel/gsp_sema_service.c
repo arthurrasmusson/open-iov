@@ -10587,14 +10587,25 @@ static void svc_gl_flush(struct nv_vgpu_device *vgpu,
 				  ~(u64)(SEMA_PAGE_SIZE - 1);
 			u32 k;
 
-			for (k = 0; gsp_phys_rmcall_gr_sph_bind_value() &&
-			     k < 2u && n_recs < SVC_GL_PROG_MAX; k++) {
+			/*
+			 * CONT 25: author exactly the slots the booter emits.
+			 * The booter emits j5 (PS) on mask 0x20 and j2 (TCS)
+			 * on 0x04 when the all-slots bool is off; gate each
+			 * image on the same condition instead of the bool
+			 * alone (the r1575 zero-PS re-capture).
+			 */
+			for (k = 0; k < 2u && n_recs < SVC_GL_PROG_MAX; k++) {
+				u32 slot_bit = k ? 0x04u : 0x20u;
 				u64 dst = fam + (k ? 0x200u : 0x0u);
 				const u8 *b = k ? svc_gl_vs : svc_gl_ps;
 				u32 bl = k ? svc_gl_vs_len : svc_gl_ps_len;
 				bool dup = false;
 				u32 pi3;
 
+				if (!(gsp_phys_rmcall_gr_sph_bind_value() ||
+				      (gsp_phys_rmcall_gr_sph_bind_mask_value() &
+				       slot_bit)))
+					continue;
 				if (!b || bl < 4u)
 					continue;
 				for (pi3 = 0; pi3 < svc_gl.n_progs; pi3++)

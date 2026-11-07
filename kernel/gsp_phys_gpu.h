@@ -347,6 +347,7 @@ int gsp_phys_rmcall_gr_shadow_win0_value(void);
  * author the matching program images at those family VAs.
  */
 bool gsp_phys_rmcall_gr_sph_bind_value(void);
+u32 gsp_phys_rmcall_gr_sph_bind_mask_value(void);
 
 /*
  * SESSION 155 CONT 11: bind a synthesized header-only GEOMETRY SPH to
