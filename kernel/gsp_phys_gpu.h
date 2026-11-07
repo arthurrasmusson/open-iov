@@ -381,6 +381,12 @@ bool gsp_phys_rmcall_gr_raster_pre_value(void);
 bool gsp_phys_rmcall_gr_stale_write_value(void);
 
 /*
+ * SESSION 155 CONT 22: extra neutral raster state (blend/alpha/cull/point/
+ * ZCULL) for replayed 3D windows.
+ */
+bool gsp_phys_rmcall_gr_raster_extra_value(void);
+
+/*
  * SESSION 155 CONT 15: synthesized GS SPH placement/maps/context A/B.
  */
 u32 gsp_phys_rmcall_gr_sph_gs_addr_value(void);
