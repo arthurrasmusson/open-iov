@@ -57,6 +57,15 @@ void gsp_disp_engine_note_object(struct nv_vgpu_device *vgpu, u32 hclass,
 /* Run one pass for a guest (called from the sema service thread). */
 void gsp_disp_engine_pump(struct nv_vgpu_device *vgpu);
 
+/*
+ * Display instance memory location from
+ * NV2080_CTRL_CMD_INTERNAL_DISPLAY_WRITE_INST_MEM (0x20800a49):
+ * instMemPhysAddr / instMemSize / instMemAddrSpace.  The notifier
+ * context-DMA handles resolve through this block's hash table.
+ */
+void gsp_disp_engine_inst_mem(struct nv_vgpu_device *vgpu, u64 pa, u64 size,
+			      u32 addr_space);
+
 /* Drop all display channels of one guest (mdev cleanup). */
 void gsp_disp_engine_vgpu_cleanup(struct nv_vgpu_device *vgpu);
 
