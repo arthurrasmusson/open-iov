@@ -477,9 +477,14 @@ void gsp_disp_engine_channel_add(struct nv_vgpu_device *vgpu, u32 hclass,
 		return;
 
 	if (!valid || !pb_pa || !gsp_disp_ctl_offset(hclass, instance)) {
-		if (gsp_sema_dbg)
-			pr_info("channel skipped: class=0x%x inst=%u pa=0x%llx limit=0x%llx valid=%d\n",
-				hclass, instance, pb_pa, limit, valid);
+		/*
+		 * Always log a rejected registration: this is the one line
+		 * that says whether the guest programmed a channel the
+		 * engine could not take (PIO channel, zero PA, unknown
+		 * class).  It is boot-only volume.
+		 */
+		pr_info("channel skipped: class=0x%x inst=%u pa=0x%llx limit=0x%llx valid=%d\n",
+			hclass, instance, pb_pa, limit, valid);
 		return;
 	}
 
@@ -559,10 +564,9 @@ static void gsp_disp_method(struct nv_vgpu_device *vgpu,
 				ch->notifier_pa_valid = true;
 			}
 		}
-		if (gsp_disp_dbg)
-			pr_info("h=0x%x push=0x%x SET_NOTIFIER_DMA handle=0x%x -> pa=0x%llx valid=%d\n",
-				ch->hclass, push_off, value, ch->notifier_pa,
-				ch->notifier_pa_valid);
+		pr_info("h=0x%x push=0x%x SET_NOTIFIER_DMA handle=0x%x -> pa=0x%llx valid=%d\n",
+			ch->hclass, push_off, value, ch->notifier_pa,
+			ch->notifier_pa_valid);
 		return;
 	}
 	if (addr == notifier_ctrl) {
@@ -811,7 +815,7 @@ void gsp_disp_engine_pump(struct nv_vgpu_device *vgpu)
 		get = gsp_disp_bar0_read(vgpu,
 					 s->ctl_off + GSP_DISP_REG_GET);
 
-		if (gsp_disp_dbg && disp.log_budget < 2048) {
+		if (disp.log_budget < 4096) {
 			u64 age = (u64)(now - disp.boot_jiffies) *
 				  (NSEC_PER_SEC / HZ);
 
