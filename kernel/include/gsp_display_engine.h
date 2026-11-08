@@ -36,8 +36,8 @@ struct nv_vgpu_device;
 
 #define GSP_DISP_CLASS_CORE	0xc57d
 #define GSP_DISP_CLASS_WINDOW	0xc57e
-#define GSP_DISP_CLASS_CURSOR	0xc57b
-#define GSP_DISP_CLASS_BASE	0xc57a
+#define GSP_DISP_CLASS_WINDOW_IMM	0xc57b	/* immediate-mode window */
+#define GSP_DISP_CLASS_CURSOR_PIO	0xc57a	/* PIO cursor (valid=0) */
 
 /* Channel was announced by NV2080_CTRL_CMD_INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER. */
 void gsp_disp_engine_channel_add(struct nv_vgpu_device *vgpu, u32 hclass,
