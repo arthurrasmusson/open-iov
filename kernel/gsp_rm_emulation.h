@@ -233,6 +233,7 @@ extern unsigned gsp_rm_ev_func;
 int  gsp_rm_emu_init(struct nv_vgpu_device *vgpu, struct gsp_emu_context *ctx);
 void gsp_rm_emu_fini(struct gsp_emu_context *ctx);
 int  gsp_rm_post_channel_event(struct nv_vgpu_device *vgpu, u32 h_src);
+int  gsp_rm_post_channel_event_force(struct nv_vgpu_device *vgpu, u32 h_src);
 int  gsp_rm_force_post(struct nv_vgpu_device *vgpu, u32 idx);
 /*
  * r623: deliver a synthetic OS_ERROR_LOG (0x1006) record to the guest's RM
