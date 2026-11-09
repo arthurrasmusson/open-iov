@@ -6,7 +6,7 @@
 > source: [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md);
 > the docs tree wins on disagreement with this page.
 >
-> Status: 2026-10-30, tree `master @ b4930168`. Tags: `[live]` observed with
+> Status: 2026-11-09, tree `master @ 4acc81e8`. Tags: `[live]` observed with
 > the stock guest driver; `[wip]` demonstrated live, being productized;
 > `[gated]` implemented default-off behind supervised gates; `[wall]` known
 > blocking limit; `[target]` designed, not built; `[planned]` roadmap.
@@ -108,8 +108,16 @@ firmware as the resource-manager server**, with emulation as the control
 plane. CE copies, release and fault relay are implemented default-off and
 verified live [gated]; forwarded guest CUDA launches execute on the engine
 with engine-authored completions relayed to the guest, and graphics method
-streams execute in two lanes ([`Execution-Frontier.md`](Execution-Frontier.md),
+streams execute in three shapes, including the direct GL client's own GR/CE
+channels ([`Execution-Frontier.md`](Execution-Frontier.md),
 [`Graphics-Execution.md`](Graphics-Execution.md)).
+
+The same plane carries the display/modeset path [live in the campaign
+configuration]: the module serves the guest display engine's push-buffer
+channels (core `0xc57d`, window `0xc57e`, immediate/window `0xc57b`), authors
+the notifier/`UPDATE` completion (with a force-retry for a deferred event),
+and lets nvidia-modeset/NvKms register (`/dev/dri`), X settle and GL clients
+obtain a real GL context. The display-capability seam is parameterised.
 
 ## 6. Debug parameters
 

@@ -64,11 +64,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24017,
-  "old_revid": 23968,
-  "source_sha": "c1c84bf09feb6acb",
-  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
-  "timestamp": "2026-10-30T17:06:29Z",
+  "new_revid": 24035,
+  "old_revid": 24017,
+  "source_sha": "74cf2eadde0ef110",
+  "summary": "2026-11-09 wiki refresh: display/KMS bring-up (NvKms, /dev/dri, GL 4.6), direct-GL channel submissions, current X/GLX completion wall",
+  "timestamp": "2026-11-09T17:57:41Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24004,
-  "old_revid": null,
-  "source_sha": "c3418a7220f62d10",
-  "summary": "New page (2026-10-30 wiki refresh): Graphics Execution",
-  "timestamp": "2026-10-30T17:04:57Z",
+  "new_revid": 24036,
+  "old_revid": 24004,
+  "source_sha": "ec7b481243e5a975",
+  "summary": "2026-11-09 wiki refresh: display/KMS bring-up (NvKms, /dev/dri, GL 4.6), direct-GL channel submissions, current X/GLX completion wall",
+  "timestamp": "2026-11-09T17:57:41Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -190,11 +190,11 @@
  },
  "Main Page": {
   "file": "Main-Page.wiki",
-  "new_revid": 24030,
-  "old_revid": 24025,
-  "source_sha": "73ae8e2c1f093423",
-  "summary": "2026-10-30 wiki refresh: add Project Plan page (phases, gates, workstreams, next steps)",
-  "timestamp": "2026-10-30T17:12:04Z",
+  "new_revid": 24043,
+  "old_revid": 24030,
+  "source_sha": "629ce3a5aac9608e",
+  "summary": "2026-11-09 status refresh: display/KMS working; GL stack live, first rendered frame is the frontier",
+  "timestamp": "2026-11-09T17:57:47Z",
   "title": "Main Page"
  },
  "MediaWiki:Sidebar": {
@@ -226,11 +226,11 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24005,
-  "old_revid": null,
-  "source_sha": "9b1bdc8f09c43277",
-  "summary": "New page (2026-10-30 wiki refresh): OpenGL",
-  "timestamp": "2026-10-30T17:04:59Z",
+  "new_revid": 24038,
+  "old_revid": 24005,
+  "source_sha": "dc2983b55ae26367",
+  "summary": "2026-11-09 wiki refresh: display/KMS bring-up (NvKms, /dev/dri, GL 4.6), direct-GL channel submissions, current X/GLX completion wall",
+  "timestamp": "2026-11-09T17:57:42Z",
   "title": "OpenGL"
  },
  "Performance": {
@@ -244,38 +244,38 @@
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 24015,
-  "old_revid": 23999,
-  "source_sha": "059030d7cb01f248",
-  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
-  "timestamp": "2026-10-30T17:06:26Z",
+  "new_revid": 24046,
+  "old_revid": 24015,
+  "source_sha": "976895b03fd0c7f5",
+  "summary": "2026-11-09 wiki refresh: display/KMS live, direct-GL submissions, X/GLX completion wall",
+  "timestamp": "2026-11-09T17:59:28Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24003,
-  "old_revid": null,
-  "source_sha": "8392f8beadbe9b45",
-  "summary": "New page (2026-10-30 wiki refresh): Project Goals",
-  "timestamp": "2026-10-30T17:04:55Z",
+  "new_revid": 24039,
+  "old_revid": 24003,
+  "source_sha": "0a87371b6fc44cb4",
+  "summary": "2026-11-09 wiki refresh: display/KMS bring-up (NvKms, /dev/dri, GL 4.6), direct-GL channel submissions, current X/GLX completion wall",
+  "timestamp": "2026-11-09T17:57:43Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24029,
-  "old_revid": null,
-  "source_sha": "0440c98d1b4927fa",
-  "summary": "2026-10-30 wiki refresh: add Project Plan page (phases, gates, workstreams, next steps)",
-  "timestamp": "2026-10-30T17:12:02Z",
+  "new_revid": 24040,
+  "old_revid": 24029,
+  "source_sha": "aa338c0be00b8706",
+  "summary": "2026-11-09 wiki refresh: display/KMS bring-up (NvKms, /dev/dri, GL 4.6), direct-GL channel submissions, current X/GLX completion wall",
+  "timestamp": "2026-11-09T17:57:44Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24011,
-  "old_revid": 23997,
-  "source_sha": "eb7a5ff2ceed506d",
-  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
-  "timestamp": "2026-10-30T17:06:21Z",
+  "new_revid": 24041,
+  "old_revid": 24011,
+  "source_sha": "171dd044bf49b267",
+  "summary": "2026-11-09 wiki refresh: display/KMS bring-up (NvKms, /dev/dri, GL 4.6), direct-GL channel submissions, current X/GLX completion wall",
+  "timestamp": "2026-11-09T17:57:44Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -289,11 +289,11 @@
  },
  "System Overview": {
   "file": "System-Overview.wiki",
-  "new_revid": 24016,
-  "old_revid": 23990,
-  "source_sha": "262f756d3638e4a4",
-  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
-  "timestamp": "2026-10-30T17:06:28Z",
+  "new_revid": 24042,
+  "old_revid": 24016,
+  "source_sha": "87ae4585a875643b",
+  "summary": "2026-11-09 wiki refresh: display/KMS bring-up (NvKms, /dev/dri, GL 4.6), direct-GL channel submissions, current X/GLX completion wall",
+  "timestamp": "2026-11-09T17:57:45Z",
   "title": "System Overview"
  },
  "Template:About message": {
@@ -325,11 +325,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24012,
-  "old_revid": 23996,
-  "source_sha": "b204f91275834f9f",
-  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
-  "timestamp": "2026-10-30T17:06:22Z",
+  "new_revid": 24044,
+  "old_revid": 24033,
+  "source_sha": "f1b71722ae3acdbd",
+  "summary": "2026-11-09 wiki refresh: display/KMS live, direct-GL submissions, X/GLX completion wall",
+  "timestamp": "2026-11-09T17:59:26Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
@@ -343,20 +343,20 @@
  },
  "The Host Module (vgsp.ko)": {
   "file": "Host-Module.wiki",
-  "new_revid": 24021,
-  "old_revid": 23981,
-  "source_sha": "e2af9d5d4ca0d65f",
-  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
-  "timestamp": "2026-10-30T17:06:35Z",
+  "new_revid": 24037,
+  "old_revid": 24021,
+  "source_sha": "3c51bf95d79d3055",
+  "summary": "2026-11-09 wiki refresh: display/KMS bring-up (NvKms, /dev/dri, GL 4.6), direct-GL channel submissions, current X/GLX completion wall",
+  "timestamp": "2026-11-09T17:57:42Z",
   "title": "The Host Module (vgsp.ko)"
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 24013,
-  "old_revid": 23967,
-  "source_sha": "f6df28da809fbc57",
-  "summary": "2026-10-30 wiki refresh: goals, GSP, graphics, performance, interfaces",
-  "timestamp": "2026-10-30T17:06:23Z",
+  "new_revid": 24045,
+  "old_revid": 24034,
+  "source_sha": "9442e74fb7126236",
+  "summary": "2026-11-09 wiki refresh: display/KMS live, direct-GL submissions, X/GLX completion wall",
+  "timestamp": "2026-11-09T17:59:27Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {

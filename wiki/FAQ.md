@@ -5,7 +5,7 @@
 > [`../docs/09-reference/glossary-and-faq.md`](../docs/09-reference/glossary-and-faq.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-10-30, tree `master @ b4930168`.
+Status: 2026-11-09, tree `master @ 4acc81e8`.
 
 ## Project and positioning
 
@@ -37,12 +37,14 @@ progress). This is the project's known status, not a misconfiguration — see
 [`Execution-Frontier.md`](Execution-Frontier.md).
 
 **Can I run OpenGL or Vulkan applications in the guest?**
-Partially, and it is an active frontier. The X server and GLX come up on the
-emulated vGPU with the stock driver, the engine executes real GL method
-streams (verbatim 3D replay plus synthesized launches), and the guest Vulkan
-pipeline runs end to end (device → command buffer → fence → readback).
-Rendered (non-black) frames are the remaining wall — see
-[`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md) and
+Partially, and it is an active frontier. The display/KMS stack and the X
+server now run on the emulated vGPU with the stock driver: nvidia-modeset/NvKms
+registers (`/dev/dri`), `glxinfo` reports OpenGL 4.6.0 with direct rendering,
+GZDoom obtains a real GL context, and the direct GL client's GR and CE channels
+submit and retire; the guest Vulkan pipeline runs end to end (device → command
+buffer → fence → readback). Rendered (non-black) frames are the remaining wall
+— the X GLX context-creation completion and the client kick-slot word are the
+current gates — see [`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md) and
 [`Graphics-Execution.md`](Graphics-Execution.md).
 
 **How fast is it?**
