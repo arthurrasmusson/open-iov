@@ -6,7 +6,7 @@
 > source: [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md);
 > the docs tree wins on disagreement with this page.
 >
-> Status: 2026-11-09, tree `master @ e342bd0f`. Tags: `[live]` observed with
+> Status: 2026-11-09, tree `master @ 21e0d611`. Tags: `[live]` observed with
 > the stock guest driver; `[wip]` demonstrated live, being productized;
 > `[gated]` implemented default-off behind supervised gates; `[wall]` known
 > blocking limit; `[target]` designed, not built; `[planned]` roadmap.
@@ -122,7 +122,10 @@ nvidia-modeset/NvKms register (`/dev/dri`), X settle and GLX clients obtain a
 real GL context. The display-capability seam is parameterised. For the DDX's
 own 2D push buffers the remaining host levers are publishing/advancing the
 GPU-written engine get word and recycling the notifier to `0xffff` after
-completion.
+completion. For a windowed GL client the host must also make the kick
+completion visible to the guest kernel and signal its modeset event: writing
+the beef notifier memory alone leaves `poll()` on the per-slot
+`/dev/nvidia-modeset` fd waiting.
 
 ## 6. Debug parameters
 

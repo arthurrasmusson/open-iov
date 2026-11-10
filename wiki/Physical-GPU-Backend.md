@@ -5,7 +5,7 @@
 > guest-facing emulation. Canonical sources: [`../docs/03-architecture/08-physical-gpu-integration.md`](../docs/03-architecture/08-physical-gpu-integration.md)
 > and [`../docs/03-architecture/11-physical-backend-guest-wiring.md`](../docs/03-architecture/11-physical-backend-guest-wiring.md); the docs tree wins on disagreement.
 
-Status: 2026-11-09, tree `master @ e342bd0f`. Tags: `[live]` proven with the
+Status: 2026-11-09, tree `master @ 21e0d611`. Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented default-off; `[wip]` partially
 built; `[wall]` current blocker; `[target]` planned end state.
 
@@ -123,10 +123,10 @@ same machinery in three shapes (a verbatim 3D method-stream replay,
 synthesized launches, and the direct GL client's own GR/CE channels); the
 captured and synthesized streams execute on the engine, and the direct GL
 client's channels submit. The display/KMS stack registers, the X DDX waits are
-fixed and X settles, so the remaining graphics gates are the NVIDIA renderer
-path (Vulkan ICD or forced GLX), the DDX push-buffer get-word/notifier
-completion, and physical dispatch of the client's draws (`forwarded=0`)
-before rendered pixels. The remaining compute work is the staged-transfer
+fixed, X settles and forcing GLX selects `libnvidia-glcore`, so the remaining
+graphics gates are the kernel-visible GL present completion, the DDX
+push-buffer get-word/notifier completion, and physical dispatch of the
+client's draws (`forwarded=0`) before rendered pixels. The remaining compute work is the staged-transfer
 class (under repair), the every-boot acceptance campaign, and per-guest
 execution isolation — see
 [`Execution-Frontier.md`](Execution-Frontier.md) and

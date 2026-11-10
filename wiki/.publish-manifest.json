@@ -64,11 +64,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24049,
-  "old_revid": 24035,
-  "source_sha": "7cc1ea9e3ec9494f",
-  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
-  "timestamp": "2026-11-10T00:03:21Z",
+  "new_revid": 24061,
+  "old_revid": 24049,
+  "source_sha": "17fa28555cd7eb71",
+  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
+  "timestamp": "2026-11-10T00:06:45Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24050,
-  "old_revid": 24036,
-  "source_sha": "aa8f827e5273e941",
-  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
-  "timestamp": "2026-11-10T00:03:21Z",
+  "new_revid": 24062,
+  "old_revid": 24050,
+  "source_sha": "11e8fa4f83fed247",
+  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
+  "timestamp": "2026-11-10T00:06:46Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -190,11 +190,11 @@
  },
  "Main Page": {
   "file": "Main-Page.wiki",
-  "new_revid": 24058,
-  "old_revid": 24043,
-  "source_sha": "9383c4a57251d7bd",
-  "summary": "2026-11-09 evening status refresh: GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the graphics frontier",
-  "timestamp": "2026-11-10T00:03:29Z",
+  "new_revid": 24070,
+  "old_revid": 24058,
+  "source_sha": "d79ac879f1798d05",
+  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait",
+  "timestamp": "2026-11-10T00:06:53Z",
   "title": "Main Page"
  },
  "MediaWiki:Sidebar": {
@@ -226,11 +226,11 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24052,
-  "old_revid": 24038,
-  "source_sha": "28cb3bf34fda32b9",
-  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
-  "timestamp": "2026-11-10T00:03:23Z",
+  "new_revid": 24064,
+  "old_revid": 24052,
+  "source_sha": "cd8779694a581bf5",
+  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
+  "timestamp": "2026-11-10T00:06:47Z",
   "title": "OpenGL"
  },
  "Performance": {
@@ -244,38 +244,38 @@
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 24053,
-  "old_revid": 24046,
-  "source_sha": "55491ec835b14c78",
-  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
-  "timestamp": "2026-11-10T00:03:23Z",
+  "new_revid": 24065,
+  "old_revid": 24053,
+  "source_sha": "cce4eba81a924f9f",
+  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
+  "timestamp": "2026-11-10T00:06:48Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24054,
-  "old_revid": 24039,
-  "source_sha": "593731fbdc44a7a3",
-  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
-  "timestamp": "2026-11-10T00:03:24Z",
+  "new_revid": 24066,
+  "old_revid": 24054,
+  "source_sha": "f717cd829cb16ff3",
+  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
+  "timestamp": "2026-11-10T00:06:49Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24055,
-  "old_revid": 24040,
-  "source_sha": "5841dc6b6f506c43",
-  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
-  "timestamp": "2026-11-10T00:03:24Z",
+  "new_revid": 24067,
+  "old_revid": 24055,
+  "source_sha": "57c421e0af6c3d69",
+  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
+  "timestamp": "2026-11-10T00:06:49Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24056,
-  "old_revid": 24041,
-  "source_sha": "8dcde28c41c033d1",
-  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
-  "timestamp": "2026-11-10T00:03:25Z",
+  "new_revid": 24068,
+  "old_revid": 24056,
+  "source_sha": "91905880addcf2e7",
+  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
+  "timestamp": "2026-11-10T00:06:50Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -289,11 +289,11 @@
  },
  "System Overview": {
   "file": "System-Overview.wiki",
-  "new_revid": 24057,
-  "old_revid": 24042,
-  "source_sha": "9ac0f7844680d16d",
-  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
-  "timestamp": "2026-11-10T00:03:25Z",
+  "new_revid": 24069,
+  "old_revid": 24057,
+  "source_sha": "49cc4d259bf1e8d5",
+  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
+  "timestamp": "2026-11-10T00:06:50Z",
   "title": "System Overview"
  },
  "Template:About message": {
@@ -325,11 +325,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24047,
-  "old_revid": 24044,
-  "source_sha": "bf2a9ec21fe7befd",
-  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
-  "timestamp": "2026-11-10T00:03:20Z",
+  "new_revid": 24059,
+  "old_revid": 24047,
+  "source_sha": "8bdff873c9b0f66b",
+  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
+  "timestamp": "2026-11-10T00:06:44Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
@@ -343,20 +343,20 @@
  },
  "The Host Module (vgsp.ko)": {
   "file": "Host-Module.wiki",
-  "new_revid": 24051,
-  "old_revid": 24037,
-  "source_sha": "38f4ef91cc0cdc1b",
-  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
-  "timestamp": "2026-11-10T00:03:22Z",
+  "new_revid": 24063,
+  "old_revid": 24051,
+  "source_sha": "4631ad02e69f5e8f",
+  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
+  "timestamp": "2026-11-10T00:06:47Z",
   "title": "The Host Module (vgsp.ko)"
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 24048,
-  "old_revid": 24045,
-  "source_sha": "86fd3830f44d7903",
-  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
-  "timestamp": "2026-11-10T00:03:20Z",
+  "new_revid": 24060,
+  "old_revid": 24048,
+  "source_sha": "578bf257456d5b8b",
+  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
+  "timestamp": "2026-11-10T00:06:45Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {
