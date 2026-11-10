@@ -176,6 +176,8 @@ struct gsp_rm_emu {
 	u64		unknown_rpcs;
 	u32		alloc_dumps;	/* raw GSP_RM_ALLOC dumps emitted */
 	u32		alloc_param_dumps;	/* alloc param dumps emitted */
+	u32		gr3d_alloc_log;	/* CONT.406 c597 alloc-reply witness lines */
+	u32		gr3d_free_log;	/* CONT.406 c597 free-after witness lines */
 	u32		ctrl_param_dumps;	/* control param dumps emitted */
 	u64		static_live;	/* static-info replies carrying live identity */
 	u64		static_fallback;	/* overlay requested, no snapshot served */
