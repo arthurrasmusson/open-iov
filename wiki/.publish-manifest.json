@@ -64,11 +64,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24073,
-  "old_revid": 24061,
-  "source_sha": "993f4e23553d2842",
-  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
-  "timestamp": "2026-11-10T10:23:37Z",
+  "new_revid": 24085,
+  "old_revid": 24073,
+  "source_sha": "a3695d0713019777",
+  "summary": "2026-11-10 morning refresh: X reliable on attempt 1, GR backend timeout=0; beef-ring resolution, fixed-CB MVP and render-target bind are the 0-pixel walls",
+  "timestamp": "2026-11-10T11:03:38Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24074,
-  "old_revid": 24062,
-  "source_sha": "bbc2783864468dab",
-  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
-  "timestamp": "2026-11-10T10:23:37Z",
+  "new_revid": 24086,
+  "old_revid": 24074,
+  "source_sha": "d10808a904df291e",
+  "summary": "2026-11-10 morning refresh: X reliable on attempt 1, GR backend timeout=0; beef-ring resolution, fixed-CB MVP and render-target bind are the 0-pixel walls",
+  "timestamp": "2026-11-10T11:03:38Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -190,11 +190,11 @@
  },
  "Main Page": {
   "file": "Main-Page.wiki",
-  "new_revid": 24082,
-  "old_revid": 24070,
-  "source_sha": "fb770eaffa1533f3",
-  "summary": "2026-11-10 status refresh: guest GL draws execute on the physical GPU; constant-buffer (MVP) content is the 0-pixel wall",
-  "timestamp": "2026-11-10T10:23:50Z",
+  "new_revid": 24094,
+  "old_revid": 24082,
+  "source_sha": "da191925550b19fa",
+  "summary": "2026-11-10 morning refresh: X reliable, GL draws execute on the physical GPU; beef-ring/CB/render-target are the 0-pixel walls",
+  "timestamp": "2026-11-10T11:03:46Z",
   "title": "Main Page"
  },
  "MediaWiki:Sidebar": {
@@ -226,11 +226,11 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24076,
-  "old_revid": 24064,
-  "source_sha": "144f1627a14c54a3",
-  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
-  "timestamp": "2026-11-10T10:23:38Z",
+  "new_revid": 24088,
+  "old_revid": 24076,
+  "source_sha": "1439d7e61bb4afde",
+  "summary": "2026-11-10 morning refresh: X reliable on attempt 1, GR backend timeout=0; beef-ring resolution, fixed-CB MVP and render-target bind are the 0-pixel walls",
+  "timestamp": "2026-11-10T11:03:39Z",
   "title": "OpenGL"
  },
  "Performance": {
@@ -244,38 +244,38 @@
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 24077,
-  "old_revid": 24065,
-  "source_sha": "5a0b0fab129d042c",
-  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
-  "timestamp": "2026-11-10T10:23:39Z",
+  "new_revid": 24089,
+  "old_revid": 24077,
+  "source_sha": "104da451cf4a4654",
+  "summary": "2026-11-10 morning refresh: X reliable on attempt 1, GR backend timeout=0; beef-ring resolution, fixed-CB MVP and render-target bind are the 0-pixel walls",
+  "timestamp": "2026-11-10T11:03:40Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24078,
-  "old_revid": 24066,
-  "source_sha": "1a1a231fa6da0d5a",
-  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
-  "timestamp": "2026-11-10T10:23:39Z",
+  "new_revid": 24090,
+  "old_revid": 24078,
+  "source_sha": "245994b5a1df60aa",
+  "summary": "2026-11-10 morning refresh: X reliable on attempt 1, GR backend timeout=0; beef-ring resolution, fixed-CB MVP and render-target bind are the 0-pixel walls",
+  "timestamp": "2026-11-10T11:03:41Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24079,
-  "old_revid": 24067,
-  "source_sha": "dba7840c299c0751",
-  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
-  "timestamp": "2026-11-10T10:23:40Z",
+  "new_revid": 24091,
+  "old_revid": 24079,
+  "source_sha": "4a9d126b6cb4e391",
+  "summary": "2026-11-10 morning refresh: X reliable on attempt 1, GR backend timeout=0; beef-ring resolution, fixed-CB MVP and render-target bind are the 0-pixel walls",
+  "timestamp": "2026-11-10T11:03:41Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24080,
-  "old_revid": 24068,
-  "source_sha": "1fe9bb91cd4cef31",
-  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
-  "timestamp": "2026-11-10T10:23:40Z",
+  "new_revid": 24092,
+  "old_revid": 24080,
+  "source_sha": "098085f72e17533f",
+  "summary": "2026-11-10 morning refresh: X reliable on attempt 1, GR backend timeout=0; beef-ring resolution, fixed-CB MVP and render-target bind are the 0-pixel walls",
+  "timestamp": "2026-11-10T11:03:42Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -289,11 +289,11 @@
  },
  "System Overview": {
   "file": "System-Overview.wiki",
-  "new_revid": 24081,
-  "old_revid": 24069,
-  "source_sha": "5d3502ef3e24189d",
-  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
-  "timestamp": "2026-11-10T10:23:41Z",
+  "new_revid": 24093,
+  "old_revid": 24081,
+  "source_sha": "e0e0596d01be29f2",
+  "summary": "2026-11-10 morning refresh: X reliable on attempt 1, GR backend timeout=0; beef-ring resolution, fixed-CB MVP and render-target bind are the 0-pixel walls",
+  "timestamp": "2026-11-10T11:03:42Z",
   "title": "System Overview"
  },
  "Template:About message": {
@@ -325,11 +325,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24071,
-  "old_revid": 24059,
-  "source_sha": "e6debfdea2d1a520",
-  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
-  "timestamp": "2026-11-10T10:23:36Z",
+  "new_revid": 24083,
+  "old_revid": 24071,
+  "source_sha": "0c7c530a98d2500a",
+  "summary": "2026-11-10 morning refresh: X reliable on attempt 1, GR backend timeout=0; beef-ring resolution, fixed-CB MVP and render-target bind are the 0-pixel walls",
+  "timestamp": "2026-11-10T11:03:37Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
@@ -343,20 +343,20 @@
  },
  "The Host Module (vgsp.ko)": {
   "file": "Host-Module.wiki",
-  "new_revid": 24075,
-  "old_revid": 24063,
-  "source_sha": "278deddb70a2098d",
-  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
-  "timestamp": "2026-11-10T10:23:38Z",
+  "new_revid": 24087,
+  "old_revid": 24075,
+  "source_sha": "4fd9d5ce2f854c52",
+  "summary": "2026-11-10 morning refresh: X reliable on attempt 1, GR backend timeout=0; beef-ring resolution, fixed-CB MVP and render-target bind are the 0-pixel walls",
+  "timestamp": "2026-11-10T11:03:39Z",
   "title": "The Host Module (vgsp.ko)"
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 24072,
-  "old_revid": 24060,
-  "source_sha": "4124b0721387025d",
-  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
-  "timestamp": "2026-11-10T10:23:36Z",
+  "new_revid": 24084,
+  "old_revid": 24072,
+  "source_sha": "3a5417132a0616d9",
+  "summary": "2026-11-10 morning refresh: X reliable on attempt 1, GR backend timeout=0; beef-ring resolution, fixed-CB MVP and render-target bind are the 0-pixel walls",
+  "timestamp": "2026-11-10T11:03:37Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {
