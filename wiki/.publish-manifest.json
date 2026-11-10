@@ -64,11 +64,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24035,
-  "old_revid": 24017,
-  "source_sha": "74cf2eadde0ef110",
-  "summary": "2026-11-09 wiki refresh: display/KMS bring-up (NvKms, /dev/dri, GL 4.6), direct-GL channel submissions, current X/GLX completion wall",
-  "timestamp": "2026-11-09T17:57:41Z",
+  "new_revid": 24049,
+  "old_revid": 24035,
+  "source_sha": "7cc1ea9e3ec9494f",
+  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
+  "timestamp": "2026-11-10T00:03:21Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24036,
-  "old_revid": 24004,
-  "source_sha": "ec7b481243e5a975",
-  "summary": "2026-11-09 wiki refresh: display/KMS bring-up (NvKms, /dev/dri, GL 4.6), direct-GL channel submissions, current X/GLX completion wall",
-  "timestamp": "2026-11-09T17:57:41Z",
+  "new_revid": 24050,
+  "old_revid": 24036,
+  "source_sha": "aa8f827e5273e941",
+  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
+  "timestamp": "2026-11-10T00:03:21Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -190,11 +190,11 @@
  },
  "Main Page": {
   "file": "Main-Page.wiki",
-  "new_revid": 24043,
-  "old_revid": 24030,
-  "source_sha": "629ce3a5aac9608e",
-  "summary": "2026-11-09 status refresh: display/KMS working; GL stack live, first rendered frame is the frontier",
-  "timestamp": "2026-11-09T17:57:47Z",
+  "new_revid": 24058,
+  "old_revid": 24043,
+  "source_sha": "9383c4a57251d7bd",
+  "summary": "2026-11-09 evening status refresh: GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the graphics frontier",
+  "timestamp": "2026-11-10T00:03:29Z",
   "title": "Main Page"
  },
  "MediaWiki:Sidebar": {
@@ -226,11 +226,11 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24038,
-  "old_revid": 24005,
-  "source_sha": "dc2983b55ae26367",
-  "summary": "2026-11-09 wiki refresh: display/KMS bring-up (NvKms, /dev/dri, GL 4.6), direct-GL channel submissions, current X/GLX completion wall",
-  "timestamp": "2026-11-09T17:57:42Z",
+  "new_revid": 24052,
+  "old_revid": 24038,
+  "source_sha": "28cb3bf34fda32b9",
+  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
+  "timestamp": "2026-11-10T00:03:23Z",
   "title": "OpenGL"
  },
  "Performance": {
@@ -244,38 +244,38 @@
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 24046,
-  "old_revid": 24015,
-  "source_sha": "976895b03fd0c7f5",
-  "summary": "2026-11-09 wiki refresh: display/KMS live, direct-GL submissions, X/GLX completion wall",
-  "timestamp": "2026-11-09T17:59:28Z",
+  "new_revid": 24053,
+  "old_revid": 24046,
+  "source_sha": "55491ec835b14c78",
+  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
+  "timestamp": "2026-11-10T00:03:23Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24039,
-  "old_revid": 24003,
-  "source_sha": "0a87371b6fc44cb4",
-  "summary": "2026-11-09 wiki refresh: display/KMS bring-up (NvKms, /dev/dri, GL 4.6), direct-GL channel submissions, current X/GLX completion wall",
-  "timestamp": "2026-11-09T17:57:43Z",
+  "new_revid": 24054,
+  "old_revid": 24039,
+  "source_sha": "593731fbdc44a7a3",
+  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
+  "timestamp": "2026-11-10T00:03:24Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24040,
-  "old_revid": 24029,
-  "source_sha": "aa338c0be00b8706",
-  "summary": "2026-11-09 wiki refresh: display/KMS bring-up (NvKms, /dev/dri, GL 4.6), direct-GL channel submissions, current X/GLX completion wall",
-  "timestamp": "2026-11-09T17:57:44Z",
+  "new_revid": 24055,
+  "old_revid": 24040,
+  "source_sha": "5841dc6b6f506c43",
+  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
+  "timestamp": "2026-11-10T00:03:24Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24041,
-  "old_revid": 24011,
-  "source_sha": "171dd044bf49b267",
-  "summary": "2026-11-09 wiki refresh: display/KMS bring-up (NvKms, /dev/dri, GL 4.6), direct-GL channel submissions, current X/GLX completion wall",
-  "timestamp": "2026-11-09T17:57:44Z",
+  "new_revid": 24056,
+  "old_revid": 24041,
+  "source_sha": "8dcde28c41c033d1",
+  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
+  "timestamp": "2026-11-10T00:03:25Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -289,11 +289,11 @@
  },
  "System Overview": {
   "file": "System-Overview.wiki",
-  "new_revid": 24042,
-  "old_revid": 24016,
-  "source_sha": "87ae4585a875643b",
-  "summary": "2026-11-09 wiki refresh: display/KMS bring-up (NvKms, /dev/dri, GL 4.6), direct-GL channel submissions, current X/GLX completion wall",
-  "timestamp": "2026-11-09T17:57:45Z",
+  "new_revid": 24057,
+  "old_revid": 24042,
+  "source_sha": "9ac0f7844680d16d",
+  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
+  "timestamp": "2026-11-10T00:03:25Z",
   "title": "System Overview"
  },
  "Template:About message": {
@@ -325,11 +325,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24044,
-  "old_revid": 24033,
-  "source_sha": "f1b71722ae3acdbd",
-  "summary": "2026-11-09 wiki refresh: display/KMS live, direct-GL submissions, X/GLX completion wall",
-  "timestamp": "2026-11-09T17:59:26Z",
+  "new_revid": 24047,
+  "old_revid": 24044,
+  "source_sha": "bf2a9ec21fe7befd",
+  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
+  "timestamp": "2026-11-10T00:03:20Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
@@ -343,20 +343,20 @@
  },
  "The Host Module (vgsp.ko)": {
   "file": "Host-Module.wiki",
-  "new_revid": 24037,
-  "old_revid": 24021,
-  "source_sha": "3c51bf95d79d3055",
-  "summary": "2026-11-09 wiki refresh: display/KMS bring-up (NvKms, /dev/dri, GL 4.6), direct-GL channel submissions, current X/GLX completion wall",
-  "timestamp": "2026-11-09T17:57:42Z",
+  "new_revid": 24051,
+  "old_revid": 24037,
+  "source_sha": "38f4ef91cc0cdc1b",
+  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
+  "timestamp": "2026-11-10T00:03:22Z",
   "title": "The Host Module (vgsp.ko)"
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 24045,
-  "old_revid": 24034,
-  "source_sha": "9442e74fb7126236",
-  "summary": "2026-11-09 wiki refresh: display/KMS live, direct-GL submissions, X/GLX completion wall",
-  "timestamp": "2026-11-09T17:59:27Z",
+  "new_revid": 24048,
+  "old_revid": 24045,
+  "source_sha": "86fd3830f44d7903",
+  "summary": "2026-11-09 evening refresh: X DDX waits fixed; GZDoom reaches MAP01 on llvmpipe; NVIDIA renderer, DDX completion and GL dispatch are the pixel walls",
+  "timestamp": "2026-11-10T00:03:20Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {

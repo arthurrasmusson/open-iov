@@ -5,7 +5,7 @@
 > [`../docs/09-reference/glossary-and-faq.md`](../docs/09-reference/glossary-and-faq.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-09, tree `master @ 4acc81e8`.
+Status: 2026-11-09, tree `master @ e342bd0f`.
 
 ## Project and positioning
 
@@ -40,11 +40,14 @@ progress). This is the project's known status, not a misconfiguration — see
 Partially, and it is an active frontier. The display/KMS stack and the X
 server now run on the emulated vGPU with the stock driver: nvidia-modeset/NvKms
 registers (`/dev/dri`), `glxinfo` reports OpenGL 4.6.0 with direct rendering,
-GZDoom obtains a real GL context, and the direct GL client's GR and CE channels
-submit and retire; the guest Vulkan pipeline runs end to end (device → command
-buffer → fence → readback). Rendered (non-black) frames are the remaining wall
-— the X GLX context-creation completion and the client kick-slot word are the
-current gates — see [`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md) and
+the direct GL client's GR and CE channels submit and retire, and GZDoom
+reaches renderer startup and `MAP01` — but currently on Mesa llvmpipe. The
+guest Vulkan pipeline runs end to end (device → command buffer → fence →
+readback, frames black). Rendered (non-black) frames through the NVIDIA path
+are the remaining wall: the NVIDIA Vulkan ICD/forced-GLX renderer path, the X
+DDX get-word/notifier completion, the DDX's 4 GB sysmem allocation (12 GB
+guest workaround) and physical dispatch of the GL draws are the current gates
+— see [`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md) and
 [`Graphics-Execution.md`](Graphics-Execution.md).
 
 **How fast is it?**

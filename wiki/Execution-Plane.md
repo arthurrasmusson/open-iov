@@ -8,7 +8,7 @@
 > when the two disagree, the docs tree wins. Front door:
 > [`../docs/README.md`](../docs/README.md).
 
-Status: 2026-11-09, tree `master @ 4acc81e8`. Tags: `[live]` proven with the
+Status: 2026-11-09, tree `master @ e342bd0f`. Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented, default-off or parameter-gated;
 `[wip]` partial; `[wall]` current blocker; `[target]` named success latch;
 `[planned]` designed, not built.
@@ -146,10 +146,13 @@ guest: push + QMD + GPFIFO entry + doorbell (BAR0 0x88704)
   shapes (verbatim 3D method-stream replay, synthesized launches, and the
   direct GL client's own GR/CE channels, which now submit and retire). The
   display/KMS path is served by the emulated display engine (modeset push
-  buffers plus the notifier/`UPDATE` completion), so NvKms registers, X
-  settles and GL 4.6 is live. No rendered (non-black) frame has been produced
-  yet: the X GLX context-creation completion and the client kick-slot word are
-  the named blockers; the lanes and the ladder are on
+  buffers plus the notifier/`UPDATE` completion, class-aware arm), so NvKms
+  registers, X settles and GL 4.6 is live, and the X DDX waits are fixed. No
+  rendered (non-black) frame has been produced through the NVIDIA path yet:
+  the renderer backend (Vulkan ICD or forced GLX), the DDX push-buffer
+  get-word/notifier completion and physical dispatch of the GL draws
+  (`forwarded=0`) are the named blockers; GZDoom's `MAP01` is a Mesa llvmpipe
+  datapoint. The lanes and the ladder are on
   [`Graphics-Execution.md`](Graphics-Execution.md).
 
 ## 6. Portability
