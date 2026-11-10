@@ -64,11 +64,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24061,
-  "old_revid": 24049,
-  "source_sha": "17fa28555cd7eb71",
-  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
-  "timestamp": "2026-11-10T00:06:45Z",
+  "new_revid": 24073,
+  "old_revid": 24061,
+  "source_sha": "993f4e23553d2842",
+  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
+  "timestamp": "2026-11-10T10:23:37Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24062,
-  "old_revid": 24050,
-  "source_sha": "11e8fa4f83fed247",
-  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
-  "timestamp": "2026-11-10T00:06:46Z",
+  "new_revid": 24074,
+  "old_revid": 24062,
+  "source_sha": "bbc2783864468dab",
+  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
+  "timestamp": "2026-11-10T10:23:37Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -190,11 +190,11 @@
  },
  "Main Page": {
   "file": "Main-Page.wiki",
-  "new_revid": 24070,
-  "old_revid": 24058,
-  "source_sha": "d79ac879f1798d05",
-  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait",
-  "timestamp": "2026-11-10T00:06:53Z",
+  "new_revid": 24082,
+  "old_revid": 24070,
+  "source_sha": "fb770eaffa1533f3",
+  "summary": "2026-11-10 status refresh: guest GL draws execute on the physical GPU; constant-buffer (MVP) content is the 0-pixel wall",
+  "timestamp": "2026-11-10T10:23:50Z",
   "title": "Main Page"
  },
  "MediaWiki:Sidebar": {
@@ -226,11 +226,11 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24064,
-  "old_revid": 24052,
-  "source_sha": "cd8779694a581bf5",
-  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
-  "timestamp": "2026-11-10T00:06:47Z",
+  "new_revid": 24076,
+  "old_revid": 24064,
+  "source_sha": "144f1627a14c54a3",
+  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
+  "timestamp": "2026-11-10T10:23:38Z",
   "title": "OpenGL"
  },
  "Performance": {
@@ -244,38 +244,38 @@
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 24065,
-  "old_revid": 24053,
-  "source_sha": "cce4eba81a924f9f",
-  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
-  "timestamp": "2026-11-10T00:06:48Z",
+  "new_revid": 24077,
+  "old_revid": 24065,
+  "source_sha": "5a0b0fab129d042c",
+  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
+  "timestamp": "2026-11-10T10:23:39Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24066,
-  "old_revid": 24054,
-  "source_sha": "f717cd829cb16ff3",
-  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
-  "timestamp": "2026-11-10T00:06:49Z",
+  "new_revid": 24078,
+  "old_revid": 24066,
+  "source_sha": "1a1a231fa6da0d5a",
+  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
+  "timestamp": "2026-11-10T10:23:39Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24067,
-  "old_revid": 24055,
-  "source_sha": "57c421e0af6c3d69",
-  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
-  "timestamp": "2026-11-10T00:06:49Z",
+  "new_revid": 24079,
+  "old_revid": 24067,
+  "source_sha": "dba7840c299c0751",
+  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
+  "timestamp": "2026-11-10T10:23:40Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24068,
-  "old_revid": 24056,
-  "source_sha": "91905880addcf2e7",
-  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
-  "timestamp": "2026-11-10T00:06:50Z",
+  "new_revid": 24080,
+  "old_revid": 24068,
+  "source_sha": "1fe9bb91cd4cef31",
+  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
+  "timestamp": "2026-11-10T10:23:40Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -289,11 +289,11 @@
  },
  "System Overview": {
   "file": "System-Overview.wiki",
-  "new_revid": 24069,
-  "old_revid": 24057,
-  "source_sha": "49cc4d259bf1e8d5",
-  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
-  "timestamp": "2026-11-10T00:06:50Z",
+  "new_revid": 24081,
+  "old_revid": 24069,
+  "source_sha": "5d3502ef3e24189d",
+  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
+  "timestamp": "2026-11-10T10:23:41Z",
   "title": "System Overview"
  },
  "Template:About message": {
@@ -325,11 +325,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24059,
-  "old_revid": 24047,
-  "source_sha": "8bdff873c9b0f66b",
-  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
-  "timestamp": "2026-11-10T00:06:44Z",
+  "new_revid": 24071,
+  "old_revid": 24059,
+  "source_sha": "e6debfdea2d1a520",
+  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
+  "timestamp": "2026-11-10T10:23:36Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
@@ -343,20 +343,20 @@
  },
  "The Host Module (vgsp.ko)": {
   "file": "Host-Module.wiki",
-  "new_revid": 24063,
-  "old_revid": 24051,
-  "source_sha": "4631ad02e69f5e8f",
-  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
-  "timestamp": "2026-11-10T00:06:47Z",
+  "new_revid": 24075,
+  "old_revid": 24063,
+  "source_sha": "278deddb70a2098d",
+  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
+  "timestamp": "2026-11-10T10:23:38Z",
   "title": "The Host Module (vgsp.ko)"
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 24060,
-  "old_revid": 24048,
-  "source_sha": "578bf257456d5b8b",
-  "summary": "2026-11-09 evening refresh 2: forced GLX selects libnvidia-glcore; windowed glxgears hangs in the glcore kick wait; kernel-visible present completion is the wall",
-  "timestamp": "2026-11-10T00:06:45Z",
+  "new_revid": 24072,
+  "old_revid": 24060,
+  "source_sha": "4124b0721387025d",
+  "summary": "2026-11-10 status refresh: guest GL draws forward and execute on the physical GPU; the 0-pixel wall is the constant-buffer (MVP) content",
+  "timestamp": "2026-11-10T10:23:36Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {
