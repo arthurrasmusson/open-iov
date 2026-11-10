@@ -6,7 +6,7 @@
 > source: [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md);
 > the docs tree wins on disagreement with this page.
 >
-> Status: 2026-11-09, tree `master @ bb802909`. Tags: `[live]` observed with
+> Status: 2026-11-09, tree `master @ df6e71bb`. Tags: `[live]` observed with
 > the stock guest driver; `[wip]` demonstrated live, being productized;
 > `[gated]` implemented default-off behind supervised gates; `[wall]` known
 > blocking limit; `[target]` designed, not built; `[planned]` roadmap.
@@ -109,8 +109,8 @@ plane. CE copies, release and fault relay are implemented default-off and
 verified live [gated]; forwarded guest CUDA launches execute on the engine
 with engine-authored completions relayed to the guest; the guest's real GL
 draws now forward and execute on the physical GR engine (`work_gr
-backend_ok=5-7`, `backend_timeout=0`), and graphics method streams execute in
-three shapes,
+backend_ok=5-7`, `backend_timeout=0`), the DDX 3D replay reads back a real
+pixel, and graphics method streams execute in three shapes,
 including the direct GL client's own GR/CE channels
 ([`Execution-Frontier.md`](Execution-Frontier.md),
 [`Graphics-Execution.md`](Graphics-Execution.md)).
@@ -125,11 +125,11 @@ nvidia-modeset/NvKms register (`/dev/dri`), X settle and GLX clients obtain a
 real GL context. The display-capability seam is parameterised. For the DDX's
 own 2D push buffers the remaining host levers are publishing/advancing the
 GPU-written engine get word and recycling the notifier to `0xffff` after
-completion. For a windowed GL client the GSP event-IRQ path raises the
-RISC-V SWGEN0 interrupt and latches the CPU-tree leaf so the guest services
-the event and completes swaps; the remaining GL gap is the beef GR ring
-resolution (so the fixed-CB scan runs), the fixed-CB image's zero MVP block
-and the render-target bind (the draw writes 0 pages).
+completion. The DDX 3D replay now renders and reads back a pbuffer pixel
+(`pixel=ff0000ff`), and the RM write-lock holder (Xorg in the DDX vidheap
+scrub wait) is fixed (`df6e71bb`). The remaining GL gap is the direct-GL
+client's draw submission/capture (`0xbfef0002` still emits only setup/notify
+kicks) and the window/screen present path, which currently wedges X.
 
 ## 6. Debug parameters
 

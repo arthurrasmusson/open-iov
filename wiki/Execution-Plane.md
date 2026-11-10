@@ -8,7 +8,7 @@
 > when the two disagree, the docs tree wins. Front door:
 > [`../docs/README.md`](../docs/README.md).
 
-Status: 2026-11-09, tree `master @ bb802909`. Tags: `[live]` proven with the
+Status: 2026-11-09, tree `master @ df6e71bb`. Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented, default-off or parameter-gated;
 `[wip]` partial; `[wall]` current blocker; `[target]` named success latch;
 `[planned]` designed, not built.
@@ -149,11 +149,13 @@ guest: push + QMD + GPFIFO entry + doorbell (BAR0 0x88704)
   buffers plus the notifier/`UPDATE` completion, class-aware arm), so NvKms
   registers, X settles and GL 4.6 is live, the X DDX waits are fixed, and
   the guest's real GL draws now forward and execute on the physical GPU
-  (`backend_ok=5-7`, `backend_timeout=0`); X is reliable and the 2D path is
-  green. No rendered (non-black) frame has been produced through the NVIDIA
-  path yet: the beef GR ring resolution race, the fixed-CB image's zero MVP
-  block and the render-target bind are the named blockers. The lanes and the
-  ladder are on [`Graphics-Execution.md`](Graphics-Execution.md).
+  (`backend_ok=5-7`, `backend_timeout=0`); the DDX 3D replay executes, the 2D
+  path is green, and the first real GPU readback landed (pbuffer red pixel).
+  No non-black **screen** frame has been produced through the NVIDIA path
+  yet: the direct-GL client emits only setup/notify kicks and a window draw
+  wedges X, so the direct-GL draw capture and the window/screen present are
+  the named blockers. The lanes and the ladder are on
+  [`Graphics-Execution.md`](Graphics-Execution.md).
 
 ## 6. Portability
 

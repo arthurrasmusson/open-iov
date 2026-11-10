@@ -7,7 +7,7 @@
 > and [`../docs/03-architecture/10-interaction-and-scheduling.md`](../docs/03-architecture/10-interaction-and-scheduling.md)
 > for the full picture); the docs tree wins on disagreement.
 
-Status: 2026-11-09, tree `master @ bb802909`. Tags: `[live]` proven with the
+Status: 2026-11-09, tree `master @ df6e71bb`. Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented default-off; `[wip]` partial;
 `[wall]` current blocker; `[target]` designed end state.
 
@@ -142,12 +142,12 @@ RPC from the guest to "firmware":
    buffers and the display notifier/completion (class-aware arm), so
    nvidia-modeset/NvKms registers (`/dev/dri`), X settles and `glxinfo`
    reports OpenGL 4.6.0 with direct rendering; the direct GL client's
-   channels submit, the X DDX waits are fixed, X is reliable, the guest's
-   real GL draws forward and execute on the physical GPU, the 2D path is
-   green, and the guest Vulkan pipeline runs end to end. The draw still
-   writes 0 pixels, so the remaining gate is the beef GR ring resolution, the
-   fixed-CB image's zero MVP block and the render-target bind before the first
-   rendered (non-black) frame ([`OpenGL.md`](OpenGL.md),
+   channels submit, the X DDX waits are fixed, the DDX 3D replay executes,
+   the 2D path is green, the first real GPU readback is proven (pbuffer red
+   pixel), and the guest Vulkan pipeline runs end to end. The direct-GL client
+   still emits only setup/notify kicks and a window draw wedges X, so the
+   remaining gate is the direct-GL draw capture and the window/screen present
+   before the first non-black screen frame ([`OpenGL.md`](OpenGL.md),
    [`Vulkan.md`](Vulkan.md)).
 
 ## 6. Where the detail lives
