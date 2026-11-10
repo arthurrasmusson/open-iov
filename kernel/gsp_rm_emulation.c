@@ -5318,6 +5318,8 @@ static void gsp_rm_handle_set_page_directory(struct gsp_emu_context *ctx,
 		desc.pdb = phys;
 		desc.num_entries = num_entries;
 		desc.b_vidmem = (flags & 0x3) == 0;
+		/* CONT.400: RM's own SET_PAGE_DIRECTORY is authoritative. */
+		desc.verified = true;
 		gsp_sema_service_vaspace_add(&desc);
 
 		/* Show the first entries of the directory: they are the ground

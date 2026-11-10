@@ -95,6 +95,13 @@ struct sema_vaspace_desc {
 	u64 pdb;
 	u32 num_entries;
 	bool b_vidmem;
+	/*
+	 * CONT.400: true when the directory was proven against this client's
+	 * own content-validated ring (or published by RM itself). A directory
+	 * registered only by the bounded age-out is UNVERIFIED; a verified
+	 * registration must never be downgraded by a later unverified one.
+	 */
+	bool verified;
 };
 
 void gsp_sema_service_vaspace_add(const struct sema_vaspace_desc *desc);
