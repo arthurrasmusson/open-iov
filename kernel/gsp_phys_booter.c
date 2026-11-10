@@ -18567,7 +18567,7 @@ MODULE_PARM_DESC(sema_gl_pair_orphan_drop,
  * window, then let the normal walk rebase the model. Gated: default 0
  * (legacy bytes).
  */
-static bool gsp_phys_rmcall_gr_pair_close_entry;
+static bool gsp_phys_rmcall_gr_pair_close_entry = true;   /* PAIR-SAFE: default ON (CONT.399) */
 module_param_named(sema_gl_pair_close_entry,
 		   gsp_phys_rmcall_gr_pair_close_entry, bool, 0644);
 MODULE_PARM_DESC(sema_gl_pair_close_entry,
@@ -18585,7 +18585,7 @@ MODULE_PARM_DESC(sema_gl_pair_close_entry,
  * SET_PIPELINE_SHADER TYPE and REGISTER_COUNT are emitted BEFORE its SPH
  * address pair (the client's own stage-1 order). Default 0 = legacy bytes.
  */
-static bool gsp_phys_rmcall_gr_sph_bind_pair_safe;
+static bool gsp_phys_rmcall_gr_sph_bind_pair_safe = true;   /* PAIR-SAFE: default ON (CONT.399) */
 module_param_named(sema_gl_sph_bind_pair_safe,
 		   gsp_phys_rmcall_gr_sph_bind_pair_safe, bool, 0644);
 MODULE_PARM_DESC(sema_gl_sph_bind_pair_safe,
