@@ -37,11 +37,11 @@
  },
  "DirectX": {
   "file": "DirectX.wiki",
-  "new_revid": 24007,
-  "old_revid": null,
-  "source_sha": "0b5540b83a100148",
-  "summary": "New page (2026-10-30 wiki refresh): DirectX",
-  "timestamp": "2026-10-30T17:05:03Z",
+  "new_revid": 24118,
+  "old_revid": 24007,
+  "source_sha": "8701ac31d99d4619",
+  "summary": "Remove virtio-gpu/virgl references; they are not part of this project's path",
+  "timestamp": "2026-11-11T16:22:39Z",
   "title": "DirectX"
  },
  "Documentation": {
@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24110,
-  "old_revid": 24098,
-  "source_sha": "e71a92a67d25eeb2",
-  "summary": "2026-11-11 refresh: first non-black GPU frames + 45.4 s video; direct-GL GR ring resolves; CE-ring/window walls",
-  "timestamp": "2026-11-11T15:48:55Z",
+  "new_revid": 24119,
+  "old_revid": 24110,
+  "source_sha": "284779126afc0832",
+  "summary": "Remove virtio-gpu/virgl references; they are not part of this project's path",
+  "timestamp": "2026-11-11T16:22:40Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -226,11 +226,11 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24112,
-  "old_revid": 24100,
-  "source_sha": "4ba49af3ebb2f1c8",
-  "summary": "2026-11-11 refresh: first non-black GPU frames + 45.4 s video; direct-GL GR ring resolves; CE-ring/window walls",
-  "timestamp": "2026-11-11T15:48:56Z",
+  "new_revid": 24120,
+  "old_revid": 24112,
+  "source_sha": "d3c63c152bd202ce",
+  "summary": "Remove virtio-gpu/virgl references; they are not part of this project's path",
+  "timestamp": "2026-11-11T16:22:40Z",
   "title": "OpenGL"
  },
  "Performance": {
@@ -253,11 +253,11 @@
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24114,
-  "old_revid": 24102,
-  "source_sha": "a1eb9fd7bb6c9282",
-  "summary": "2026-11-11 refresh: first non-black GPU frames + 45.4 s video; direct-GL GR ring resolves; CE-ring/window walls",
-  "timestamp": "2026-11-11T15:48:57Z",
+  "new_revid": 24121,
+  "old_revid": 24114,
+  "source_sha": "4bc1d42ce7317922",
+  "summary": "Remove virtio-gpu/virgl references; they are not part of this project's path",
+  "timestamp": "2026-11-11T16:22:41Z",
   "title": "Project Goals"
  },
  "Project Plan": {

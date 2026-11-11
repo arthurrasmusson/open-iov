@@ -38,7 +38,7 @@ Never patch anyone.***
 |---|---|
 | Discrete device assignment (VFIO passthrough) | One GPU per VM; no sharing; fragile on consumer/laptop systems. |
 | NVIDIA proprietary vGPU | Requires a license and a vendor host stack; driver-version locked. |
-| Software GPU emulation (QEMU virtual GPUs, `virgl`) | No real CUDA; no real 3D performance; not usable for AI. |
+| Software GPU emulation | No real CUDA; no real 3D performance; not usable for AI. |
 | Cloud-only inference | Requires an external service; unacceptable for secure edge, offline, or private data. |
 
 Open-IOV occupies the gap: **real GPU acceleration, multiple VMs, stock

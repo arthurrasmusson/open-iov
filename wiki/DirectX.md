@@ -83,8 +83,8 @@ enumeration healthy → CUDA-on-Windows driver-API smoke → D3D device creation
   in the host module's device model.
 * No reliance on the vendor vGPU host stack; the same mediator answers both
   guest OS families.
-* The two-VM GPU demo videos published so far used **Linux** guests (and, for
-  the `virgl` variant, a labelled non-vGPU path); neither is DirectX.
+* The two-VM GPU demo videos published so far used **Linux** guests; neither
+  is DirectX.
 
 ## 5. Related pages
 
