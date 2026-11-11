@@ -64,11 +64,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24097,
-  "old_revid": 24085,
-  "source_sha": "a249bba8af80cd8e",
-  "summary": "2026-11-10 afternoon refresh: first real GPU readback (pbuffer red pixel); direct-GL draw capture and window/screen present are the walls",
-  "timestamp": "2026-11-10T21:40:55Z",
+  "new_revid": 24109,
+  "old_revid": 24097,
+  "source_sha": "cf9501f4109622b6",
+  "summary": "2026-11-11 refresh: first non-black GPU frames + 45.4 s video; direct-GL GR ring resolves; CE-ring/window walls",
+  "timestamp": "2026-11-11T15:48:54Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24098,
-  "old_revid": 24086,
-  "source_sha": "a6bc3db0939616d9",
-  "summary": "2026-11-10 afternoon refresh: first real GPU readback (pbuffer red pixel); direct-GL draw capture and window/screen present are the walls",
-  "timestamp": "2026-11-10T21:40:56Z",
+  "new_revid": 24110,
+  "old_revid": 24098,
+  "source_sha": "e71a92a67d25eeb2",
+  "summary": "2026-11-11 refresh: first non-black GPU frames + 45.4 s video; direct-GL GR ring resolves; CE-ring/window walls",
+  "timestamp": "2026-11-11T15:48:55Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -226,11 +226,11 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24100,
-  "old_revid": 24088,
-  "source_sha": "4c5dbee20ce762fe",
-  "summary": "2026-11-10 afternoon refresh: first real GPU readback (pbuffer red pixel); direct-GL draw capture and window/screen present are the walls",
-  "timestamp": "2026-11-10T21:40:57Z",
+  "new_revid": 24112,
+  "old_revid": 24100,
+  "source_sha": "4ba49af3ebb2f1c8",
+  "summary": "2026-11-11 refresh: first non-black GPU frames + 45.4 s video; direct-GL GR ring resolves; CE-ring/window walls",
+  "timestamp": "2026-11-11T15:48:56Z",
   "title": "OpenGL"
  },
  "Performance": {
@@ -244,38 +244,38 @@
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 24101,
-  "old_revid": 24089,
-  "source_sha": "f366ffcfd0513e04",
-  "summary": "2026-11-10 afternoon refresh: first real GPU readback (pbuffer red pixel); direct-GL draw capture and window/screen present are the walls",
-  "timestamp": "2026-11-10T21:40:58Z",
+  "new_revid": 24113,
+  "old_revid": 24101,
+  "source_sha": "045d4371c63d7f57",
+  "summary": "2026-11-11 refresh: first non-black GPU frames + 45.4 s video; direct-GL GR ring resolves; CE-ring/window walls",
+  "timestamp": "2026-11-11T15:48:56Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24102,
-  "old_revid": 24090,
-  "source_sha": "62e47d7d23cb7cc3",
-  "summary": "2026-11-10 afternoon refresh: first real GPU readback (pbuffer red pixel); direct-GL draw capture and window/screen present are the walls",
-  "timestamp": "2026-11-10T21:40:58Z",
+  "new_revid": 24114,
+  "old_revid": 24102,
+  "source_sha": "a1eb9fd7bb6c9282",
+  "summary": "2026-11-11 refresh: first non-black GPU frames + 45.4 s video; direct-GL GR ring resolves; CE-ring/window walls",
+  "timestamp": "2026-11-11T15:48:57Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24103,
-  "old_revid": 24091,
-  "source_sha": "f771eb3323903178",
-  "summary": "2026-11-10 afternoon refresh: first real GPU readback (pbuffer red pixel); direct-GL draw capture and window/screen present are the walls",
-  "timestamp": "2026-11-10T21:40:59Z",
+  "new_revid": 24115,
+  "old_revid": 24103,
+  "source_sha": "5413cd31633f0781",
+  "summary": "2026-11-11 refresh: first non-black GPU frames + 45.4 s video; direct-GL GR ring resolves; CE-ring/window walls",
+  "timestamp": "2026-11-11T15:48:57Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24104,
-  "old_revid": 24092,
-  "source_sha": "ec76c4f58530952c",
-  "summary": "2026-11-10 afternoon refresh: first real GPU readback (pbuffer red pixel); direct-GL draw capture and window/screen present are the walls",
-  "timestamp": "2026-11-10T21:40:59Z",
+  "new_revid": 24116,
+  "old_revid": 24104,
+  "source_sha": "cdbe587f95371ca5",
+  "summary": "2026-11-11 refresh: first non-black GPU frames + 45.4 s video; direct-GL GR ring resolves; CE-ring/window walls",
+  "timestamp": "2026-11-11T15:48:58Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -289,11 +289,11 @@
  },
  "System Overview": {
   "file": "System-Overview.wiki",
-  "new_revid": 24105,
-  "old_revid": 24093,
-  "source_sha": "3317be0a59ba72cd",
-  "summary": "2026-11-10 afternoon refresh: first real GPU readback (pbuffer red pixel); direct-GL draw capture and window/screen present are the walls",
-  "timestamp": "2026-11-10T21:41:00Z",
+  "new_revid": 24117,
+  "old_revid": 24105,
+  "source_sha": "6d4d08fffb5ff6c0",
+  "summary": "2026-11-11 refresh: first non-black GPU frames + 45.4 s video; direct-GL GR ring resolves; CE-ring/window walls",
+  "timestamp": "2026-11-11T15:48:58Z",
   "title": "System Overview"
  },
  "Template:About message": {
@@ -325,11 +325,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24095,
-  "old_revid": 24083,
-  "source_sha": "b66f76919923080a",
-  "summary": "2026-11-10 afternoon refresh: first real GPU readback (pbuffer red pixel); direct-GL draw capture and window/screen present are the walls",
-  "timestamp": "2026-11-10T21:40:54Z",
+  "new_revid": 24107,
+  "old_revid": 24095,
+  "source_sha": "0a952f3fe56873b1",
+  "summary": "2026-11-11 refresh: first non-black GPU frames + 45.4 s video; direct-GL GR ring resolves; CE-ring/window walls",
+  "timestamp": "2026-11-11T15:48:53Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
@@ -343,20 +343,20 @@
  },
  "The Host Module (vgsp.ko)": {
   "file": "Host-Module.wiki",
-  "new_revid": 24099,
-  "old_revid": 24087,
-  "source_sha": "24e5342d41ff772c",
-  "summary": "2026-11-10 afternoon refresh: first real GPU readback (pbuffer red pixel); direct-GL draw capture and window/screen present are the walls",
-  "timestamp": "2026-11-10T21:40:56Z",
+  "new_revid": 24111,
+  "old_revid": 24099,
+  "source_sha": "a92d0397166fb875",
+  "summary": "2026-11-11 refresh: first non-black GPU frames + 45.4 s video; direct-GL GR ring resolves; CE-ring/window walls",
+  "timestamp": "2026-11-11T15:48:55Z",
   "title": "The Host Module (vgsp.ko)"
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 24096,
-  "old_revid": 24084,
-  "source_sha": "27898c25eb230b57",
-  "summary": "2026-11-10 afternoon refresh: first real GPU readback (pbuffer red pixel); direct-GL draw capture and window/screen present are the walls",
-  "timestamp": "2026-11-10T21:40:55Z",
+  "new_revid": 24108,
+  "old_revid": 24096,
+  "source_sha": "758b224f3c94f02a",
+  "summary": "2026-11-11 refresh: first non-black GPU frames + 45.4 s video; direct-GL GR ring resolves; CE-ring/window walls",
+  "timestamp": "2026-11-11T15:48:54Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {
