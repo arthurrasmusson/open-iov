@@ -166,3 +166,7 @@ userspace/sdks/
 /*.mp4
 /open-iov-*.mp4
 kernel/golden-mme-tu104.h
+
+# generated per-cycle launcher + run scratch (r1780 cycle tooling)
+tools/guest-diag/launch_qemu_r1780.run.sh
+tools/guest-diag/run/
