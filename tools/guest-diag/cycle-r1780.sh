@@ -16,7 +16,7 @@ ARGV_FILE="${INSMOD_PARAMS:-$HERE/params-r1780.txt}"
 BACKUP="$REPO/backups/evidence-20261002-victory/r1780"
 DISK="${GUEST_DISK:-/home/rmcore/.local/libvf.io/kernel/linux.qcow2}"
 MDEV_PARENT="0000:01:00.0"
-MDEV_TYPE="nvidia-nvidia-vgpu-turing"
+MDEV_TYPE="${MDEV_TYPE:-}"
 RUNDIR="$HERE/run"
 QEMU_SCRIPT="$HERE/launch_qemu_r1780.run.sh"
 mkdir -p "$RUNDIR" "$BACKUP"
@@ -72,8 +72,7 @@ if [ -d /sys/module/vgsp ]; then
 fi
 
 echo "[cycle $TAG] load VFIO/mdev prerequisites"
-sudo modprobe vfio vfio_iommu_type1 vfio_pci mdev 2>/dev/null || true
-sudo modprobe vfio_iommu_type1 2>/dev/null || true
+for m in vfio vfio_iommu_type1 vfio_pci mdev; do sudo modprobe "$m" 2>/dev/null || true; done
 
 echo "[cycle $TAG] stop nvidia-persistenced, power/control=on"
 sudo systemctl stop nvidia-persistenced 2>/dev/null || true
@@ -84,6 +83,18 @@ echo "[cycle $TAG] insmod $(basename "$MODULE")"
 # shellcheck disable=SC2046
 sudo insmod "$MODULE" $(cat "$ARGV_FILE")
 
+for i in $(seq 1 40); do
+    [ -d "/sys/class/mdev_bus/$MDEV_PARENT/mdev_supported_types" ] && break
+    sleep 0.5
+done
+if [ -z "$MDEV_TYPE" ]; then
+    MDEV_TYPE=$(ls "/sys/class/mdev_bus/$MDEV_PARENT/mdev_supported_types" 2>/dev/null | grep -m1 'vgpu-turing-2g$' || true)
+fi
+if [ -z "$MDEV_TYPE" ]; then
+    MDEV_TYPE=$(ls "/sys/class/mdev_bus/$MDEV_PARENT/mdev_supported_types" 2>/dev/null | grep -m1 'vgpu-turing$' || true)
+fi
+if [ -z "$MDEV_TYPE" ]; then echo "FATAL: no vgpu-turing mdev type under $MDEV_PARENT"; ls "/sys/class/mdev_bus/$MDEV_PARENT/mdev_supported_types" 2>/dev/null; exit 1; fi
+echo "[cycle $TAG] mdev type $MDEV_TYPE"
 U=$(uuidgen)
 echo "$U" | sudo tee "/sys/class/mdev_bus/$MDEV_PARENT/mdev_supported_types/$MDEV_TYPE/create" >/dev/null
 if [ ! -d "/sys/bus/mdev/devices/$U" ]; then echo "FATAL: mdev create failed"; exit 1; fi
