@@ -3793,6 +3793,8 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 		 * USERD zero (the service must never write a guessed block).
 		 */
 		if (userd_wire_base == 0) {
+			u64 wire_pa = desc.userd_pa;
+			u32 wire_as = desc.userd_as;
 			u32 h_userd = 0;
 
 			desc.userd_pa = 0;
@@ -3812,6 +3814,24 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 								     h_object,
 								     h_userd,
 								     uo);
+			}
+			/*
+			 * CONT.438b: the X/GLX kernel channel needs its
+			 * wire-derived block until the client memory-object
+			 * table can name the real USERD.  c24 (V30) cleared
+			 * it and X failed "Failed to initialize DMA"/
+			 * "Failed to allocate push buffer"; c23 (V28) used
+			 * base 0 + userdOffset and X started.  Keep the old
+			 * value as a fallback, but only when it is a real
+			 * 4K-backed offset (the resolver still wins when it
+			 * has a verified memory object).
+			 */
+			if (!desc.userd_pa && wire_pa) {
+				desc.userd_pa = wire_pa;
+				desc.userd_as = wire_as;
+				pr_info_ratelimited("vgsp-rm: chan USERD hObject=0x%x hUserd=0x%x unresolved; fallback to wire base+offset=0x%llx as=%u (no guessed table PA)\n",
+						    h_object, h_userd,
+						    wire_pa, wire_as);
 			}
 		}
 	}
