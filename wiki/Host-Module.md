@@ -6,7 +6,7 @@
 > source: [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md);
 > the docs tree wins on disagreement with this page.
 >
-> Status: 2026-11-12, tree `master @ 800c108f`. Tags: `[live]` observed with
+> Status: 2026-11-13, tree `master @ 436cbf9d`. Tags: `[live]` observed with
 > the stock guest driver; `[wip]` demonstrated live, being productized;
 > `[gated]` implemented default-off behind supervised gates; `[wall]` known
 > blocking limit; `[target]` designed, not built; `[planned]` roadmap.
@@ -130,13 +130,14 @@ completion. The DDX 3D replay renders and reads back a pbuffer pixel
 animated frames per run and captured videos (45.4 s and 50 s), the RM
 write-lock holder (Xorg in the DDX vidheap scrub wait) is fixed
 (`df6e71bb`), X and the stock GLX path are fully green (`glxinfo -B` rc 0,
-~520 FPS `glxgears`), and the direct-GL ring/VAS and USERD machinery is
+~520 FPS `glxgears`), the X DDX/ScreenInit stability walls are closed (X
+green >10 minutes), and the direct-GL ring/VAS and USERD machinery is
 hardened (verified page-directory discovery, eager push pins,
 client-allocated USERD resolution, foreign-USERD skip). The remaining GL gap
-is delivery of the direct-GL client's own setup push (59,556 bytes at VA
-`0x4024004` — not yet resolvable/readable host-side under the client's
-page-directory churn) and the window/screen present path, which currently
-stays black or wedges X.
+is delivery of the direct-GL payload (setup push at VA `0x4001004`, draws at
+`0x4250000`/`0x4250110` — their user/UVM VAS is never registered, so they
+resolve to zero/implausible PAs) and the window/screen present path, which
+currently stays black or wedges X.
 
 ## 6. Debug parameters
 

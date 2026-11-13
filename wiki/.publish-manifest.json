@@ -64,11 +64,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24124,
-  "old_revid": 24109,
-  "source_sha": "64db259975af254e",
-  "summary": "2026-11-12 status refresh: X/GLX fully green, GPU-rendered captures, direct-GL command-stream delivery wall",
-  "timestamp": "2026-11-13T00:10:29Z",
+  "new_revid": 24138,
+  "old_revid": 24124,
+  "source_sha": "80d4a61ec210c032",
+  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
+  "timestamp": "2026-11-13T16:12:01Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24125,
-  "old_revid": 24119,
-  "source_sha": "ca2568313ad7585d",
-  "summary": "2026-11-12 status refresh: X/GLX fully green, GPU-rendered captures, direct-GL command-stream delivery wall",
-  "timestamp": "2026-11-13T00:10:31Z",
+  "new_revid": 24134,
+  "old_revid": 24125,
+  "source_sha": "8da8637bb0987273",
+  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
+  "timestamp": "2026-11-13T16:11:55Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -226,11 +226,11 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24127,
-  "old_revid": 24120,
-  "source_sha": "c828d16906f241c5",
-  "summary": "2026-11-12 status refresh: X/GLX fully green, GPU-rendered captures, direct-GL command-stream delivery wall",
-  "timestamp": "2026-11-13T00:10:35Z",
+  "new_revid": 24135,
+  "old_revid": 24127,
+  "source_sha": "05daf3eaa0974cd9",
+  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
+  "timestamp": "2026-11-13T16:11:56Z",
   "title": "OpenGL"
  },
  "Performance": {
@@ -244,38 +244,38 @@
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 24128,
-  "old_revid": 24113,
-  "source_sha": "9ec1fb4ad252fb43",
-  "summary": "2026-11-12 status refresh: X/GLX fully green, GPU-rendered captures, direct-GL command-stream delivery wall",
-  "timestamp": "2026-11-13T00:10:36Z",
+  "new_revid": 24140,
+  "old_revid": 24128,
+  "source_sha": "e371b8347739f412",
+  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
+  "timestamp": "2026-11-13T16:12:04Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24129,
-  "old_revid": 24121,
-  "source_sha": "172124308519a378",
-  "summary": "2026-11-12 status refresh: X/GLX fully green, GPU-rendered captures, direct-GL command-stream delivery wall",
-  "timestamp": "2026-11-13T00:10:37Z",
+  "new_revid": 24141,
+  "old_revid": 24129,
+  "source_sha": "e85b6ef4869f5837",
+  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
+  "timestamp": "2026-11-13T16:12:05Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24130,
-  "old_revid": 24115,
-  "source_sha": "d1eb43a3ff142501",
-  "summary": "2026-11-12 status refresh: X/GLX fully green, GPU-rendered captures, direct-GL command-stream delivery wall",
-  "timestamp": "2026-11-13T00:10:37Z",
+  "new_revid": 24142,
+  "old_revid": 24130,
+  "source_sha": "649625a12da890ce",
+  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
+  "timestamp": "2026-11-13T16:12:07Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24131,
-  "old_revid": 24116,
-  "source_sha": "836675c834215a40",
-  "summary": "2026-11-12 status refresh: X/GLX fully green, GPU-rendered captures, direct-GL command-stream delivery wall",
-  "timestamp": "2026-11-13T00:10:38Z",
+  "new_revid": 24133,
+  "old_revid": 24131,
+  "source_sha": "f60917535300a33e",
+  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
+  "timestamp": "2026-11-13T16:11:53Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -289,11 +289,11 @@
  },
  "System Overview": {
   "file": "System-Overview.wiki",
-  "new_revid": 24132,
-  "old_revid": 24117,
-  "source_sha": "ca0eeca2caf2429f",
-  "summary": "2026-11-12 status refresh: X/GLX fully green, GPU-rendered captures, direct-GL command-stream delivery wall",
-  "timestamp": "2026-11-13T00:10:40Z",
+  "new_revid": 24143,
+  "old_revid": 24132,
+  "source_sha": "0e395cbae9a0b86f",
+  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
+  "timestamp": "2026-11-13T16:12:08Z",
   "title": "System Overview"
  },
  "Template:About message": {
@@ -325,11 +325,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24122,
-  "old_revid": 24107,
-  "source_sha": "330aaccbf09e44fb",
-  "summary": "2026-11-12 status refresh: X/GLX fully green, GPU-rendered captures, direct-GL command-stream delivery wall",
-  "timestamp": "2026-11-13T00:10:28Z",
+  "new_revid": 24136,
+  "old_revid": 24122,
+  "source_sha": "04c55fec2dda09b5",
+  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
+  "timestamp": "2026-11-13T16:11:58Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
@@ -343,20 +343,20 @@
  },
  "The Host Module (vgsp.ko)": {
   "file": "Host-Module.wiki",
-  "new_revid": 24126,
-  "old_revid": 24111,
-  "source_sha": "9a0cd0079d648c1f",
-  "summary": "2026-11-12 status refresh: X/GLX fully green, GPU-rendered captures, direct-GL command-stream delivery wall",
-  "timestamp": "2026-11-13T00:10:33Z",
+  "new_revid": 24139,
+  "old_revid": 24126,
+  "source_sha": "6700460dbaa01a68",
+  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
+  "timestamp": "2026-11-13T16:12:02Z",
   "title": "The Host Module (vgsp.ko)"
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 24123,
-  "old_revid": 24108,
-  "source_sha": "efae696755438733",
-  "summary": "2026-11-12 status refresh: X/GLX fully green, GPU-rendered captures, direct-GL command-stream delivery wall",
-  "timestamp": "2026-11-13T00:10:28Z",
+  "new_revid": 24137,
+  "old_revid": 24123,
+  "source_sha": "68edee8a9ca705d1",
+  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
+  "timestamp": "2026-11-13T16:11:59Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {
