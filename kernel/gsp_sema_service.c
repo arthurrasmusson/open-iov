@@ -43976,6 +43976,25 @@ static bool svc_userd_ddx_reprobe(struct nv_vgpu_device *vgpu,
 	if (!svc_userd_ddx_family(ch) || !ch->userd_ok ||
 	    ch->gr_ram_userd_confirmed || !ch->gr_ram_userd_latch_at)
 		return false;
+	/*
+	 * CONT.462 follow-up (X-DMA latch lifetime, c141 residual): a latch
+	 * that has SERVED is never swapped speculatively. c141 showed six
+	 * SWITCHED events in ~70 s, every one of them driven by a re-probe of
+	 * a static lookalike: the switch itself re-seeds last_get behind the
+	 * new block's put (the span seed below), priming a consume burst that
+	 * makes the NEXT block "served" within a pass or two - so the
+	 * defer/switch ladder self-sustained and starved the client (Xorg spun
+	 * with uok=1 held; gl_frames never reached px0). Do NOT key this guard
+	 * on ch->gr_ram_userd_defers: the switch path resets defers to 0, so a
+	 * defers-guard would have stopped only the first of those six. Only an
+	 * UNSERVED latch - the c140 class, where submissions stayed frozen
+	 * while the client's own block never landed - may yield to a freshly
+	 * validated block inside the client's ~10 s DMA-test window. The
+	 * pump's confirm/reject/defer ladder still owns the latch's lifetime
+	 * (defer bound 32, then reject -> the RAM scan re-adopts fresh).
+	 */
+	if (ch->submissions != ch->gr_ram_userd_latch_sub)
+		return false;
 	if (!svc_gr_ram_userd_scan(vgpu, ch, &npa, &nput, &nget))
 		return false;
 	if (npa == ch->userd_pa)
