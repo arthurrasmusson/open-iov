@@ -28359,6 +28359,17 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	u32 want_qmd = 0, want_ch = 0;
 	bool qmd_rel = false, ch_rel = false;
 	/*
+	 * eng24 (CONT.485): this launch's QMD release0 was redirected to the
+	 * module semaphore with the rel_mod sentinel (0x600df00d) - an edge
+	 * only the ENGINE writes when the QMD itself completes. On the
+	 * direct-GL (beef) lane the QMD is synthesized (draw-synth) and never
+	 * completes, while the engine DOES retire the method block (ch_rel).
+	 * The X lane's proven release branch is ch_rel alone; allow it for
+	 * this exact case so the launch does not wait on a synthetic edge.
+	 */
+	bool qmd_rel_mod_sem = false;
+	bool beef_lane = req && (req->h_object & 0xfffff000u) == 0xbeef0000u;
+	/*
 	 * r929 (Path A): this submission is a raw 3D method window. The QMD
 	 * machinery (qmdwin relocation, QMD prewrite, release0 redirect,
 	 * PCAS) does not apply: the block is SET_OBJECT C597 + the window +
@@ -28784,6 +28795,7 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 				GSP_PHYS_RMCALL_GR_QMD_REL_PAYLOAD;
 			want_qmd = qmd[25];
 			qmd_rel = true;
+			qmd_rel_mod_sem = rel_mod;
 			/*
 			 * The module-sem fallback leaves qmd_rel_hpa 0 so the
 			 * poll reads the SEM chunk through sem_va below.
@@ -31821,7 +31833,25 @@ gr_page_unmapped:
 						ch_rel_off));
 		else
 			w1 = READ_ONCE(*(u32 *)(sem_va + 4));
-		if ((!qmd_rel || w0 == want_qmd) && w1 == want_ch) {
+		if ((!qmd_rel || w0 == want_qmd ||
+		     (qmd_rel_mod_sem && beef_lane)) && w1 == want_ch) {
+			/*
+			 * eng24 (CONT.485): the alternate (beef rel_mod) break -
+			 * the engine retired the method block and wrote the
+			 * channel release, but the synthesized QMD's module-sem
+			 * release never landed. The X lane's branch is ch_rel
+			 * alone; witness this launch's use of it.
+			 */
+			if (qmd_rel_mod_sem && beef_lane && w0 != want_qmd) {
+				static u32 qmdrel_alt_log;
+
+				if (qmdrel_alt_log < 64) {
+					qmdrel_alt_log++;
+					pr_info("vgsp-gr: GR LAUNCH OK ch_rel branch (beef rel_mod; qmd=%08x want=%08x ch=%08x) h=0x%x push=0x%llx\n",
+						w0, want_qmd, w1,
+						req->h_object, req->push_va);
+				}
+			}
 			/*
 			 * r1453 PAIR-CHAIN: this launch retired. If its
 			 * emitted window carried BEGIN/END runs, the pair
