@@ -5,7 +5,7 @@
 # (12 GiB file-backed guest RAM, kvmfr/kvmsr ivshmem, V31-class module).
 #
 # Usage: tools/guest-diag/cycle-r1780.sh [cycle-tag] [module.ko]
-# Env:   INSOMOD_PARAMS override args file (default params-r1780.txt)
+# Env:   INSMOD_PARAMS override args file (default params-r1780.txt)
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
