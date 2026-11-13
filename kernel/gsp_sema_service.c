@@ -80,6 +80,14 @@ static inline u64 svc_fb_shadow_size(const struct nv_vgpu_device *vgpu)
 #define SEMA_PAGE_SIZE		4096
 #define SEMA_PAGE_SHIFT		12
 /*
+ * eng28 (CONT.490): the invariant lead word of the direct-GL client's
+ * draw-state pushes (IMMD NVC597_INVALIDATE_SHADER_CACHES 0x21C <- 0x1011,
+ * word 0x90110087). Defined early because both the FB-push rescue (the LOW
+ * fb copies are content-gated on it) and the 3D replay admission guard
+ * (svc_gl_window_drawwin_ok) key on it; see the long clause at the rescue.
+ */
+#define SVC_FB_STATE_LEAD	0x90110087u
+/*
  * Highest guest-physical address the service scans / accepts translations for.
  * A 4 GB guest puts its RAM low plus a remapped window above 4 GB (the PCI
  * hole), so the top of RAM is around 6 GB, not 4 GB. Anything below this is
@@ -11829,6 +11837,39 @@ static bool svc_gl_window_rt_valid(const u8 *buf, u32 len, u32 start_off,
 	return false;
 }
 
+/*
+ * eng28 (CONT.490): the draw-state push window.
+ *
+ * svc_gl_window_rt_valid guards against DATA BLOBS whose lattice runs
+ * numerically span the C597 colour-target block (eng25: a blob's last
+ * A/B/W/H words are unmapped VAs; replay writes nothing). The client's
+ * real STATE pushes are method streams that legitimately carry no RT bind
+ * of their own - the target is bound by the surrounding carriers - while
+ * they DO carry the frame's clear (SET_COLOR_CLEAR_VALUE 0xD80 +
+ * NVC597_CLEAR_SURFACE 0x19D0) and the MME macro invocations. Their
+ * invariant lead word (0x90110087) distinguishes them from the blob
+ * class, so a window led by it is admitted to the verbatim replay lane
+ * without the blob guard (the guard's own reject witness stays for every
+ * other 'd' window).
+ */
+static bool svc_gl_window_state_push(const u8 *buf, u32 len, u32 start_off)
+{
+	u32 w0;
+
+	if (!buf || start_off + 4u > len)
+		return false;
+	memcpy(&w0, buf + start_off, 4);
+	return w0 == SVC_FB_STATE_LEAD;
+}
+
+static bool svc_gl_window_drawwin_ok(const u8 *buf, u32 len, u32 start_off,
+				     u32 at_off)
+{
+	if (svc_gl_window_state_push(buf, len, start_off))
+		return true;
+	return svc_gl_window_rt_valid(buf, len, start_off, at_off);
+}
+
 static void svc_gl_flush(struct nv_vgpu_device *vgpu,
 			 struct svc_channel *ch,
 			 const struct svc_push_state *st, const u8 *buf,
@@ -12910,7 +12951,8 @@ static void svc_gl_flush(struct nv_vgpu_device *vgpu,
 	if ((op_src[0] == 's' || op_src[0] == 'h' ||
 	     (op_src[0] == 'd' &&
 	      (ch->h_object & 0xfffff000u) == 0xbeef0000u &&
-	      svc_gl_window_rt_valid(buf, len, svc_gl.start_off, at_off))) &&
+	      svc_gl_window_drawwin_ok(buf, len, svc_gl.start_off,
+				       at_off))) &&
 	    svc_gr_cand.valid &&
 	    len == svc_gr_cand.push_n * 4 &&
 	    svc_gl.start_off + 8u <= at_off &&
@@ -12937,8 +12979,8 @@ static void svc_gl_flush(struct nv_vgpu_device *vgpu,
 		 * bound to size).
 		 */
 		if (op_src[0] == 'd' &&
-		    !svc_gl_window_rt_valid(buf, len, svc_gl.start_off,
-					    at_off)) {
+		    !svc_gl_window_drawwin_ok(buf, len, svc_gl.start_off,
+					      at_off)) {
 			/* eng25: bounded witness when a beef draw-synth
 			 * window is refused - its last colour-target bind
 			 * is not a usable C597 RT (see the clause above). */
@@ -16044,6 +16086,62 @@ static bool svc_fb_push_window_ok(const u8 *buf, u32 len)
 	return inc >= 2 && nseen >= 8;
 }
 
+/*
+ * eng28 (CONT.490): the draw-state push LEAD.
+ *
+ * The direct-GL client's real state pushes (476/624/728/324 B) all begin
+ * with the invariant word 90110087 = IMMD NVC597_INVALIDATE_SHADER_CACHES
+ * (0x21C) <- 0x1011, followed by their real method stream: SET_COLOR_
+ * CLEAR_VALUE(0..3) (0xD80), NVC597_CLEAR_SURFACE <- 0x3C (0x19D0, the
+ * clear TRIGGER), the MME macro invocations (0x3800/0x39C8/0x3810), the
+ * vertex attribute/stream-format block (0x1160/0x1C00) and the frame's
+ * SET_REPORT_SEMAPHORE. These pushes are intermittently unreadable through
+ * every primary translation while a byte-identical copy parks in the LOW
+ * framebuffer (measured: the 476-B push's full bytes at fb 0x2010300; the
+ * fb copies do NOT share the VA's in-page offset, so the page-stepped
+ * rescue scan could never land on them). The lead word is the content
+ * signature that makes those copies identifiable without trusting the
+ * page the failed read answered with.
+ */
+#define SVC_FB_SPH_VTG_LEAD	0x000a0881u
+#define SVC_FB_SPH_VTG_SECOND	0x06000000u
+/*
+ * eng28: the LOW framebuffer band the draw-state copies park in (measured
+ * 0x2010200/0x2010300 on the c346 boot; the band is scanned at word
+ * granularity because the copy's in-band offset has no relation to the
+ * push VA's page offset).
+ */
+#define SVC_FB_LOW_LO		0x2000000ull
+#define SVC_FB_LOW_HI		0x2800000ull
+
+/*
+ * eng28: does the window at [off, off+len) carry a recognised push image?
+ * Either the draw-state lead (with the full method-stream gate) or the
+ * 256-B TURING vertex-shader SPH upload (lead 000a0881 + second word
+ * 06000000 - the PS/VS image leads 000a1482/020a0481 are deliberately not
+ * accepted: they are data, not pushes).
+ */
+static bool svc_fb_push_image_ok(const u8 *p, u32 len)
+{
+	u32 w0, w1 = 0;
+
+	if (len < 8u)
+		return false;
+	memcpy(&w0, p, 4);
+	memcpy(&w1, p + 4, 4);
+	if (w0 == SVC_FB_STATE_LEAD)
+		return svc_fb_push_window_ok(p, len);
+	/*
+	 * The 256-B VTG upload is an SPH image, not a method stream (its
+	 * words do not parse with the run grammar), so its gate is the exact
+	 * two-word image signature instead of svc_fb_push_window_ok.
+	 */
+	if (w0 == SVC_FB_SPH_VTG_LEAD && w1 == SVC_FB_SPH_VTG_SECOND &&
+	    len == 256u)
+		return true;
+	return false;
+}
+
 static bool svc_fb_push_rescue(struct nv_vgpu_device *vgpu, u32 h_object,
 			       u64 va, u32 len, u8 *out, u64 *off_out)
 {
@@ -16110,6 +16208,51 @@ static bool svc_fb_push_rescue(struct nv_vgpu_device *vgpu, u32 h_object,
 				h_object, va, len, off);
 		}
 		return true;
+	}
+	/*
+	 * eng28 (CONT.490): word-granular LOW-band sweep for the draw-state
+	 * push images. The page-stepped scan above only visits offsets whose
+	 * in-page position equals the VA's (poff); the LOW fb copies do not
+	 * share it (measured: the 476-B state push at fb 0x2010300 while the
+	 * VA's page offset is 0x79c, so the scan could never land on it and
+	 * the push stayed unreadable for the whole boot). Sweep the LOW band
+	 * the pushes park in at word granularity and accept the first window
+	 * carrying a recognised push image (draw-state lead or VTG SPH
+	 * upload; see svc_fb_push_image_ok). A wrong candidate costs one
+	 * failed image gate; the band is a few MiB.
+	 */
+	{
+		u64 lo = SVC_FB_LOW_LO, hi = min_t(u64, SVC_FB_LOW_HI, lim);
+		u64 o;
+
+		if (hi > lo + len) {
+			for (o = lo; o + len <= hi; o += 4) {
+				u32 lead;
+
+				memcpy(&lead, base + o, 4);
+				if (lead != SVC_FB_STATE_LEAD &&
+				    lead != SVC_FB_SPH_VTG_LEAD)
+					continue;
+				if (!svc_fb_push_image_ok(base + o, len))
+					continue;
+				memcpy(out, base + o, len);
+				*off_out = o;
+				for (i = 0; i < ARRAY_SIZE(hits); i++) {
+					if (!hits[i].n || hits[i].len == len) {
+						hits[i].n = 1;
+						hits[i].len = len;
+						hits[i].off = o;
+						break;
+					}
+				}
+				if (log < 16) {
+					log++;
+					pr_info("sema-chan: FB-PUSH rescue h=0x%x va=0x%llx len=%u -> fb 0x%llx (LOW-band push image; pinned for later reads)\n",
+						h_object, va, len, o);
+				}
+				return true;
+			}
+		}
 	}
 	if (log < 16) {
 		log++;
@@ -22292,6 +22435,23 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 		 */
 		if (gsp_sema_gl_xlate && !ch->engine_type &&
 		    ((op == 4 && addr == 0x1618) ||
+		     /*
+		      * eng28 (CONT.490): the draw-state push lead. Every real
+		      * client state push (476/624/728/324 B) begins with
+		      * IMMD NVC597_INVALIDATE_SHADER_CACHES (0x21C) <- 0x1011
+		      * (word 0x90110087) and then carries the frame's REAL
+		      * state methods: SET_COLOR_CLEAR_VALUE (0xD80),
+		      * NVC597_CLEAR_SURFACE (0x19D0 = the clear trigger), the
+		      * MME macro invocations (0x3800/0x39C8/0x3810) and the
+		      * vertex attribute/stream-format block (0x1160/0x1C00).
+		      * None of the old openers (0x1618 BEGIN / 0x840 RT) is
+		      * present - the draws ride MME macros - so these pushes
+		      * never opened a section and their clear/state stream
+		      * never reached the replay lane. Admit the lead as an
+		      * opener on attached beef channels like the others.
+		      */
+		     (op == 4 && addr == 0x21c &&
+		      (ch->h_object & 0xfffff000u) == 0xbeef0000u) ||
 		     (op == 1 && addr == 0x840 && count >= 4) ||
 		     (op == 1 && count &&
 		      ((addr <= 0x840u &&
@@ -42275,11 +42435,23 @@ static bool svc_gr_request(struct nv_vgpu_device *vgpu,
 	 * engine poisons on the first CALL_MME_MACRO without a program.
 	 * Consume it with the software release instead; the client advances,
 	 * and the lane survives until the setup push matures the capture.
+	 *
+	 * eng28 (CONT.490): ... unless the GOLDEN overlay is forced
+	 * (gsp_phys_gr_golden_ready: sema_gl_mme_golden + _force). The
+	 * launch builder then packs the driver-emitted golden program for
+	 * every called slot (golden-only blanks whatever the library cannot
+	 * serve, fail-closed), so the first launch is safe with an empty
+	 * capture and the client's draw-state windows (clear colour +
+	 * NVC597_CLEAR_SURFACE + the MME macro calls) must reach the engine
+	 * instead of being consumed with zero engine contact. On the c348
+	 * boot the marked 324-B state push was software-skipped here while
+	 * the golden overlay covered all 55 started slots.
 	 */
 	if (READ_ONCE(gsp_sema_mme_immature_skip) &&
 	    (ch->h_object & 0xfffff000u) == 0xbeef0000u &&
 	    READ_ONCE(svc_mme_prelude_flag) &&
-	    !gsp_sema_mme_prelude_mature()) {
+	    !gsp_sema_mme_prelude_mature() &&
+	    !gsp_phys_gr_golden_ready()) {
 		unsigned hold_ms =
 			min_t(unsigned, READ_ONCE(gsp_sema_gr_setup_hold_ms),
 			      2000u);
