@@ -676,6 +676,14 @@ bool gsp_sema_mme_scratch25_get(u32 *val);
 int gsp_sema_gl_sph_blob_version(void);
 
 /*
+ * r1625: the engine-visible known-good SPH+SASS image for a refused
+ * program page (GR CODESRC-SUSPECT relocation). Stage-typed from the
+ * section's own pipeline bind, falling back to the PIXEL image; NULL
+ * when no image is loaded. *len_out receives the byte count.
+ */
+const u8 *gsp_sema_gl_prog_img(u64 va, u32 *len_out);
+
+/*
  * SESSION 153-CONTINUED-68: furthest IR instruction covered by the CAPTURED
  * 0x114 uploads (pc + ceil(code words / 3)). The GR launch builder places
  * its end-noop macro stub at this address (aligned past the replayed

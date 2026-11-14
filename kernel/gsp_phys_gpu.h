@@ -413,6 +413,11 @@ void gsp_phys_gr_vp_state_get(int *mode, u32 *words, u32 *n);
 /* m91: keep the forwarded QMD pointer pairs at the guest VAs (default 0). */
 int gsp_phys_rmcall_gr_ptr_guest_value(void);
 
+/* r1625: relocate a CODESRC-SUSPECT program page to an engine-mapped
+ * shadow page and rewrite the QMD pointer pair (default 1; 0 = the old
+ * guest-VA behaviour). */
+int gsp_phys_gr_codesrc_reloc_value(void);
+
 /* m95: program GPC MMU_CTRL from PFB MMU_CTRL before a forwarded launch. */
 int gsp_phys_rmcall_gr_gpc_mmu_init_value(void);
 
