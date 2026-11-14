@@ -64,11 +64,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24138,
-  "old_revid": 24124,
-  "source_sha": "80d4a61ec210c032",
-  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
-  "timestamp": "2026-11-13T16:12:01Z",
+  "new_revid": 24149,
+  "old_revid": 24138,
+  "source_sha": "e4f67b8e33bc3243",
+  "summary": "2026-11-14 status refresh: direct-GL submission decoded (macro-driven), push rescues land, draw-state push reaches the engine; MME multi-part completion is the wall; X start lottery is the limiter",
+  "timestamp": "2026-11-14T15:54:20Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24134,
-  "old_revid": 24125,
-  "source_sha": "8da8637bb0987273",
-  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
-  "timestamp": "2026-11-13T16:11:55Z",
+  "new_revid": 24145,
+  "old_revid": 24134,
+  "source_sha": "7270693e3ff2d8f8",
+  "summary": "2026-11-14 status refresh: direct-GL submission decoded (macro-driven), push rescues land, draw-state push reaches the engine; MME multi-part completion is the wall; X start lottery is the limiter",
+  "timestamp": "2026-11-14T15:54:14Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -226,11 +226,11 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24135,
-  "old_revid": 24127,
-  "source_sha": "05daf3eaa0974cd9",
-  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
-  "timestamp": "2026-11-13T16:11:56Z",
+  "new_revid": 24146,
+  "old_revid": 24135,
+  "source_sha": "d7cf31994f4f175f",
+  "summary": "2026-11-14 status refresh: direct-GL submission decoded (macro-driven), push rescues land, draw-state push reaches the engine; MME multi-part completion is the wall; X start lottery is the limiter",
+  "timestamp": "2026-11-14T15:54:16Z",
   "title": "OpenGL"
  },
  "Performance": {
@@ -244,38 +244,38 @@
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 24140,
-  "old_revid": 24128,
-  "source_sha": "e371b8347739f412",
-  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
-  "timestamp": "2026-11-13T16:12:04Z",
+  "new_revid": 24151,
+  "old_revid": 24140,
+  "source_sha": "21240b6fe98f105c",
+  "summary": "2026-11-14 status refresh: direct-GL submission decoded (macro-driven), push rescues land, draw-state push reaches the engine; MME multi-part completion is the wall; X start lottery is the limiter",
+  "timestamp": "2026-11-14T15:54:23Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24141,
-  "old_revid": 24129,
-  "source_sha": "e85b6ef4869f5837",
-  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
-  "timestamp": "2026-11-13T16:12:05Z",
+  "new_revid": 24152,
+  "old_revid": 24141,
+  "source_sha": "b1ce8081b88564b4",
+  "summary": "2026-11-14 status refresh: direct-GL submission decoded (macro-driven), push rescues land, draw-state push reaches the engine; MME multi-part completion is the wall; X start lottery is the limiter",
+  "timestamp": "2026-11-14T15:54:25Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24142,
-  "old_revid": 24130,
-  "source_sha": "649625a12da890ce",
-  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
-  "timestamp": "2026-11-13T16:12:07Z",
+  "new_revid": 24153,
+  "old_revid": 24142,
+  "source_sha": "0cb4313944736f12",
+  "summary": "2026-11-14 status refresh: direct-GL submission decoded (macro-driven), push rescues land, draw-state push reaches the engine; MME multi-part completion is the wall; X start lottery is the limiter",
+  "timestamp": "2026-11-14T15:54:26Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24133,
-  "old_revid": 24131,
-  "source_sha": "f60917535300a33e",
-  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
-  "timestamp": "2026-11-13T16:11:53Z",
+  "new_revid": 24144,
+  "old_revid": 24133,
+  "source_sha": "4ac8dcb2cf7e27ff",
+  "summary": "2026-11-14 status refresh: direct-GL submission decoded (macro-driven), push rescues land, draw-state push reaches the engine; MME multi-part completion is the wall; X start lottery is the limiter",
+  "timestamp": "2026-11-14T15:54:13Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -289,11 +289,11 @@
  },
  "System Overview": {
   "file": "System-Overview.wiki",
-  "new_revid": 24143,
-  "old_revid": 24132,
-  "source_sha": "0e395cbae9a0b86f",
-  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
-  "timestamp": "2026-11-13T16:12:08Z",
+  "new_revid": 24154,
+  "old_revid": 24143,
+  "source_sha": "3c1d9ea91e55ad1d",
+  "summary": "2026-11-14 status refresh: direct-GL submission decoded (macro-driven), push rescues land, draw-state push reaches the engine; MME multi-part completion is the wall; X start lottery is the limiter",
+  "timestamp": "2026-11-14T15:54:27Z",
   "title": "System Overview"
  },
  "Template:About message": {
@@ -325,11 +325,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24136,
-  "old_revid": 24122,
-  "source_sha": "04c55fec2dda09b5",
-  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
-  "timestamp": "2026-11-13T16:11:58Z",
+  "new_revid": 24147,
+  "old_revid": 24136,
+  "source_sha": "d20ea2d0fe872b06",
+  "summary": "2026-11-14 status refresh: direct-GL submission decoded (macro-driven), push rescues land, draw-state push reaches the engine; MME multi-part completion is the wall; X start lottery is the limiter",
+  "timestamp": "2026-11-14T15:54:17Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
@@ -343,20 +343,20 @@
  },
  "The Host Module (vgsp.ko)": {
   "file": "Host-Module.wiki",
-  "new_revid": 24139,
-  "old_revid": 24126,
-  "source_sha": "6700460dbaa01a68",
-  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
-  "timestamp": "2026-11-13T16:12:02Z",
+  "new_revid": 24150,
+  "old_revid": 24139,
+  "source_sha": "01db3c718be37c24",
+  "summary": "2026-11-14 status refresh: direct-GL submission decoded (macro-driven), push rescues land, draw-state push reaches the engine; MME multi-part completion is the wall; X start lottery is the limiter",
+  "timestamp": "2026-11-14T15:54:22Z",
   "title": "The Host Module (vgsp.ko)"
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 24137,
-  "old_revid": 24123,
-  "source_sha": "68edee8a9ca705d1",
-  "summary": "2026-11-13 status refresh: X/DDX stability walls closed, GR forward lane live, push-body PA-bound fix; direct-GL payload VAS registration is the wall",
-  "timestamp": "2026-11-13T16:11:59Z",
+  "new_revid": 24148,
+  "old_revid": 24137,
+  "source_sha": "d9a53fc06056cb90",
+  "summary": "2026-11-14 status refresh: direct-GL submission decoded (macro-driven), push rescues land, draw-state push reaches the engine; MME multi-part completion is the wall; X start lottery is the limiter",
+  "timestamp": "2026-11-14T15:54:19Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {
