@@ -714,4 +714,9 @@ int gsp_phys_boot_rm_unload(void __iomem *bar0);
 int gsp_phys_boot_debugfs_init(void);
 void gsp_phys_boot_debugfs_fini(void);
 
+/* eng40: invalidate the per-channel MME pack-completion state on a channel
+ * registration (fresh engine context); no-op unless the pack_keep_gen +
+ * golden_force A/B knobs are on. */
+void gsp_phys_gr_mme_chan_ctx_reset(u32 h);
+
 #endif /* GSP_PHYS_BOOTER_H */

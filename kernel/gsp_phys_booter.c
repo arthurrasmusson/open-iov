@@ -18505,6 +18505,23 @@ static u32 gsp_phys_gr_mme_pack_off;
 static bool gsp_phys_gr_mme_pack_sa;
 
 /*
+ * eng40: per-channel pack-load accounting. The pack cursor above is global
+ * (the packed image is byte-identical across channels and generations under
+ * sema_gl_mme_golden_force), but the 0x114/0x11c IRAM writes land in EACH
+ * window's own channel context. A channel that emitted part 1 and then saw
+ * the completion emitted elsewhere holds only a PREFIX of the program; only
+ * a channel whose emissions were contiguous from word 0 to maxa holds the
+ * whole program (c489: beef 1692 + 1107 = 2799; c487: X-lane completion
+ * after a beef part 1 -> the X context held only the last chunk). pack_done_h
+ * names the channel whose context holds the complete program; the post-
+ * completion call release keys on it, and every context wipe / channel
+ * re-register invalidates it (see gsp_phys_gr_mme_chan_ctx_reset).
+ */
+static u32 gsp_phys_gr_mme_pack_load_h;
+static u32 gsp_phys_gr_mme_pack_load_words;
+static u32 gsp_phys_gr_mme_pack_done_h;
+
+/*
  * CONT-103: prelude residency witness + calls-kept block shrink.
  * The CONT-79 split-emission re-carries the whole prelude prefix on EVERY
  * launch while keep_mask is set (idempotent re-emission, CONT-72), so the
@@ -20588,6 +20605,9 @@ static void gsp_phys_gr_mme_iram_gate_fail(void)
 	WRITE_ONCE(gsp_phys_gr_mme_pre_emit_off, 0);
 	WRITE_ONCE(gsp_phys_gr_mme_pack_off, 0);
 	WRITE_ONCE(gsp_phys_gr_mme_pack_sa, false);
+	WRITE_ONCE(gsp_phys_gr_mme_pack_load_h, 0);
+	WRITE_ONCE(gsp_phys_gr_mme_pack_load_words, 0);
+	WRITE_ONCE(gsp_phys_gr_mme_pack_done_h, 0);
 	/*
 	 * CONT-118: residency is unproven again, so a settled release armed
 	 * for this generation is void; the re-emission re-earns it.
@@ -20805,6 +20825,9 @@ static void gsp_phys_gr_ctx_wipe_latches(void)
 	WRITE_ONCE(gsp_phys_gr_mme_pre_emit_off, 0);
 	WRITE_ONCE(gsp_phys_gr_mme_pack_off, 0);
 	WRITE_ONCE(gsp_phys_gr_mme_pack_sa, false);
+	WRITE_ONCE(gsp_phys_gr_mme_pack_load_h, 0);
+	WRITE_ONCE(gsp_phys_gr_mme_pack_load_words, 0);
+	WRITE_ONCE(gsp_phys_gr_mme_pack_done_h, 0);
 	WRITE_ONCE(gsp_phys_gr_mme_live_gen, 0);
 	WRITE_ONCE(gsp_phys_gr_mme_release_gen, 0);
 	WRITE_ONCE(gsp_phys_gr_mme_release_h, 0);
@@ -20816,6 +20839,45 @@ static void gsp_phys_gr_ctx_wipe_latches(void)
 	WRITE_ONCE(gsp_phys_gr_mme_window_hold_gen, 0);
 	WRITE_ONCE(gsp_phys_gr_mme_window_hold_h, 0);
 	WRITE_ONCE(gsp_phys_gr_mme_strict_holds, 0);
+}
+
+/*
+ * eng40: a channel re-registration gives that channel a FRESH engine
+ * context - the MME program loaded earlier is gone. Invalidate the
+ * per-channel completion state along with the pack cursors and the
+ * latch/live/release witnesses, so the next window on the new context
+ * re-emits the packed program from word 0 (the pre-eng40 behaviour) and
+ * the post-completion call release cannot fire against a non-resident
+ * program. Gated by the same A/B knobs as the release itself; with the
+ * knobs off this is a no-op (legacy).
+ */
+void gsp_phys_gr_mme_chan_ctx_reset(u32 h)
+{
+	if (!(READ_ONCE(gsp_phys_rmcall_gr_mme_pack_keep_gen) &&
+	      READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force)))
+		return;
+	/*
+	 * Only the channel that owns the in-flight or completed packed load
+	 * loses its context on (re-)registration; an unrelated channel's
+	 * recycle (the client re-registers its whole family per fire) must
+	 * not rewind a pack another channel holds.
+	 */
+	if (h != READ_ONCE(gsp_phys_gr_mme_pack_load_h) &&
+	    h != READ_ONCE(gsp_phys_gr_mme_pack_done_h))
+		return;
+	WRITE_ONCE(gsp_phys_gr_mme_pack_off, 0);
+	WRITE_ONCE(gsp_phys_gr_mme_pack_sa, false);
+	WRITE_ONCE(gsp_phys_gr_mme_pack_load_h, 0);
+	WRITE_ONCE(gsp_phys_gr_mme_pack_load_words, 0);
+	WRITE_ONCE(gsp_phys_gr_mme_pack_done_h, 0);
+	WRITE_ONCE(gsp_phys_gr_mme_prelude_gen, 0);
+	WRITE_ONCE(gsp_phys_gr_mme_pre_emit_off, 0);
+	WRITE_ONCE(gsp_phys_gr_mme_pending_gen, 0);
+	WRITE_ONCE(gsp_phys_gr_mme_live_gen, 0);
+	WRITE_ONCE(gsp_phys_gr_mme_release_gen, 0);
+	WRITE_ONCE(gsp_phys_gr_mme_release_h, 0);
+	WRITE_ONCE(gsp_phys_gr_mme_window_hold_gen, 0);
+	WRITE_ONCE(gsp_phys_gr_mme_window_hold_h, 0);
 }
 
 /*
@@ -21521,6 +21583,12 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 						WRITE_ONCE(gsp_phys_gr_mme_pack_off, 0);
 						WRITE_ONCE(gsp_phys_gr_mme_pack_sa,
 							   false);
+						WRITE_ONCE(gsp_phys_gr_mme_pack_load_h,
+							   0);
+						WRITE_ONCE(gsp_phys_gr_mme_pack_load_words,
+							   0);
+						WRITE_ONCE(gsp_phys_gr_mme_pack_done_h,
+							   0);
 					}
 				}
 				/*
@@ -22476,6 +22544,46 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 							WRITE_ONCE(
 							 gsp_phys_gr_mme_pack_off,
 							 poff);
+							/*
+							 * eng40: contiguous-load
+							 * accounting (see
+							 * gsp_phys_gr_mme_pack_done_h).
+							 */
+							if (poff - chunk == 0u) {
+								WRITE_ONCE(
+								 gsp_phys_gr_mme_pack_load_h,
+								 req->h_object);
+								WRITE_ONCE(
+								 gsp_phys_gr_mme_pack_load_words,
+								 chunk);
+							} else if (
+								READ_ONCE(
+								 gsp_phys_gr_mme_pack_load_h) ==
+								 req->h_object &&
+								poff - chunk ==
+								READ_ONCE(
+								 gsp_phys_gr_mme_pack_load_words)) {
+								WRITE_ONCE(
+								 gsp_phys_gr_mme_pack_load_words,
+								 poff);
+							} else {
+								WRITE_ONCE(
+								 gsp_phys_gr_mme_pack_load_h,
+								 0);
+								WRITE_ONCE(
+								 gsp_phys_gr_mme_pack_load_words,
+								 0);
+							}
+							if (poff >= maxa)
+								WRITE_ONCE(
+								 gsp_phys_gr_mme_pack_done_h,
+								 (READ_ONCE(
+								  gsp_phys_gr_mme_pack_load_h) ==
+								  req->h_object &&
+								  READ_ONCE(
+								  gsp_phys_gr_mme_pack_load_words) >=
+								  maxa) ?
+								 req->h_object : 0);
 						}
 						pwords = (u32)(pp - p);
 						p = pp;
@@ -22834,6 +22942,34 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				mme_hold_calls = true;
 				mme_hold_fe_busy = true;
 			}
+		}
+		/*
+		 * eng40: post-completion per-channel re-arm. Once the packed
+		 * program has completed ON THIS CHANNEL - contiguous load,
+		 * deterministic golden image - the channel context keeps it
+		 * until a wipe or re-register. Every later frame bumps the
+		 * capture generation, the pack branch cannot re-emit (poff ==
+		 * maxa), and the completion carrier dropped its own window, so
+		 * without this release the real calls stay held forever (c489:
+		 * pcv=0 on every post-completion draw). Only non-emitting
+		 * launches release (pre_words_out == 0 - the r1222 same-launch
+		 * clause stays intact), and the per-channel flag is invalidated
+		 * by any context wipe or channel registration, so a fresh context
+		 * can never run calls against a non-resident program.
+		 */
+		if (mme_hold_calls && pre_words_out == 0 &&
+		    READ_ONCE(gsp_phys_rmcall_gr_mme_pack_keep_gen) &&
+		    READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force) &&
+		    READ_ONCE(gsp_phys_gr_mme_pack_done_h) == req->h_object) {
+			static u32 pack_rearm_log;
+
+			if (pack_rearm_log < 8u) {
+				pack_rearm_log++;
+				pr_info("vgsp-gr: MME-PACK-REARM h=0x%x gen=%u (pack complete + contiguous load; calls released) push=0x%llx\n",
+					req->h_object, pl_gen,
+					(unsigned long long)req->push_va);
+			}
+			mme_hold_calls = false;
 		}
 		/*
 		 * r1487 STREAM-DAMAGE: an earlier chunk of this same push was
@@ -32345,6 +32481,9 @@ gr_page_unmapped:
 						WRITE_ONCE(gsp_phys_gr_mme_pre_emit_off, 0);
 						WRITE_ONCE(gsp_phys_gr_mme_pack_off, 0);
 						WRITE_ONCE(gsp_phys_gr_mme_pack_sa, false);
+						WRITE_ONCE(gsp_phys_gr_mme_pack_load_h, 0);
+						WRITE_ONCE(gsp_phys_gr_mme_pack_load_words, 0);
+						WRITE_ONCE(gsp_phys_gr_mme_pack_done_h, 0);
 						WRITE_ONCE(gsp_phys_gr_mme_live_gen, 0);
 						WRITE_ONCE(
 						 gsp_phys_gr_mme_release_gen,
