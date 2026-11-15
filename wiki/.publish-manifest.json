@@ -64,11 +64,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24157,
-  "old_revid": 24149,
-  "source_sha": "d3693204ba2e2047",
-  "summary": "2026-11-15 status refresh: DS stage image authored+live (st0=st1=020a0481; DS 0x86040626->0x84000420, two boots); draw-issue mac=0x22 and stores remain; X start lottery limits the run rate",
-  "timestamp": "2026-11-15T19:09:13Z",
+  "new_revid": 24179,
+  "old_revid": 24168,
+  "source_sha": "a60d299efe4e8e8a",
+  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
+  "timestamp": "2026-11-15T21:37:18Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24158,
-  "old_revid": 24145,
-  "source_sha": "0bec237d98b7f442",
-  "summary": "2026-11-15 status refresh: DS stage image authored+live (st0=st1=020a0481; DS 0x86040626->0x84000420, two boots); draw-issue mac=0x22 and stores remain; X start lottery limits the run rate",
-  "timestamp": "2026-11-15T19:09:13Z",
+  "new_revid": 24180,
+  "old_revid": 24169,
+  "source_sha": "69252ee5880d2ea0",
+  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
+  "timestamp": "2026-11-15T21:37:19Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -226,11 +226,11 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24160,
-  "old_revid": 24146,
-  "source_sha": "08c583681fea9d54",
-  "summary": "2026-11-15 status refresh: DS stage image authored+live (st0=st1=020a0481; DS 0x86040626->0x84000420, two boots); draw-issue mac=0x22 and stores remain; X start lottery limits the run rate",
-  "timestamp": "2026-11-15T19:09:14Z",
+  "new_revid": 24182,
+  "old_revid": 24171,
+  "source_sha": "18669a2422764d3b",
+  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
+  "timestamp": "2026-11-15T21:37:20Z",
   "title": "OpenGL"
  },
  "Performance": {
@@ -244,38 +244,38 @@
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 24161,
-  "old_revid": 24151,
-  "source_sha": "2fd146b3a6c7a2e2",
-  "summary": "2026-11-15 status refresh: DS stage image authored+live (st0=st1=020a0481; DS 0x86040626->0x84000420, two boots); draw-issue mac=0x22 and stores remain; X start lottery limits the run rate",
-  "timestamp": "2026-11-15T19:09:15Z",
+  "new_revid": 24183,
+  "old_revid": 24172,
+  "source_sha": "28b0f988043208dc",
+  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
+  "timestamp": "2026-11-15T21:37:20Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24162,
-  "old_revid": 24152,
-  "source_sha": "33b028e78eeec590",
-  "summary": "2026-11-15 status refresh: DS stage image authored+live (st0=st1=020a0481; DS 0x86040626->0x84000420, two boots); draw-issue mac=0x22 and stores remain; X start lottery limits the run rate",
-  "timestamp": "2026-11-15T19:09:15Z",
+  "new_revid": 24184,
+  "old_revid": 24173,
+  "source_sha": "1bc4bffa2ee75b07",
+  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
+  "timestamp": "2026-11-15T21:37:21Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24163,
-  "old_revid": 24153,
-  "source_sha": "49a3a98f1b8de158",
-  "summary": "2026-11-15 status refresh: DS stage image authored+live (st0=st1=020a0481; DS 0x86040626->0x84000420, two boots); draw-issue mac=0x22 and stores remain; X start lottery limits the run rate",
-  "timestamp": "2026-11-15T19:09:16Z",
+  "new_revid": 24185,
+  "old_revid": 24174,
+  "source_sha": "8e662457fd35a307",
+  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
+  "timestamp": "2026-11-15T21:37:21Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24164,
-  "old_revid": 24144,
-  "source_sha": "ed9bb8b3c0d564f5",
-  "summary": "2026-11-15 status refresh: DS stage image authored+live (st0=st1=020a0481; DS 0x86040626->0x84000420, two boots); draw-issue mac=0x22 and stores remain; X start lottery limits the run rate",
-  "timestamp": "2026-11-15T19:09:16Z",
+  "new_revid": 24186,
+  "old_revid": 24175,
+  "source_sha": "ed8adbf6185d4dc6",
+  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
+  "timestamp": "2026-11-15T21:37:21Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -289,11 +289,11 @@
  },
  "System Overview": {
   "file": "System-Overview.wiki",
-  "new_revid": 24165,
-  "old_revid": 24154,
-  "source_sha": "3fa9fc93813ae23a",
-  "summary": "2026-11-15 status refresh: DS stage image authored+live (st0=st1=020a0481; DS 0x86040626->0x84000420, two boots); draw-issue mac=0x22 and stores remain; X start lottery limits the run rate",
-  "timestamp": "2026-11-15T19:09:17Z",
+  "new_revid": 24187,
+  "old_revid": 24176,
+  "source_sha": "8a03ffc5fd543d7f",
+  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
+  "timestamp": "2026-11-15T21:37:22Z",
   "title": "System Overview"
  },
  "Template:About message": {
@@ -325,11 +325,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24155,
-  "old_revid": 24147,
-  "source_sha": "1376a274a45b302c",
-  "summary": "2026-11-15 status refresh: DS stage image authored+live (st0=st1=020a0481; DS 0x86040626->0x84000420, two boots); draw-issue mac=0x22 and stores remain; X start lottery limits the run rate",
-  "timestamp": "2026-11-15T19:09:11Z",
+  "new_revid": 24177,
+  "old_revid": 24166,
+  "source_sha": "694c4ae09c4cccec",
+  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
+  "timestamp": "2026-11-15T21:37:17Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
@@ -343,20 +343,20 @@
  },
  "The Host Module (vgsp.ko)": {
   "file": "Host-Module.wiki",
-  "new_revid": 24159,
-  "old_revid": 24150,
-  "source_sha": "cc9ef114a2cdcf4c",
-  "summary": "2026-11-15 status refresh: DS stage image authored+live (st0=st1=020a0481; DS 0x86040626->0x84000420, two boots); draw-issue mac=0x22 and stores remain; X start lottery limits the run rate",
-  "timestamp": "2026-11-15T19:09:14Z",
+  "new_revid": 24181,
+  "old_revid": 24170,
+  "source_sha": "fde89d5868b93ea0",
+  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
+  "timestamp": "2026-11-15T21:37:19Z",
   "title": "The Host Module (vgsp.ko)"
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 24156,
-  "old_revid": 24148,
-  "source_sha": "4303167a355bf82f",
-  "summary": "2026-11-15 status refresh: DS stage image authored+live (st0=st1=020a0481; DS 0x86040626->0x84000420, two boots); draw-issue mac=0x22 and stores remain; X start lottery limits the run rate",
-  "timestamp": "2026-11-15T19:09:12Z",
+  "new_revid": 24178,
+  "old_revid": 24167,
+  "source_sha": "4a78097d559d84dd",
+  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
+  "timestamp": "2026-11-15T21:37:18Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {
