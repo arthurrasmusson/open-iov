@@ -597,6 +597,7 @@ void gsp_phys_gr_mme_carry_failed(int rc);
  */
 bool gsp_phys_gr_mme_release_peek(u32 *h_object);
 bool gsp_phys_gr_mme_release_waiting(void);
+bool gsp_phys_gr_mme_release_owed_for(u32 h_object);
 bool gsp_phys_gr_mme_release_chain_enabled(void);
 bool gsp_phys_gr_mme_release_take(u32 h_object, u32 *held, u32 *win);
 void gsp_phys_gr_mme_release_rearm(void);

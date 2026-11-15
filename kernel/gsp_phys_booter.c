@@ -19551,6 +19551,27 @@ bool gsp_phys_gr_mme_release_take(u32 h_object, u32 *held, u32 *win)
 	return true;
 }
 
+/*
+ * eng68: the release is owed for a specific beef handle. The service
+ * chains the release after ANY successful GR launch of that handle (not
+ * only the synthetic pack carrier): the client's pack-completing launch is
+ * often the last push before it closes the channel (c796: release ARM at
+ * +0.1 s, beef channel unregistered +0.99 s, no pump pass could fire it).
+ * The chained release runs in the same forwarding slot immediately.
+ */
+bool gsp_phys_gr_mme_release_owed_for(u32 h_object)
+{
+	struct gsp_phys_gr_mme_release_state *s = &gsp_phys_gr_mme_release;
+	unsigned long flags;
+	bool owed;
+
+	spin_lock_irqsave(&gsp_phys_gr_mme_release_lock, flags);
+	owed = s->valid && s->armed && !s->fired && !s->consumed &&
+	       s->h_object == h_object;
+	spin_unlock_irqrestore(&gsp_phys_gr_mme_release_lock, flags);
+	return owed;
+}
+
 /* An armed release is still owed (before its grace deadline too). */
 bool gsp_phys_gr_mme_release_waiting(void)
 {
