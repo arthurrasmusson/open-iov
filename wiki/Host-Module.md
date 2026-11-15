@@ -6,8 +6,7 @@
 > source: [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md);
 > the docs tree wins on disagreement with this page.
 >
-> Status: 2026-11-15, tree `master @ 444ae2c1` plus in-flight graphics changes
-> in the working tree. Tags: `[live]` observed with
+> Status: 2026-11-15, tree `master @ 692a7eb0`. Tags: `[live]` observed with
 > the stock guest driver; `[wip]` demonstrated live, being productized;
 > `[gated]` implemented default-off behind supervised gates; `[wall]` known
 > blocking limit; `[target]` designed, not built; `[planned]` roadmap.
@@ -142,10 +141,14 @@ engine with the golden MME overlay. The MME chain now completes and executes
 the draw macro: multi-frame keep-windows land, the 2799-word pack completes,
 the first `MME-PACK-REARM` fires, the fixed-CB region is aliased, and
 `DRAW_IAB` (`mac=0x22`) runs with the SPH-BIND prelude intact and the DS stage
-VAs populated. The remaining GL gap is the DS stage-0/1 image (the synthesized
-binds read `family+0x900`, zero in the live family page, while the client's
-VTG SPH image is at `family+0x600`) and the window/screen present path, which
-currently stays black or wedges X.
+VAs populated. The DS stage-0/1 image is now authored and live: a VTG SPH at
+`family+0x900` (`SPH-AUTHOR`, first word `020a0481`) is fetched by both vertex
+slots, with the window's own slot-1 bind rewritten to it
+(`SPH-SLOT1-REWRITE`; DS `0x86040626 -> 0x84000420`, two boots). The remaining
+GL gap is the stage type/context bits (SPH5/SPH10/SPH18) plus the 728-B
+window's draw-issue call (`mac=0x22` is not among its released macros), so the
+draws still do not store, and the window/screen present path, which currently
+stays black or wedges X.
 
 ## 6. Debug parameters
 
