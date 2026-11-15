@@ -18286,7 +18286,7 @@ static void svc_mme_census(const u8 *buf, u32 len, u64 push_va, u32 h_object)
 {
 	u32 off = 0;
 	u32 nhit = 0;
-	char line[512];
+	char line[900];
 	int lc = 0;
 
 	if (!READ_ONCE(svc_mme_census_flag) || svc_mme_census_n >= 128)
@@ -18317,15 +18317,21 @@ static void svc_mme_census(const u8 *buf, u32 len, u64 push_va, u32 h_object)
 		if ((addr >= 0x114u && addr <= 0x124u) ||
 		    addr == 0x234u ||
 		    (addr >= 0x550u && addr <= 0x568u) ||
+		    (addr >= 0x600u && addr <= 0x61cu) ||
+		    (addr >= 0x1c00u && addr <= 0x1cf8u) ||
 		    (addr >= 0x3400u && addr <= 0x34fcu) ||
 		    (addr >= 0x3800u && addr <= 0x39fcu)) {
-			u32 v0 = 0;
+			u32 v0 = 0, v1 = 0, v2 = 0;
 
 			if (off + 8 <= len)
 				memcpy(&v0, buf + off + 4, 4);
+			if (off + 12 <= len)
+				memcpy(&v1, buf + off + 8, 4);
+			if (off + 16 <= len)
+				memcpy(&v2, buf + off + 12, 4);
 			lc += scnprintf(line + lc, sizeof(line) - lc,
-					"%s0x%x@0x%x(%08x)",
-					nhit ? "," : "", addr, off, v0);
+					"%s0x%x@0x%x(%08x,%08x,%08x)",
+					nhit ? "," : "", addr, off, v0, v1, v2);
 			nhit++;
 		}
 		off += (op == 1u || op == 3u || op == 5u) && cnt ?

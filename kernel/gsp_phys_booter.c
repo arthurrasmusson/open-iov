@@ -5445,6 +5445,18 @@ static void gsp_phys_draw_state_log(void __iomem *bar0, u32 h_object,
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0274u),
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0d74u),
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0d78u));
+	pr_info("vgsp-draw: DRAW-STATE h=0x%x SZ0=%08x/%08x SZ1=%08x/%08x SZ3=%08x/%08x ATTR0=%08x/%08x/%08x/%08x\n",
+		h_object,
+		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0600u),
+		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0604u),
+		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0608u),
+		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x060cu),
+		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0618u),
+		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x061cu),
+		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x1160u),
+		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x1164u),
+		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x1170u),
+		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x1174u));
 }
 
 static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
