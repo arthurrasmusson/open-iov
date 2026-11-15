@@ -5,4 +5,4 @@ sema_gl_mme_partial_keep_window=1 sema_gl_mme_pack_keep_gen=1 sema_gl_mme_cb_ali
  sema_gl_win_rt0_admit=1
  sema_ddx_tracker_auth=1
 sema_gl_mme_pack_carry=1 sema_gl_mme_pack_carry_ms=100 sema_gl_mme_pack_release=1 sema_gl_mme_pack_release_ms=100
- sema_gl_sph_bind_pair_safe=1
+ sema_gl_sph_bind_pair_safe=1 sema_gl_mme_sa_golden_fill=1
