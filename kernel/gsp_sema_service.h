@@ -628,6 +628,7 @@ bool gsp_sema_gr_surf_recs(u64 *va, u32 *n);
  * emission trapped the lane).
  */
 u64 gsp_sema_mme_sa_get(u32 *entries, u32 n);
+u64 gsp_sema_gl_vs_base(u32 j);
 
 /*
  * Golden SA completion (sema_gl_mme_sa_golden_fill): set the host-side
