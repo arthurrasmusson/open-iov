@@ -65,13 +65,15 @@ Ranked, in dependency order:
    captured off-screen, captured GL sections execute on the engine, the
    direct-GL submission is fully decoded (macro-driven; no method-grammar
    draw header), and the client's draw-state push reaches the engine with the
-   golden MME overlay. The named walls are **MME macro completion** (the
-   2799-word packed program cannot fit the <=2048-word block with the
-   156-400-word draw window, so `live_gen` never promotes; the multi-part
-   keep-window mechanism is committed default-off with the A/B pending), the
+   golden MME overlay. The MME pack then completes and `DRAW_IAB` (`mac=0x22`)
+   executes with the SPH-BIND prelude intact and the DS stage VAs populated.
+   The named walls are the **DS stage-0/1 image** (the synthesized binds read
+   `family+0x900`, zero in the live family page, while the client's VTG SPH
+   image is at `family+0x600`; the `+0x600` bind is in flight), the
    window/screen present path (glxgears' window is black and a window draw
-   wedges X), the X first-generation start lottery (even `modeNum` required;
-   now the dominant throughput limiter), and then non-black window frames.
+   wedges X), the per-boot binding/X first-generation start lottery (even
+   `modeNum` required; now the dominant throughput limiter), and then
+   non-black window frames.
    Full detail:
    [`Graphics-Execution.md`](Graphics-Execution.md) §6.
 2. **Compute hardening (P1).** The staged-transfer class (failure modes proven,

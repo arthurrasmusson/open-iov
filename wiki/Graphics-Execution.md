@@ -190,9 +190,9 @@ swaps, and the GR backend no longer times out (the pair-close/pair-safe
    frames and captured videos (45.4 s and 50 s), the RM write-lock holder
    (Xorg in the DDX vidheap scrub wait) is fixed (`df6e71bb`), the X
    DDX/ScreenInit stability walls are closed, and the direct-GL ring/USERD
-   machinery is hardened. The next step is completing the direct-GL MME
-   macro program (multi-part keep-window A/B), then the window/screen present
-   path.
+   machinery is hardened. The MME pack now completes and the draw macro runs;
+   the next step is the DS stage image so the draw stores, then the
+   window/screen present path.
 
 During bring-up the module also carries a **diagnostics-only mirror** for apps
 that spin on a shared progress word; it exists so a run can proceed while the
