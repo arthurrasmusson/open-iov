@@ -3,3 +3,5 @@ sema_gr_grace_ms=500 sema_gl_mme_keep_done_across_recycle=1 sema_mme_prelude_cap
 sema_gl_rt0_bind=1
 sema_gl_mme_partial_keep_window=1 sema_gl_mme_pack_keep_gen=1 sema_gl_mme_cb_alias=1
  sema_gl_win_rt0_admit=1
+ sema_ddx_tracker_auth=1
+sema_gl_mme_pack_carry=0 sema_gl_mme_pack_carry_ms=100

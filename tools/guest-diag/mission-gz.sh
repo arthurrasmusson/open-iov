@@ -32,7 +32,7 @@ bash /tmp/guest_mode.sh 2>/dev/null || true
 # 2. GPU GL probe: direct pbuffer frames (non-black px0 = path live)
 GLF_FRAMES="${GLF_FRAMES:-5}"
 (
-    timeout 90 /tmp/gl_frames "$GLF_FRAMES" "${GLF_W:-320}" "${GLF_H:-240}" 5 \
+    timeout -k 5 90 /tmp/gl_frames "$GLF_FRAMES" "${GLF_W:-320}" "${GLF_H:-240}" 5 \
         > /tmp/mission-gl.log 2>&1
     echo "glf rc=$? $(date +%T)" >> /tmp/mission-gl.log
 ) &

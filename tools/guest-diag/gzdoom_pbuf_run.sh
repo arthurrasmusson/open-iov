@@ -81,13 +81,13 @@ printf ' %q' "${CMD[@]}"
 echo
 
 if [ "$GZ_DETACH" = "1" ]; then
-    setsid nohup timeout "$TIMEOUT" "${CMD[@]}" > "$GZLOG" 2>&1 < /dev/null &
+    setsid nohup timeout -k 5 "$TIMEOUT" "${CMD[@]}" > "$GZLOG" 2>&1 < /dev/null &
     echo "PID=$!"
     echo "LOG=$GZLOG"
     exit 0
 fi
 
-timeout "$TIMEOUT" "${CMD[@]}" > "$GZLOG" 2>&1
+timeout -k 5 "$TIMEOUT" "${CMD[@]}" > "$GZLOG" 2>&1
 rc=$?
 echo "RC=$rc"
 echo "LOG=$GZLOG"

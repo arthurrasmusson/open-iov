@@ -686,6 +686,15 @@ int gsp_sema_gl_sph_blob_version(void);
 const u8 *gsp_sema_gl_prog_img(u64 va, u32 *len_out);
 
 /*
+ * eng52 (DS stage-image gate): the published VTG (vertex) SPH+SASS image,
+ * independent of the stage-typed gsp_sema_gl_prog_img fallback. The GR
+ * booter uses it to author the live VTG stage image at family+0x900 when
+ * the client's own VTG inline record is absent from the launch. NULL/0
+ * when no image is loaded.
+ */
+const u8 *gsp_sema_gl_vs_img(u32 *len_out);
+
+/*
  * SESSION 153-CONTINUED-68: furthest IR instruction covered by the CAPTURED
  * 0x114 uploads (pc + ceil(code words / 3)). The GR launch builder places
  * its end-noop macro stub at this address (aligned past the replayed
