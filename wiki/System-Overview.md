@@ -7,7 +7,7 @@
 > and [`../docs/03-architecture/10-interaction-and-scheduling.md`](../docs/03-architecture/10-interaction-and-scheduling.md)
 > for the full picture); the docs tree wins on disagreement.
 
-Status: 2026-11-15, tree `master @ 6aeb20c7`. Tags: `[live]` proven with the
+Status: 2026-11-15, tree `master @ 88d5005a`. Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented default-off; `[wip]` partial;
 `[wall]` current blocker; `[target]` designed end state.
 
@@ -162,17 +162,22 @@ RPC from the guest to "firmware":
    `0x86040626 -> 0x84000420`, two boots). The release path is now
    host-deterministic when the pack completes (the saved-window release
    carrier replays the held window with calls released; the slot-34 census
-   plus SA[34] golden fill prove `client=golden=used=0x265`). The remaining
-   gates are the release call order (the 728-B window places slot-34 after
-   the `0x33/0x39` setup, so the DS latch pre-empts it; the 324-B window ran
-   `mac=0x22`; the reorder `a03a68ea` is landed but unexercised), the
-   pack-completion lottery, the DS stage type/context bits (SPH5/SPH10/SPH18),
-   the stores (`wrote=0`, `px0=0`), and the window/screen present (a window
-   draw can wedge X and glxgears' window is black); the per-boot binding plus
-   X first-generation start lottery is the dominant throughput limiter, so the
-   remaining gates are the call-order/store and the window/screen present
-   before the first non-black window frame
-   ([`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md)).
+  plus SA[34] golden fill prove `client=golden=used=0x265`). **The draw macro
+  now executes end to end**: c788 ran `DRAW_IAB` (`mac=0x22`) on a released
+  held window after the `MME-DRAW-MOVE` reorder, TCS-off clears the DS latch
+  (the `0x84000420` was the synthesized TCS bind), a synthetic viewport and a
+  chained release complete the replay, and the body decodes with the public
+  Mesa MME toolchain (8 draws of 3 vertices). The remaining
+  gates are the vertex-buffer identity (no captured client push binds the
+  stream; the eng71 scan candidate is a heuristic) and the render-target
+  store/alias visibility (the big-surface alias pages do not yet enter
+  `GUEST-WIT`), the pack-completion lottery, the stores (`wrote=0`, `0/1025`,
+  `px0=0`), and the window/screen present (a window
+  draw can wedge X and glxgears' window is black); the per-boot binding plus
+  X first-generation start lottery is the dominant throughput limiter, so the
+  remaining gates are the vertex/store and the window/screen present
+  before the first non-black window frame
+  ([`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md)).
 
 ## 6. Where the detail lives
 

@@ -64,11 +64,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24179,
-  "old_revid": 24168,
-  "source_sha": "a60d299efe4e8e8a",
-  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
-  "timestamp": "2026-11-15T21:37:18Z",
+  "new_revid": 24201,
+  "old_revid": 24190,
+  "source_sha": "0eb614e09363c599",
+  "summary": "2026-11-16 status refresh (HEAD 88d5005a): DRAW_IAB mac=0x22 executes end to end (c788); TCS-off DS clean; remaining blockers = vertex buffer (eng74 VS-BLOB dumps the candidate) and render-target store/alias visibility (eng74 records the alias RT pages in WIT); stores 0",
+  "timestamp": "2026-11-16T05:38:39Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24180,
-  "old_revid": 24169,
-  "source_sha": "69252ee5880d2ea0",
-  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
-  "timestamp": "2026-11-15T21:37:19Z",
+  "new_revid": 24202,
+  "old_revid": 24191,
+  "source_sha": "34cd26041ed56af4",
+  "summary": "2026-11-16 status refresh (HEAD 88d5005a): DRAW_IAB mac=0x22 executes end to end (c788); TCS-off DS clean; remaining blockers = vertex buffer (eng74 VS-BLOB dumps the candidate) and render-target store/alias visibility (eng74 records the alias RT pages in WIT); stores 0",
+  "timestamp": "2026-11-16T05:38:39Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -226,11 +226,11 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24182,
-  "old_revid": 24171,
-  "source_sha": "18669a2422764d3b",
-  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
-  "timestamp": "2026-11-15T21:37:20Z",
+  "new_revid": 24204,
+  "old_revid": 24193,
+  "source_sha": "f602534eaa8b1197",
+  "summary": "2026-11-16 status refresh (HEAD 88d5005a): DRAW_IAB mac=0x22 executes end to end (c788); TCS-off DS clean; remaining blockers = vertex buffer (eng74 VS-BLOB dumps the candidate) and render-target store/alias visibility (eng74 records the alias RT pages in WIT); stores 0",
+  "timestamp": "2026-11-16T05:38:40Z",
   "title": "OpenGL"
  },
  "Performance": {
@@ -244,38 +244,38 @@
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 24183,
-  "old_revid": 24172,
-  "source_sha": "28b0f988043208dc",
-  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
-  "timestamp": "2026-11-15T21:37:20Z",
+  "new_revid": 24205,
+  "old_revid": 24194,
+  "source_sha": "a76ad03eb0698087",
+  "summary": "2026-11-16 status refresh (HEAD 88d5005a): DRAW_IAB mac=0x22 executes end to end (c788); TCS-off DS clean; remaining blockers = vertex buffer (eng74 VS-BLOB dumps the candidate) and render-target store/alias visibility (eng74 records the alias RT pages in WIT); stores 0",
+  "timestamp": "2026-11-16T05:38:41Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24184,
-  "old_revid": 24173,
-  "source_sha": "1bc4bffa2ee75b07",
-  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
-  "timestamp": "2026-11-15T21:37:21Z",
+  "new_revid": 24206,
+  "old_revid": 24195,
+  "source_sha": "982fde8eab98b62f",
+  "summary": "2026-11-16 status refresh (HEAD 88d5005a): DRAW_IAB mac=0x22 executes end to end (c788); TCS-off DS clean; remaining blockers = vertex buffer (eng74 VS-BLOB dumps the candidate) and render-target store/alias visibility (eng74 records the alias RT pages in WIT); stores 0",
+  "timestamp": "2026-11-16T05:38:41Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24185,
-  "old_revid": 24174,
-  "source_sha": "8e662457fd35a307",
-  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
-  "timestamp": "2026-11-15T21:37:21Z",
+  "new_revid": 24207,
+  "old_revid": 24196,
+  "source_sha": "8b97b136e3a0174e",
+  "summary": "2026-11-16 status refresh (HEAD 88d5005a): DRAW_IAB mac=0x22 executes end to end (c788); TCS-off DS clean; remaining blockers = vertex buffer (eng74 VS-BLOB dumps the candidate) and render-target store/alias visibility (eng74 records the alias RT pages in WIT); stores 0",
+  "timestamp": "2026-11-16T05:38:42Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24186,
-  "old_revid": 24175,
-  "source_sha": "ed8adbf6185d4dc6",
-  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
-  "timestamp": "2026-11-15T21:37:21Z",
+  "new_revid": 24208,
+  "old_revid": 24197,
+  "source_sha": "0db90f5a36b02148",
+  "summary": "2026-11-16 status refresh (HEAD 88d5005a): DRAW_IAB mac=0x22 executes end to end (c788); TCS-off DS clean; remaining blockers = vertex buffer (eng74 VS-BLOB dumps the candidate) and render-target store/alias visibility (eng74 records the alias RT pages in WIT); stores 0",
+  "timestamp": "2026-11-16T05:38:42Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -289,11 +289,11 @@
  },
  "System Overview": {
   "file": "System-Overview.wiki",
-  "new_revid": 24187,
-  "old_revid": 24176,
-  "source_sha": "8a03ffc5fd543d7f",
-  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
-  "timestamp": "2026-11-15T21:37:22Z",
+  "new_revid": 24209,
+  "old_revid": 24198,
+  "source_sha": "a2cf31484e358cc4",
+  "summary": "2026-11-16 status refresh (HEAD 88d5005a): DRAW_IAB mac=0x22 executes end to end (c788); TCS-off DS clean; remaining blockers = vertex buffer (eng74 VS-BLOB dumps the candidate) and render-target store/alias visibility (eng74 records the alias RT pages in WIT); stores 0",
+  "timestamp": "2026-11-16T05:38:42Z",
   "title": "System Overview"
  },
  "Template:About message": {
@@ -325,11 +325,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24177,
-  "old_revid": 24166,
-  "source_sha": "694c4ae09c4cccec",
-  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
-  "timestamp": "2026-11-15T21:37:17Z",
+  "new_revid": 24199,
+  "old_revid": 24188,
+  "source_sha": "e50fe513268107dc",
+  "summary": "2026-11-16 status refresh (HEAD 88d5005a): DRAW_IAB mac=0x22 executes end to end (c788); TCS-off DS clean; remaining blockers = vertex buffer (eng74 VS-BLOB dumps the candidate) and render-target store/alias visibility (eng74 records the alias RT pages in WIT); stores 0",
+  "timestamp": "2026-11-16T05:38:38Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
@@ -343,20 +343,20 @@
  },
  "The Host Module (vgsp.ko)": {
   "file": "Host-Module.wiki",
-  "new_revid": 24181,
-  "old_revid": 24170,
-  "source_sha": "fde89d5868b93ea0",
-  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
-  "timestamp": "2026-11-15T21:37:19Z",
+  "new_revid": 24203,
+  "old_revid": 24192,
+  "source_sha": "8d8062605fefe722",
+  "summary": "2026-11-16 status refresh (HEAD 88d5005a): DRAW_IAB mac=0x22 executes end to end (c788); TCS-off DS clean; remaining blockers = vertex buffer (eng74 VS-BLOB dumps the candidate) and render-target store/alias visibility (eng74 records the alias RT pages in WIT); stores 0",
+  "timestamp": "2026-11-16T05:38:40Z",
   "title": "The Host Module (vgsp.ko)"
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 24178,
-  "old_revid": 24167,
-  "source_sha": "4a78097d559d84dd",
-  "summary": "2026-11-15 evening refresh (HEAD 6aeb20c7): release path host-deterministic (c772), slot-34/SA[34] settled (0x265), reorder landed; blocker is call order; eng64 chains the release behind the pack carrier; DS 0x84000420/stores remain",
-  "timestamp": "2026-11-15T21:37:18Z",
+  "new_revid": 24200,
+  "old_revid": 24189,
+  "source_sha": "a181986add587fd9",
+  "summary": "2026-11-16 status refresh (HEAD 88d5005a): DRAW_IAB mac=0x22 executes end to end (c788); TCS-off DS clean; remaining blockers = vertex buffer (eng74 VS-BLOB dumps the candidate) and render-target store/alias visibility (eng74 records the alias RT pages in WIT); stores 0",
+  "timestamp": "2026-11-16T05:38:38Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {
