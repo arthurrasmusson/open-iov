@@ -19231,10 +19231,9 @@ static u32 gsp_phys_gr_vs_scan(const struct gsp_phys_gr_submit *req,
 		return 0;
 	for (i = 0; i < req->n_data && i < 1025u; i++) {
 		u64 va = req->data[i].va;
-		u64 rva = req->data[i].reloc_va;
 		const u8 *p;
 
-		if (!rva || va < 0x120400000ULL || va >= 0x120800000ULL)
+		if (va < 0x120400000ULL || va >= 0x120800000ULL)
 			continue;
 		p = (const u8 *)__va(req->data[i].hpa);
 		if (!p)
@@ -19249,8 +19248,16 @@ static u32 gsp_phys_gr_vs_scan(const struct gsp_phys_gr_submit *req,
 				continue;
 			sc = gsp_phys_gr_vs_score(p + off);
 			if (sc > best) {
+				/*
+				 * Bind the GUEST VA: the window patch's pair
+				 * resolver checks req->data/req->pages and
+				 * rewrites it to an engine-visible shadow.
+				 * The data page's reloc_va is server-managed
+				 * and would MISS/abort the launch (c816:
+				 * MME-CARRY-ABORT rc=-42).
+				 */
 				best = sc;
-				*base_va = rva + off;
+				*base_va = va + off;
 				*off_out = off;
 			}
 		}
