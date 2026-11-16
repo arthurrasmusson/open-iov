@@ -9,3 +9,4 @@ sema_gl_mme_pack_carry=1 sema_gl_mme_pack_carry_ms=100 sema_gl_mme_pack_release=
  sema_gl_sph_stage_disable=0x04
  sema_gl_viewport=1
  sema_gl_vs_autobind=2
+ sema_gl_wit_shown=40
