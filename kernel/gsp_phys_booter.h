@@ -397,7 +397,7 @@ void gsp_phys_backend_relay_counters(u64 *requested, u64 *ok, u64 *verify_fail,
  * (svc_gl_stream_chunks) can run instead of falling back. Must equal
  * SVC_GR_PUSH_WORDS (static_assert in gsp_sema_service.c).
  */
-#define GSP_PHYS_GR_RAW_WORDS		4096u
+#define GSP_PHYS_GR_RAW_WORDS		16384u
 
 /*
  * B-2 (large-operand data path): the grown, boot-fixed GR data-bounce region.
