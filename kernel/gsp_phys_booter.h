@@ -580,6 +580,7 @@ bool gsp_phys_gr_mme_fe_defer_wanted(u32 h_object, u32 win3d_n);
  * is armed.
  */
 bool gsp_phys_gr_mme_carry_peek(u32 *h_object);
+bool gsp_phys_gr_mme_carry_ctx_alive(u32 h_object);
 bool gsp_phys_gr_mme_carry_take(u32 h_object, u32 *gen, u32 *off,
 				u32 *maxa);
 void gsp_phys_gr_mme_carry_cancel(const char *reason);

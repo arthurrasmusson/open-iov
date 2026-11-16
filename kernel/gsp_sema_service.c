@@ -50350,10 +50350,36 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 			 * An armed carrier that is due but cannot go out names
 			 * its blocker (c781: it sat armed until the beef
 			 * channel unregistered, with no receipt at all).
+			 *
+			 * CONT 546: when there is no client candidate but the
+			 * channel's golden pack is still loaded, submit the
+			 * carrier as its own synthetic candidate instead of
+			 * letting it expire silently (c880: ARM gen=3, no
+			 * FIRE/CANCEL/WAIT because the 2-frame mission ended
+			 * before a client launch re-appeared). A truly gone
+			 * context is reported as ctx-gone, never silent.
 			 */
-			if (why)
-				pr_info_ratelimited("vgsp-gr: MME-CARRY-WAIT reason=%s h=0x%x\n",
-						    why, carry_h);
+			if (why) {
+				if (!strcmp(why, "no-channel") &&
+				    gsp_phys_gr_mme_carry_ctx_alive(carry_h)) {
+					static struct svc_channel synth;
+
+					memset(&synth, 0, sizeof(synth));
+					synth.h_object = carry_h;
+					if (svc_gr_carrier_request(vgpu, &synth,
+								   false))
+						pr_info("vgsp-gr: MME-CARRY-FIRE reason=self-candidate h=0x%x\n",
+							carry_h);
+					else
+						pr_info_ratelimited("vgsp-gr: MME-CARRY-WAIT reason=self-busy h=0x%x\n",
+								    carry_h);
+				} else if (!strcmp(why, "no-channel")) {
+					gsp_phys_gr_mme_carry_cancel("ctx-gone");
+				} else {
+					pr_info_ratelimited("vgsp-gr: MME-CARRY-WAIT reason=%s h=0x%x\n",
+							    why, carry_h);
+				}
+			}
 		}
 	}
 
