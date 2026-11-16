@@ -9250,7 +9250,7 @@ struct svc_gr_cand_rec {
  * evict its own later chunks (or the X channel's pending candidate) before
  * the pump drained them.
  */
-#define SVC_GR_CAND_RING	48
+#define SVC_GR_CAND_RING	128
 static struct svc_gr_cand_rec svc_gr_cand_ring[SVC_GR_CAND_RING];
 static u32 svc_gr_cand_pos;
 #define svc_gr_cand (svc_gr_cand_ring[svc_gr_cand_pos])
