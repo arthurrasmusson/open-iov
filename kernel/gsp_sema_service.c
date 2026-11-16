@@ -9250,7 +9250,7 @@ struct svc_gr_cand_rec {
  * evict its own later chunks (or the X channel's pending candidate) before
  * the pump drained them.
  */
-#define SVC_GR_CAND_RING	32
+#define SVC_GR_CAND_RING	48
 static struct svc_gr_cand_rec svc_gr_cand_ring[SVC_GR_CAND_RING];
 static u32 svc_gr_cand_pos;
 #define svc_gr_cand (svc_gr_cand_ring[svc_gr_cand_pos])
@@ -11761,7 +11761,7 @@ MODULE_PARM_DESC(sema_screen_blit,
  * section's base candidate; only stream_off/stream_n differ, so every
  * chunk launch carries the same release identity and program images.
  */
-#define SVC_GL_STREAM_CHUNK_MAX	6
+#define SVC_GL_STREAM_CHUNK_MAX	40
 /*
  * Words per chunk: 384 is the largest window the physical engine is
  * PROVEN to retire (r997: `3D stream marked h=0x1000013
