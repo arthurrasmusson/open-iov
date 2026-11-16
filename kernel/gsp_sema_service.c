@@ -18306,7 +18306,7 @@ static void svc_mme_census(const u8 *buf, u32 len, u64 push_va, u32 h_object)
 {
 	u32 off = 0;
 	u32 nhit = 0;
-	char line[900];
+	char line[1600];
 	int lc = 0;
 
 	if (!READ_ONCE(svc_mme_census_flag) || svc_mme_census_n >= 128)
@@ -18320,7 +18320,7 @@ static void svc_mme_census(const u8 *buf, u32 len, u64 push_va, u32 h_object)
 	if ((h_object & 0xfffff000u) != 0xbeef0000u &&
 	    !READ_ONCE(svc_mme_prelude_cap_any))
 		return;
-	while (off + 4 <= len && nhit < 16) {
+	while (off + 4 <= len && nhit < 32) {
 		u32 hdr, op, cnt, addr;
 
 		memcpy(&hdr, buf + off, 4);
