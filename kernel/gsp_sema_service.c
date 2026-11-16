@@ -18314,7 +18314,7 @@ static void svc_mme_census(const u8 *buf, u32 len, u64 push_va, u32 h_object)
 			cnt = 0;
 		else
 			cnt = 0;
-		if ((addr >= 0x114u && addr <= 0x124u) ||
+		if ((addr >= 0x100u && addr <= 0x1ffu) ||
 		    addr == 0x234u ||
 		    (addr >= 0x550u && addr <= 0x568u) ||
 		    (addr >= 0x600u && addr <= 0x61cu) ||
