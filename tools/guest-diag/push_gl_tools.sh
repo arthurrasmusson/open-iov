@@ -33,6 +33,7 @@ FIXED=(
     "$HERE/guest_mode.sh"
     "$HERE/gzf2_video.py"
     "$HERE/gzdoom_pbuf_run.sh"
+    "$HERE/mission-gz.sh"
 )
 
 if [ "$#" -gt 0 ]; then
