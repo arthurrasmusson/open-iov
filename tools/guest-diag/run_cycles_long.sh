@@ -97,7 +97,7 @@ for TAG in "$@"; do
     fi
 
     gexec 30 "rm -f /tmp/mission-done; nohup env GZ_SECS=$GZ_SECS GLF_FRAMES=$GLF_FRAMES bash /tmp/mission-gz.sh >/tmp/mission-run.log 2>&1 & echo MISSION_STARTED" >/dev/null
-    WAITMAX=$(( (GZ_SECS + 300) / 5 ))
+    WAITMAX=$(( (GZ_SECS + 120) / 5 ))
     DONE=""
     for i in $(seq 1 "$WAITMAX"); do
         if ! pgrep -f qemu-system-x86_64 >/dev/null; then
