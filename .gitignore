@@ -176,3 +176,7 @@ tools/guest-diag/build/
 
 # CUDA battery run artifacts (local evidence)
 tools/cuda-ab/run/
+
+# acceptance-suite run artifacts (JSON results + logs, never tracked)
+/artifacts/acceptance/
+/artifacts/ci/

@@ -31,6 +31,7 @@
 #   glxgears           scene: glxgears window
 #   chrome             scene: Chrome chrome://gpu window
 #   cuda               scene: CUDA battery terminal
+#   suite              scene: Open-IOV acceptance suite in a terminal (TAP)
 #   all                full scene in video order (CUDA last, highest risk)
 #   record-start       start the guest ffmpeg x11grab capture
 #   record-stop        stop/finalize the capture
@@ -51,6 +52,8 @@
 #   CHROME_SECS=25          Chrome segment length
 #   CUDA_SECS=120           CUDA battery wall-clock budget
 #   CUDA_HOLD=20            post-battery terminal hold
+#   SUITE_SECS=150          acceptance-suite terminal budget
+#   SUITE_HOLD=20           post-suite terminal hold
 #   GZ_MODE=auto            auto|native|shim|software
 #   GZ_PROBE=0              1 = allow gz_es_selftest in gz-start
 #
@@ -500,6 +503,23 @@ chrome() {
     mark SCENE_END chrome
 }
 
+suite() {
+    mark SCENE_START suite
+    x_session_up || { mark SCENE_END suite; return 1; }
+    if [ ! -x /tmp/guest-accept.sh ]; then
+        log "GUEST_ACCEPT_MISSING"
+        mark SUITE_MISSING
+        mark SCENE_END suite
+        return 0
+    fi
+    term "Open-IOV acceptance suite - guest (CUDA + GL)" \
+        "clear; echo '=== Open-IOV guest acceptance suite: CUDA + GL + GZDoom ==='; bash /tmp/guest-accept.sh --cuda --gl --gz | tee /tmp/guest-accept.log; echo; echo '--- end of suite (TAP above; real NVIDIA 570.144) ---'; sleep ${SUITE_HOLD:-20}"
+    sleep $(( ${SUITE_SECS:-150} + 5 ))
+    DISPLAY="$XDISPLAY" xdotool search --name "acceptance suite" windowclose \
+        >/dev/null 2>&1 || true
+    mark SCENE_END suite
+}
+
 cuda() {
     mark SCENE_START cuda
     x_session_up || { mark SCENE_END cuda; return 1; }
@@ -605,6 +625,7 @@ all() {
     gz_stop
     glxgears
     chrome
+    suite
     cuda
     stop_scene
     write_mode
@@ -624,6 +645,7 @@ case "${1:-status}" in
     glxgears) glxgears ;;
     chrome) chrome ;;
     cuda) cuda ;;
+    suite) suite ;;
     all) all ;;
     record-start) record_start ;;
     record-stop) record_stop ;;
@@ -633,7 +655,7 @@ case "${1:-status}" in
     stop) stop_scene ;;
     status) status ;;
     *)
-        echo "usage: $0 {preflight|x-server-up|x-session-up|desktop|nvsmi|gz-start|gz-move|gz-stop|glxgears|chrome|cuda|all|record-start|record-stop|probe-gl|prep-services|install-launchers|stop|status}" >&2
+        echo "usage: $0 {preflight|x-server-up|x-session-up|desktop|nvsmi|gz-start|gz-move|gz-stop|glxgears|chrome|cuda|suite|all|record-start|record-stop|probe-gl|prep-services|install-launchers|stop|status}" >&2
         exit 2
         ;;
 esac

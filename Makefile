@@ -21,7 +21,7 @@ USERSPACE_LIB_LINK := $(USERSPACE_DIR)/lib/libvgpu.so  # compat symlink
 EXAMPLES := example_vgpu
 
 # Default target
-.PHONY: all kernel userspace examples tests clean install firmware-check help
+.PHONY: all kernel userspace examples tests test-fast test-live test-nightly clean install firmware-check help
 
 all: kernel userspace examples
 
@@ -34,6 +34,9 @@ help:
 	@echo "  userspace     - Build open-iov.so and libvgpu.so compat link"
 	@echo "  examples      - Build example applications"
 	@echo "  tests         - Build kernel and userspace tests"
+	@echo "  test-fast     - Acceptance fast lane: static + build + syntax (no root, ~3 min)"
+	@echo "  test-live     - Acceptance live lane: GSP boot + guest CUDA/GL (staffed)"
+	@echo "  test-nightly  - Acceptance nightly: live + performance + soak"
 	@echo "  clean         - Clean all build artifacts"
 	@echo "  install       - Install kernel module and userspace library"
 	@echo "  firmware-check - Verify GSP firmware exists"
@@ -59,6 +62,18 @@ $(USERSPACE_LIB_LINK): $(USERSPACE_LIB_SRC)
 # Examples build
 examples: userspace
 	$(MAKE) -C $(USERSPACE_DIR)/examples
+
+# Acceptance / regression suite (see tests/acceptance/README: lanes are
+# opt-in; the live lane takes the project live lock and SKIPs when a campaign
+# is running, so day-to-day development is never blocked).
+test-fast:
+	$(MAKE) -C tests/acceptance fast
+
+test-live:
+	$(MAKE) -C tests/acceptance live
+
+test-nightly:
+	$(MAKE) -C tests/acceptance nightly
 
 # Tests build
 tests: kernel userspace

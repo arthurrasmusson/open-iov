@@ -1,0 +1,21 @@
+[Unit]
+# SPDX-License-Identifier: BSD-3-Clause
+# Optional nightly acceptance run.  Enable only on a staffed lab host:
+#   sudo cp tools/ci/open-iov-nightly.* /etc/systemd/system/
+#   sudo systemctl enable --now open-iov-nightly.timer
+# The live lane takes the project live lock and SKIPs when a campaign owns the
+# GPU, so it never collides with interactive development.
+Description=Open-IOV nightly acceptance (fast+live+performance+soak)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/home/rmcore/Git/integdev_gpu_drv/open-iov
+Environment=OPEN_IOV_ROOT=/home/rmcore/Git/integdev_gpu_drv/open-iov
+ExecStart=/home/rmcore/Git/integdev_gpu_drv/open-iov/tools/ci/nightly.sh --lane nightly
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+TimeoutStartSec=4h

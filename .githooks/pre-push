@@ -1,0 +1,17 @@
+#!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Open-IOV contributors
+#
+# Optional pre-push hook: the fast lane only (static + build), ~3 minutes.
+# Enable with:  git config core.hooksPath .githooks
+# Bypass once with:  git push --no-verify
+set -u
+REPO="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+[ -n "$REPO" ] || exit 0
+cd "$REPO" || exit 0
+echo "[pre-push] Open-IOV fast lane (git push --no-verify to skip)"
+if ! bash tests/acceptance/run.sh --lane fast; then
+    echo "[pre-push] fast lane failed; push blocked (--no-verify to override)" >&2
+    exit 1
+fi
+exit 0

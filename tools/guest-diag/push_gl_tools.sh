@@ -75,6 +75,7 @@ FIXED=(
     "$HERE/final-video-scene.sh"
     "$HERE/gzdoom-gpu-run.sh"
     "$HERE/cuda-battery.sh"
+    "$HERE/guest-accept.sh"
     "$HERE/10_nvidia.json"
 )
 
