@@ -173,3 +173,6 @@ tools/guest-diag/run/
 
 # local build outputs of the guest-diag GL tooling
 tools/guest-diag/build/
+
+# CUDA battery run artifacts (local evidence)
+tools/cuda-ab/run/
