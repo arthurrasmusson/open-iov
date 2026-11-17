@@ -53,7 +53,9 @@ if [ -f "$QPIDFILE" ]; then
         for i in $(seq 1 20); do [ -d "/proc/$QPID" ] || break; sleep 0.5; done
         if [ -d "/proc/$QPID" ]; then sudo kill -KILL "$QPID" 2>/dev/null || true; fi
     fi
-    rm -f "$QPIDFILE"
+    # QEMU runs as root, so the pidfile is root-owned; a plain rm fails
+    # under set -e and aborts the cycle before the guest-disk fsck.
+    sudo rm -f "$QPIDFILE" 2>/dev/null || true
 fi
 for p in /proc/[0-9]*/comm; do
     [ "$(cat "$p" 2>/dev/null)" = "qemu-system-x86" ] || continue
