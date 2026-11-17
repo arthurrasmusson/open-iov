@@ -643,6 +643,14 @@ bool gsp_sema_gl_vs_call(u32 out[5]);
 bool gsp_sema_mme_sa_fill(u32 slot, u32 entry);
 
 /*
+ * CONT.568 diagnostic: unconditional START-ADDRESS RAM override. Unlike
+ * gsp_sema_mme_sa_fill this replaces a present (even non-zero) client
+ * entry, so a CALL the client emits for a setup macro can be pointed at
+ * the golden DRAW_IAB body for an A/B. Returns the previous entry.
+ */
+u32 gsp_sema_mme_sa_force(u32 slot, u32 entry);
+
+/*
  * SESSION 153-CONTINUED-101: the client's own SET_MME_SHADOW_SCRATCH(0x18)
  * write (method 0x3460) - mmeCodeOGL_C597_SETUP_FIXED_CONST (slot 0) reads
  * shadow scratch 0x18/0xd18 via STATE and emits it as the fixed-function

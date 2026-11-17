@@ -21469,6 +21469,25 @@ bool gsp_sema_mme_sa_fill(u32 slot, u32 entry)
 	return true;
 }
 
+/*
+ * CONT.568 diagnostic: force a slot's START-ADDRESS RAM entry regardless of
+ * what the client published. The slot-0 A/B uses this to point the primary
+ * CALL_MME_MACRO(0) at the golden DRAW_IAB body (IR 0x265) and measure
+ * whether the engine then retires a real draw. Returns the previous entry.
+ */
+u32 gsp_sema_mme_sa_force(u32 slot, u32 entry)
+{
+	u32 old = 0;
+
+	if (slot >= 64u)
+		return 0;
+	old = svc_mme_sa_entry[slot];
+	WRITE_ONCE(svc_mme_sa_entry[slot], entry);
+	WRITE_ONCE(svc_mme_sa_present,
+		   READ_ONCE(svc_mme_sa_present) | (1ull << slot));
+	return old;
+}
+
 static bool svc_mme_setup_run_addr(u32 addr)
 {
 	return (addr >= 0x114u && addr <= 0x124u) || addr == 0x234u ||

@@ -18677,9 +18677,24 @@ bool gsp_phys_gr_golden_ready(void)
 }
 
 /*
+ * CONT.568 diagnostic A/B: force the START-ADDRESS RAM entry for slot 0 to
+ * an explicit IR instruction address. The live GZDoom stream calls
+ * CALL_MME_MACRO(0) for its draw (imm=0xd48) while the host's golden pack
+ * resolves slot 0 to SETUP_FIXED_CONST (IR 0). Setting this to the golden
+ * DRAW_IAB entry (0x265) makes the same CALL execute a real draw body so
+ * the engine-retire/draw-event question is answered independent of the
+ * missing per-draw macro body. 0xffffffff = off (default; byte-identical
+ * legacy behaviour). Diagnostic only.
+ */
+static u32 gsp_phys_rmcall_gr_mme_slot0_entry = 0xffffffffu;
+module_param_named(sema_gl_mme_slot0_entry, gsp_phys_rmcall_gr_mme_slot0_entry,
+		   uint, 0644);
+MODULE_PARM_DESC(sema_gl_mme_slot0_entry,
+	"Force the MME START-ADDRESS RAM slot 0 entry to this IR instruction address (0xffffffff = off; 0x265 = golden DRAW_IAB) for the CALL(0) A/B");
+
+/*
  * SESSION 153-CONTINUED-79: per-launch method-block word cap + prelude drain.
  * The r1172-r1175 A/B: every beef launch whose emitted block exceeded ~2000
- * words (3083-word full-SA prelude + window, 3315-3484 words) NEVER STARTED
  * on the physical engine (MME-FAST events=0, grfifo frozen, ch_rel never
  * written) while every block <= ~1300 words (1002-word partial capture +
  * window) executed (retires in 90-170 us when the executed macro stayed
@@ -24719,6 +24734,34 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 						pr_info("vgsp-gr: MME-GOLDEN overlay %u slot(s) inspected=%u blank=%u maxa=%u h=0x%x push=0x%llx\n",
 							goldn, ginsp, gblank,
 							maxa,
+							req->h_object,
+							req->push_va);
+					}
+				}
+				/*
+				 * CONT.568 slot-0 A/B (sema_gl_mme_slot0_entry):
+				 * apply AFTER the golden overlay/blank passes
+				 * so the forced entry is what both the emitted
+				 * SA pairs and the live resolver see. The
+				 * body must already be in the packed image
+				 * (golden_force writes DRAW_IAB at IR 0x265).
+				 */
+				if (READ_ONCE(gsp_phys_rmcall_gr_mme_slot0_entry) !=
+				    0xffffffffu) {
+					static u32 slot0_force_log;
+					u32 s0 = READ_ONCE(
+						gsp_phys_rmcall_gr_mme_slot0_entry);
+					u32 old0 = (sa_mask & 1ull) ?
+						   sa_ent[0] : 0u;
+
+					sa_mask |= 1ull;
+					sa_ent[0] = s0;
+					gsp_sema_mme_sa_force(0, s0);
+					if (old0 != s0 &&
+					    slot0_force_log < 8u) {
+						slot0_force_log++;
+						pr_info("vgsp-gr: MME-SLOT0-FORCE entry=0x%x (was 0x%x) maxa=%u h=0x%x push=0x%llx\n",
+							s0, old0, maxa,
 							req->h_object,
 							req->push_va);
 					}
@@ -38794,6 +38837,82 @@ static bool gsp_phys_state_tx_header(struct seq_file *m, const char *tag,
 }
 
 /*
+ * Read-only snapshot for /sys/kernel/debug/vgsp/gsp-phys-mme-dump.
+ * CONT.568: makes the host-side MME state inspectable after a live boot -
+ * the service's captured START-ADDRESS RAM table, the golden library's slot
+ * map, the current packed IR image, and the pack/residency cursors. Pure
+ * memory reads; no device access, no state change.
+ */
+static int gsp_phys_mme_dump_show(struct seq_file *m, void *v)
+{
+	static const u32 focus[] = { 0u, 34u, 44u, 57u, 58u };
+	u32 sa_ent[64];
+	u64 sa_mask = gsp_sema_mme_sa_get(sa_ent, 64);
+	u32 j, i;
+
+	seq_printf(m, "vgsp-mme: sa_mask=0x%llx\n",
+		   (unsigned long long)sa_mask);
+	for (j = 0; j < 64u; j++) {
+		if (!(sa_mask & (1ull << j)))
+			continue;
+		seq_printf(m, "vgsp-mme: sa[%u]=0x%x%s\n", j, sa_ent[j],
+			   sa_ent[j] ? "" : " (zero)");
+	}
+	seq_printf(m, "vgsp-mme: pack_off=%u pack_sa=%u pack_done_h=0x%x pack_done_gen=%u live_gen=%u\n",
+		   READ_ONCE(gsp_phys_gr_mme_pack_off),
+		   READ_ONCE(gsp_phys_gr_mme_pack_sa) ? 1u : 0u,
+		   READ_ONCE(gsp_phys_gr_mme_pack_done_h),
+		   READ_ONCE(gsp_phys_gr_mme_pack_done_gen),
+		   READ_ONCE(gsp_phys_gr_mme_live_gen));
+	for (j = 0; j < 64u; j++) {
+		u32 gent, gn;
+		const u32 *gw;
+
+		if (!gsp_phys_gr_golden_slot(j, &gent, &gw, &gn))
+			continue;
+		seq_printf(m, "vgsp-mme: golden[%u] %s entry=0x%x words=%u\n",
+			   j,
+			   golden_mme_tu104_names[j] ?
+				   golden_mme_tu104_names[j] : "?",
+			   gent, gn);
+	}
+	for (i = 0; i < ARRAY_SIZE(focus); i++) {
+		u32 slot = focus[i], gent, gn, q;
+		const u32 *gw;
+
+		if (!gsp_phys_gr_golden_slot(slot, &gent, &gw, &gn))
+			continue;
+		seq_printf(m, "vgsp-mme: ir[slot=%u entry=0x%x] %u words:\n",
+			   slot, gent, gn);
+		for (q = 0; q < gn && gent * 3u + q < 4096u; q += 8u) {
+			u32 k, n = min_t(u32, 8u, gn - q);
+
+			seq_printf(m, "vgsp-mme: ir[%u] %04x:",
+				   slot, gent * 3u + q);
+			for (k = 0; k < n; k++)
+				seq_printf(m, " %08x",
+					   gsp_phys_gr_mme_ir_pack[
+						   gent * 3u + q + k]);
+			seq_puts(m, "\n");
+		}
+	}
+	return 0;
+}
+
+static int gsp_phys_mme_dump_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, gsp_phys_mme_dump_show, NULL);
+}
+
+static const struct file_operations gsp_phys_mme_dump_fops = {
+	.owner = THIS_MODULE,
+	.open = gsp_phys_mme_dump_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
+/*
  * Read-only snapshot for /sys/kernel/debug/vgsp/gsp-phys-state.
  * Touches the device only when the boot/claim is live AND the stage-3d
  * staging is primed; otherwise it returns a one-line status and no hardware
@@ -40838,6 +40957,15 @@ int gsp_phys_boot_debugfs_init(void)
 				   &gsp_phys_ctx_read_fops);
 	if (IS_ERR_OR_NULL(file))
 		pr_warn("vgsp-boot: debugfs file gsp-phys-ctx-read creation failed (readback re-arm unavailable)\n");
+	/*
+	 * CONT.568: host MME state dump (SA table, golden slot map, packed IR,
+	 * pack cursors). Diagnostic only; failure must not fail the init.
+	 */
+	file = debugfs_create_file("gsp-phys-mme-dump", 0444,
+				   gsp_phys_debugfs_root, NULL,
+				   &gsp_phys_mme_dump_fops);
+	if (IS_ERR_OR_NULL(file))
+		pr_warn("vgsp-boot: debugfs file gsp-phys-mme-dump creation failed (MME state dump unavailable)\n");
 	pr_info("vgsp-boot: debugfs files /sys/kernel/debug/vgsp/{gsp-phys-state read-only, gsp-phys-log-dump read-only, gsp-phys-status-drain read-only, gsp-phys-reg-probe read-only, gsp-phys-ds-spy read-only, gsp-phys-ctx-dump read-only, gsp-phys-ctx-read write-only, gsp-phys-unload-rpc write-only, gsp-phys-rm-probe write-only, gsp-phys-rm-call write-only, gsp-phys-guest-gpa write-only, gsp-phys-guest-ram write-only} ready\n");
 	return 0;
 }
