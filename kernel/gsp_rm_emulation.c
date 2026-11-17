@@ -3667,7 +3667,79 @@ static void gsp_rm_resolve_channel_userd(struct gsp_emu_context *ctx,
 		     desc->userd_as, (unsigned long long)pa);
 }
 
+/*
+ * CUDA/UVM channels attach to their TSG's address space: UVM allocates the
+ * channel with hVASpace == NV01_NULL_OBJECT ("If zero then it will attach to
+ * the TSG address space", nv_gpu_ops.c) while its TSG (class 0xa06c,
+ * NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS) carries the real hVASpace. Without
+ * this association the progress service cannot use the channel's own page
+ * tables and resolves its push VAs through the global VA-keyed pin/window
+ * table, which conflates every client whose RM window sits at 0x120000000:
+ * a UVM CAF channel then reads a zero page for a page-table push and the
+ * inline PTE copy that initializes its page tree never runs.
+ */
+#define GSPRM_TSG_VAS_MAX	32
+struct gsp_rm_tsg_vas {
+	struct nv_vgpu_device *vgpu;
+	u32 h_client;
+	u32 h_tsg;
+	u32 h_vaspace;
+};
+static struct gsp_rm_tsg_vas gsp_rm_tsg_vas_tab[GSPRM_TSG_VAS_MAX];
+static u32 gsp_rm_tsg_vas_next;
+
+static void gsp_rm_tsg_vas_note(struct nv_vgpu_device *vgpu, u32 h_client,
+				u32 h_tsg, u32 h_vaspace)
+{
+	u32 i;
+
+	if (!h_tsg || !h_vaspace)
+		return;
+	for (i = 0; i < GSPRM_TSG_VAS_MAX; i++) {
+		if (gsp_rm_tsg_vas_tab[i].vgpu == vgpu &&
+		    gsp_rm_tsg_vas_tab[i].h_client == h_client &&
+		    gsp_rm_tsg_vas_tab[i].h_tsg == h_tsg) {
+			gsp_rm_tsg_vas_tab[i].h_vaspace = h_vaspace;
+			return;
+		}
+	}
+	i = gsp_rm_tsg_vas_next++ % GSPRM_TSG_VAS_MAX;
+	gsp_rm_tsg_vas_tab[i].vgpu = vgpu;
+	gsp_rm_tsg_vas_tab[i].h_client = h_client;
+	gsp_rm_tsg_vas_tab[i].h_tsg = h_tsg;
+	gsp_rm_tsg_vas_tab[i].h_vaspace = h_vaspace;
+}
+
+static u32 gsp_rm_tsg_vas_lookup(struct nv_vgpu_device *vgpu, u32 h_client,
+				 u32 h_tsg)
+{
+	u32 i;
+
+	for (i = 0; i < GSPRM_TSG_VAS_MAX; i++) {
+		if (gsp_rm_tsg_vas_tab[i].vgpu == vgpu &&
+		    gsp_rm_tsg_vas_tab[i].h_client == h_client &&
+		    gsp_rm_tsg_vas_tab[i].h_tsg == h_tsg)
+			return gsp_rm_tsg_vas_tab[i].h_vaspace;
+	}
+	return 0;
+}
+
+static void gsp_rm_tsg_vas_retire(struct nv_vgpu_device *vgpu, u32 h_client,
+				  u32 h_object)
+{
+	u32 i;
+
+	for (i = 0; i < GSPRM_TSG_VAS_MAX; i++) {
+		if (gsp_rm_tsg_vas_tab[i].vgpu == vgpu &&
+		    gsp_rm_tsg_vas_tab[i].h_client == h_client &&
+		    gsp_rm_tsg_vas_tab[i].h_tsg == h_object)
+			memset(&gsp_rm_tsg_vas_tab[i], 0,
+			       sizeof(gsp_rm_tsg_vas_tab[i]));
+	}
+}
+
 static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
+				    u32 h_parent,
 				    u32 h_object, const u8 *params,
 				    u32 params_size)
 {
@@ -3747,6 +3819,21 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 	 * VAS first.
 	 */
 	memcpy(&desc.h_vaspace, params + 28, 4);
+	/*
+	 * CUDA/UVM channels pass hVASpace == 0 (attach to the TSG's address
+	 * space, nv_gpu_ops.c). The TSG alloc (class 0xa06c) carries the real
+	 * handle; inherit it so the push read and the op executor resolve the
+	 * channel's VAs through its own page tables instead of the VA-keyed
+	 * global pin/window tables (which conflate the clients sharing the
+	 * 0x120000000 UVM/RM window).
+	 */
+	if (!desc.h_vaspace && h_parent) {
+		u32 h_vas = gsp_rm_tsg_vas_lookup(ctx->vgpu, h_client,
+						  h_parent);
+
+		if (h_vas)
+			desc.h_vaspace = h_vas;
+	}
 	memcpy(&desc.cid, params + GSPRM_CHAN_CID, 4);
 	memcpy(&desc.instance_pa, params + GSPRM_CHAN_INSTANCE_MEM, 8);
 	memcpy(&desc.userd_pa, params + GSPRM_CHAN_USERD_MEM, 8);
@@ -4107,8 +4194,23 @@ static void gsp_rm_handle_rm_alloc(struct gsp_emu_context *ctx,
 
 	/* Channels: hand the progress service everything it needs to run the
 	 * work submitted on this channel (GPFIFO ring + USERD). */
+	/*
+	 * Class 0xa06c is the channel group (TSG). Its
+	 * NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS carry the VAS its channels
+	 * attach to: hObjectError @0, hObjectEccError @4, hVASpace @8,
+	 * engineType @12 (verified live: params 0,0,0xcaf00005,11,0). Record
+	 * it for the hVASpace==0 channel inheritance below.
+	 */
+	if (class_id == 0xa06c && params_size >= 12) {
+		u32 h_vaspace = 0;
+
+		memcpy(&h_vaspace, params + 8, 4);
+		if (h_vaspace)
+			gsp_rm_tsg_vas_note(ctx->vgpu, hc, ho, h_vaspace);
+	}
+
 	if (gsp_rm_is_channel_class(class_id))
-		gsp_rm_register_channel(ctx, hc, ho, params, params_size);
+		gsp_rm_register_channel(ctx, hc, hp, ho, params, params_size);
 
 	/*
 	 * r1621: display channel objects (core 0xc57d, window 0xc57e, cursor
@@ -5959,6 +6061,7 @@ static void gsp_rm_handle_free(struct gsp_emu_context *ctx, const u8 *elem,
 
 	gsp_rm_mem_object_retire(rm, hRoot, hObjOld);
 	gsp_sema_service_channel_del(ctx->vgpu, hObjOld);
+	gsp_rm_tsg_vas_retire(ctx->vgpu, hRoot, hObjOld);
 
 	/*
 	 * Retire event records that refer to the object being freed. Posting an

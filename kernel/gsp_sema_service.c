@@ -927,6 +927,16 @@ struct svc_channel {
 	 * ring+0x2000 convention must not overwrite it. */
 	bool	userd_reg;
 	/*
+	 * X/DDX declared-USERD adoption (r1780 round-3): the control page
+	 * came from the driver's own FBMEM userdMem declaration, not from
+	 * a shape-scan latch.  Such a page is authoritative even when its
+	 * pre-publish content is not a plausible PUT/GET pair; the pump
+	 * must not trust that content (svc_ddx_declared_userd_gate), and
+	 * the speculative latch/reprobe ladder must not swap the page
+	 * away (the driver re-declares it on the next generation).
+	 */
+	bool	userd_ddx_decl;
+	/*
 	 * r471: the completion-counter publish must never advance the
 	 * guest's word past a push whose content was still unwritten when
 	 * the entry was consumed (the streams_events staging-reuse
@@ -5870,6 +5880,9 @@ static int svc_chanvas_lookup(struct nv_vgpu_device *vgpu, u64 va, u64 *addr,
  * a stale registered-VAS walk).
  */
 static u8 svc_trust_src;
+
+/* CUDA/UVM CE pool predicate (defined with the CE pool code below). */
+static bool svc_ce_uvm_pool_channel(const struct svc_channel *ch);
 
 static int svc_lookup_trusted(struct nv_vgpu_device *vgpu, u64 va, u64 *addr,
 			      int *ap)
@@ -28443,12 +28456,14 @@ static int svc_push_page_heal(struct nv_vgpu_device *vgpu, u32 h_object,
  * reallocated or rewrote the page and the cached pin/learned/walk answer
  * keeps resolving to the dead page - every walk success re-stores its
  * answer into the learned table, so nothing ever re-resolves. When the
- * streak reaches two, drop the learned-cache entry (and a validated pin
- * when that was the source) so the NEXT read re-runs the source chain
- * (discovered map, registered-VAS walk, discovered walk, targeted
- * resolve) instead of reusing the same answer; this read still returns
- * what it read. Beef channels only (the GL client's push family this
- * work targets); the drop is bounded and the witness bounded per boot.
+ * streak reaches two, drop the learned-cache entry and the pin that
+ * answered (validated or window) so the NEXT read re-runs the source chain
+ * (channel VAS, discovered map, registered-VAS walk, discovered walk,
+ * targeted resolve) instead of reusing the same answer; this read still
+ * returns what it read. Beef (GL) and CAF (CUDA/UVM) channels: the CUDA
+ * page-table push family showed the same permanent stale-pin signature (a
+ * zero page at a PA no CPU write ever reached). The drop is bounded and
+ * the witness bounded per boot.
  */
 #define SVC_ZRW_MAX 256
 struct svc_zrw_rec {
@@ -28562,6 +28577,21 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 				pa = vpa + in_page;
 				svc_read_last_src = 6;
 				svc_read_last_pa = pa;
+				/*
+				 * The channel's own page tables are the
+				 * authority for this page; heal the VA-keyed
+				 * pin/learned tables with the answer. The op
+				 * executor resolves a CE push's inline-data
+				 * source through those tables, so a stale
+				 * window pin from another VAS otherwise made a
+				 * page-table push's inline PTE copy read
+				 * zeros even after the push itself was read
+				 * correctly.
+				 */
+				if (chunk >= 4 && svc_push_prefix_ok(p, chunk)) {
+					svc_pin_store(page_va, vpa, vap);
+					svc_lat_store(page_va, vpa, vap);
+				}
 				done = true;
 			}
 		}
@@ -28835,8 +28865,8 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 			 * instead of reusing the same dead translation. The
 			 * current read still returns what it read.
 			 */
-			if ((ch->h_object & 0xffff0000u) == 0xbeef0000u &&
-			    src >= 2) {
+			if (((ch->h_object & 0xffff0000u) == 0xbeef0000u ||
+			     svc_ce_uvm_pool_channel(ch)) && src >= 2) {
 				if (!memchr_inv(p, 0, chunk)) {
 					struct svc_zrw_rec *z =
 						svc_zrw_slot(page_va);
@@ -28846,7 +28876,7 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 					if (z->streak >= 2) {
 						z->streak = 0;
 						svc_lat_drop(page_va);
-						if (src == 2)
+						if (svc_trust_src == 2)
 							svc_pin_drop(page_va);
 						if (svc_zrw_log < 64) {
 							svc_zrw_log++;
@@ -28857,7 +28887,8 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 								src,
 								(unsigned long long)pa,
 								svc_trust_src,
-								src == 2 ? "+pin" : "");
+								svc_trust_src == 2 ?
+								"+pin" : "");
 						}
 					}
 				} else {
@@ -29402,6 +29433,24 @@ MODULE_PARM_DESC(sema_ddx_tracker_auth,
 	"DDX ring-head tracker decode when the USERD latch is missing: 0=off, 1=decode head entries, 2=also re-apply the last decoded release forward-only");
 
 /*
+ * X/DDX declared-USERD adoption (r1780 round-3). The guest X driver's
+ * channel declares its own FBMEM control page (userdMem.base +
+ * userdOffset; x1: 0x70400/2), but the page is fill/garbage until the
+ * client's first GP_PUT store. svc_userd_probe_ex rightly refuses that
+ * pair, and the old idle-accept was nested under `if (!prc)` so the
+ * -EAGAIN/-EINVAL answers never reached it: the channel fell through to
+ * the RAM/FB lookalike scans and latched a frozen foreign block. This
+ * knob adopts the declared page for the DDX family and lets the pump
+ * gate follow only the client's own ring-validated PUT (default 1; 0
+ * restores the pre-fix lottery for A/B).
+ */
+static bool gsp_sema_ddx_declared_adopt = true;
+module_param_named(sema_ddx_declared_adopt, gsp_sema_ddx_declared_adopt,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_ddx_declared_adopt,
+	"Adopt the DDX family's declared FBMEM USERD even when its pre-publish PUT/GET is implausible (default 1)");
+
+/*
  * Persist the head-decode pacing/cache immediately: the !userd_ok path
  * `continue`s past the end-of-pass snapshot write-back, so the 100 ms rate
  * limit and the cached release must survive on their own.
@@ -29425,6 +29474,118 @@ static void svc_ddx_state_store(struct nv_vgpu_device *vgpu,
 		}
 	}
 	spin_unlock_irqrestore(&svc.chan_lock, flags);
+}
+
+/*
+ * X/DDX declared-USERD ring gate (r1780 round-3).
+ *
+ * The ring head must name a real push before the driver's declared FB
+ * block may be trusted: same window/length test the head-decode and the
+ * pump trigger use (x1: 0x120010000 len=4).
+ */
+static bool svc_ddx_ring_head_ok(struct nv_vgpu_device *vgpu, u64 ring_pa,
+				 int ring_ap)
+{
+	u8 ent[SVC_GPFIFO_ENTRY_SIZE];
+	u32 e0 = 0, e1 = 0;
+	u64 va;
+	u32 len;
+
+	if (!ring_pa || ring_ap < 0)
+		return false;
+	if (svc_read_ap(vgpu, ring_pa, ring_ap, ent, sizeof(ent)))
+		return false;
+	memcpy(&e0, ent, 4);
+	memcpy(&e1, ent + 4, 4);
+	va = ((u64)(e1 & 0xff) << 32) | (u64)(e0 & 0xfffffffc);
+	len = ((e1 >> 10) & 0x1fffff) << 2;
+	return va >= 0x120000000ULL && va < 0x121000000ULL &&
+	       len >= 4 && len <= 0x10000;
+}
+
+static u32 svc_ddx_gate_log;
+
+/*
+ * X/DDX declared-USERD follow-up (r1780 round-3).
+ *
+ * Once the declared FBMEM control page is adopted, its content is not
+ * trusted until it looks like a client publish: PUT inside the ring and
+ * the newest slot it claims decoding to a push in this channel's
+ * window. Pre-publish fill/garbage (the x1 0xd2200/0xd2400 class) and a
+ * stale residual PUT from the previous generation are treated as idle,
+ * so the guest-authored ring-head decode runs and the next pass re-reads
+ * the page. Forward-only: a non-zero PUT behind the consumed index is
+ * only accepted as a ring wrap (step <= entries/2); a reset to 0 is the
+ * client's re-created ring. This helper never writes GP_GET and never
+ * authors a completion.
+ */
+static void svc_ddx_declared_userd_gate(struct nv_vgpu_device *vgpu,
+					struct svc_channel *ch,
+					u64 ring_pa, int ring_ap,
+					u32 *put, u32 *get)
+{
+	u32 raw_put, raw_get, entries, slot = 0, step;
+	u8 ent[SVC_GPFIFO_ENTRY_SIZE];
+	u32 e0 = 0, e1 = 0;
+	u64 va;
+	u32 len;
+	bool ok;
+
+	if (!ch->userd_ddx_decl)
+		return;
+	raw_put = *put;
+	raw_get = *get;
+	entries = ch->gpfifo_entries;
+	if (!entries)
+		return;
+	/*
+	 * The page is authoritative; only its *values* need proof. A
+	 * spare 0/0 pair is the ordinary idle state.
+	 */
+	if (!raw_put) {
+		*put = 0;
+		*get = 0;
+		return;
+	}
+	if (raw_put > entries)
+		goto refuse;
+	slot = (raw_put - 1) % entries;
+	if (ring_pa && ring_ap >= 0 &&
+	    !svc_read_ap(vgpu, ring_pa + (u64)slot * SVC_GPFIFO_ENTRY_SIZE,
+			 ring_ap, ent, sizeof(ent))) {
+		memcpy(&e0, ent, 4);
+		memcpy(&e1, ent + 4, 4);
+	} else if (!svc_read_va(vgpu,
+				ch->gpfifo_va +
+				(u64)slot * SVC_GPFIFO_ENTRY_SIZE,
+				ent, sizeof(ent))) {
+		memcpy(&e0, ent, 4);
+		memcpy(&e1, ent + 4, 4);
+	} else {
+		goto refuse;
+	}
+	va = ((u64)(e1 & 0xff) << 32) | (u64)(e0 & 0xfffffffc);
+	len = ((e1 >> 10) & 0x1fffff) << 2;
+	ok = va >= 0x120000000ULL && va < 0x121000000ULL &&
+	     len >= 4 && len <= 0x10000;
+	if (!ok)
+		goto refuse;
+	if (ch->last_get && raw_put < ch->last_get) {
+		step = (raw_put + entries - ch->last_get) % entries;
+		if (step > entries / 2)
+			goto refuse;
+	}
+	*put = raw_put;
+	*get = raw_get <= entries ? raw_get : 0;
+	return;
+refuse:
+	if (svc_ddx_gate_log < 32) {
+		svc_ddx_gate_log++;
+		pr_info("sema-ddx: declared-userd gate h=0x%x raw put=%u get=%u slot=%u -> idle (pre-publish content or foreign slot; waiting for the client's PUT)\n",
+			ch->h_object, raw_put, raw_get, slot);
+	}
+	*put = 0;
+	*get = 0;
 }
 
 static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
@@ -29490,6 +29651,17 @@ static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 		if (!e0 && !e1) {
 			reason = "no-entry";
 			head_unreadable = true;
+			/*
+			 * r1780 round-3: the DDX ring is sparse across the
+			 * client's push-on-demand generations (x1: entry 0
+			 * = 0x120010000/4, then real pushes, then a hole;
+			 * the tracker push sits behind it). Scan the
+			 * bounded head instead of stopping at the first
+			 * hole; every other channel keeps the original
+			 * stop.
+			 */
+			if (svc_userd_ddx_family(ch))
+				continue;
 			break;
 		}
 		va = ((u64)(e1 & 0xff) << 32) | (u64)(e0 & 0xfffffffc);
@@ -29994,6 +30166,7 @@ static int svc_chan_userd(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 				    cand[i] == ch->userd_pa) {
 					ch->userd_as = as[i];
 					ch->userd_ok = true;
+					ch->userd_ddx_decl = true;
 					ch->last_get = 0;
 					pr_info("sema-chan: DDX declared USERD h=0x%x ADOPT pa=0x%llx as=%u put=%u get=%u (idle control page accepted; client publishes on first push)\n",
 						ch->h_object, cand[i], as[i],
@@ -30019,9 +30192,47 @@ static int svc_chan_userd(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 					ch->h_object, ch->ce_index, cand[i],
 					as[i], i, nc, *put, *get);
 			}
+			ch->userd_ddx_decl = (as[i] == SVC_APERTURE_FB &&
+					      ch->userd_reg &&
+					      cand[i] == ch->userd_pa);
 			ch->userd_pa = cand[i];
 			ch->userd_as = as[i];
 			ch->userd_ok = true;
+			return 0;
+		}
+		/*
+		 * X/DDX declared-USERD adoption (r1780 round-3): the
+		 * driver's own FBMEM control page is authoritative even
+		 * while its content is fill/garbage.  x1: the declared
+		 * 0x70400/2 page does not present a plausible pair, so
+		 * svc_userd_probe_ex answers -EINVAL (PUT outside the
+		 * 8192-entry ring; the 0xd2200/0xd2400 class) or -EAGAIN
+		 * (0/0), and the idle-accept above - nested under
+		 * `if (!prc)` - can never see it.  Adopt the page without
+		 * copying its pre-publish values: put/get start at 0, the
+		 * pump gate validates the client's first publish against
+		 * the ring, and the head-decode fallback covers the window
+		 * before it.  Scoped to the DDX family with a valid ring
+		 * head and the declared FB block; every other channel
+		 * keeps the speculative-latch and lookalike guards
+		 * unchanged.
+		 */
+		if (gsp_sema_ddx_declared_adopt &&
+		    (prc == -EAGAIN || prc == -EINVAL) &&
+		    svc_userd_ddx_family(ch) &&
+		    ch->userd_reg && ch->userd_pa &&
+		    as[i] == SVC_APERTURE_FB &&
+		    cand[i] == ch->userd_pa &&
+		    ring_pa && !rrc &&
+		    svc_ddx_ring_head_ok(vgpu, ring_pa, ring_ap)) {
+			pr_info("sema-chan: DDX declared USERD h=0x%x ADOPT pa=0x%llx as=%u raw put=%u get=%u (pre-publish content ignored; monitoring for the client's PUT)\n",
+				ch->h_object, cand[i], as[i], *put, *get);
+			ch->userd_as = as[i];
+			ch->userd_ok = true;
+			ch->userd_ddx_decl = true;
+			ch->last_get = 0;
+			*put = 0;
+			*get = 0;
 			return 0;
 		}
 	}
@@ -36086,12 +36297,41 @@ static void svc_pb_pair(struct nv_vgpu_device *vgpu, struct svc_channel *ch)
 	 * continuation page lived one page *below* the base). Push reads
 	 * skip these guesses and resolve each page on its own
 	 * (svc_read_va_push), using this window mapping only as a last-resort
-	 * fallback; every other consumer still sees the pins as before.
+	 * fallback; every other consumer still sees the pins as before,
+	 * except CUDA/UVM channels (see below): only their base page is
+	 * content-verified.
 	 */
-	for (off = 0; off < 0x100000; off += SEMA_PAGE_SIZE) {
-		svc_pin_store_win(va + off, hit_pa + off, SVC_APERTURE_SYS);
-		svc_lat_store(va + off, hit_pa + off, SVC_APERTURE_SYS);
-		svc_mark_hot(hit_pa + off);
+	/*
+	 * A CUDA/UVM push buffer is a 16 MB sysmem allocation and only this
+	 * window's base page was content-verified (svc_chan_entry0 read the
+	 * first push there). Feeding the rest of the linear window into the
+	 * VA-keyed pin/learned tables made every later page resolve to
+	 * base+offset; when the allocation is not physically contiguous the
+	 * push pages answered as all-zero and the UVM page-table pushes were
+	 * fake-consumed after the CE grace (observed: va 0x12000282c ->
+	 * pa 0x124383000, zero, first8=00000000 00000000). CUDA channels keep
+	 * the window only in svc_pb[], where the push read consumes it as the
+	 * explicit last resort (src=3) that rejects an all-zero first chunk;
+	 * each page resolves through its own VAS/discovered-directory
+	 * translation first.
+	 */
+	if (svc_ce_uvm_pool_channel(ch)) {
+		static u32 caf_win_log;
+
+		svc_mark_hot(hit_pa);
+		if (caf_win_log < 16) {
+			caf_win_log++;
+			pr_info("sema-svc: CUDA push window kept unpinned h=0x%x rank=%u va=0x%llx pa=0x%llx (base page content-verified; pages resolve per-VA)\n",
+				ch->h_object, ch->ce_index, va, hit_pa);
+		}
+	} else {
+		for (off = 0; off < 0x100000; off += SEMA_PAGE_SIZE) {
+			svc_pin_store_win(va + off, hit_pa + off,
+					  SVC_APERTURE_SYS);
+			svc_lat_store(va + off, hit_pa + off,
+				      SVC_APERTURE_SYS);
+			svc_mark_hot(hit_pa + off);
+		}
 	}
 	svc_pb[hit_i].va = va;
 	set_bit(ch->ce_index, &svc_pb_done);
@@ -47349,6 +47589,7 @@ static bool svc_userd_ddx_reprobe(struct nv_vgpu_device *vgpu,
 	u32 nput = 0, nget = 0;
 
 	if (!svc_userd_ddx_family(ch) || !ch->userd_ok ||
+	    ch->userd_ddx_decl ||
 	    ch->gr_ram_userd_confirmed || !ch->gr_ram_userd_latch_at)
 		return false;
 	/*
@@ -48108,6 +48349,21 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 					  ch->userd_pa + SVC_USERD_GP_GET,
 					  ch->userd_as, &get, sizeof(get));
 			/*
+			 * X/DDX declared-USERD follow-up (r1780 round-3):
+			 * the adopted page may still carry fill/garbage
+			 * (x1: the declared 0x70400/2 words are not a
+			 * ring-shaped pair) or the previous generation's
+			 * residual PUT.  Only a client publish whose
+			 * newest slot names a real push in this ring is
+			 * followed; anything else reads as idle so the
+			 * guest-authored head decode runs.  No GP_GET
+			 * advance and no completion is fabricated here.
+			 */
+			svc_ddx_declared_userd_gate(vgpu, ch,
+						    rrc ? 0 : ring_pa,
+						    rrc ? -1 : ring_ap,
+						    &put, &get);
+			/*
 			 * X-DMA tracker fix: a GP_PUT reset to 0 on a
 			 * channel that had consumed entries means the DDX
 			 * re-created its ring. The stale USERD block can
@@ -48390,6 +48646,7 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 		 * forever.
 		 */
 		if (!ch->engine_type && ch->userd_ok &&
+		    !ch->userd_ddx_decl &&
 		    (ch->gr_ram_ring || ch->gr_ram_userd_latch_at) &&
 		    (!ch->gr_ram_userd_confirmed ||
 		     (kfam && put < ch->gr_ram_userd_latch_put))) {
@@ -51604,6 +51861,8 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 					ch->ddx_cache_valid;
 				svc.chan[k].zero_held = ch->zero_held;
 				svc.chan[k].userd_reg = ch->userd_reg;
+				svc.chan[k].userd_ddx_decl =
+					ch->userd_ddx_decl;
 				svc.chan[k].logged = ch->logged;
 				svc.chan[k].logged_expected = ch->logged_expected;
 				svc.chan[k].notified = ch->notified;

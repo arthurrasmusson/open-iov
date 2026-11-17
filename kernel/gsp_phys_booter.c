@@ -5633,6 +5633,35 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 					(mmemac >> 12) & 0xffu,
 					(mmemac >> 20) & 1u);
 				/*
+				 * mme-pc513: decode the PRI poison sentinel
+				 * on the record.  0xbadf1201 is not a
+				 * fault address: 0xbadf12 is the FECS PRI
+				 * error code (FECS_PRI_RESET) and the low
+				 * bits are the ringstation sub-code.  The
+				 * INFO/MMEMAC pc/mac fields therefore
+				 * show 0x201/0xf1 for EVERY poisoned
+				 * capture (0xbadf1201 & 0xfff == 0x201,
+				 * (0xbadf1201 >> 12) & 0xff == 0xf1) -
+				 * they are not an IR instruction or macro
+				 * entry and must not be patched as one.
+				 */
+				{
+					static u32 mme_sentinel_log;
+
+					if (!mme_sentinel_log &&
+					    (((info & 0xffff0000u) ==
+					      0xbadf0000u) ||
+					     ((mmemac & 0xffff0000u) ==
+					      0xbadf0000u))) {
+						mme_sentinel_log = 1u;
+						pr_warn("vgsp-gr: MME-POISON-DECODE h=0x%x esr=%08x info=%08x macreg=%08x: 0xbadf1201 is the FECS PRI priv-error sentinel (0xbadf12=FECS_PRI_RESET, low byte 0x01); pc=%u/mac=0x%x are its low 12/8 bits, not an IR/macro address; read the last non-sentinel macro-status above for the real cursor\n",
+							h_object, esr, info,
+							mmemac,
+							info & 0xfffu,
+							(info >> 12) & 0xffu);
+					}
+				}
+				/*
 				 * SESSION 153-CONTINUED-107: sample the live
 				 * IRAM at every fault-register transition, so
 				 * the chronology (words loaded early vs wiped
@@ -21914,6 +21943,27 @@ MODULE_PARM_DESC(sema_gl_mme_cb_off,
 	"CALL(0) fixed-constant byte offset for sema_gl_mme_cb_state: imm << 2 (gl7/gl8 imm=0xd48 -> 0x3520)");
 
 /*
+ * mme-pc513: fail-closed CALL(57) guard.
+ *
+ * The released CALL_MME_MACRO(57) (method 0x39c8) executes
+ * LOAD_CONSTANT_BUFFER_BUG2548370, which emits LOAD_CONSTANT_BUFFER(0)
+ * (0x2390).  Without a valid constant-buffer selector the C597 class
+ * raises ErrorCode 3 at 0x2390 and the FECS poisons the lane with
+ * 0xbadf1201 (the pc=513/mac=0xf1 "location" is the sentinel's own low
+ * bits: 0xbadf1201 & 0xfff == 0x201, (0xbadf1201 >> 12) & 0xff == 0xf1).
+ * When this knob is on and this launch did not emit a complete
+ * engine-visible CB state, hold the window's CALL runs (the proven-safe
+ * MME-CALL-HOLD shape) instead of running macro 57 and wedging the
+ * engine.  The launch then retires, a later launch with the CB state can
+ * run, and the poison never happens.  Default 0 = legacy behaviour.
+ */
+static bool gsp_phys_rmcall_gr_mme_call57_guard;
+module_param_named(sema_gl_mme_call57_guard,
+		   gsp_phys_rmcall_gr_mme_call57_guard, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_call57_guard,
+	"Hold the window's CALL_MME_MACRO(57) run when no constant-buffer state was emitted this launch (fail-closed against the 0x2390 -> badf1201 poison; default 0)");
+
+/*
  * SESSION 153-CONTINUED-105: split the packed MME prelude emission across
  * launches. The CONT-99b pack rebuilds the partitioned IR and emits it as
  * ONE contiguous ONEINC run; for the current 55-slot capture that stream is
@@ -22452,6 +22502,35 @@ module_param_named(sema_gl_mme_track, gsp_phys_rmcall_gr_mme_track,
 		   int, 0644);
 MODULE_PARM_DESC(sema_gl_mme_track,
 	"SET_MME_SHADOW_RAM_CONTROL mode emitted before each replayed window (0=TRACK filtering off (default); 1=TRACK_WITH_FILTER; 2=PASSTHROUGH; 3=REPLAY; -1=off)");
+
+/*
+ * mme-pc513: shadow-control ordering ahead of the MME seeds.
+ *
+ * The MME fixed-CB scratch (0x3460), the d19 selector (0x3464) and the
+ * d24/d25/d26..d2a slow-path state (0x3490/0x3494/0x3498..0x34a8) are
+ * shadow-RAM writes.  They only take effect in SET_MME_SHADOW_RAM_CONTROL
+ * (0x124) METHOD_TRACK/TRACK_WITH_FILTER mode; in PASSTHROUGH the write
+ * is forwarded as a class method and the MME shadow never sees the seed.
+ * The builder emitted 0x124 only after the prelude and the attr prelude -
+ * i.e. AFTER these seeds - so the first 3D launch on a freshly wiped
+ * context (boot, WEDGE-RECOVER, CWD clear, channel re-register) seeded
+ * the scratch against the old/absent mode, then switched to TRACK.  The
+ * released CALL_MME_MACRO(57) (LOAD_CONSTANT_BUFFER_BUG2548370) then
+ * read zero/stale d19/d25.. values, emitted LOAD_CONSTANT_BUFFER(0)
+ * (method 0x2390) with an invalid selector, and the C597 class error
+ * (ErrorCode 3) escalated to the FECS 0xbadf1201 poison.
+ *
+ * This knob emits the same 0x124 value once BEFORE the first shadow seed.
+ * It is idempotent with the existing late emission (same value, same
+ * method), so the final channel mode is unchanged; only the ordering
+ * relative to the seeds changes.  Default 0 keeps the emitted byte stream
+ * identical to the legacy path.
+ */
+static bool gsp_phys_rmcall_gr_mme_track_first;
+module_param_named(sema_gl_mme_track_first,
+		   gsp_phys_rmcall_gr_mme_track_first, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_track_first,
+	"Emit SET_MME_SHADOW_RAM_CONTROL (0x124) before the MME shadow-scratch/selector seeds so a fresh context tracks them (default 0; needs sema_gl_mme_track >= 0)");
 
 /*
  * SESSION 153-CONTINUED-85: A/B knob for the SA re-arm (the r1237 fix).
@@ -23524,6 +23603,7 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 		bool pre_done = false;
 		bool mme_hold_calls = false;
 		bool mme_hold_window = false;
+		bool mme_cb_state_ok = false;
 		bool mme_hold_fe_busy = false;
 		bool mme_load_only = false;
 		bool latch_before = false;
@@ -24254,6 +24334,28 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		 * sema_gl_mme_seed_xlat is set (see gsp_phys_rmcall_gr_3d_
 		 * reloc - same machinery as the operand pairs).
 		 */
+		/*
+		 * mme-pc513: put the shadow-control mode in place BEFORE the
+		 * first seed.  The legacy emission below (right before the
+		 * SA re-arm / window) is kept so the on-wire tail is
+		 * unchanged when this knob is off and idempotent when on.
+		 */
+		if (READ_ONCE(gsp_phys_rmcall_gr_mme_track_first) &&
+		    READ_ONCE(gsp_phys_rmcall_gr_mme_track) >= 0 &&
+		    (u32)(p - pb) + 2u < GSP_PHYS_RMCALL_GR_METHOD_WORDS) {
+			static u32 mme_track_first_log;
+
+			*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM << 29) |
+			       (1u << 16) | (0x124u >> 2);
+			*p++ = (u32)READ_ONCE(gsp_phys_rmcall_gr_mme_track);
+			if (mme_track_first_log < 16u) {
+				mme_track_first_log++;
+				pr_info("vgsp-gr: MME-TRACK-FIRST mode=%d h=0x%x push=0x%llx (shadow-control before the seeds)\n",
+					READ_ONCE(gsp_phys_rmcall_gr_mme_track),
+					req->h_object,
+					(unsigned long long)req->push_va);
+			}
+		}
 		if (READ_ONCE(gsp_phys_rmcall_gr_mme_seed)) {
 			static u32 mme_seed_log;
 			u32 sv = READ_ONCE(gsp_phys_rmcall_gr_mme_seed_val);
@@ -24695,6 +24797,7 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 						<< 29) | (1u << 16) |
 					       (0x238cu >> 2);
 					*p++ = off;
+					mme_cb_state_ok = true;
 					if (mme_cb_state_log < 64u) {
 						mme_cb_state_log++;
 						pr_info("vgsp-gr: MME-CB-STATE sel=0x%08x va=0x%llx selA=0x7000 off=0x%04x xlat=%u h=0x%x push=0x%llx\n",
@@ -25746,6 +25849,56 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 			mme_load_only = false;
 			mme_hold_window = false;
 			mme_hold_calls = false;
+		}
+		/*
+		 * mme-pc513: fail-closed CALL(57) guard (see the
+		 * sema_gl_mme_call57_guard comment).  CALL_MME_MACRO(57) is
+		 * method 0x3800 + 8*57 = 0x39c8.  Only the .Macro port
+		 * executes the body; 0x39cc is the DATA port and is harmless.
+		 */
+		if (!mme_hold_calls && win3d && win3d_n &&
+		    READ_ONCE(gsp_phys_rmcall_gr_mme_call57_guard) &&
+		    !mme_cb_state_ok) {
+			u32 gr = 0;
+			bool has57 = false;
+
+			while (gr < win3d_n) {
+				u32 gh = win3d[gr];
+				u32 gop = (gh >> 29) & 7u;
+				u32 gcnt = (gh >> 16) & 0x1fffu;
+				u32 gspan = 1u, gk, gnk = 0;
+
+				if ((gop == 1u || gop == 3u || gop == 5u) &&
+				    gcnt && gr + 1u + gcnt <= win3d_n)
+					gspan = 1u + gcnt;
+				if (gop == 1u || gop == 3u)
+					gnk = gspan - 1u;
+				else if (gop == 4u || gop == 5u)
+					gnk = 1u;
+				for (gk = 0; gk < gnk; gk++) {
+					u32 gm = ((gh & 0xfffu) << 2) +
+						 4u * gk;
+
+					if (gm == 0x39c8u) {
+						has57 = true;
+						break;
+					}
+				}
+				if (has57)
+					break;
+				gr += gspan;
+			}
+			if (has57) {
+				static u32 call57_guard_log;
+
+				mme_hold_calls = true;
+				if (call57_guard_log < 16u) {
+					call57_guard_log++;
+					pr_info("vgsp-gr: MME-CALL57-CB-HELD h=0x%x window=%u (no CB state this launch; CALL(57) run held) push=0x%llx\n",
+						req->h_object, win3d_n,
+						(unsigned long long)req->push_va);
+				}
+			}
 		}
 		/*
 		 * SESSION 153-CONTINUED-63: emit the SA-RAM completion computed
