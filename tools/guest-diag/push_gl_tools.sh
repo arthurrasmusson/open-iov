@@ -37,6 +37,18 @@ if [ ! -f "$BUILD/gz_es.so" ] && [ "$DRY_RUN" != "1" ]; then
         echo "BUILD-FAIL gz_es.so (EGL/GLESv2 dev headers needed)" >&2
     fi
 fi
+# gz_es_selftest validates the gz_es.so FBO capture path: it binds
+# framebuffer 0 through the shim wrapper, clears the shim FBO and checks the
+# published frame (wrapper-reported binding, real binding, nonblack count).
+if [ ! -f "$BUILD/gz_es_selftest" ] && [ "$DRY_RUN" != "1" ]; then
+    mkdir -p "$BUILD"
+    if gcc -O2 -o "$BUILD/gz_es_selftest" "$HERE/gz_es_selftest.c" \
+        -ldl -lEGL -lGLESv2; then
+        echo "BUILD $BUILD/gz_es_selftest"
+    else
+        echo "BUILD-FAIL gz_es_selftest (EGL/GLESv2 dev headers needed)" >&2
+    fi
+fi
 # gz_view displays the shim's published frames in an X11 window on the
 # guest desktop (capture surface for the real-NVIDIA GZDoom run).
 if [ ! -f "$BUILD/gz_view" ] && [ "$DRY_RUN" != "1" ]; then
@@ -52,6 +64,7 @@ FIXED=(
     "$BUILD/gl_frames"
     "$BUILD/gz_pbuf.so"
     "$BUILD/gz_es.so"
+    "$BUILD/gz_es_selftest"
     "$BUILD/gz_view"
     "$BUILD/sdl_cap.so"
     "$BUILD/test_tri"
