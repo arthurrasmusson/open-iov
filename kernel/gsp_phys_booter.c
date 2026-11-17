@@ -21879,6 +21879,41 @@ MODULE_PARM_DESC(sema_gl_mme_selector_seed,
 	"Emit SET_CONSTANT_BUFFER_SELECTOR_A/B/C + LOAD_CONSTANT_BUFFER_OFFSET (0x2380..0x238c) from the fixed-CB scratch ahead of replayed 3D windows (default 0; requires sema_gl_mme_state_seed)");
 
 /*
+ * mme-cb-state (rt0-design problem B): the full engine-visible constant-
+ * buffer state for a window that calls macro 57 (LOAD_CONSTANT_BUFFER_
+ * BUG2548370) WITHOUT the preceding macro 0 (SETUP_FIXED_CONST).  The
+ * released carrier window qualifies: the CALL(0) is held out of the first
+ * replay (MME-CALL-HOLD) and only CALL(57) survives, so nothing programs
+ * the C597 selector.  The engine then raises
+ *   Class Error: ... Offset 00002390, Data <first constant>, ErrorCode 3
+ * (INVALID_OPERATION) on the first in-band LOAD_CONSTANT_BUFFER(0)
+ * (gl7 campaign: MME-FAST trap 00102390 -> 80102390 -> badf1201,
+ * then the GSP-RM class error receipt at +9.6 ms).
+ *
+ * Emit the exact group macro 0 would emit plus the shadow tracking state
+ * macro 57 branches on, so the engine and the MME shadow agree:
+ *   d19 <- selBC   d25 <- 0x7000   d26 <- 0   d27 <- 0
+ *   d28 <- selBC   d29 <- off      d2a <- off
+ *   0x2380 <- 0x7000
+ *   0x2384 <- (va >> 32) & 0xff
+ *   0x2388 <- va & 0xfffffffcu
+ *   0x238c <- off & 0xffff
+ * selBC is the fixed-CB VA >> 8 after the same launch-page translation /
+ * seven-page alias the seed above uses; va is that engine-visible VA; off
+ * is the CALL(0) byte offset (imm << 2; observed 0xd48 -> 0x3520).  The
+ * order is selector -> offset -> (window) load.  Default 0 = strict no-op.
+ */
+static bool gsp_phys_rmcall_gr_mme_cb_state;
+module_param_named(sema_gl_mme_cb_state,
+		   gsp_phys_rmcall_gr_mme_cb_state, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_cb_state,
+	"Emit the complete engine-visible constant-buffer state (d19/d25/d26/d27/d28/d29/d2a + methods 0x2380..0x238c) ahead of a window whose CALL(57) has no preceding macro 0 (default 0)");
+static uint gsp_phys_gr_mme_cb_off;
+module_param_named(sema_gl_mme_cb_off, gsp_phys_gr_mme_cb_off, uint, 0644);
+MODULE_PARM_DESC(sema_gl_mme_cb_off,
+	"CALL(0) fixed-constant byte offset for sema_gl_mme_cb_state: imm << 2 (gl7/gl8 imm=0xd48 -> 0x3520)");
+
+/*
  * SESSION 153-CONTINUED-105: split the packed MME prelude emission across
  * launches. The CONT-99b pack rebuilds the partitioned IR and emits it as
  * ONE contiguous ONEINC run; for the current 55-slot capture that stream is
@@ -22257,6 +22292,48 @@ module_param_named(sema_gl_rt0_third_dim,
 		   gsp_phys_rmcall_gr_rt0_third_dim, bool, 0644);
 MODULE_PARM_DESC(sema_gl_rt0_third_dim,
 	"Extend the synthesized RT0 bind with SET_COLOR_TARGET_THIRD_DIMENSION(0)=1 and ARRAY_PITCH(0)=0 (0x818/0x81c) so DRAW_INDEX_BUFFER does not raise class error 0xd2 (default 0)");
+
+/*
+ * rt0-design: deterministic RT0 fallback for a draw window whose colour
+ * target is neither in the window nor in the captured SURF prelude.  The
+ * group is emitted from these parameters and relocated exactly like a
+ * client bind (alias scan + patch pass); a raw guest VA must never reach
+ * the engine.  Method sequence (C597, subchannel 3D):
+ *
+ *   20080200 <A> <B> <W> <H> <FMT> <MEM> 1 0   (0x800..0x81c)
+ *   20010487 0fac6881                          (0x121c: count=1, t0=0)
+ *
+ * A = (VA >> 32) & 0xff, B = VA & ~3; W/H are the surface dimensions and
+ * FMT 0xd5 is the shim FBO's A8B8G8R8 renderbuffer (0xe6 = X8R8G8B8).
+ * Default 0 is a strict no-op.
+ */
+static int gsp_phys_rmcall_gr_rt0_synth;
+module_param_named(sema_gl_rt0_synth, gsp_phys_rmcall_gr_rt0_synth, int,
+		   0644);
+MODULE_PARM_DESC(sema_gl_rt0_synth,
+	"Emit a synthesized RT0 bind (0x800..0x81c + SET_CT_SELECT 0x121c) ahead of the first CALL run when neither the window nor the SURF prelude provides a colour target (default 0; requires sema_gl_rt0_target/w/h)");
+static u64 gsp_phys_gr_rt0_target;
+module_param_named(sema_gl_rt0_target, gsp_phys_gr_rt0_target, ullong, 0644);
+MODULE_PARM_DESC(sema_gl_rt0_target,
+	"Guest GPU VA of the synthesized RT0 surface (the shim FBO colour renderbuffer is 0x120217000 in the st1 evidence); relocated to the engine alias before emission");
+static uint gsp_phys_gr_rt0_w = 640;
+module_param_named(sema_gl_rt0_w, gsp_phys_gr_rt0_w, uint, 0644);
+MODULE_PARM_DESC(sema_gl_rt0_w, "Synthesized RT0 surface width (default 640)");
+static uint gsp_phys_gr_rt0_h = 480;
+module_param_named(sema_gl_rt0_h, gsp_phys_gr_rt0_h, uint, 0644);
+MODULE_PARM_DESC(sema_gl_rt0_h, "Synthesized RT0 surface height (default 480)");
+static uint gsp_phys_gr_rt0_fmt = 0xd5;
+module_param_named(sema_gl_rt0_fmt, gsp_phys_gr_rt0_fmt, uint, 0644);
+MODULE_PARM_DESC(sema_gl_rt0_fmt,
+	"C597 format of the synthesized RT0 surface (default 0xd5 A8B8G8R8; use 0xe6 for X8R8G8B8)");
+static uint gsp_phys_gr_rt0_mem = 0x40;
+module_param_named(sema_gl_rt0_mem, gsp_phys_gr_rt0_mem, uint, 0644);
+MODULE_PARM_DESC(sema_gl_rt0_mem,
+	"C597 SET_COLOR_TARGET_MEMORY value (default 0x40: blocklinear, 4-GOB block height)");
+static bool gsp_phys_gr_rt0_td = true;
+module_param_named(sema_gl_rt0_td, gsp_phys_gr_rt0_td, bool, 0644);
+MODULE_PARM_DESC(sema_gl_rt0_td,
+	"Emit the 8-method RT0 group (0x818 THIRD_DIMENSION=1, 0x81c ARRAY_PITCH=0) instead of the 6-method form (default 1)");
 
 
 static int gsp_phys_rmcall_gr_rt0_bind;
@@ -24499,7 +24576,14 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				*p++ = (sv >> 24) & 0xffu;
 				*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM << 29) |
 				       (1u << 16) | (0x2388u >> 2);
-				*p++ = sv & 0xffffffu;
+				/*
+				 * ADDRESS_LOWER is the full low 32 bits of the CB
+				 * VA, not the VA>>8 scratch value (macro 0 does
+				 * MERGE temp[31:8] = offset[23:0]).  The legacy
+				 * emission wrote sv (8 bits low) and pointed the
+				 * engine at 1/256 of the intended address.
+				 */
+				*p++ = (u32)va & 0xfffffffcu;
 				*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM << 29) |
 				       (1u << 16) | (0x238cu >> 2);
 				*p++ = off & 0xffffu;
@@ -24509,6 +24593,119 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 						sv & 0xffffffu, off & 0xffffu,
 						va, xl, req->h_object,
 						req->push_va);
+				}
+			}
+		}
+		/*
+		 * mme-cb-state: the complete engine-visible selector/offset state
+		 * for a CALL(57)-only window (see the sema_gl_mme_cb_state
+		 * comment).  Written after the legacy seed so this block always
+		 * wins when both are enabled.
+		 */
+		if (READ_ONCE(gsp_phys_rmcall_gr_mme_cb_state)) {
+			static u32 mme_cb_state_log;
+			u32 sv = READ_ONCE(gsp_phys_rmcall_gr_mme_seed_val);
+			u32 off = READ_ONCE(gsp_phys_gr_mme_cb_off) & 0xffffu;
+			bool have = sv != 0u;
+			bool ok = true;
+
+			if (!have)
+				have = gsp_sema_mme_scratch18_get(&sv);
+			if (have && sv &&
+			    (u32)(p - pb) + 26u <
+			    GSP_PHYS_RMCALL_GR_METHOD_WORDS) {
+				u64 va = (u64)sv << 8;
+				bool xl = false;
+
+				if (READ_ONCE(gsp_phys_rmcall_gr_mme_cb_alias) && va) {
+					u64 abase = 0;
+
+					if (gsp_phys_gr_cb_alias_locked(req, va, 7u,
+								&abase)) {
+						va = abase;
+						sv = (u32)(va >> 8);
+						xl = true;
+					}
+				}
+				if (!xl &&
+				    READ_ONCE(gsp_phys_rmcall_gr_mme_seed_xlat) &&
+				    va) {
+					u32 up_w = (u32)((va >> 32) & 0xffu);
+					u32 lo_w = (u32)va & 0xfffffffcu;
+					u32 n_sh = 0;
+
+					if (gsp_phys_rmcall_gr_3d_reloc(
+						    &up_w, &lo_w, req, &n_sh)) {
+						va = ((u64)(up_w & 0xffu) << 32) |
+						     (u64)(lo_w & 0xfffffffcu);
+						sv = (u32)(va >> 8);
+						xl = true;
+					} else {
+						ok = false;
+					}
+				}
+				if (ok) {
+					u32 bc = sv;
+					u32 up = (u32)(va >> 32) & 0xffu;
+					u32 lo = (u32)va & 0xfffffffcu;
+
+					/* tracking state first (methods 0x3464..0x34a8) */
+					*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM
+						<< 29) | (1u << 16) |
+					       (0x3464u >> 2);
+					*p++ = bc;
+					*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM
+						<< 29) | (1u << 16) |
+					       (0x3494u >> 2);
+					*p++ = 0x7000u;
+					*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM
+						<< 29) | (1u << 16) |
+					       (0x3498u >> 2);
+					*p++ = 0u;
+					*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM
+						<< 29) | (1u << 16) |
+					       (0x349cu >> 2);
+					*p++ = 0u;
+					*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM
+						<< 29) | (1u << 16) |
+					       (0x34a0u >> 2);
+					*p++ = bc;
+					*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM
+						<< 29) | (1u << 16) |
+					       (0x34a4u >> 2);
+					*p++ = off;
+					*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM
+						<< 29) | (1u << 16) |
+					       (0x34a8u >> 2);
+					*p++ = off;
+					/* engine-visible selector + offset */
+					*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM
+						<< 29) | (1u << 16) |
+					       (0x2380u >> 2);
+					*p++ = 0x7000u;
+					*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM
+						<< 29) | (1u << 16) |
+					       (0x2384u >> 2);
+					*p++ = up;
+					*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM
+						<< 29) | (1u << 16) |
+					       (0x2388u >> 2);
+					*p++ = lo;
+					*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM
+						<< 29) | (1u << 16) |
+					       (0x238cu >> 2);
+					*p++ = off;
+					if (mme_cb_state_log < 64u) {
+						mme_cb_state_log++;
+						pr_info("vgsp-gr: MME-CB-STATE sel=0x%08x va=0x%llx selA=0x7000 off=0x%04x xlat=%u h=0x%x push=0x%llx\n",
+							bc, va, off, xl,
+							req->h_object,
+							req->push_va);
+					}
+				} else if (mme_cb_state_log < 64u) {
+					mme_cb_state_log++;
+					pr_info("vgsp-gr: MME-CB-STATE skipped (CB page translation MISS) h=0x%x push=0x%llx\n",
+						req->h_object, req->push_va);
 				}
 			}
 		}
@@ -31399,10 +31596,57 @@ static bool gsp_phys_gr_cb_alias_locked(const struct gsp_phys_gr_submit *req,
  * surfaces keep the historical one-pair shadow relocation. Called with
  * gsp_phys_rm_lock held.
  */
+/*
+ * rt0-design: read the colour-target geometry of the bind at win[off].
+ * The 570.144 client emits RT0 as two adjacent INC runs - 0x800 cnt=2
+ * (OFFSET_UPPER, OFFSET_LOWER) then 0x808 cnt=4..6 (WIDTH, HEIGHT,
+ * FORMAT, MEMORY[, THIRD_DIMENSION, ARRAY_PITCH]) - for the shim FBO's
+ * A8B8G8R8 renderbuffer; the legacy single-run form stays supported.
+ * Returns false unless the shape names a usable 32bpp surface bind.
+ */
+static bool gsp_phys_gr_rt_bind_read(const u32 *win, u32 n, u32 off,
+				     u64 *va, u32 *w, u32 *h, u32 *fmt)
+{
+	u32 hdr = win[off];
+	u32 op = (hdr >> 29) & 7u;
+	u32 cnt = (hdr >> 16) & 0xfffu;
+	u32 addr = (hdr & 0x1fffu) << 2;
+	u32 span, hdr2, op2, cnt2, addr2;
+	bool d5 = gsp_sema_gl_rt0_fix(2u);
+
+	if (op != 1u || addr != 0x800u || cnt < 2u || cnt > 8u ||
+	    off + 1u + cnt > n)
+		return false;
+	span = 1u + cnt;
+	*va = ((u64)(win[off + 1] & 0xffu) << 32) |
+	      (u64)(win[off + 2] & 0xfffff000u);
+	if (cnt >= 4u) {
+		*w = win[off + 3];
+		*h = win[off + 4];
+		*fmt = cnt >= 5u ? win[off + 5] : 0u;
+		return true;
+	}
+	if (!d5 || off + span + 4u > n)
+		return false;
+	hdr2 = win[off + span];
+	op2 = (hdr2 >> 29) & 7u;
+	cnt2 = (hdr2 >> 16) & 0xfffu;
+	addr2 = (hdr2 & 0x1fffu) << 2;
+	if (op2 != 1u || addr2 != 0x808u || cnt2 < 4u || cnt2 > 6u ||
+	    off + span + 1u + cnt2 > n)
+		return false;
+	*w = win[off + span + 1u];
+	*h = win[off + span + 2u];
+	*fmt = win[off + span + 3u];
+	return true;
+}
+
 static void gsp_phys_gr_surface_alias_scan_locked(
 	const u32 *win, u32 n, const struct gsp_phys_gr_submit *req)
 {
 	u32 off = 0;
+	bool split = gsp_sema_gl_rt0_fix(2u);
+	bool d5 = gsp_sema_gl_rt0_fix(2u);
 
 	while (off < n) {
 		u32 hdr = win[off];
@@ -31410,6 +31654,9 @@ static void gsp_phys_gr_surface_alias_scan_locked(
 		u32 cnt = (hdr >> 16) & 0xfffu;
 		u32 addr = (hdr & 0x1fffu) << 2;
 		u32 span = 1u;
+		u64 va = 0;
+		u32 w = 0, h = 0, fmt = 0;
+		bool have = false;
 
 		if ((op == 1 || op == 3 || op == 5) && cnt &&
 		    off + 1u + cnt <= n) {
@@ -31418,15 +31665,14 @@ static void gsp_phys_gr_surface_alias_scan_locked(
 			off++;
 			continue;
 		}
-		if (op == 1 && ((addr >= 0x0800 && addr < 0x0c00 &&
-				 (addr & 0x3fu) == 0u && cnt >= 4) ||
-				(addr == 0x218 && cnt >= 4))) {
+		if (op == 1 && addr == 0x800u && cnt >= 2u && split)
+			have = gsp_phys_gr_rt_bind_read(win, n, off, &va, &w, &h,
+							&fmt);
+		if (!have && op == 1 &&
+		    ((addr >= 0x0800 && addr < 0x0c00 &&
+		      (addr & 0x3fu) == 0u && cnt >= 4) ||
+		     (addr == 0x218 && cnt >= 4))) {
 			const u32 *d = &win[off + 1u];
-			u64 va;
-			u32 w, h, fmt;
-			u64 bytes, npages;
-			u32 sdi;
-			u64 alias = 0;
 
 			if (addr == 0x218) {
 				va = ((u64)(d[2] & 0xffu) << 32) |
@@ -31443,10 +31689,17 @@ static void gsp_phys_gr_surface_alias_scan_locked(
 				h = d[3];
 				fmt = d[4];
 			}
-			if (!va || (va & 0xfffu) || fmt != 0xe6u ||
+			have = true;
+		}
+		if (have) {
+			u64 bytes, npages, alias = 0;
+			u32 sdi;
+
+			if (!va || (va & 0xfffu) ||
+			    !(fmt == 0xe6u || (d5 && fmt == 0xd5u)) ||
 			    !w || !h || w > 8192u || h > 8192u)
 				goto next;
-			bytes = (u64)w * 4u * (u64)h;
+			bytes = (u64)w * 4ull * (u64)h;
 			npages = (bytes + GSP_PHYS_PAGE_SIZE - 1) >> 12;
 			if (npages < 2u || npages > 4096u)
 				goto next;
@@ -34809,6 +35062,100 @@ gr_page_unmapped:
 						pr_info("vgsp-gr: SURF-PRELUDE emitted words=%u window=%u h=0x%x push=0x%llx\n",
 							gsp_phys_gr_surf_pre_n,
 							win3d_n,
+							req->h_object,
+							req->push_va);
+					}
+				}
+			}
+		}
+		/*
+		 * rt0-design: deterministic RT0 fallback (sema_gl_rt0_synth).
+		 * Emitted only when the window and the captured SURF prelude
+		 * both lack a colour target.  The group is aliased and patched
+		 * exactly like a client bind, then inserted ahead of the first
+		 * CALL run (a non-draw window is left unchanged).
+		 */
+		if (READ_ONCE(gsp_phys_rmcall_gr_rt0_synth) && !surf_pre_emitted) {
+			u64 tva = READ_ONCE(gsp_phys_gr_rt0_target);
+			u32 tw = READ_ONCE(gsp_phys_gr_rt0_w);
+			u32 th = READ_ONCE(gsp_phys_gr_rt0_h);
+			u32 tf = READ_ONCE(gsp_phys_gr_rt0_fmt);
+			u32 tm = READ_ONCE(gsp_phys_gr_rt0_mem);
+			bool ttd = READ_ONCE(gsp_phys_gr_rt0_td);
+			u32 tat = gsp_phys_gr_vp_insert_off(stream_patch,
+							    win3d_n, 1);
+
+			if (!tva || !tw || !th || tw > 0x4000u ||
+			    th > 0x4000u) {
+				static u32 rt0s_cfg_log;
+
+				if (rt0s_cfg_log < 8u) {
+					rt0s_cfg_log++;
+					pr_info("vgsp-gr: RT0-SYNTH skipped (no target: set sema_gl_rt0_target/w/h) h=0x%x push=0x%llx\n",
+						req->h_object, req->push_va);
+				}
+			} else if (tat >= win3d_n) {
+				static bool rt0s_nd_log;
+
+				if (!rt0s_nd_log) {
+					rt0s_nd_log = true;
+					pr_info("vgsp-gr: RT0-SYNTH skipped (no CALL run; non-draw window) window=%u\n",
+						win3d_n);
+				}
+			} else if (win3d_n +
+				   GSP_PHYS_GR_RT0_BIND_EXT_WORDS + 2u + 8u <=
+				   GSP_PHYS_RMCALL_GR_METHOD_WORDS) {
+				u32 sw[GSP_PHYS_GR_RT0_BIND_EXT_WORDS];
+				u32 out[GSP_PHYS_GR_RT0_BIND_EXT_WORDS + 2u];
+				u32 sn = ttd ? GSP_PHYS_GR_RT0_BIND_EXT_WORDS :
+					       GSP_PHYS_GR_RT0_BIND_WORDS;
+				u32 on = 0, drop = 0, srel;
+				static u32 rt0s_emit_log;
+
+				sw[0] = ttd ? 0x20080200u : 0x20060200u;
+				sw[1] = (u32)(tva >> 32) & 0xffu;
+				sw[2] = (u32)tva & 0xfffffffcu;
+				sw[3] = tw;
+				sw[4] = th;
+				sw[5] = tf;
+				sw[6] = tm;
+				if (ttd) {
+					sw[7] = 1u;
+					sw[8] = 0u;
+				}
+				sw[sn - 2u] = 0x20010487u;
+				sw[sn - 1u] = 0x0fac6881u;
+				gsp_phys_gr_surface_alias_scan_locked(sw, sn, req);
+				srel = gsp_phys_rmcall_gr_3d_patch_window(
+					sw, sn, out, &on, &drop, req, &n_shadow,
+					bar0, epoch);
+				if (on == sn && !drop) {
+					memmove(&stream_patch[tat + on],
+						&stream_patch[tat],
+						(size_t)(win3d_n - tat) * 4u);
+					memcpy(&stream_patch[tat], out,
+					       (size_t)on * 4u);
+					win3d_n += on;
+					if (rt0s_emit_log < 16u) {
+						rt0s_emit_log++;
+						pr_info("vgsp-gr: RT0-SYNTH emitted target=0x%llx %ux%u fmt=0x%x words=%u at=%u window=%u reloc=%u h=0x%x push=0x%llx\n",
+							(unsigned long long)
+							(((u64)(out[1] & 0xffu)
+							  << 32) |
+							 (u64)(out[2] &
+							       0xfffffffcu)),
+							tw, th, tf, on, tat,
+							win3d_n, srel,
+							req->h_object,
+							req->push_va);
+					}
+				} else {
+					static u32 rt0s_skip_log;
+
+					if (rt0s_skip_log < 8u) {
+						rt0s_skip_log++;
+						pr_info("vgsp-gr: RT0-SYNTH skipped (reloc=%u kept=%u drop=%u) h=0x%x push=0x%llx\n",
+							srel, on, drop,
 							req->h_object,
 							req->push_va);
 					}

@@ -2818,6 +2818,31 @@ module_param_named(sema_rel_recover, gsp_sema_rel_recover, bool, 0644);
 MODULE_PARM_DESC(sema_rel_recover, "Recover unreadable CE releases after grace + rescue (default 0)");
 
 /*
+ * UVM CE channel-pool slot model. UVM's GPU semaphore pool allocates the
+ * LOWEST free index and returns it on channel destroy; the live-count rank
+ * only matches on a pristine boot and names another channel's semaphore
+ * once any channel has been freed. Default 1 (pool bitmap rule); 0 restores
+ * the historical count for A/B.
+ */
+module_param_named(sema_pool_slot_model, gsp_sema_pool_slot_model, bool, 0644);
+MODULE_PARM_DESC(sema_pool_slot_model, "Derive a UVM CE channel's pool slot as the lowest free slot (default 1)");
+
+/*
+ * Author a UVM pool channel's tracking release on its pool slot when no push
+ * has decoded a release VA yet (first-submission latch miss). Forward-only,
+ * read-back-verified, queued when the pool page is not translatable.
+ */
+module_param_named(sema_pool_rank_rel, gsp_sema_pool_rank_rel, bool, 0644);
+MODULE_PARM_DESC(sema_pool_rank_rel, "Author a UVM pool channel's tracking release without a decoded VA (default 1)");
+
+/*
+ * Hold window (ms) for that no-decoded-release pool class. 0 keeps the
+ * historical 25 s sema_ce_grace_ms for it as well.
+ */
+module_param_named(sema_pool_grace_ms, gsp_sema_pool_grace_ms, uint, 0644);
+MODULE_PARM_DESC(sema_pool_grace_ms, "CE hold for a UVM pool channel with no decoded release in ms (default 2000)");
+
+/*
  * Skip executing the pushed work (CE memsets/copies) while still applying the
  * semaphore releases. The client only observes releases; skipping the shadow
  * writes removes the per-push execution cost that dominates the context-init

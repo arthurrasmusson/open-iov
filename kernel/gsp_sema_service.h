@@ -334,6 +334,24 @@ extern bool gsp_sema_fake_rel;
 extern bool gsp_sema_rel_recover;
 
 /*
+ * UVM CE channel-pool slot model (sema_pool_slot_model): UVM's semaphore pool
+ * hands out the lowest free index, so a channel's tracking semaphore is not
+ * the live-count rank after any channel has been destroyed. When off, the
+ * historical live-count rank is used for every authored release.
+ */
+extern bool gsp_sema_pool_slot_model;
+
+/*
+ * Author a UVM pool channel's tracking release on its pool slot even when no
+ * push has decoded a release VA (sema_pool_rank_rel): forward-only,
+ * read-back-verified, queued when the pool page is not yet translatable.
+ */
+extern bool gsp_sema_pool_rank_rel;
+
+/* Hold (ms) for that no-decoded-release pool class (sema_pool_grace_ms). */
+extern unsigned gsp_sema_pool_grace_ms;
+
+/*
  * Master diagnostic switch for the per-push/per-doorbell/per-op tracing
  * (module parameter sema_dbg). Off by default so a healthy boot leaves the
  * kernel log quiet; the watch knobs below only take effect while it is on.
@@ -595,6 +613,13 @@ const u32 *gsp_sema_surf_prelude_get(u32 *n, u32 *gen);
  * (base VA + page count of the captured colour target).
  */
 bool gsp_sema_surf_va_get(u64 *va, u32 *npages);
+
+/*
+ * rt0-design: RT0 capture/admission fix bits (sema_gl_rt0_fix). The booter
+ * reads the same state so the alias scan accepts the client's split
+ * 0x800/0x808 bind and the A8B8G8R8 (0xd5) FBO renderbuffer class.
+ */
+bool gsp_sema_gl_rt0_fix(unsigned int bit);
 
 /*
  * SESSION 154 r1510: quarantine the guest code-heap/shader upload that can

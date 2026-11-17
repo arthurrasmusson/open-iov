@@ -550,6 +550,9 @@ struct svc_channel {
 	u32	put_prev;	/* put value at the previous pass (wrap detect) */
 	u64	last_rel_va;	/* last tracking-sem VA seen in a readable push */
 	u32	logged_expected;	/* last pool value logged (rate limit) */
+	bool	pool_rank_rel_log;	/* one line when the pool-slot fallback
+					 * authors a release without a decoded
+					 * VA (sema_pool_rank_rel) */
 	unsigned long rescue_last;	/* rate limit for the full-RAM rescue scan */
 	u32	rescue_fail;	/* consecutive failed rescues for the entry */
 	unsigned long push_hold_until;	/* absolute deadline of the bounded
@@ -2814,6 +2817,82 @@ static bool svc_vaspace_pdb_match(u32 h_vaspace, u64 pdb)
 }
 
 /*
+ * UVM channel-pool slot model (default on). UVM's GPU semaphore pool is a
+ * per-GPU bitmap: uvm_gpu_semaphore_alloc() hands out the LOWEST free index
+ * and uvm_gpu_semaphore_free() returns it, so a channel's tracking semaphore
+ * is the lowest free slot at channel_create - not the count of live channels
+ * with a smaller handle. The count only matches on a pristine boot; after
+ * any channel is destroyed (a GL client exit, an OOM-killed GZDoom, an
+ * earlier CUDA process) the freed slot is reused by the next channel and the
+ * count names another channel's semaphore. Every authored init/recovery
+ * release then lands in a slot the guest never polls and UVM waits forever
+ * at its first push (observed: uvm_page_tree_init -> uvm_push_end_and_wait ->
+ * uvm_tracker_wait_for_entry). A/B: 0 restores the live-count rank.
+ */
+bool gsp_sema_pool_slot_model = true;
+
+/*
+ * Author a UVM CE channel's tracking-semaphore release on its pool slot when
+ * the channel's push pages have never decoded (default on). The decoded
+ * release VA is the fast way to learn the slot, but not the only proof: the
+ * slot follows from the guest's own pool allocation order
+ * (sema_pool_slot_model). Without this, a boot whose first-submission ring
+ * latch misses holds every entry for the full CE grace and then authorises
+ * nothing (svc_fake_release() returns false), so the guest's tracker never
+ * advances. The write stays forward-only and read-back-verified, and falls
+ * back to the pending-release retry queue when the pool page is not
+ * translatable yet.
+ */
+bool gsp_sema_pool_rank_rel = true;
+
+/*
+ * Hold window (ms) for a UVM pool channel entry that has never decoded a
+ * release (sema_pool_rank_rel). The 25 s sema_ce_grace_ms exists so a late
+ * translation can still run the push's work; for this class there is no
+ * decode to wait for and the slot is already known, so the long hold only
+ * delays the guest past its own init deadline (a 12 s CUDA probe times out
+ * while the host is still holding the page-tree push). 0 restores
+ * sema_ce_grace_ms for this class too.
+ */
+unsigned gsp_sema_pool_grace_ms = 2000;
+
+/*
+ * UVM semaphore-pool slot assignment for a CE channel (sema_pool_slot_model).
+ *
+ * UVM's GPU semaphore pool is a per-GPU bitmap: uvm_gpu_semaphore_alloc()
+ * hands out the LOWEST free index and uvm_gpu_semaphore_free() returns the
+ * index (uvm_gpu_semaphore.c, pool_alloc_page/find_first_bit). Every UVM
+ * channel - across all clients of this GPU - therefore owns the lowest free
+ * slot at channel_create, not "the number of live channels with a smaller
+ * handle". The count is only equal on a pristine boot: once any channel has
+ * been destroyed (a GL client exit, an OOM-killed GZDoom, a previous CUDA
+ * process) its slot is reused by the next channel and the count overshoots.
+ * The caller must hold svc.chan_lock. `self` is the handle being
+ * (re-)registered and is excluded so a re-registration keeps its slot.
+ * Returns 0xff when every tracked slot is live (the caller keeps the
+ * historical count).
+ */
+static u8 svc_ce_slot_alloc_locked(struct nv_vgpu_device *vgpu, u32 self)
+{
+	u32 used = 0;
+	u8 s;
+	int k;
+
+	for (k = 0; k < SVC_MAX_CHANNELS; k++) {
+		if (!svc.chan[k].valid || svc.chan[k].vgpu != vgpu ||
+		    !svc.chan[k].engine_type ||
+		    svc.chan[k].h_object == self ||
+		    svc.chan[k].ce_index >= 32)
+			continue;
+		used |= 1u << svc.chan[k].ce_index;
+	}
+	for (s = 0; s < 32; s++)
+		if (!(used & (1u << s)))
+			return s;
+	return 0xff;
+}
+
+/*
  * Register a guest channel. Called from the GSP-RM emulation when the guest
  * driver allocates a channel (the allocation carries the GPFIFO GPU VA, its
  * entry count and the guest-physical USERD/instance blocks), and dropped when
@@ -2995,6 +3074,13 @@ void gsp_sema_service_channel_add(const struct sema_channel_desc *desc)
 		 * svc_ring_autopin / svc_pb_pair). The rank must not count the
 		 * other guest's channels: their handles are independent and
 		 * their allocators interleave.
+		 *
+		 * The tracking-semaphore slot, however, is NOT the live-count
+		 * rank once any channel has been destroyed: UVM's pool is a
+		 * lowest-free bitmap (see svc_ce_slot_alloc_locked), so the
+		 * slot is recomputed with the pool rule when
+		 * sema_pool_slot_model is on. The count stays the fallback for
+		 * a saturated slot table.
 		 */
 		if (desc->engine_type) {
 			u8 rank = 0;
@@ -3005,6 +3091,13 @@ void gsp_sema_service_channel_add(const struct sema_channel_desc *desc)
 				    svc.chan[k].engine_type &&
 				    svc.chan[k].h_object < desc->h_object)
 					rank++;
+			if (gsp_sema_pool_slot_model) {
+				u8 slot = svc_ce_slot_alloc_locked(desc->vgpu,
+								  desc->h_object);
+
+				if (slot < 32)
+					rank = slot;
+			}
 			ch->ce_index = rank;
 		} else {
 			u8 rank = 0;
@@ -3212,11 +3305,12 @@ scrub_done:
 		 * its own. A nonzero handle that never appears in svc.vas[]
 		 * names the discovery gap directly.
 		 */
-		pr_info("sema-svc: channel 0x%x registered gpfifo=0x%llx entries=%u userd=0x%llx eng=%u cid=%u notif=0x%llx vas=0x%x vas_known=%d\n",
+		pr_info("sema-svc: channel 0x%x registered gpfifo=0x%llx entries=%u userd=0x%llx eng=%u cid=%u notif=0x%llx vas=0x%x vas_known=%d ce_slot=%u\n",
 			desc->h_object, desc->gpfifo_va, desc->gpfifo_entries,
 			desc->userd_pa, desc->engine_type, desc->cid,
 			desc->notifier_pa, desc->h_vaspace,
-			svc_vaspace_known(desc->h_vaspace));
+			svc_vaspace_known(desc->h_vaspace),
+			desc->engine_type ? ch->ce_index : 0xffu);
 	}
 	else
 		pr_warn_ratelimited("sema-svc: channel 0x%x dropped: channel table full (%d)\n",
@@ -12546,10 +12640,22 @@ static bool svc_gl_window_rt_valid(const u8 *buf, u32 len, u32 start_off,
 
 			if (k && op != 1u && op != 3u)
 				break;
+			/*
+			 * rt0-design (bit 0): span is 1+cnt, so k==cnt would
+			 * read the NEXT run's header as this run's last data
+			 * word (st1: WIDTH read as the 0x20060202 header of
+			 * the second half of the bind; with at_off==len it is
+			 * also a 4-byte over-read).  The run owns k<cnt.
+			 */
+			if (k && k >= cnt && gsp_sema_gl_rt0_fix(1u))
+				break;
 			if (k)
 				memcpy(&v, buf + o + 4u + k * 4u, 4);
 			else if (op == 4u)
 				v = (h >> 16) & 0x1fffu;
+			else if ((op == 1u || op == 3u) && cnt &&
+				 gsp_sema_gl_rt0_fix(1u))
+				memcpy(&v, buf + o + 4u, 4);
 			else
 				continue;
 			for (j = 0; j < 4u; j++) {
@@ -12671,10 +12777,22 @@ static bool svc_gl_window_rt_first_valid(const u8 *buf, u32 len, u32 start_off,
 
 			if (k && op != 1u && op != 3u)
 				break;
+			/*
+			 * rt0-design (bit 0): span is 1+cnt, so k==cnt would
+			 * read the NEXT run's header as this run's last data
+			 * word (st1: WIDTH read as the 0x20060202 header of
+			 * the second half of the bind; with at_off==len it is
+			 * also a 4-byte over-read).  The run owns k<cnt.
+			 */
+			if (k && k >= cnt && gsp_sema_gl_rt0_fix(1u))
+				break;
 			if (k)
 				memcpy(&v, buf + o + 4u + k * 4u, 4);
 			else if (op == 4u)
 				v = (h >> 16) & 0x1fffu;
+			else if ((op == 1u || op == 3u) && cnt &&
+				 gsp_sema_gl_rt0_fix(1u))
+				memcpy(&v, buf + o + 4u, 4);
 			else
 				continue;
 			for (j = 0; j < 4u; j++) {
@@ -12753,6 +12871,41 @@ static bool svc_gl_rtp = true;
 module_param_named(sema_gl_win_rt_persist, svc_gl_rtp, bool, 0644);
 MODULE_PARM_DESC(sema_gl_win_rt_persist,
 	"Remember the last valid colour-target bind from any trusted push and admit beef draw windows on that persisted state (default 1)");
+
+/*
+ * rt0-design (2026-11-17, st1/gl7 evidence): the client's colour-target
+ * bind is emitted as TWO adjacent INC runs on the C597 class -
+ * SET_COLOR_TARGET_A/B (0x800, cnt=2: A=offset_upper, B=offset_lower)
+ * followed by WIDTH..ARRAY_PITCH (0x808, cnt=4..6: W, H, FORMAT, MEMORY
+ * [, THIRD_DIMENSION, ARRAY_PITCH]) - and the shim FBO's RGBA8
+ * renderbuffer uses A8B8G8R8 (fmt 0xd5), not the X screen's X8R8G8B8
+ * (0xe6).  st1 carries exactly that bind in the EGL push (raw[112]:
+ * 20010487 0fac6881 20020200 00000001 20217000 20060202 00000280
+ * 000001e0 000000d5 00000040 00000001 00000000).
+ *
+ * Bit 0: the RT run walkers record the k=0 data word of an incrementing
+ *        run.  The first data word belongs to the header's method m0; the
+ *        legacy walk skipped it, so a bind whose second run starts at
+ *        0x808 never yielded WIDTH and neither the persistence nor the
+ *        first-valid gate could store the group (st1 RT-ADMIT-BLOCK
+ *        mask=0x0 despite the complete bind above).
+ * Bit 1: the surface capture merges the split A/B + W..PITCH pair into
+ *        one 0x800 INC run and accepts fmt 0xd5 beside 0xe6.
+ * Bit 2: admit a beef draw window that carries a real draw marker even
+ *        when no bind exists in the window or the persistence; the booter
+ *        then supplies RT0 from the captured SURF prelude (or from the
+ *        explicit sema_gl_rt0_* synth).
+ * Default 0 = byte-identical legacy.
+ */
+static uint svc_gl_rt_fix;
+module_param_named(sema_gl_rt0_fix, svc_gl_rt_fix, uint, 0644);
+MODULE_PARM_DESC(sema_gl_rt0_fix,
+	"RT0 capture/admission fix bits: 1 = scan the first data word of incrementing runs, 2 = merge the split 0x800/0x808 bind and accept fmt 0xd5, 4 = admit a draw marker without a bind (booter supplies RT0); default 0 = legacy");
+
+bool gsp_sema_gl_rt0_fix(unsigned int bit)
+{
+	return (READ_ONCE(svc_gl_rt_fix) & bit) != 0u;
+}
 
 static bool svc_gl_rtp_valid(void)
 {
@@ -12912,10 +13065,22 @@ static void svc_gl_rt_note(const u8 *buf, u32 len, u64 h, u64 push)
 
 			if (k && op != 1u && op != 3u)
 				break;
+			/*
+			 * rt0-design (bit 0): span is 1+cnt, so k==cnt would
+			 * read the NEXT run's header as this run's last data
+			 * word (st1: WIDTH read as the 0x20060202 header of
+			 * the second half of the bind; with at_off==len it is
+			 * also a 4-byte over-read).  The run owns k<cnt.
+			 */
+			if (k && k >= cnt && gsp_sema_gl_rt0_fix(1u))
+				break;
 			if (k)
 				memcpy(&v, buf + o + 4u + k * 4u, 4);
 			else if (op == 4u)
 				v = (hh >> 16) & 0x1fffu;
+			else if ((op == 1u || op == 3u) && cnt &&
+				 gsp_sema_gl_rt0_fix(1u))
+				memcpy(&v, buf + o + 4u, 4);
 			else
 				continue;
 			for (j = 0; j < 4u; j++) {
@@ -13020,6 +13185,26 @@ static bool svc_gl_window_drawwin_ok(const u8 *buf, u32 len, u32 start_off,
 		if (call0_adm_log < 16u) {
 			call0_adm_log++;
 			pr_info("sema-gl: 3D mark admitted (CALL(0) 0x3800 draw marker) start=0x%x at=0x%x win=%u words\n",
+				start_off, at_off,
+				at_off > start_off ?
+					(at_off - start_off) / 4u : 0u);
+		}
+		return true;
+	}
+	/*
+	 * rt0-design (bit 2): the desktop lane may arrive on a channel with
+	 * no bind in this push and no captured bind at all (st1
+	 * RT-ADMIT-BLOCK mask=0x0).  Admit on the real draw marker and let
+	 * the booter supply RT0 (captured SURF prelude, else the explicit
+	 * sema_gl_rt0_* synth); with neither the replay still retires with
+	 * no enabled target, which is the legacy outcome.
+	 */
+	if (gsp_sema_gl_rt0_fix(4u) && svc_gl_win_has_draw(buf, len)) {
+		static u32 rt_fix_adm_log;
+
+		if (rt_fix_adm_log < 16u) {
+			rt_fix_adm_log++;
+			pr_info("sema-gl: 3D mark admitted (RT0-FIX: draw marker, no local/persisted bind; booter supplies RT0) start=0x%x at=0x%x win=%u words\n",
 				start_off, at_off,
 				at_off > start_off ?
 					(at_off - start_off) / 4u : 0u);
@@ -22273,6 +22458,55 @@ int gsp_sema_surf_clean_restore(u64 va, u64 npages)
 	return (int)changed;
 }
 
+/*
+ * rt0-design (bit 1): read a C597 colour-target bind at @off.  The client
+ * emits either one INC run at 0x800 with >=5 data words (legacy X-screen
+ * form) or two adjacent runs: 0x800 cnt=2 (A,B) + 0x808 cnt=4..6
+ * (W,H,FORMAT,MEMORY[,THIRD_DIMENSION,ARRAY_PITCH]).  Fills v[0..7] with
+ * the 0x800..0x81c data words and returns the source span in *span_out.
+ */
+static bool svc_surf_bind_read(const u8 *buf, u32 len, u32 off, u32 *span_out,
+			       u32 *v, bool *split)
+{
+	u32 hdr, op, cnt, addr, span, hdr2, op2, cnt2, addr2, span2, n;
+
+	for (n = 0; n < 8u; n++)
+		v[n] = 0;
+	*span_out = 1u;
+	*split = false;
+	if (!buf || off + 4u > len)
+		return false;
+	memcpy(&hdr, buf + off, 4);
+	op = (hdr >> 29) & 7u;
+	cnt = (hdr >> 16) & 0xfffu;
+	addr = (hdr & 0x1fffu) << 2;
+	if (op != 1u || addr < 0x800u || addr >= 0xc00u ||
+	    (addr & 0x3fu) != 0u || cnt < 2u || cnt > 15u ||
+	    (u64)off + 4u + (u64)cnt * 4u > (u64)len)
+		return false;
+	span = 1u + cnt;
+	memcpy(v, buf + off + 4u, (cnt > 8u ? 8u : cnt) * 4u);
+	*span_out = span;
+	if (cnt >= 5u)
+		return true;
+	if (!gsp_sema_gl_rt0_fix(2u) || cnt != 2u)
+		return false;
+	if ((u64)off + (u64)span * 4u + 4u > (u64)len)
+		return false;
+	memcpy(&hdr2, buf + off + span * 4u, 4);
+	op2 = (hdr2 >> 29) & 7u;
+	cnt2 = (hdr2 >> 16) & 0xfffu;
+	addr2 = (hdr2 & 0x1fffu) << 2;
+	if (op2 != 1u || addr2 != addr + 8u || cnt2 < 4u || cnt2 > 6u ||
+	    (u64)off + (u64)(span + 1u + cnt2) * 4u > (u64)len)
+		return false;
+	span2 = 1u + cnt2;
+	memcpy(&v[2], buf + off + span * 4u + 4u, cnt2 * 4u);
+	*span_out = span + span2;
+	*split = true;
+	return true;
+}
+
 static void svc_surf_prelude_capture(struct nv_vgpu_device *vgpu,
 				      const u8 *buf, u32 len, u32 h_vaspace,
 				      u32 h_object, u64 push_va)
@@ -22282,8 +22516,9 @@ static void svc_surf_prelude_capture(struct nv_vgpu_device *vgpu,
 	if (!READ_ONCE(svc_surf_pre_flag))
 		return;
 	while (off + 4u <= len) {
-		u32 hdr, op, cnt, addr, span = 1u, k, n;
-		u32 v[5] = { 0, 0, 0, 0, 0 };
+		u32 hdr, op, cnt, addr, run_span = 1u, span, n, k;
+		u32 v[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+		bool merged = false, split_bind = false;
 		u64 va, bytes, npages, sig;
 
 		memcpy(&hdr, buf + off, 4);
@@ -22293,29 +22528,75 @@ static void svc_surf_prelude_capture(struct nv_vgpu_device *vgpu,
 		if ((op == 1u || op == 3u || op == 5u) && cnt) {
 			if ((u64)off + 4u + (u64)cnt * 4u > (u64)len)
 				break;
-			span = 1u + cnt;
+			run_span = 1u + cnt;
 		}
-		if (op != 1u || cnt < 5u || cnt >= SVC_SURF_PRE_WORDS ||
-		    addr < 0x800u || addr >= 0xc00u ||
-		    (addr & 0x3fu) != 0u) {
-			off += span * 4u;
+		span = run_span;
+		if (op != 1u || addr < 0x800u || addr >= 0xc00u ||
+		    (addr & 0x3fu) != 0u ||
+		    !svc_surf_bind_read(buf, len, off, &span, v,
+					&split_bind)) {
+			off += run_span * 4u;
 			continue;
 		}
-		for (k = 0; k < 5u; k++)
-			memcpy(&v[k], buf + off + 4u + 4u * k, 4);
 		va = ((u64)(v[0] & 0xffu) << 32) | (u64)(v[1] & 0xfffff000u);
 		bytes = (u64)v[2] * 4ull * (u64)v[3];
 		npages = (bytes + 4095ull) >> 12;
-		if (!va || (va & 0xfffu) || v[4] != 0xe6u || !v[2] || !v[3] ||
-		    v[2] > 8192u || v[3] > 8192u || npages < 2ull ||
-		    npages > 4096ull) {
+		if (!va || (va & 0xfffu) ||
+		    !(v[4] == 0xe6u ||
+		      (gsp_sema_gl_rt0_fix(2u) && v[4] == 0xd5u)) ||
+		    !v[2] || !v[3] || v[2] > 8192u || v[3] > 8192u ||
+		    npages < 2ull || npages > 4096ull) {
 			off += span * 4u;
 			continue;
 		}
-		n = span;
-		if (n > SVC_SURF_PRE_WORDS)
-			n = SVC_SURF_PRE_WORDS;
-		sig = svc_mme_run_sig(buf + off, n, hdr);
+		/*
+		 * rt0-design: flatten the split form into the client's own
+		 * full 8-method group so the SURF-PRELUDE replay and the
+		 * booter's alias scan see one surface-class run.  The legacy
+		 * single-run capture stays byte-for-byte.
+		 */
+		if (gsp_sema_gl_rt0_fix(2u) && split_bind) {
+			u32 fv[8];
+
+			for (k = 0; k < 8u; k++)
+				fv[k] = v[k];
+			/*
+			 * Only the FBO class (0xd5) gets the THIRD_DIMENSION=1
+			 * form when the client omitted 0x818; the X screen's
+			 * 0xe6 bind keeps the client's own 0/0.
+			 */
+			if (!fv[6] && !fv[7] && v[4] == 0xd5u)
+				fv[6] = 1u;
+			/*
+			 * The FBO class also needs SET_CT_SELECT (0x121c) to
+			 * enable target0; the client's own select run sits just
+			 * before the bind.  Emit it with the flattened group so
+			 * a window that carries neither (the desktop lane) gets
+			 * an enabled target.  count=1, target0=0 -> 0x0fac6881.
+			 */
+			if (addr == 0x800u && v[4] == 0xd5u) {
+				svc_surf_pre_buf[0] = 0x20010487u;
+				svc_surf_pre_buf[1] = 0x0fac6881u;
+				svc_surf_pre_buf[2] = 0x20000000u |
+						      (8u << 16) | (addr >> 2);
+				memcpy(&svc_surf_pre_buf[3], fv, sizeof(fv));
+				n = 3u + 8u;
+			} else {
+				svc_surf_pre_buf[0] = 0x20000000u |
+						     (8u << 16) | (addr >> 2);
+				memcpy(&svc_surf_pre_buf[1], fv, sizeof(fv));
+				n = 1u + 8u;
+			}
+			merged = true;
+		} else {
+			n = span;
+			if (n > SVC_SURF_PRE_WORDS)
+				n = SVC_SURF_PRE_WORDS;
+			for (k = 0; k < n; k++)
+				memcpy(&svc_surf_pre_buf[k], buf + off + 4u * k,
+				       4);
+		}
+		sig = svc_mme_run_sig(buf + off, span, hdr);
 		if (n == svc_surf_pre_n && sig == svc_surf_pre_sig) {
 			off += span * 4u;
 			continue;
@@ -22335,8 +22616,6 @@ static void svc_surf_prelude_capture(struct nv_vgpu_device *vgpu,
 			if (chosen)
 				h_vaspace = chosen;
 		}
-		for (k = 0; k < n; k++)
-			memcpy(&svc_surf_pre_buf[k], buf + off + 4u * k, 4);
 		WRITE_ONCE(svc_surf_pre_n, n);
 		svc_surf_pre_sig = sig;
 		svc_surf_pre_va = va;
@@ -22348,11 +22627,11 @@ static void svc_surf_prelude_capture(struct nv_vgpu_device *vgpu,
 		WRITE_ONCE(svc_surf_pre_gen, svc_surf_pre_gen + 1);
 		if (svc_surf_pre_log < 8) {
 			svc_surf_pre_log++;
-			pr_info("sema-surf-pre: captured gen=%u words=%u va=0x%llx %ux%u fmt=0x%x hdr=%08x vas=0x%x owner=%s h=0x%x push=0x%llx\n",
+			pr_info("sema-surf-pre: captured gen=%u words=%u va=0x%llx %ux%u fmt=0x%x hdr=%08x vas=0x%x owner=%s split=%u h=0x%x push=0x%llx\n",
 				svc_surf_pre_gen, n, va, v[2], v[3], v[4],
 				hdr, h_vaspace,
 				svc_surf_owner_name(h_object), h_object,
-				push_va);
+				merged ? 1u : 0u, push_va);
 		}
 		svc_surf_clean_snapshot(vgpu, va, (u32)npages, h_vaspace);
 		off += span * 4u;
@@ -29185,7 +29464,15 @@ static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 		goto miss;
 	}
 
-	maxn = min_t(u32, 8u, entries - start);
+	/*
+	 * A freshly re-created DDX ring has no consumed prefix yet
+	 * (last_get == 0) but may already carry the client's tracker/NOP
+	 * pushes in its first slots.  Scan a wider head for that case so
+	 * the guest-authored release is found without a USERD latch; a
+	 * channel that has already consumed entries keeps the original
+	 * bounded 8-slot scan.
+	 */
+	maxn = min_t(u32, start ? 8u : 32u, entries - start);
 	for (idx = 0; idx < maxn; idx++) {
 		u8 ent[SVC_GPFIFO_ENTRY_SIZE];
 		u32 e0, e1, mark;
@@ -29653,11 +29940,13 @@ static int svc_chan_userd(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 
 	for (i = 0; i < nc; i++) {
 		bool loose = !ch->engine_type && ch->gpfifo_entries > 1024;
+		int prc;
 
 		if (!cand[i])
 			continue;
-		if (!svc_userd_probe_ex(vgpu, cand[i], as[i],
-					ch->gpfifo_entries, put, get, loose)) {
+		prc = svc_userd_probe_ex(vgpu, cand[i], as[i],
+					 ch->gpfifo_entries, put, get, loose);
+		if (!prc) {
 			/*
 			 * SESSION 153-CONTINUED-44 (r1026): a GR kernel
 			 * channel's candidate read of (put == 0, arbitrary
@@ -29680,6 +29969,37 @@ static int svc_chan_userd(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 			 * (idle 0/0 acceptance is a documented CE case).
 			 */
 			if (!ch->engine_type && !*put) {
+				/*
+				 * r1780 (X/DDX re-registration lottery): the
+				 * X server's declared FBMEM control page is
+				 * the driver's own USERD.  It legitimately
+				 * reads 0/0 until the client publishes its
+				 * first push; skipping it (the r1026 GR
+				 * rule) sent the DDX family to the RAM/FB
+				 * lookalike scans, which adopted a frozen
+				 * foreign block (x1: 0x7bf2bd00 SYS
+				 * put=65536 vs declared 0x70400 FB) and
+				 * starved the tracker decode ("Failed to
+				 * idle DMA").  Accept the declared FB block
+				 * while idle for the DDX family only; the
+				 * pump follows the client's PUT and the
+				 * head-decode fallback above covers the
+				 * window before the first publish.
+				 */
+				if ((prc == 0 || prc == -EAGAIN ||
+				     (prc == -EINVAL && *put == 0)) &&
+				    svc_userd_ddx_family(ch) &&
+				    ch->userd_reg && ch->userd_pa &&
+				    as[i] == SVC_APERTURE_FB &&
+				    cand[i] == ch->userd_pa) {
+					ch->userd_as = as[i];
+					ch->userd_ok = true;
+					ch->last_get = 0;
+					pr_info("sema-chan: DDX declared USERD h=0x%x ADOPT pa=0x%llx as=%u put=%u get=%u (idle control page accepted; client publishes on first push)\n",
+						ch->h_object, cand[i], as[i],
+						*put, *get);
+					return 0;
+				}
 				if (svc_zero_put_skip_log < 32) {
 					svc_zero_put_skip_log++;
 					pr_info("sema-chan: userd candidate 0x%llx/%u skipped for h=0x%x (put=0 get=%u; not a published block)\n",
@@ -36510,11 +36830,12 @@ static void svc_init_expected_payload(struct nv_vgpu_device *vgpu,
 {
 	/*
 	 * The exact slot is the release VA this channel's last decoded push
-	 * carried. Until one is decoded, the rank-derived VA is a guess (the
-	 * UVM pool index is allocated in channel creation order, not by
-	 * rank); it is only used to seed the expectation early. Once a push
-	 * decodes, last_rel_va is the authoritative slot and the expectation
-	 * (and the automatic recovery write) follows it.
+	 * carried. Until one is decoded, the slot follows the pool model
+	 * (sema_pool_slot_model: the lowest free index, exactly UVM's
+	 * uvm_gpu_semaphore_alloc() rule) instead of the live-count rank, and
+	 * is used to seed the expectation early. Once a push decodes,
+	 * last_rel_va is the authoritative slot and the expectation (and the
+	 * automatic recovery write) follows it.
 	 */
 	u64 pool_va;
 	u64 pa = 0;
@@ -36576,6 +36897,23 @@ static void svc_init_expected_payload(struct nv_vgpu_device *vgpu,
 			ch->h_object, ch->ce_index, pool_va, cur,
 			ch->expected_sem_payload);
 	}
+}
+
+/*
+ * Effective hold for a CE entry whose release has not decoded yet.
+ * sema_pool_grace_ms applies only to a UVM pool channel that has never
+ * decoded a release: the slot is already named by the pool-slot model and
+ * there is no late decode the long sema_ce_grace_ms is waiting for, so the
+ * hold would only park the guest past its own init deadline. Every other
+ * entry keeps the historical CE grace (its decode or work can still land).
+ */
+static unsigned svc_ce_grace_ms_eff(const struct svc_channel *ch)
+{
+	if (gsp_sema_pool_grace_ms && gsp_sema_pool_rank_rel &&
+	    gsp_sema_pool_slot_model && !ch->last_rel_va &&
+	    ch->ce_index < 32 && svc_ce_uvm_pool_channel(ch))
+		return gsp_sema_pool_grace_ms;
+	return gsp_sema_ce_grace_ms;
 }
 
 /*
@@ -36743,15 +37081,17 @@ static void svc_counter_publish(struct nv_vgpu_device *vgpu,
  * channel last released to. That slot is push/CE-side evidence: the decoded
  * release VA itself (uvm_channel_tracking_semaphore_get_gpu_va() =
  * pool-page GPU VA + semaphore->index * 4; gsp_sema_service.c pool-wr lines
- * show one slot per CE channel). The pool index is allocated by UVM in
- * channel creation order and does NOT generally match the channel rank, so
- * the rank-derived VA (`0x121000000 + 4*ce_index`) is a guess: it is only
- * used when the operator explicitly asked for it via gsp_sema_fake_rel /
- * gsp_sema_rel_recover. The automatic recovery path (no module parameter)
- * requires the decoded VA and never writes into an unproven slot.
+ * show one slot per CE channel). Until one push decodes, the slot follows
+ * from UVM's own pool allocation rule (sema_pool_slot_model: lowest free
+ * index at channel_create), so sema_pool_rank_rel may author the release on
+ * that slot for a UVM pool channel without a decoded VA; a boot whose
+ * first-submission latch misses would otherwise never deliver a release.
+ * Non-pool channels still require the operator parameters (gsp_sema_fake_rel
+ * / gsp_sema_rel_recover); the automatic path never writes into an unproven
+ * slot for them.
  *
  * Returns false only when there is no exact slot to fall back on at all
- * (no decoded release VA and no operator-selected rank guess). A known
+ * (no decoded release VA and no pool-slot model for this channel). A known
  * slot is always acknowledged: when its page is not translatable the
  * expected write is queued for the pending-release retry pass, the
  * expectation still advances and the caller consumes the GPFIFO entry.
@@ -36772,9 +37112,26 @@ static bool svc_fake_release(struct nv_vgpu_device *vgpu, struct svc_channel *ch
 
 	pool_va = ch->last_rel_va;
 	if (!pool_va) {
-		if (!gsp_sema_fake_rel && !gsp_sema_rel_recover)
+		/*
+		 * No push on this channel has ever decoded a release. A UVM
+		 * CE channel still owns the pool slot the slot model assigned
+		 * (sema_pool_slot_model); authoring it is the only way a
+		 * latch-miss boot can advance the guest's tracker. Only that
+		 * narrow class is admitted implicitly - other channels keep
+		 * the operator gates, and an unknown slot (slot model off, or
+		 * ce_index outside the tracked range) still refuses.
+		 */
+		if (!gsp_sema_fake_rel && !gsp_sema_rel_recover &&
+		    !(gsp_sema_pool_rank_rel && gsp_sema_pool_slot_model &&
+		      ch->ce_index < 32 && svc_ce_uvm_pool_channel(ch)))
 			return false;
 		pool_va = 0x121000000ULL + 4ULL * ch->ce_index;
+		if (!ch->pool_rank_rel_log &&
+		    !gsp_sema_fake_rel && !gsp_sema_rel_recover) {
+			ch->pool_rank_rel_log = true;
+			pr_info("sema-poolrel: h=0x%x rank=%u va=0x%llx (no decoded release; pool-slot model authors it)\n",
+				ch->h_object, ch->ce_index, pool_va);
+		}
 	}
 	deliver = ch->expected_sem_payload;
 
@@ -36829,6 +37186,19 @@ static bool svc_fake_release(struct nv_vgpu_device *vgpu, struct svc_channel *ch
 					svc_pool_boot_fanout(vgpu,
 							     ch->h_object,
 							     pool_va, nv);
+					/*
+					 * CONT.373: the guest may poll the
+					 * pool through any published VAS;
+					 * the verified resolver names only
+					 * one page, so fan the same
+					 * forward-only value out to every
+					 * translation, exactly like the
+					 * decoded-release path
+					 * (svc_sem_write) does.
+					 */
+					svc_pool_write_all_vas(vgpu,
+							       ch->h_object,
+							       pool_va, nv);
 				}
 				svc.releases_applied++;
 				if (!gsp_sema_fake_rel)
@@ -47745,11 +48115,49 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 			 * run for the fresh ring; decode its head directly
 			 * (same gated/rate-limited path as the missing-
 			 * USERD case above).
+			 *
+			 * r1780: a re-registered DDX channel starts with
+			 * last_get == 0 too, while its ring head already
+			 * carries the tracker pushes (x1: 26 decoded
+			 * entries, head 0x120010000 len=4; the USERD
+			 * stayed on a foreign block at put=0).  The
+			 * last_get guard alone kept the head decode off
+			 * for exactly that case, so the client's release
+			 * was never applied.  Let the DDX family decode a
+			 * plausible ring head even when nothing has been
+			 * consumed yet; the function is bounded and only
+			 * runs when sema_ddx_tracker_auth is enabled.
 			 */
-			if (!put && ch->last_get)
-				svc_ddx_head_decode(vgpu, ch,
-						    rrc ? 0 : ring_pa,
-						    rrc ? -1 : ring_ap);
+			if (!put) {
+				bool head = ch->last_get != 0;
+
+				if (!head && svc_userd_ddx_family(ch) &&
+				    ring_pa && !rrc) {
+					u8 he[8];
+					u32 h0, h1;
+					u64 hva;
+					u32 hlen;
+
+					if (!svc_read_ap(vgpu, ring_pa,
+							 ring_ap, he,
+							 sizeof(he))) {
+						memcpy(&h0, he, 4);
+						memcpy(&h1, he + 4, 4);
+						hva = ((u64)(h1 & 0xff) << 32) |
+						      (u64)(h0 & 0xfffffffc);
+						hlen = ((h1 >> 10) &
+							0x1fffff) << 2;
+						head = hva >= 0x120000000ULL &&
+						       hva < 0x121000000ULL &&
+						       hlen >= 4 &&
+						       hlen <= 0x10000;
+					}
+				}
+				if (head)
+					svc_ddx_head_decode(vgpu, ch,
+							    rrc ? 0 : ring_pa,
+							    rrc ? -1 : ring_ap);
+			}
 		}
 
 		/*
@@ -48480,7 +48888,7 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 		 */
 		if (ch->engine_type && ch->defer_since && ch->entry_want &&
 		    time_after_eq(jiffies, ch->defer_since +
-				  msecs_to_jiffies(gsp_sema_ce_grace_ms))) {
+				  msecs_to_jiffies(svc_ce_grace_ms_eff(ch)))) {
 			if (!svc_entry_want_reached(vgpu, ch)) {
 				pr_info_ratelimited("sema-chan: watchdog re-seed h=0x%x rank=%u want=%u expected=%u (slot lags)\n",
 					ch->h_object, ch->ce_index,
@@ -50403,7 +50811,7 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 											jiffies;
 									if (time_before(jiffies,
 											ch->defer_since +
-											msecs_to_jiffies(gsp_sema_ce_grace_ms))) {
+											msecs_to_jiffies(svc_ce_grace_ms_eff(ch)))) {
 										svc.gpfifo_held++;
 										svc.gpfifo_nomap++;
 										kfree(pb);
@@ -50411,7 +50819,7 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 									}
 									pr_info("sema-chan: skipping stale entry h=0x%x va=0x%llx len=%u after %u ms grace\n",
 										ch->h_object, va, len,
-										gsp_sema_ce_grace_ms);
+										svc_ce_grace_ms_eff(ch));
 									/*
 									 * Grace expired: deliver through the
 									 * exact-slot fallback and consume the
@@ -50616,7 +51024,7 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 									jiffies;
 							if (time_before(jiffies,
 									ch->defer_since +
-									msecs_to_jiffies(gsp_sema_ce_grace_ms))) {
+									msecs_to_jiffies(svc_ce_grace_ms_eff(ch)))) {
 								svc.gpfifo_held++;
 								svc.gpfifo_nomap++;
 								kfree(pb);
@@ -50770,7 +51178,7 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 									jiffies;
 							if (time_before(jiffies,
 									ch->defer_since +
-									msecs_to_jiffies(gsp_sema_ce_grace_ms))) {
+									msecs_to_jiffies(svc_ce_grace_ms_eff(ch)))) {
 								svc.gpfifo_held++;
 								svc.gpfifo_nomap++;
 								kfree(pb);
@@ -50778,7 +51186,7 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 							}
 							pr_info("sema-chan: skipping stale entry h=0x%x va=0x%llx len=%u after %u ms grace\n",
 								ch->h_object, va, len,
-								gsp_sema_ce_grace_ms);
+								svc_ce_grace_ms_eff(ch));
 							{
 								u64 faked_before =
 									svc.releases_faked;
