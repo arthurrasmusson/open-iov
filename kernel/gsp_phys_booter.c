@@ -19326,6 +19326,22 @@ module_param_named(sema_gl_vs_autobind, gsp_phys_rmcall_gr_vs_autobind,
 MODULE_PARM_DESC(sema_gl_vs_autobind,
 	"Scan the release launch's tracked data pages for the 24x20 B float2 vertex payload and bind VS0 to it (0=off, 1=scan+log, 2=bind; default 0)");
 
+/*
+ * eng90 (draw-state E1): the normal pack-complete replay path has no
+ * release-save/release-fill step, so the captured VERTEX_STREAM_TURING
+ * bind (MME CALL(2) -> 0x3810) and the stream 0 FORMAT/ADDRESS pair
+ * (0x1c00/0x600) are never emitted.  A forced DRAW_IAB (slot-0 A/B)
+ * then fetches vertices from an unbound/stale stream (c807/c812 shape)
+ * and the draw cannot store.  Prepend the runs the release_fill builder
+ * emits (0x1c00 pair + 0x600 size, plus the 0x3810 call when its payload
+ * was captured) to a beef window that carries none.  Default 0.
+ */
+static bool gsp_phys_rmcall_gr_vs_prelude;
+module_param_named(sema_gl_vs_prelude, gsp_phys_rmcall_gr_vs_prelude,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_vs_prelude,
+	"Prepend the VTG stream bind (0x1c00 pair + 0x600 size + 0x3810 CALL(2) when captured) to a replayed beef 3D window that carries none (default 0; A/B for the forced-DRAW_IAB pixel experiment)");
+
 #define GSP_PHYS_VS_STRIDE 20u
 #define GSP_PHYS_VS_COUNT 24u
 #define GSP_PHYS_VS_BYTES (GSP_PHYS_VS_STRIDE * GSP_PHYS_VS_COUNT)
@@ -26681,6 +26697,52 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 						imm, addr, src,
 						req->h_object,
 						req->stream_rel, op);
+					/*
+					 * eng90: name the body the call
+					 * actually executes.  The 570.144
+					 * direct-GL client's draw rides in
+					 * the CALL(0) body; when the pack
+					 * still holds the 573-word setup
+					 * capture, IR 0 is the golden
+					 * SETUP_FIXED_CONST body and the
+					 * call is a no-op for the draw.
+					 * same0=1 is that stale case;
+					 * same0=0 with real words means the
+					 * client draw body is resident.
+					 */
+					if (op == 4u &&
+					    addr * 3u + 6u <=
+					    ARRAY_SIZE(gsp_phys_gr_mme_ir_pack)) {
+						static u32 call0_body_log;
+						const u32 *gw0 = NULL;
+						u32 g0e = 0, g0n = 0;
+						u32 bw = addr * 3u;
+						bool g0 = gsp_phys_gr_golden_slot(
+							0u, &g0e, &gw0, &g0n);
+						bool same0 = g0 && g0n >= 6u &&
+							!memcmp(&gsp_phys_gr_mme_ir_pack[bw],
+								gw0,
+								6u * 4u);
+
+						if (call0_body_log < 8u) {
+							call0_body_log++;
+							pr_info("vgsp-gr: MME-CALL0-BODY addr=0x%x src=%s cov=%u w0..5=%08x %08x %08x %08x %08x %08x golden0-same=%u%s h=0x%x push=0x%llx\n",
+								addr, src,
+								gsp_sema_mme_ir_covered(addr),
+								gsp_phys_gr_mme_ir_pack[bw],
+								gsp_phys_gr_mme_ir_pack[bw + 1u],
+								gsp_phys_gr_mme_ir_pack[bw + 2u],
+								gsp_phys_gr_mme_ir_pack[bw + 3u],
+								gsp_phys_gr_mme_ir_pack[bw + 4u],
+								gsp_phys_gr_mme_ir_pack[bw + 5u],
+								same0 ? 1u : 0u,
+								same0 ?
+								" (setup body; draw absent)" :
+								"",
+								req->h_object,
+								req->push_va);
+						}
+					}
 					if (op == 4u &&
 					    READ_ONCE(
 					     gsp_phys_rmcall_gr_call0_unmapped_drop) &&
@@ -35048,6 +35110,100 @@ gr_page_unmapped:
 				emit_j0 ? 1u : 0u, emit_j2 ? 1u : 0u,
 				emit_j4 ? 1u : 0u, emit_j5 ? 1u : 0u,
 				req->h_object, req->push_va);
+		}
+		/*
+		 * eng90 (draw-state E1): the normal replay path never runs
+		 * the release_fill VS prepend, so a forced DRAW_IAB in this
+		 * window has no bound vertex stream.  Emit the stream 0
+		 * FORMAT/ADDRESS pair and SIZE (and the 0x3810 CALL(2) when
+		 * the sticky client payload exists) before the window.  The
+		 * block goes through the same relocation pass as the window;
+		 * fail closed (skip only the prepend) if an operand cannot
+		 * be relocated.  Beef-only, default 0.
+		 */
+		if (READ_ONCE(gsp_phys_rmcall_gr_vs_prelude) && beef_lane &&
+		    stream3d && !release) {
+			u32 vcall[5], vin[16], vout[16];
+			u32 von = 0, vodrop = 0, vrel = 0, vn = 0;
+			u32 vrel_exp = 0, voff = 0;
+			u64 vbase = 0, vend = 0;
+			bool have_call = false, have = false;
+			static u32 vs_pre_log, vs_pre_scan_n;
+
+			if (gsp_sema_gl_vs_call(vcall) && !vcall[1] &&
+			    !vcall[3] && vcall[4] >= 0x1000u &&
+			    !(vcall[4] & 3u)) {
+				vbase = vcall[4];
+				vend = vcall[2] > vbase ? vcall[2] : 0;
+				have_call = true;
+				have = true;
+			} else if (vs_pre_scan_n < 4u) {
+				vs_pre_scan_n++;
+				have = gsp_phys_gr_vs_scan(req, &vbase,
+							   &voff) != 0u;
+			}
+			if (have && vbase <= 0xffffffffULL &&
+			    win3d_n + 13u <=
+			    GSP_PHYS_RMCALL_GR_METHOD_WORDS) {
+				u32 vsz = (vend > vbase &&
+					   vend - vbase <= 0x1000000u) ?
+					  (u32)(vend - vbase) : 0x00100000u;
+
+				vin[vn++] = (1u << 29) | (3u << 16) |
+					    ((0x1c00u >> 2) & 0xfffu);
+				vin[vn++] = 0x1014u;
+				vin[vn++] = (u32)(vbase >> 32) & 0xffu;
+				vin[vn++] = (u32)vbase & 0xfffffffcU;
+				vrel_exp++;
+				vin[vn++] = (1u << 29) | (2u << 16) |
+					    ((0x600u >> 2) & 0xfffu);
+				vin[vn++] = 0u;
+				vin[vn++] = vsz;
+				if (have_call) {
+					vin[vn++] = (5u << 29) | (5u << 16) |
+						    ((0x3810u >> 2) & 0xfffu);
+					vin[vn++] = vcall[0];
+					vin[vn++] = vcall[1];
+					vin[vn++] = vcall[2];
+					vin[vn++] = vcall[3];
+					vin[vn++] = vcall[4];
+					vrel_exp += 2u;
+				}
+				vrel = gsp_phys_rmcall_gr_3d_patch_window(
+					vin, vn, vout, &von, &vodrop, req,
+					&n_shadow, bar0, epoch);
+				if (von == vn && vrel == vrel_exp &&
+				    win3d_n + vn <=
+				    GSP_PHYS_RMCALL_GR_METHOD_WORDS) {
+					memmove(&stream_patch[vn],
+						stream_patch,
+						(size_t)win3d_n * 4u);
+					memcpy(stream_patch, vout,
+					       (size_t)vn * 4u);
+					win3d_n += vn;
+					if (vs_pre_log < 16u) {
+						vs_pre_log++;
+						pr_info("vgsp-gr: MME-VS-PRELUDE base=0x%llx end=0x%llx size=0x%x call=%u pre=%u reloc=%u/%u h=0x%x push=0x%llx\n",
+							(unsigned long long)vbase,
+							(unsigned long long)vend,
+							vsz, have_call ? 1u : 0u,
+							vn, vrel, vrel_exp,
+							req->h_object,
+							req->push_va);
+					}
+				} else if (vs_pre_log < 16u) {
+					vs_pre_log++;
+					pr_info("vgsp-gr: MME-VS-PRELUDE-SKIP reloc=%u/%u kept=%u/%u base=0x%llx call=%u h=0x%x push=0x%llx\n",
+						vrel, vrel_exp, von, vn,
+						(unsigned long long)vbase,
+						have_call ? 1u : 0u,
+						req->h_object, req->push_va);
+				}
+			} else if (vs_pre_log < 16u) {
+				vs_pre_log++;
+				pr_info("vgsp-gr: MME-VS-PRELUDE-NO-BLOB h=0x%x push=0x%llx (no sticky 0x3810 payload and no 24x20 B vertex block in the tracked data pages)\n",
+					req->h_object, req->push_va);
+			}
 		}
 		/*
 		 * SESSION 153-CONTINUED-62: surface (render-target) prelude -

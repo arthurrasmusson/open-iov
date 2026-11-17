@@ -7144,6 +7144,16 @@ static int svc_sem_read(struct nv_vgpu_device *vgpu, u64 va, u32 *val)
 {
 	u64 addr = 0;
 	u32 ap = 0;
+	int rc;
+
+	/*
+	 * r1780 round-4: the X DDX progress tracker lives at
+	 * 0x120001000 (the C36F release target in its ring pushes).  The
+	 * release path only logs writes, so a read miss and a "value
+	 * already ahead" skip looked identical in the record.  With
+	 * sema_dbg on, name the read outcome for the tracker page,
+	 * bounded per boot.
+	 */
 
 	if (svc_pool_sem_va(va)) {
 		if (!svc_pool_pa_resolve(vgpu, 0, va, &addr, &ap, NULL)) {
@@ -7168,9 +7178,23 @@ static int svc_sem_read(struct nv_vgpu_device *vgpu, u64 va, u32 *val)
 			svc_pool_pa_forget(va);
 		}
 	}
-	if (svc_resolve_va(vgpu, va, &addr, &ap))
-		return -ENOENT;
-	return svc_read_ap(vgpu, addr, svc_ap_of(ap), val, sizeof(*val));
+	if (svc_resolve_va(vgpu, va, &addr, &ap)) {
+		rc = -ENOENT;
+		goto out;
+	}
+	rc = svc_read_ap(vgpu, addr, svc_ap_of(ap), val, sizeof(*val));
+out:
+	if (gsp_sema_dbg && va >= 0x120001000ULL && va < 0x120001100ULL) {
+		static u32 trk_log;
+
+		if (trk_log < 64) {
+			trk_log++;
+			pr_info("sema-ddx: tracker-read va=0x%llx rc=%d pa=0x%llx ap=%u val=0x%x\n",
+				va, rc, addr, ap,
+				rc ? 0 : *val);
+		}
+	}
+	return rc;
 }
 
 static void svc_pending_add(u64 va, u32 payload, u32 op);
@@ -29451,6 +29475,56 @@ MODULE_PARM_DESC(sema_ddx_declared_adopt,
 	"Adopt the DDX family's declared FBMEM USERD even when its pre-publish PUT/GET is implausible (default 1)");
 
 /*
+ * r1780 round-4 (X idle-DMA liveness).  The head decoder used to stop at
+ * the first ring entry that carried a release.  With the declared USERD
+ * page reading 0/0 (the client publishes through the RM's BAR1 alias, see
+ * CONT.405), the pump never walks past that first entry, so the tracker
+ * payload stays at the first kickoff's value (x: pay=1) while the client's
+ * NEXT IdleChannel waits for the next kickoff's payload.  Continue the
+ * bounded head scan for the DDX family and let each entry's client-authored
+ * release apply forward-only; the newest scanned value wins.  Default 1;
+ * 0 restores the first-release-only scan for A/B.
+ */
+static bool gsp_sema_ddx_head_scan_all = true;
+module_param_named(sema_ddx_head_scan_all, gsp_sema_ddx_head_scan_all,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_ddx_head_scan_all,
+	"DDX ring-head decode: scan past the first tracker release and apply the newest client-authored value forward-only (default 1)");
+
+/*
+ * r1780 round-4 (declared-latch lifetime).  The declared FBMEM USERD is the
+ * driver's allocation site, not necessarily the page it writes: CONT.405
+ * measured the live GP_PUT/GP_GET at the RM's BAR1 alias while the declared
+ * block stays fill.  The round-3 adoption correctly stopped the frozen
+ * lookalike lottery, but it also made the declared page sticky, so the
+ * live-block search (svc_userd_ddx_reprobe) is skipped and the pump can
+ * stay at put=0 forever.  Allow the re-probe to replace a declared latch
+ * ONLY while that latch has never advanced (latch_put == 0) and the
+ * channel has no submissions; a declared page that served a real PUT keeps
+ * the round-3 sticky behaviour.  Default 1; 0 = round-3 behaviour.
+ */
+static bool gsp_sema_ddx_decl_reprobe = true;
+module_param_named(sema_ddx_decl_reprobe, gsp_sema_ddx_decl_reprobe,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_ddx_decl_reprobe,
+	"Let a DDX declared-USERD latch yield to a ring-validated live block while its PUT has never advanced (default 1)");
+
+/*
+ * r1780 round-4 (rebuilt DDX VAS).  The guest frees/recreates the DDX page
+ * directory between DMA-init attempts; the registered page then reads
+ * all-zero.  The dead-directory demote existed only for the beef family, so
+ * the DDX kept a directory that cannot map anything and the tracker VA
+ * (outside the channel's 1 MB push window) stayed unresolvable.  Demote any
+ * verified directory whose page reads all-zero; the page itself proves it
+ * cannot map the channel's VAs.  Bounded/cooldowned; default 1.
+ */
+static bool gsp_sema_vas_dead_demote = true;
+module_param_named(sema_vas_dead_demote, gsp_sema_vas_dead_demote,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_vas_dead_demote,
+	"Demote a registered verified VAS directory whose page reads all-zero so a rebuilt directory can be validated (default 1)");
+
+/*
  * Persist the head-decode pacing/cache immediately: the !userd_ok path
  * `continue`s past the end-of-pass snapshot write-back, so the 100 ms rate
  * limit and the cached release must survive on their own.
@@ -29601,6 +29675,9 @@ static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 	u32 len = 0;
 	u64 rel_va = 0;
 	u32 rel_pay = 0;
+	u64 rel_push_va = 0;
+	u32 rel_slot = 0;
+	u32 rel_len = 0;
 	bool released = false;
 	bool head_unreadable = false;
 
@@ -29674,6 +29751,18 @@ static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 			reason = "bad-len";
 			break;
 		}
+		/*
+		 * r1780 round-4: after the first tracker release, follow
+		 * only the progress-tracker segment (the pushes that can
+		 * carry the next tracker payload).  The DDX ring interleaves
+		 * main-pushbuffer entries; decoding those here would clear
+		 * the GR candidate state for no benefit.
+		 */
+		if (released && gsp_sema_ddx_head_scan_all &&
+		    (va < rel_push_va || va - rel_push_va >= 0x100000ULL)) {
+			reason = "non-tracker";
+			continue;
+		}
 		if (!buf) {
 			buf = kmalloc(0x10000, GFP_KERNEL);
 			if (!buf) {
@@ -29712,16 +29801,40 @@ static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 					  ~(u64)(SEMA_PAGE_SIZE - 1),
 				  false, ch, slot, va, true, false, NULL);
 		if (svc_rel_count != mark && ch->ddx_cache_valid) {
+			/*
+			 * Only chain releases to the SAME target: the DDX
+			 * tracker is one VA (0x120001000); a later entry
+			 * that releases somewhere else must not extend the
+			 * scan past the tracker generation.
+			 */
+			if (released && rel_va && ch->ddx_cache_va != rel_va)
+				break;
 			released = true;
 			rel_va = ch->ddx_cache_va;
 			rel_pay = ch->ddx_cache_payload;
-			break;
+			rel_push_va = va;
+			rel_slot = slot;
+			rel_len = len;
+			/*
+			 * r1780 round-4: a DDX ring can already carry the
+			 * NEXT generation's tracker push behind this one.
+			 * Each svc_decode_stream() above already applied its
+			 * own client-authored release forward-only, so keep
+			 * scanning the bounded head and retain the newest
+			 * (largest/most recent) release for the witness.  A
+			 * channel with a live USERD keeps the first-release
+			 * stop (its pump consumes the ring normally).
+			 */
+			if (!gsp_sema_ddx_head_scan_all)
+				break;
+			continue;
 		}
 	}
 	svc_ddx_state_store(vgpu, ch);
 	if (released) {
 		pr_info_ratelimited("sema-ddx: head-decode h=0x%x idx=%u va=0x%llx len=%u rel=0x%llx pay=0x%x\n",
-			ch->h_object, slot, va, len, rel_va, rel_pay);
+			ch->h_object, rel_slot, rel_push_va, rel_len, rel_va,
+			rel_pay);
 		return;
 	}
 	if (!reason)
@@ -30168,6 +30281,21 @@ static int svc_chan_userd(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 					ch->userd_ok = true;
 					ch->userd_ddx_decl = true;
 					ch->last_get = 0;
+					/*
+					 * r1780 round-4: mark the declared
+					 * latch's generation so the re-probe
+					 * grace/never-advanced test has a
+					 * reference and the declared page can
+					 * yield to a ring-validated live block
+					 * if it never serves a real PUT.
+					 */
+					ch->gr_ram_userd_latch_put = 0;
+					ch->gr_ram_userd_latch_at = jiffies;
+					ch->gr_ram_userd_adopt_at = jiffies;
+					ch->gr_ram_userd_latch_sub =
+						ch->submissions;
+					ch->gr_ram_userd_defers = 0;
+					ch->gr_ram_userd_confirmed = false;
 					pr_info("sema-chan: DDX declared USERD h=0x%x ADOPT pa=0x%llx as=%u put=%u get=%u (idle control page accepted; client publishes on first push)\n",
 						ch->h_object, cand[i], as[i],
 						*put, *get);
@@ -30231,6 +30359,18 @@ static int svc_chan_userd(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 			ch->userd_ok = true;
 			ch->userd_ddx_decl = true;
 			ch->last_get = 0;
+			/*
+			 * r1780 round-4: see the idle-accept path above.  The
+			 * declared page gets one grace window and may then be
+			 * replaced by a ring-validated live block while its
+			 * PUT has never advanced.
+			 */
+			ch->gr_ram_userd_latch_put = 0;
+			ch->gr_ram_userd_latch_at = jiffies;
+			ch->gr_ram_userd_adopt_at = jiffies;
+			ch->gr_ram_userd_latch_sub = ch->submissions;
+			ch->gr_ram_userd_defers = 0;
+			ch->gr_ram_userd_confirmed = false;
 			*put = 0;
 			*get = 0;
 			return 0;
@@ -34916,6 +35056,30 @@ static void svc_chan_vas_candidate_promote(struct nv_vgpu_device *vgpu,
 				beef_demote_at = jiffies +
 						 msecs_to_jiffies(2000);
 				pr_info("sema-svc: VAS 0x%x verified directory pdb=0x%llx reads all-zero (guest rebuilt); demoting for re-validation\n",
+					h, rpdb);
+				svc_vaspace_demote(h);
+			}
+		}
+		/*
+		 * r1780 round-4: the X DDX also rebuilds its VAS between
+		 * DMA-init attempts.  Its directory (h=0x10005) is not in the
+		 * beef family, so the dead-page demote above never ran and
+		 * the zeroed directory kept blocking re-validation.  A page
+		 * that reads all-zero cannot map any VA, so demoting it can
+		 * only remove dead authority.
+		 */
+		if (!beef && gsp_sema_vas_dead_demote &&
+		    svc_userd_ddx_family(ch)) {
+			static unsigned long ddx_demote_at;
+			u64 rpdb = 0;
+			int rap = 0;
+
+			if (svc_vas_registered_pdb(h, &rpdb, &rap) &&
+			    svc_pdb_reads_zero(vgpu, rpdb, rap) &&
+			    time_after(jiffies, ddx_demote_at)) {
+				ddx_demote_at = jiffies +
+						msecs_to_jiffies(2000);
+				pr_info("sema-svc: VAS 0x%x verified directory pdb=0x%llx reads all-zero (DDX rebuild); demoting for re-validation\n",
 					h, rpdb);
 				svc_vaspace_demote(h);
 			}
@@ -47589,9 +47753,26 @@ static bool svc_userd_ddx_reprobe(struct nv_vgpu_device *vgpu,
 	u32 nput = 0, nget = 0;
 
 	if (!svc_userd_ddx_family(ch) || !ch->userd_ok ||
-	    ch->userd_ddx_decl ||
-	    ch->gr_ram_userd_confirmed || !ch->gr_ram_userd_latch_at)
+	    ch->gr_ram_userd_confirmed)
 		return false;
+	/*
+	 * r1780 round-4: a declared latch is the driver's allocation site,
+	 * not necessarily the page the client writes (CONT.405: the live
+	 * pair sits at the RM's BAR1 alias).  Keep the round-3 stickiness
+	 * for a declared latch that has served a real PUT or has
+	 * submissions, but let the re-probe replace one that has never
+	 * advanced.  Non-declared latches keep the original lifetime rule.
+	 */
+	if (ch->userd_ddx_decl) {
+		if (!gsp_sema_ddx_decl_reprobe ||
+		    ch->gr_ram_userd_latch_put || ch->submissions)
+			return false;
+		/* A declared page that has started publishing is live: keep it. */
+		if (put && *put)
+			return false;
+	} else if (!ch->gr_ram_userd_latch_at) {
+		return false;
+	}
 	/*
 	 * CONT.462 follow-up (X-DMA latch lifetime, c141 residual): a latch
 	 * that has SERVED is never swapped speculatively. c141 showed six
@@ -47653,6 +47834,13 @@ static bool svc_userd_ddx_reprobe(struct nv_vgpu_device *vgpu,
 			ch->userd_as = parked ? ch->gr_ram_userd_park_as :
 					SVC_APERTURE_SYS;
 			ch->userd_ok = true;
+			/*
+			 * The switched block is a content-validated live block,
+			 * not the declared allocation site: let the pump's normal
+			 * confirm/reject ladder judge it and stop treating it as
+			 * a declared latch.
+			 */
+			ch->userd_ddx_decl = false;
 			svc_kick_capture_arm(vgpu, ch, ring_pa, ring_ap,
 					     nput);
 			if (ch->gpfifo_entries > 1 && nput) {
