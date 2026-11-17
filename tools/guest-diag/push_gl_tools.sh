@@ -72,6 +72,9 @@ FIXED=(
     "$HERE/gzf2_video.py"
     "$HERE/gzdoom_pbuf_run.sh"
     "$HERE/mission-gz.sh"
+    "$HERE/final-video-scene.sh"
+    "$HERE/gzdoom-gpu-run.sh"
+    "$HERE/cuda-battery.sh"
     "$HERE/10_nvidia.json"
 )
 
