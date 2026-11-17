@@ -5,7 +5,7 @@
 > [`../docs/09-reference/glossary-and-faq.md`](../docs/09-reference/glossary-and-faq.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-15, tree `master @ 88d5005a`.
+Status: 2026-11-16, tree `master @ a06d4b13`.
 
 ## Project and positioning
 
@@ -52,28 +52,27 @@ minutes), captured GL sections now execute on the engine, and the direct-GL
 submission is fully decoded: it carries no classic draw header (the work is
 macro-driven; data-block blobs plus small state pushes invoking MME macros),
 the recycled pushes are recovered, and the client's draw-state push opens,
-captures and reaches the engine. The MME chain now completes and executes the
-draw macro: multi-frame keep-windows land, the 2799-word pack completes, the
-first `MME-PACK-REARM` fires, the fixed-CB region is aliased, and `DRAW_IAB`
-(`mac=0x22`) runs with the SPH-BIND prelude intact and the DS stage VAs
-populated. The DS stage-0/1 image is now authored and live: a VTG SPH at
-`family+0x900` (first word `020a0481`) is fetched by both vertex slots
-(`st0=st1=020a0481`), and the DS value fell `0x86040626 -> 0x84000420`
-(reproduced on two boots). The release path is now host-deterministic when
-the pack completes (the saved-window release carrier replays the held window
-with the calls released; the held-CALL census plus the SA[34] golden fill
-prove `client=golden=used=0x265`). **The draw macro now executes end to
-end**: c788 ran `DRAW_IAB` (`mac=0x22`) on a released held window after the
-`MME-DRAW-MOVE` reorder, TCS-off clears the DS latch (the `0x84000420` was
-the synthesized TCS bind), a synthetic viewport and a chained release
-complete the replay, and the body decodes with the public Mesa MME toolchain
-(8 draws of 3 vertices). Window and screen pixels are still the wall: the
-remaining blockers are the vertex buffer (no captured client push binds the
-stream; the eng71 scan candidate is a heuristic) and render-target
-store/alias visibility (the big-surface alias pages do not yet enter the
-write-witness set), so the draw never stores, glxgears' window is
-black, and the per-boot binding plus X first-generation start lottery is the
-throughput limiter. The
+captures and reaches the engine. The 11-16 wave then proved the **host-side draw chain end to
+end**: the real frame pushes are admitted (a persisted colour-target bind
+carried from an earlier trusted push, draw markers inside counted method
+runs, the 14.8-thousand-word window replayed as 40 chunks, a 128-slot
+candidate ring), the beef draw lane latches a **clean DS**
+(`DS-FAST2 ... ds_after=80000000`, c963) at the live-derived GS attribute
+map, capture-less boots get a **golden 2799-word MME pack**, and
+`MME-CALL-HOLD -> MME-CARRY-SAVE -> MME-CARRY-FIRE -> MME-PACK-REARM ->
+MME-SA-REARM` fires with the prelude latch kept across the channel recycle.
+The **decisive finding is guest-side**: across 36 boots (c990-c1019) the
+client never submitted a non-null `CALL(34)` draw macro — every
+`0x3910/0x3914` hit is an interior method write with `data=0x0`, no CALL
+header exists in the admitted windows, and those cycles logged guest
+EGL/dri2 failures and OOM kills. Window and screen pixels are still the
+wall: the next work is guest-first (repair and verify the guest GL/EGL path
+and memory, then capture one real draw submission), followed by the
+vertex/store and the window/screen present, with the per-boot X
+first-generation start lottery as the throughput limiter. A GZDoom video was
+separately delivered through the guest's **software GL** path (Mesa
+llvmpipe) as a guaranteed-quality deliverable — it is not a vGPU rendering
+claim. The
 guest Vulkan pipeline runs end to end (device
 → command buffer → fence → readback) but frames are black. See
 [`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md) and

@@ -6,7 +6,7 @@
 > source: [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md);
 > the docs tree wins on disagreement with this page.
 >
-> Status: 2026-11-15, tree `master @ 88d5005a`. Tags: `[live]` observed with
+> Status: 2026-11-16, tree `master @ a06d4b13`. Tags: `[live]` observed with
 > the stock guest driver; `[wip]` demonstrated live, being productized;
 > `[gated]` implemented default-off behind supervised gates; `[wall]` known
 > blocking limit; `[target]` designed, not built; `[planned]` roadmap.
@@ -137,29 +137,27 @@ client-allocated USERD resolution, foreign-USERD skip). The direct-GL
 submission is fully decoded (macro-driven; no classic draw header), the
 recycled pushes are recovered by the content-gated FB-shadow and LOW-band
 rescues, and the client's draw-state push opens, captures and reaches the
-engine with the golden MME overlay. The MME chain now completes and executes
-the draw macro: multi-frame keep-windows land, the 2799-word pack completes,
-the first `MME-PACK-REARM` fires, the fixed-CB region is aliased, and
-`DRAW_IAB` (`mac=0x22`) runs with the SPH-BIND prelude intact and the DS stage
-VAs populated. The DS stage-0/1 image is now authored and live: a VTG SPH at
-`family+0x900` (`SPH-AUTHOR`, first word `020a0481`) is fetched by both vertex
-slots, with the window's own slot-1 bind rewritten to it
-(`SPH-SLOT1-REWRITE`; DS `0x86040626 -> 0x84000420`, two boots). The release
-path is now host-deterministic when the pack completes: the saved-window
-release carrier snapshots the held window and re-submits it with the calls
-released once the pack is resident (c772), and the held-CALL census plus the
-SA[34] golden fill prove the slot-34 `DRAW_IAB` target
-(`client=golden=used=0x265`). **The draw macro now executes end to end**:
-c788 ran `DRAW_IAB` (`mac=0x22`) on a released held window after the
-`MME-DRAW-MOVE` reorder, TCS-off (`45dbcdcd`) clears the DS latch (the
-`0x84000420` was the synthesized TCS bind), a synthetic viewport
-(`dab4a02c`) and a chained release (`3481e62d`) complete the replay, and the
-body decodes with the public Mesa MME toolchain (`mme_tu104_sim`: 8 draws of
-3 vertices). The remaining GL gap is the vertex buffer (no captured client
-push binds the stream directly; the eng71 scan candidate is a heuristic) and
-render-target store/alias visibility (the big-surface alias pages do not yet
-enter `GUEST-WIT`), so the stores are still missing, and the window/screen
-present path, which currently stays black or wedges X.
+engine with the golden MME overlay. The 11-16 wave then proved the **host-side draw chain deterministic end to
+end**: the real frame pushes are admitted (a persisted colour-target bind
+carried from an earlier trusted push, draw markers accepted inside counted
+method runs, the 14.8-thousand-word window replayed as 40 chunks, a
+data-led start snap and a 128-slot candidate ring), the beef draw lane
+latches a **clean DS** (`DS-FAST2 ... ds_after=80000000`, c963) at the
+live-derived GS attribute map, capture-less boots get a **golden 2799-word
+MME pack** built from the golden library, and `MME-CALL-HOLD ->
+MME-CARRY-SAVE -> MME-CARRY-FIRE -> MME-PACK-REARM -> MME-SA-REARM` fires
+with the prelude latch kept across the per-fire channel recycle
+(`MME-LATCH-KEEP`); admitted-window chunks are forwarded in order. The
+**decisive finding is guest-side**: across 36 boots (c990-c1019) the client
+never submitted a non-null `CALL(34)` draw macro — every `0x3910/0x3914` hit
+is an interior method write with `data=0x0`, no CALL header exists in the
+admitted windows, and those cycles logged guest EGL/dri2 failures and OOM
+kills. So the next work is guest-first (a real draw submission), then the
+vertex/store and the window/screen present; the vGPU path still stores
+nothing (`wrote=0`, `px0=0`) and the window stays black or wedges X. A
+GZDoom video was separately delivered through the guest's **software GL**
+path (Mesa llvmpipe) as a guaranteed-quality deliverable; it is not a vGPU
+rendering claim.
 
 ## 6. Debug parameters
 
