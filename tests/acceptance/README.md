@@ -39,7 +39,7 @@ always torn down (exact-PID kill, mdev removal, `rmmod vgsp`), unless
   and no private build paths embedded in `vgsp.ko`.
 * `t/02-host-boot.sh` - the real bring-up: GSP boot/ladder (stage 4), mdev,
   QEMU, debugfs `gsp-phys-state`, guest agent, RTX 2080 Super + stock 570.x,
-  guest free memory >= 4 GiB, and the kernel GSP-emulation unit module
+  guest free memory >= 4 GiB (GART 512 MiB; the 4 GiB GART is banned), and the kernel GSP-emulation unit module
   (`ALL TESTS PASSED`).
 * `t/03-guest-cuda.sh` - pushes the battery, runs the guest CUDA acceptance
   over QGA, asserts device visibility and kernel completion, records timings.
