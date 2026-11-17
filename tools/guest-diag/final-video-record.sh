@@ -351,7 +351,7 @@ if [ -n "${T0:-}" ]; then
         } >"$OUTDIR/chapters.txt"
         ffmpeg -y -hide_banner -loglevel warning -i "$FINAL" \
             -f ffmetadata -i "$OUTDIR/chapters.txt" \
-            -map_metadata 1 -codec copy "$OUTDIR/final-chapters.mp4" &&
+            -map_metadata 1 -map_chapters 1 -codec copy "$OUTDIR/final-chapters.mp4" &&
             mv "$OUTDIR/final-chapters.mp4" "$FINAL" ||
             warn "chapter remux failed (video is still valid)"
     fi
