@@ -14,7 +14,8 @@ if ! live_is_up; then
     t_finish; exit $?
 fi
 
-bash "$REPO/tools/guest-diag/push_gl_tools.sh" "$REPO/tools/guest-diag/guest-accept.sh" \
+# Push the whole fixed tool set (includes guest-accept.sh and gz_es_selftest).
+bash "$REPO/tools/guest-diag/push_gl_tools.sh" \
     >"$(log_file gl-tools-push)" 2>&1
 t_ok "GL tools pushed (gz_es selftest + guest acceptance)"
 

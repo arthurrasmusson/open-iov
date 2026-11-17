@@ -46,7 +46,10 @@ say "=== Open-IOV guest acceptance $(date -Is) ==="
 
 # ---- 1. adapter + driver ------------------------------------------------
 smi=$(nvidia-smi 2>&1)
-name=$(printf '%s\n' "$smi" | sed -n 's/.*| *\(NVIDIA[^|]*\) *|.*/\1/p' | head -1)
+# The table-header line ("NVIDIA-SMI 570.144 | Driver Version ...") also
+# matches the name pattern; query the real adapter name first.
+name=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1)
+[ -n "$name" ] || name=$(printf '%s\n' "$smi" | sed -n 's/.*| *\(NVIDIA[^|]*\) *|.*/\1/p' | grep -v '^NVIDIA-SMI' | head -1)
 drv=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1)
 cudaver=$(printf '%s\n' "$smi" | sed -n 's/.*CUDA Version: *\([0-9.]*\).*/\1/p' | head -1)
 say "ADAPTER name=$name driver=$drv cuda=$cudaver"
@@ -61,9 +64,19 @@ if [ "$DO_CUDA" = "1" ]; then
         bin="$CUDA_DIR/$k"
         if [ ! -x "$bin" ]; then skip "CUDA $k" "missing $bin"; continue; fi
         out="$CUDA_DIR/accept.out.$k"
+        rcfile="$out.rc"
+        rm -f "$rcfile"
         start_ms=$(date +%s%3N)
-        timeout -s KILL "$CUDA_TIMEOUT" "$bin" >"$out" 2>&1
-        rc=$?
+        # Never block the suite on a battery test: a UVM/GR wait can leave the
+        # process in D state where even SIGKILL is unreapable (c899 class).
+        # Run it in the background and poll a wall-clock budget instead.
+        ( timeout -s KILL "$CUDA_TIMEOUT" "$bin" >"$out" 2>&1; echo $? >"$rcfile" ) &
+        n=0
+        while [ ! -f "$rcfile" ] && [ "$n" -lt $((CUDA_TIMEOUT + 8)) ]; do
+            sleep 1
+            n=$((n + 1))
+        done
+        if [ -f "$rcfile" ]; then rc=$(cat "$rcfile"); else rc=137; fi
         ms=$(( $(date +%s%3N) - start_ms ))
         dev=$(grep -m1 '^DEVICE ' "$out" || true)
         [ -n "$dev" ] && cuda_dev=1

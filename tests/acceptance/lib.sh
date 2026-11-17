@@ -62,8 +62,14 @@ as_root() {
 
 # ---- live stack helpers ----------------------------------------------------
 qemu_pid() {
-    [ -r "$QEMU_PIDFILE" ] || return 1
-    tr -dc '0-9' <"$QEMU_PIDFILE"
+    # QEMU daemonize creates the pidfile root-owned 0600; a non-root runner
+    # must read it through sudo or every live assertion (and the teardown
+    # kill) fails even though the stack is healthy.
+    if [ -r "$QEMU_PIDFILE" ]; then
+        tr -dc '0-9' <"$QEMU_PIDFILE"
+    else
+        as_root cat "$QEMU_PIDFILE" 2>/dev/null | tr -dc '0-9'
+    fi
 }
 
 qemu_alive() {
@@ -86,7 +92,10 @@ debugfs_read() { as_root cat "/sys/kernel/debug/vgsp/$1" 2>/dev/null; }
 
 guest_exec() {
     local cmd="$1" tmo="${2:-120}"
-    timeout -k 5 "$tmo" sudo -n python3 "$REPO/scripts/vgpu_vm.py" exec "$cmd" 2>&1
+    # vgpu_vm.py defaults to a 30 s guest wait; the caller's budget must be
+    # forwarded or long legs (CUDA battery, GL selftest) are cut at 30 s.
+    timeout -k 5 "$tmo" sudo -n env VGPU_VM_DEBUG=0 \
+        python3 "$REPO/scripts/vgpu_vm.py" exec --timeout "$tmo" "$cmd" 2>&1
 }
 
 guest_push_file() {

@@ -19,7 +19,9 @@ if bash "$REPO/tools/guest-diag/push_cuda_battery.sh" victory_mail vector_add >"
 else
     t_not_ok "CUDA battery binaries pushed to the guest" "see $blog"
 fi
-bash "$REPO/tools/guest-diag/push_gl_tools.sh" "$REPO/tools/guest-diag/guest-accept.sh" \
+# No explicit file list: the fixed set includes guest-accept.sh and every
+# shim (an explicit list replaced the set, so the GL selftest was never pushed).
+bash "$REPO/tools/guest-diag/push_gl_tools.sh" \
     >"$(log_file gl-tools-push)" 2>&1 || true
 
 # Check free memory before the run (the 4 GiB GART OOM regression guard).

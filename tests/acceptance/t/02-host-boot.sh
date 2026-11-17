@@ -29,7 +29,10 @@ fi
 # rung (171 RPCs on a healthy boot).
 ladder="$ART/cycle-boot-ladder.txt"
 [ -f "$ladder" ] || ladder="$REPO/tests/acceptance/cycle-boot-ladder.txt"
-if grep -q 'ladder at stage 4' "$ART/cycle-boot.log" 2>/dev/null; then
+# The cycle prints "GR lane armed (ladder stage 4; ...)" and the ladder log
+# carries "ladder at stage 4"; accept both wordings (the cycle only prints its
+# line after reading the ladder file's stage-4 line).
+if grep -qE 'ladder (at )?stage 4' "$ART/cycle-boot.log" "$ladder" 2>/dev/null; then
     t_ok "real GSP-RM ladder reaches stage 4 (GR lane armed)"
 else
     t_not_ok "real GSP-RM ladder reaches stage 4 (GR lane armed)" "see $ART/cycle-boot.log"
