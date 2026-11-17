@@ -12,4 +12,6 @@ sema_gl_mme_pack_carry=1 sema_gl_mme_pack_carry_ms=100 sema_gl_mme_pack_release=
  sema_gl_wit_shown=40
  sema_gl_surf_alias_pref=1
 
-sema_gl_stream_inorder=1 gsp_phys_gr_dump_push=1
+sema_gl_stream_inorder=1 phys_gr_dump_push=1
+
+phys_gr_dump_push_all=1 sema_mme_prelude_cap_any=1 sema_draw_census=1
