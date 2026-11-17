@@ -5,7 +5,7 @@
 > [`../docs/09-reference/glossary-and-faq.md`](../docs/09-reference/glossary-and-faq.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-16, tree `master @ a06d4b13`.
+Status: 2026-11-17, tree `master @ 1db3831e`.
 
 ## Project and positioning
 
@@ -61,13 +61,19 @@ candidate ring), the beef draw lane latches a **clean DS**
 map, capture-less boots get a **golden 2799-word MME pack**, and
 `MME-CALL-HOLD -> MME-CARRY-SAVE -> MME-CARRY-FIRE -> MME-PACK-REARM ->
 MME-SA-REARM` fires with the prelude latch kept across the channel recycle.
-The **decisive finding is guest-side**: across 36 boots (c990-c1019) the
-client never submitted a non-null `CALL(34)` draw macro — every
-`0x3910/0x3914` hit is an interior method write with `data=0x0`, no CALL
-header exists in the admitted windows, and those cycles logged guest
-EGL/dri2 failures and OOM kills. Window and screen pixels are still the
-wall: the next work is guest-first (repair and verify the guest GL/EGL path
-and memory, then capture one real draw submission), followed by the
+The **late-11-16 wave crossed the guest submission gap**: an offscreen SDL
+EGL/GBM shim gives GZDoom a real NVIDIA GL context without Xorg/DDX
+(`GL_RENDERER: NVIDIA GeForce RTX 2080 SUPER/PCIe/SSE2`, `GL_VERSION: 4.6.0
+NVIDIA 570.144`; no llvmpipe), and the real draw window surfaced — 12068 B
+at push `0x402f9d8`, an op=4 `CALL(0)` to method `0x3800` (`imm=0xd48`) plus
+slots 44/57/58 — and is admitted, chunked and replayed verbatim. `CALL(0)`
+no longer wedges: eng89t resolves the immediate through client SA[0] (then
+golden) and elides not-resident calls to NOPs; c1026/c1027 entered the
+captured macro without trapping and c1027 produced the first DS with real
+stage data. Window and screen pixels are still the wall: the remaining gate
+is the client's per-draw MME macro body, never captured (the prelude carries
+only the 12 setup macros; the draw push has no `0x114/0x11c`), with the
+synthetic golden body the surviving wedge (`badf1201`); then the
 vertex/store and the window/screen present, with the per-boot X
 first-generation start lottery as the throughput limiter. A GZDoom video was
 separately delivered through the guest's **software GL** path (Mesa

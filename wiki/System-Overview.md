@@ -7,7 +7,7 @@
 > and [`../docs/03-architecture/10-interaction-and-scheduling.md`](../docs/03-architecture/10-interaction-and-scheduling.md)
 > for the full picture); the docs tree wins on disagreement.
 
-Status: 2026-11-16, tree `master @ a06d4b13`. Tags: `[live]` proven with the
+Status: 2026-11-17, tree `master @ 1db3831e`. Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented default-off; `[wip]` partial;
 `[wall]` current blocker; `[target]` designed end state.
 
@@ -160,12 +160,16 @@ RPC from the guest to "firmware":
    ds_after=80000000`, c963) at the live-derived GS attribute map,
    capture-less boots get a **golden 2799-word MME pack**, and
    `MME-CALL-HOLD -> MME-CARRY-FIRE -> MME-PACK-REARM -> MME-SA-REARM` fires
-   with the prelude latch kept across the channel recycle. The **decisive
-   finding is guest-side**: across 36 boots (c990-c1019) the client never
-   submitted a non-null `CALL(34)` draw macro (interior `0x3910/0x3914`
-   writes carry `data=0x0`; no CALL header in the admitted windows), and the
-   same cycles logged guest EGL/dri2 failures and OOM kills. The remaining
-   gates are a real guest draw submission, then the vertex/store and the
+   with the prelude latch kept across the channel recycle. The **late-11-16
+   wave crossed the guest submission gap**: an offscreen EGL/GBM shim gives
+   GZDoom a real NVIDIA GL context without Xorg/DDX, the real op=4
+   `CALL(0)` `0x3800` draw (12068 B at push `0x402f9d8`) is admitted and
+   replayed, `CALL(0)` executes its captured macro without trapping (eng89t
+   resolves the immediate through client SA[0]/golden and elides
+   not-resident calls), and c1027 reached the first DS with real stage data.
+   The remaining gates are the client's per-draw MME macro body (never
+   captured; the prelude carries only the 12 setup macros, and the synthetic
+   golden body is the surviving wedge), then the vertex/store and the
    window/screen present; the per-boot X first-generation start lottery is
    the dominant throughput limiter. A GZDoom video was separately delivered
    through the guest's **software GL** path (Mesa llvmpipe) as a

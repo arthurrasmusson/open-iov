@@ -64,11 +64,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24212,
-  "old_revid": 24201,
-  "source_sha": "b8c5ff6fbb6df549",
-  "summary": "2026-11-16 evening status refresh: host-side draw chain proven end to end; guest draw submission is the remaining wall; software-GL GZDoom video noted as non-vGPU",
-  "timestamp": "2026-11-17T03:53:52Z",
+  "new_revid": 24223,
+  "old_revid": 24212,
+  "source_sha": "e85e743aed4934a2",
+  "summary": "2026-11-17 status refresh: real NVIDIA GPU-GL draw admitted and replayed (CALL(0) 0x3800), CALL(0) executes without wedging; per-draw MME macro body is the remaining gate; software-GL video remains non-vGPU",
+  "timestamp": "2026-11-17T06:18:00Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24213,
-  "old_revid": 24202,
-  "source_sha": "8098340dc7ab9f35",
-  "summary": "2026-11-16 evening status refresh: host-side draw chain proven end to end; guest draw submission is the remaining wall; software-GL GZDoom video noted as non-vGPU",
-  "timestamp": "2026-11-17T03:53:52Z",
+  "new_revid": 24224,
+  "old_revid": 24213,
+  "source_sha": "0f31bea31b5f46bd",
+  "summary": "2026-11-17 status refresh: real NVIDIA GPU-GL draw admitted and replayed (CALL(0) 0x3800), CALL(0) executes without wedging; per-draw MME macro body is the remaining gate; software-GL video remains non-vGPU",
+  "timestamp": "2026-11-17T06:18:01Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -226,11 +226,11 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24215,
-  "old_revid": 24204,
-  "source_sha": "3b37cb8e79d35dc4",
-  "summary": "2026-11-16 evening status refresh: host-side draw chain proven end to end; guest draw submission is the remaining wall; software-GL GZDoom video noted as non-vGPU",
-  "timestamp": "2026-11-17T03:54:01Z",
+  "new_revid": 24226,
+  "old_revid": 24215,
+  "source_sha": "195f0bc4b024f820",
+  "summary": "2026-11-17 status refresh: real NVIDIA GPU-GL draw admitted and replayed (CALL(0) 0x3800), CALL(0) executes without wedging; per-draw MME macro body is the remaining gate; software-GL video remains non-vGPU",
+  "timestamp": "2026-11-17T06:18:02Z",
   "title": "OpenGL"
  },
  "Performance": {
@@ -244,38 +244,38 @@
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 24216,
-  "old_revid": 24205,
-  "source_sha": "7ef20e641634d8e2",
-  "summary": "2026-11-16 evening status refresh: host-side draw chain proven end to end; guest draw submission is the remaining wall; software-GL GZDoom video noted as non-vGPU",
-  "timestamp": "2026-11-17T03:54:02Z",
+  "new_revid": 24227,
+  "old_revid": 24216,
+  "source_sha": "3390dbe273c7b158",
+  "summary": "2026-11-17 status refresh: real NVIDIA GPU-GL draw admitted and replayed (CALL(0) 0x3800), CALL(0) executes without wedging; per-draw MME macro body is the remaining gate; software-GL video remains non-vGPU",
+  "timestamp": "2026-11-17T06:18:02Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24217,
-  "old_revid": 24206,
-  "source_sha": "bfe4d23f75dbc9c9",
-  "summary": "2026-11-16 evening status refresh: host-side draw chain proven end to end; guest draw submission is the remaining wall; software-GL GZDoom video noted as non-vGPU",
-  "timestamp": "2026-11-17T03:54:03Z",
+  "new_revid": 24228,
+  "old_revid": 24217,
+  "source_sha": "a83311835586282f",
+  "summary": "2026-11-17 status refresh: real NVIDIA GPU-GL draw admitted and replayed (CALL(0) 0x3800), CALL(0) executes without wedging; per-draw MME macro body is the remaining gate; software-GL video remains non-vGPU",
+  "timestamp": "2026-11-17T06:18:03Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24218,
-  "old_revid": 24207,
-  "source_sha": "5244de600de0129e",
-  "summary": "2026-11-16 evening status refresh: host-side draw chain proven end to end; guest draw submission is the remaining wall; software-GL GZDoom video noted as non-vGPU",
-  "timestamp": "2026-11-17T03:54:04Z",
+  "new_revid": 24229,
+  "old_revid": 24218,
+  "source_sha": "6c39471199029aae",
+  "summary": "2026-11-17 status refresh: real NVIDIA GPU-GL draw admitted and replayed (CALL(0) 0x3800), CALL(0) executes without wedging; per-draw MME macro body is the remaining gate; software-GL video remains non-vGPU",
+  "timestamp": "2026-11-17T06:18:03Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24219,
-  "old_revid": 24208,
-  "source_sha": "96a1beefe4fa981f",
-  "summary": "2026-11-16 evening status refresh: host-side draw chain proven end to end; guest draw submission is the remaining wall; software-GL GZDoom video noted as non-vGPU",
-  "timestamp": "2026-11-17T03:54:04Z",
+  "new_revid": 24230,
+  "old_revid": 24219,
+  "source_sha": "9980835e7167bcdc",
+  "summary": "2026-11-17 status refresh: real NVIDIA GPU-GL draw admitted and replayed (CALL(0) 0x3800), CALL(0) executes without wedging; per-draw MME macro body is the remaining gate; software-GL video remains non-vGPU",
+  "timestamp": "2026-11-17T06:18:04Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -289,11 +289,11 @@
  },
  "System Overview": {
   "file": "System-Overview.wiki",
-  "new_revid": 24220,
-  "old_revid": 24209,
-  "source_sha": "231c7ce3595a6865",
-  "summary": "2026-11-16 evening status refresh: host-side draw chain proven end to end; guest draw submission is the remaining wall; software-GL GZDoom video noted as non-vGPU",
-  "timestamp": "2026-11-17T03:54:05Z",
+  "new_revid": 24231,
+  "old_revid": 24220,
+  "source_sha": "434d2f7de1e1ebbc",
+  "summary": "2026-11-17 status refresh: real NVIDIA GPU-GL draw admitted and replayed (CALL(0) 0x3800), CALL(0) executes without wedging; per-draw MME macro body is the remaining gate; software-GL video remains non-vGPU",
+  "timestamp": "2026-11-17T06:18:05Z",
   "title": "System Overview"
  },
  "Template:About message": {
@@ -325,11 +325,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24210,
-  "old_revid": 24199,
-  "source_sha": "14a2659a1847931f",
-  "summary": "2026-11-16 evening status refresh: host-side draw chain proven end to end; guest draw submission is the remaining wall; software-GL GZDoom video noted as non-vGPU",
-  "timestamp": "2026-11-17T03:53:50Z",
+  "new_revid": 24221,
+  "old_revid": 24210,
+  "source_sha": "7893928e0630a9f6",
+  "summary": "2026-11-17 status refresh: real NVIDIA GPU-GL draw admitted and replayed (CALL(0) 0x3800), CALL(0) executes without wedging; per-draw MME macro body is the remaining gate; software-GL video remains non-vGPU",
+  "timestamp": "2026-11-17T06:17:59Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
@@ -343,20 +343,20 @@
  },
  "The Host Module (vgsp.ko)": {
   "file": "Host-Module.wiki",
-  "new_revid": 24214,
-  "old_revid": 24203,
-  "source_sha": "a715873cdb2312b0",
-  "summary": "2026-11-16 evening status refresh: host-side draw chain proven end to end; guest draw submission is the remaining wall; software-GL GZDoom video noted as non-vGPU",
-  "timestamp": "2026-11-17T03:53:53Z",
+  "new_revid": 24225,
+  "old_revid": 24214,
+  "source_sha": "945cb9944fc9b8dc",
+  "summary": "2026-11-17 status refresh: real NVIDIA GPU-GL draw admitted and replayed (CALL(0) 0x3800), CALL(0) executes without wedging; per-draw MME macro body is the remaining gate; software-GL video remains non-vGPU",
+  "timestamp": "2026-11-17T06:18:01Z",
   "title": "The Host Module (vgsp.ko)"
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 24211,
-  "old_revid": 24200,
-  "source_sha": "27f9b22f9ec1b04c",
-  "summary": "2026-11-16 evening status refresh: host-side draw chain proven end to end; guest draw submission is the remaining wall; software-GL GZDoom video noted as non-vGPU",
-  "timestamp": "2026-11-17T03:53:51Z",
+  "new_revid": 24222,
+  "old_revid": 24211,
+  "source_sha": "ea5a3fb9be899432",
+  "summary": "2026-11-17 status refresh: real NVIDIA GPU-GL draw admitted and replayed (CALL(0) 0x3800), CALL(0) executes without wedging; per-draw MME macro body is the remaining gate; software-GL video remains non-vGPU",
+  "timestamp": "2026-11-17T06:18:00Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {

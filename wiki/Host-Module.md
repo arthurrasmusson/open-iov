@@ -6,7 +6,7 @@
 > source: [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md);
 > the docs tree wins on disagreement with this page.
 >
-> Status: 2026-11-16, tree `master @ a06d4b13`. Tags: `[live]` observed with
+> Status: 2026-11-17, tree `master @ 1db3831e`. Tags: `[live]` observed with
 > the stock guest driver; `[wip]` demonstrated live, being productized;
 > `[gated]` implemented default-off behind supervised gates; `[wall]` known
 > blocking limit; `[target]` designed, not built; `[planned]` roadmap.
@@ -147,17 +147,25 @@ live-derived GS attribute map, capture-less boots get a **golden 2799-word
 MME pack** built from the golden library, and `MME-CALL-HOLD ->
 MME-CARRY-SAVE -> MME-CARRY-FIRE -> MME-PACK-REARM -> MME-SA-REARM` fires
 with the prelude latch kept across the per-fire channel recycle
-(`MME-LATCH-KEEP`); admitted-window chunks are forwarded in order. The
-**decisive finding is guest-side**: across 36 boots (c990-c1019) the client
-never submitted a non-null `CALL(34)` draw macro — every `0x3910/0x3914` hit
+(`MME-LATCH-KEEP`); admitted-window chunks are forwarded in order. At that point the decisive finding was
+guest-side: across 36 boots (c990-c1019) the client never submitted a
+non-null `CALL(34)` draw macro — every `0x3910/0x3914` hit
 is an interior method write with `data=0x0`, no CALL header exists in the
 admitted windows, and those cycles logged guest EGL/dri2 failures and OOM
-kills. So the next work is guest-first (a real draw submission), then the
-vertex/store and the window/screen present; the vGPU path still stores
-nothing (`wrote=0`, `px0=0`) and the window stays black or wedges X. A
-GZDoom video was separately delivered through the guest's **software GL**
-path (Mesa llvmpipe) as a guaranteed-quality deliverable; it is not a vGPU
-rendering claim.
+kills. The **late-11-16 wave crossed the guest submission gap**: an
+offscreen EGL/GBM shim gives GZDoom a real NVIDIA GL context without
+Xorg/DDX, the real op=4 `CALL(0)` `0x3800` draw is admitted and replayed,
+`CALL(0)` executes its captured macro without trapping (the immediate
+resolves through client SA[0] then golden; not-resident calls are elided),
+and the first DS with real stage data is reached. The remaining gate is the
+client's per-draw MME macro body, never captured (the prelude carries only
+the 12 setup macros; the draw push has no `0x114/0x11c`), with the synthetic
+golden body the surviving wedge (`badf1201`). The next work is that macro
+body, then the vertex/store and the window/screen present; the vGPU path
+still stores nothing (`wrote=0`, `px0=0`) and the window stays black or
+wedges X. A GZDoom video was separately delivered through the guest's
+**software GL** path (Mesa llvmpipe) as a guaranteed-quality deliverable; it
+is not a vGPU rendering claim.
 
 ## 6. Debug parameters
 
