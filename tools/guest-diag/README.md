@@ -101,3 +101,34 @@ vmcycle.sh. Sockets still live under /tmp because scripts/vgpu_vm.py talks to
 
 Print the RM control sequence immediately before/after the failing
 UVM_REGISTER_GPU ioctl.
+
+## final-video-* - final deliverable video harness (2026-11-17)
+
+The final-video harness records the guest desktop, `nvidia-smi`, GZDoom,
+`glxgears`, Chrome and the CUDA battery in one deterministic take.
+
+* `final-video-record.sh` - host-side one-command orchestrator: preflight,
+  push the guest scripts and CUDA battery, start the guest `ffmpeg -f
+  x11grab` capture (Matroska, truncation-safe), run the scene, stop/pull,
+  encode 1280x800@30 H.264 CRF18 faststart with chapters, verify
+  resolution/fps/duration/unique frames/black intervals and print a
+  PASS/FAIL checklist.  It never starts/stops/kills QEMU or touches the
+  driver.  `--mode auto|xorg|xvfb`, `--capture x11grab|qmp`,
+  `--scene all|LIST`, `--probe-gl`, `--install-chrome`, `--publish`.
+* `final-video-scene.sh` - guest-side scene driver.  Steps: `preflight`,
+  `x-server-up`, `x-session-up`, `desktop`, `nvsmi`, `gz-start`, `gz-move`,
+  `gz-stop`, `glxgears`, `chrome`, `cuda`, `all`, `record-start`,
+  `record-stop`, `probe-gl`, `prep-services`, `install-launchers`, `stop`,
+  `status`.  Writes `/tmp/final-video-markers.log` and the per-scene logs.
+* `gzdoom-gpu-run.sh` - guest-side GZDoom launcher: native NVIDIA GLX when
+  `glxinfo` says so, else the validated `gz_es.so` + `gz_view` shim, else
+  the honest software renderer (labelled, not publishable).
+* `cuda-battery.sh` - guest-side bounded battery; per-kernel timeout, no
+  blocking wait on a D-state process, `BATTERY_SUMMARY`/`BATTERY_RESULT`.
+* `push_cuda_battery.sh` - host-side QGA base64 push of the six battery
+  binaries from `tools/cuda-ab/run/` (scp is unreliable here).
+
+The recipe, guest inventory, gates and go/no-go checklist live in
+`docs/05-operations/07-final-video-recording.md`.  The harness is ready;
+the video is publishable only when Xorg+NVIDIA, the GPU GL draw path and
+the CUDA battery are green.
