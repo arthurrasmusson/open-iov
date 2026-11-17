@@ -23352,6 +23352,23 @@ static u32 gsp_phys_gr_reportsem_scratch(u32 *w, u32 n, u32 h_object,
 	return fixed;
 }
 
+static bool gsp_phys_gr_hdr_plausible(const u32 *w, u32 n)
+{
+	u32 h, op, cnt, m;
+
+	if (!w || !n)
+		return false;
+	h = w[0];
+	op = (h >> 29) & 7u;
+	cnt = (h >> 16) & 0xfffu;
+	m = (h & 0x1fffu) << 2;
+	/* CONT.569: op 4's upper field is the immediate, not a run count. */
+	if (op == 4u)
+		return m <= 0x3ffcu;
+	return (op == 1u || op == 3u || op == 5u) && cnt && cnt <= 0x400u &&
+	       m <= 0x3ffcu;
+}
+
 static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 					   const struct gsp_phys_gr_submit *req,
 					   const u32 *qmd, u64 qmd_va,
@@ -23364,6 +23381,41 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 	int prelude = gsp_phys_rmcall_gr_prelude_value();
 	int qmdvirt = gsp_phys_rmcall_gr_qmdvirt_value();
 	int two_step = gsp_phys_rmcall_gr_pcas_two_step_value();
+
+	/*
+	 * CONT.569: data-led window trim. The client's first GL push can
+	 * begin with its constant/vertex data block ahead of the method
+	 * stream (the r1780 EGL 12068-B push starts with float data). The
+	 * service's start-snap only fires on the opener pass and the start
+	 * can already be latched from an earlier push, so trim here where
+	 * every emitted block is built: advancing to the first plausible
+	 * method header stops the engine executing data words as methods
+	 * (BLOCKVAL run-overrun -> badf1201 poison). The data itself stays
+	 * in guest memory for the macros' operand VAs; only its
+	 * method-stream replay is skipped.
+	 */
+	if (win3d && win3d_n > 2u &&
+	    !gsp_phys_gr_hdr_plausible(win3d, win3d_n)) {
+		u32 t, lim = min_t(u32, win3d_n - 1u, 0x400u);
+
+		for (t = 1u; t <= lim; t++) {
+			if (gsp_phys_gr_hdr_plausible(win3d + t,
+						      win3d_n - t)) {
+				static u32 trim_log;
+
+				if (trim_log < 16u) {
+					trim_log++;
+					pr_info("vgsp-gr: WIN-TRIM h=0x%x push=0x%llx old=%u new=%u\n",
+						req->h_object,
+						(unsigned long long)req->push_va,
+						win3d_n, win3d_n - t);
+				}
+				win3d += t;
+				win3d_n -= t;
+				break;
+			}
+		}
+	}
 
 	/*
 	 * r929 (Path A): a captured 3D method window replays verbatim. Bind
@@ -24657,10 +24709,21 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 							 * (no SA entry, or the
 							 * entry's IR never
 							 * entered the replay).
+							 * CONT.569 slot-0 fix:
+							 * IR 0 is a valid
+							 * entry, so judge a
+							 * zero entry by the
+							 * capture's IR-0
+							 * coverage instead of
+							 * treating it as absent
+							 * (that overwrote the
+							 * client's captured
+							 * slot-0 draw macro with
+							 * the golden
+							 * SETUP_FIXED_CONST).
 							 */
 							if ((sa_mask &
 							     (1ull << gj)) &&
-							    sa_ent[gj] &&
 							    gsp_sema_mme_ir_covered(
 								    sa_ent[gj]))
 								continue;

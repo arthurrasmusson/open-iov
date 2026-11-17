@@ -12634,8 +12634,16 @@ static bool svc_gl_hdr_plausible(const u8 *p, u32 rem)
 	op = (w >> 29) & 7u;
 	cnt = (w >> 16) & 0xfffu;
 	m = (w & 0x1fffu) << 2;
-	return (op == 1u || op == 3u || op == 4u || op == 5u) &&
-	       cnt <= 0x400u && m <= 0x3ffcu;
+	/*
+	 * CONT.569: op 4 is an IMMD write - its upper field is the immediate,
+	 * not a run count. Capping it at 0x400 rejected CALL_MME_MACRO(0)
+	 * (hdr 0x8d480e00, immediate 0xd48) as a window start, so a data-led
+	 * window could not snap to its real first method.
+	 */
+	if (op == 4u)
+		return m <= 0x3ffcu;
+	return (op == 1u || op == 3u || op == 5u) && cnt && cnt <= 0x400u &&
+	       m <= 0x3ffcu;
 }
 
 static bool svc_gl_window_rt_first_valid(const u8 *buf, u32 len, u32 start_off,
@@ -21460,9 +21468,25 @@ bool gsp_sema_mme_sa_fill(u32 slot, u32 entry)
 {
 	if (slot >= 64u)
 		return false;
-	if ((READ_ONCE(svc_mme_sa_present) & (1ull << slot)) &&
-	    svc_mme_sa_entry[slot])
-		return false;
+	if (READ_ONCE(svc_mme_sa_present) & (1ull << slot)) {
+		u32 cur = READ_ONCE(svc_mme_sa_entry[slot]);
+
+		if (cur)
+			return false;
+		/*
+		 * CONT.569 slot-0 fix: IR instruction 0 is a valid macro
+		 * entry (slot 0's real body starts there), and a present
+		 * entry of 0 is the client's own publication, not "missing".
+		 * The r1231 heuristic treated every zero entry as absent and
+		 * let the golden fill overwrite slot 0 with the golden
+		 * SETUP_FIXED_CONST body - destroying the client's captured
+		 * draw macro at IR 0. Keep the zero entry when the capture
+		 * actually covers IR 0; a stale zero with no captured code
+		 * still gets the golden fill.
+		 */
+		if (gsp_sema_mme_ir_covered(0u))
+			return false;
+	}
 	WRITE_ONCE(svc_mme_sa_entry[slot], entry);
 	WRITE_ONCE(svc_mme_sa_present,
 		   READ_ONCE(svc_mme_sa_present) | (1ull << slot));
@@ -23888,9 +23912,19 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 			 * method header within 0x400 bytes.  Without this the
 			 * first replay chunk parses data as methods and the
 			 * lane poisons (c949-c951).
+			 *
+			 * CONT.569: the same snap must fire when the section
+			 * opener is word 0 and the push begins with the
+			 * client's data block (the r1780 EGL lane's first
+			 * 12068-B draw push starts with a constant/vertex
+			 * float block; the old `gl_win_start` guard kept the
+			 * data-led start and the engine executed float words
+			 * as method headers: BLOCKVAL run-overrun + badf1201).
+			 * Judge the start word itself, not the presence of an
+			 * earlier window offset.
 			 */
-			if (gl_win_start &&
-			    !svc_gl_hdr_plausible(buf + wstart, len - wstart)) {
+			if (!svc_gl_hdr_plausible(buf + wstart,
+						  len - wstart)) {
 				u32 scan;
 
 				for (scan = wstart + 4u;
