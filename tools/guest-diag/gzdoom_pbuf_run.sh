@@ -16,6 +16,9 @@
 #   GZ_ARGS     extra GZDoom args appended after the base set
 #   GZ_DETACH   default 0; set 1 to setsid/nohup the run and return
 #   DISPLAY     default :0
+#   GZ_EGL      default 0; set 1 to use SDL's offscreen driver with a real
+#               NVIDIA EGL/GLES context via gz_es.so (no X, no GLX; the
+#               c1020/c1021 real-GL path).  The pbuffer shims are not used.
 #
 # The base args are windowed GL: +set vid_fullscreen 0, 640x480, OpenGL
 # backend 0, +vid_rendermode 4 (GL mode), MAP01.  The preload order matters:
@@ -35,10 +38,21 @@ GZ_ARGS="${GZ_ARGS:-}"
 GZ_DETACH="${GZ_DETACH:-0}"
 GZ_RCFILE="${GZ_RCFILE:-/tmp/gz-rc}"
 DISPLAY="${DISPLAY:-:0}"
+GZ_EGL="${GZ_EGL:-0}"
 SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-offscreen}"
-LD_PRELOAD="${LD_PRELOAD:-/tmp/sdl_cap.so /tmp/gz_pbuf.so}"
+if [ "$GZ_EGL" = "1" ]; then
+    SDL_VIDEO_EGL_DRIVER="${SDL_VIDEO_EGL_DRIVER:-/usr/lib/x86_64-linux-gnu/libEGL.so.1}"
+    LD_PRELOAD="${LD_PRELOAD:-/tmp/gz_es.so}"
+    GZ_BACKEND="${GZ_BACKEND:-2}"
+    SHIMS="/tmp/gz_es.so"
+else
+    SDL_VIDEO_EGL_DRIVER="${SDL_VIDEO_EGL_DRIVER:-}"
+    LD_PRELOAD="${LD_PRELOAD:-/tmp/sdl_cap.so /tmp/gz_pbuf.so}"
+    GZ_BACKEND="${GZ_BACKEND:-0}"
+    SHIMS="/tmp/sdl_cap.so /tmp/gz_pbuf.so"
+fi
 
-export DISPLAY SDL_VIDEODRIVER LD_PRELOAD GZCAP GZCAP_MAXF GZPBUF_W GZPBUF_H GZ_RCFILE
+export DISPLAY SDL_VIDEODRIVER SDL_VIDEO_EGL_DRIVER LD_PRELOAD GZCAP GZCAP_MAXF GZPBUF_W GZPBUF_H GZ_RCFILE GZ_EGL
 
 if [ ! -x "$GZDOOM_BIN" ]; then
     echo "gzdoom_pbuf_run: GZDOOM_BIN not executable: $GZDOOM_BIN" >&2
@@ -48,7 +62,7 @@ if [ ! -f "$WAD" ]; then
     echo "gzdoom_pbuf_run: WAD not found: $WAD" >&2
     exit 2
 fi
-for so in /tmp/sdl_cap.so /tmp/gz_pbuf.so; do
+for so in $SHIMS; do
     if [ ! -f "$so" ]; then
         echo "gzdoom_pbuf_run: shim missing: $so" >&2
         exit 2
@@ -61,7 +75,7 @@ CMD=(
     +set vid_fullscreen 0
     +set vid_defwidth "$GZPBUF_W"
     +set vid_defheight "$GZPBUF_H"
-    +set vid_preferbackend 0
+    +set vid_preferbackend "$GZ_BACKEND"
     +vid_rendermode 4
     -nosound
     -nomusic
@@ -76,7 +90,7 @@ if [ -n "$GZ_ARGS" ]; then
     CMD+=("${GZ_EXTRA[@]}")
 fi
 
-echo "gzdoom_pbuf_run: DISPLAY=$DISPLAY SDL_VIDEODRIVER=$SDL_VIDEODRIVER"
+echo "gzdoom_pbuf_run: DISPLAY=$DISPLAY SDL_VIDEODRIVER=$SDL_VIDEODRIVER GZ_EGL=$GZ_EGL"
 echo "gzdoom_pbuf_run: LD_PRELOAD=$LD_PRELOAD"
 echo "gzdoom_pbuf_run: GZCAP=$GZCAP GZCAP_MAXF=$GZCAP_MAXF GZPBUF_W=$GZPBUF_W GZPBUF_H=$GZPBUF_H"
 echo "gzdoom_pbuf_run: LOG=$GZLOG TIMEOUT=$TIMEOUT DETACH=$GZ_DETACH"
