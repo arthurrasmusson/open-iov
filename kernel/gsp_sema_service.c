@@ -919,6 +919,34 @@ struct svc_channel {
 	u64	ddx_cache_va;
 	u32	ddx_cache_payload;
 	bool	ddx_cache_valid;
+	/*
+	 * r1780 round-5 (X/DDX tracker follower): nvidia-push writes one
+	 * 24-byte C36F release push per kickoff into a dedicated
+	 * progress-tracker segment at
+	 *   seg + 24 * ((gpPutOffset / 2) % (gpfifo_entries / 2)).
+	 * ddx_seg_va is the segment base learned from a decoded payload's
+	 * own GP_GET field (push_va - 24*GP_GET); ddx_seg_off is the next
+	 * 24-byte slot to probe; ddx_seg_span is the segment size in bytes.
+	 * ddx_follow_* record the last applied value and the bounded
+	 * receipt counters.  All are zeroed by the registration memset, so
+	 * a re-registration never inherits a dead generation's cursor.
+	 */
+	u64	ddx_seg_va;
+	u32	ddx_seg_off;
+	u32	ddx_seg_span;
+	u64	ddx_follow_va;
+	u32	ddx_follow_pay;
+	u32	ddx_follow_n;
+	u32	ddx_follow_log;
+	/*
+	 * A client reset (__nvPushTestPushBuffer writes 0 to the tracker word
+	 * before its first kick) starts a new generation in the same segment.
+	 * The old tail remains until overwritten, so after a reset the follower
+	 * only accepts the first slot (GP_GET 0); the head decoder clears this
+	 * flag once it has decoded a later slot (GP_GET != 0), proving the new
+	 * generation has advanced past its first kick.
+	 */
+	bool	ddx_reset;
 	/* r829: bounded count of zero-entry (bad-translation) holds; see the
 	 * zero-entry hold in svc_pump_channels. Persists via the write-back. */
 	u32	zero_held;
@@ -29492,6 +29520,26 @@ MODULE_PARM_DESC(sema_ddx_head_scan_all,
 	"DDX ring-head decode: scan past the first tracker release and apply the newest client-authored value forward-only (default 1)");
 
 /*
+ * r1780 round-5 (X/DDX idle-DMA liveness).  The head decoder reaches the
+ * client's 24-byte C36F tracker releases only through the GPFIFO entries
+ * in its bounded scan; a DDX generation whose ring slots are sparse (or
+ * whose ring page no longer carries them) leaves the tracker word at the
+ * last decoded value while the client's main.putOffset advances.
+ * IdleChannel compares GET*4 == main.putOffset for EQUALITY, so one
+ * missed tracker push is fatal.  Follow the progress-tracker segment
+ * itself: the payload's GP_GET field locates the segment, and each
+ * consecutive 24-byte slot is a self-contained release (target VA +
+ * payload) the client wrote.  Only those values are applied, forward-only,
+ * through the normal resolver/read-back write path.  Default 1; 0
+ * restores the HEAD behaviour.
+ */
+static bool gsp_sema_ddx_tracker_follow = true;
+module_param_named(sema_ddx_tracker_follow, gsp_sema_ddx_tracker_follow,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_ddx_tracker_follow,
+	"Follow the DDX progress-tracker segment and apply each client-authored C36F release forward-only, independent of the USERD latch (default 1)");
+
+/*
  * r1780 round-4 (declared-latch lifetime).  The declared FBMEM USERD is the
  * driver's allocation site, not necessarily the page it writes: CONT.405
  * measured the live GP_PUT/GP_GET at the RM's BAR1 alias while the declared
@@ -29544,6 +29592,14 @@ static void svc_ddx_state_store(struct nv_vgpu_device *vgpu,
 			svc.chan[i].ddx_cache_payload =
 				ch->ddx_cache_payload;
 			svc.chan[i].ddx_cache_valid = ch->ddx_cache_valid;
+			svc.chan[i].ddx_seg_va = ch->ddx_seg_va;
+			svc.chan[i].ddx_seg_off = ch->ddx_seg_off;
+			svc.chan[i].ddx_seg_span = ch->ddx_seg_span;
+			svc.chan[i].ddx_follow_va = ch->ddx_follow_va;
+			svc.chan[i].ddx_follow_pay = ch->ddx_follow_pay;
+			svc.chan[i].ddx_follow_n = ch->ddx_follow_n;
+			svc.chan[i].ddx_follow_log = ch->ddx_follow_log;
+			svc.chan[i].ddx_reset = ch->ddx_reset;
 			break;
 		}
 	}
@@ -29745,10 +29801,21 @@ static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 		len = ((e1 >> 10) & 0x1fffff) << 2;
 		if (va < 0x120000000ULL || va >= 0x121000000ULL) {
 			reason = "bad-va";
+			/*
+			 * r1780 round-5: a DDX ring is sparse and can carry a
+			 * stale/foreign slot between the head and the tracker
+			 * push.  One bad entry must not end the bounded scan;
+			 * the 32-slot cap still bounds the pass.  Gated so
+			 * sema_ddx_tracker_follow=0 is byte-for-byte HEAD.
+			 */
+			if (gsp_sema_ddx_tracker_follow)
+				continue;
 			break;
 		}
 		if (len < 4 || len > 0x10000) {
 			reason = "bad-len";
+			if (gsp_sema_ddx_tracker_follow)
+				continue;
 			break;
 		}
 		/*
@@ -29816,6 +29883,45 @@ static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 			rel_slot = slot;
 			rel_len = len;
 			/*
+			 * r1780 round-5: locate the progress-tracker segment
+			 * from the client's own payload.  GP_GET (bits 31:18)
+			 * is gpPutOffset/2, i.e. the tracker slot index; the
+			 * segment base is
+			 *   push_va - 24 * (GP_GET % (entries/2)).
+			 * Persist the follower cursor one slot past this value
+			 * so the client's later kickoffs are read even when the
+			 * ring entry that references them is not in this
+			 * bounded scan.  The ring slot-pair check keeps a
+			 * wrapped/mismatched payload from moving the anchor.
+			 */
+			if (gsp_sema_ddx_tracker_follow && entries > 1) {
+				u32 per = entries / 2;
+				u32 gi = (rel_pay >> 18) & 0x3fffu;
+				u32 sl = per ? (gi % per) : 0;
+				u32 rp = (rel_slot & 1u) ?
+					 (rel_slot - 1u) / 2u :
+					 rel_slot / 2u;
+				u64 sb = rel_push_va - (u64)sl * 24u;
+				u32 fg = (ch->ddx_follow_pay >> 18) &
+					 0x3fffu;
+				bool newer = !ch->ddx_follow_pay ||
+					     (((gi - fg) & 0x3fffu) != 0 &&
+					      ((gi - fg) & 0x3fffu) < 0x2000u);
+
+				if (per && (rel_slot & 1u) && rel_len == 24 &&
+				    (rp % per) == sl &&
+				    sb <= rel_push_va &&
+				    rel_push_va - sb < 0x100000ULL &&
+				    (ch->ddx_seg_va != sb || newer)) {
+					ch->ddx_seg_va = sb;
+					ch->ddx_seg_span = per * 24u;
+					ch->ddx_seg_off =
+						((sl + 1) % per) * 24u;
+					if (newer && gi != 0)
+						ch->ddx_reset = false;
+				}
+			}
+			/*
 			 * r1780 round-4: a DDX ring can already carry the
 			 * NEXT generation's tracker push behind this one.
 			 * Each svc_decode_stream() above already applied its
@@ -29860,6 +29966,175 @@ miss:
 				ch->h_object, ch->ddx_cache_va,
 				ch->ddx_cache_payload, cur);
 	}
+}
+
+/*
+ * r1780 round-5 (X/DDX idle-DMA liveness): follow the client's own
+ * progress-tracker segment.
+ *
+ * nvidia-push's InsertProgressTracker() writes one 24-byte C36F release
+ * per kickoff into a dedicated segment:
+ *
+ *     slot  = (gpPutOffset / 2) % (gpfifo_entries / 2)
+ *     addr  = tracker_base + 24 * slot
+ *     w0    = 0x20050017            (INC_METHOD, 5 args, SEM_ADDR_LO)
+ *     w1/w2 = release VA lo/hi      (the DDX tracker, e.g. 0x120001000)
+ *     w3    = payload               ((gpPutOffset/2) << 18 | putOffset/4)
+ *     w4    = 0                     (32-bit payload high)
+ *     w5    = 1                     (SEM_EXECUTE: RELEASE, 32-bit)
+ *
+ * IdleChannel() compares GET*4 == main.putOffset for EQUALITY, where GET
+ * is bits 17:0 of that payload in dwords.  The payload is the client's
+ * own authored value; this follower applies it verbatim through the
+ * normal release path (forward-only, read-back proven) and never
+ * synthesizes one.
+ *
+ * Why the segment and not the ring: svc_ddx_head_decode() reaches these
+ * pushes only through the GPFIFO entries in its bounded 32-slot scan and
+ * only while the locally read USERD PUT is zero.  A re-probed lookalike
+ * reading put=65536 turns that scanner off entirely (observed), and a
+ * ring page whose later slots read as holes (idx=31 reason=no-entry)
+ * leaves the client's later kickoffs invisible even though the segment
+ * already holds them.  The payload's own GP_GET locates the segment base
+ * (push_va - 24*GP_GET), so the follower is independent of the ring.
+ *
+ * Overshoot guard: after a client reset the tracker word reads 0; only
+ * the new generation's first slot (GP_GET == 0) may then be applied.
+ * Otherwise the entry's GP_GET must be exactly the current word's
+ * GP_GET + 1, so a stale high entry left in the segment after a reset
+ * cannot jump the word past the DDX's equality target.
+ *
+ * X DDX channel family only ((h_object & 0xff000000) == 0x01000000),
+ * which is the nvPush user; the 0xbfef kick family keeps its own path.
+ */
+static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
+				   struct svc_channel *ch, u64 ring_pa,
+				   int ring_ap)
+{
+	u32 entries, per, span, probes, i;
+	u64 tva;
+	u32 cur = 0, expect;
+	bool have_cur;
+
+	(void)ring_pa;
+	(void)ring_ap;
+	if (!gsp_sema_ddx_tracker_follow || !gsp_sema_ddx_tracker_auth)
+		return;
+	if (!ch || ch->engine_type ||
+	    (ch->h_object & 0xff000000u) != 0x01000000u)
+		return;
+	entries = ch->gpfifo_entries;
+	if (!entries)
+		return;
+	per = entries / 2;
+	if (!per)
+		return;
+	span = per * 24u;
+	if (ch->ddx_seg_span != span) {
+		ch->ddx_seg_span = span;
+		ch->ddx_seg_off = 0;
+	}
+	tva = ch->ddx_cache_va;
+	if (!ch->ddx_seg_va || !tva)
+		return;
+	/*
+	 * Read the word the client polls.  The next authored tracker value is
+	 * the current GP_GET + 1; a 0 is the client's own reset
+	 * (__nvPushTestPushBuffer writes 0 before its NOP kick) and starts a
+	 * new generation at slot 0.  If the target cannot be read, wait for
+	 * the head decoder/pending path to resolve it rather than applying a
+	 * value we cannot compare.
+	 */
+	if (svc_sem_read(vgpu, tva, &cur))
+		return;
+	if (!cur)
+		ch->ddx_reset = true;
+	have_cur = true;
+	expect = cur ? ((((cur >> 18) & 0x3fffu) + 1) & 0x3fffu) : 0u;
+	/*
+	 * Always start the probe at the slot the current word says is next:
+	 * a kick written after the previous pass's cursor went by is picked
+	 * up on the next pass, not after a full segment sweep.  A 0 word
+	 * (client reset) starts the new generation at slot 0.
+	 */
+	ch->ddx_seg_off = (expect % per) * 24u;
+	if (ch->ddx_seg_off >= span)
+		ch->ddx_seg_off = 0;
+	probes = 8;
+	for (i = 0; i < probes; i++) {
+		u8 buf[24];
+		u32 w0, w1, w2, pay, w4, w5;
+		u64 rel, pva;
+		u32 off, gidx, slot;
+		u32 mark;
+
+		off = ch->ddx_seg_off;
+		if (off + 24u > span)
+			off = 0;
+		pva = ch->ddx_seg_va + off;
+		if (svc_read_va_push(vgpu, ch, pva, buf, sizeof(buf)))
+			goto next;
+		memcpy(&w0, buf + 0, 4);
+		memcpy(&w1, buf + 4, 4);
+		memcpy(&w2, buf + 8, 4);
+		memcpy(&pay, buf + 12, 4);
+		memcpy(&w4, buf + 16, 4);
+		memcpy(&w5, buf + 20, 4);
+		/* C36F tracker shape: INC_METHOD, 5 args, SEM_ADDR_LO. */
+		if ((w0 >> 28) != 2u || ((w0 >> 16) & 0xffu) != 5u ||
+		    (w0 & 0x1fffu) != 0x17u)
+			goto next;
+		/* SEM_EXECUTE: RELEASE, 32-bit payload. */
+		if ((w5 & 0x3u) != 1u || w4)
+			goto next;
+		rel = ((u64)w2 << 32) | w1;
+		if (!rel || !pay || rel != tva)
+			goto next;
+		gidx = (pay >> 18) & 0x3fffu;
+		slot = gidx % per;
+		if (slot != off / 24u)
+			goto next;	/* not this slot's payload */
+		if (have_cur && gidx != expect)
+			goto next;	/* stale entry / sequence gap */
+		if (ch->ddx_reset && gidx != 0)
+			goto next;	/* old-generation tail after a client reset */
+		/*
+		 * Apply the client's own release.  svc_decode_stream keeps the
+		 * forward-only rule and the sema-sw read-back witness;
+		 * allow_ops=false: a tracker push carries no work.
+		 */
+		mark = svc_rel_count;
+		svc_decode_stream(vgpu, buf, sizeof(buf),
+				  svc_read_last_pa &
+					  ~(u64)(SEMA_PAGE_SIZE - 1),
+				  false, ch, slot, pva, true, false, NULL);
+		if (svc_rel_count != mark && ch->ddx_cache_valid) {
+			ch->ddx_follow_n++;
+			ch->ddx_follow_va = ch->ddx_cache_va;
+			ch->ddx_follow_pay = ch->ddx_cache_payload;
+			expect = (((ch->ddx_cache_payload >> 18) & 0x3fffu) +
+				  1) & 0x3fffu;
+			if (ch->ddx_follow_log < 32) {
+				u64 pa = 0;
+				u32 ap = SVC_APERTURE_SYS;
+				u32 back = 0;
+				int rc = svc_resolve_va(vgpu, rel, &pa, &ap);
+
+				if (!rc)
+					(void)svc_read_ap(vgpu, pa, ap,
+							  &back,
+							  sizeof(back));
+				ch->ddx_follow_log++;
+				pr_info("sema-ddx: follow h=0x%x slot=%u va=0x%llx pay=0x%x get=%u gp=%u back=0x%x pa=0x%llx ap=%u rc=%d\n",
+					ch->h_object, slot, pva, pay,
+					(pay & 0x3ffffu) * 4u,
+					(pay >> 18) * 2u, back, pa, ap, rc);
+			}
+		}
+next:
+		ch->ddx_seg_off = (off + 24u >= span) ? 0 : off + 24u;
+	}
+	svc_ddx_state_store(vgpu, ch);
 }
 
 /*
@@ -48371,6 +48646,18 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 						  ring_pa);
 
 		/*
+		 * r1780 round-5 (X/DDX idle-DMA liveness): follow the client's
+		 * own progress-tracker segment every pass.  This is independent
+		 * of the USERD latch read below: a re-probed lookalike can report
+		 * put != 0 (0x3635dd00 put=65536 observed) and turn the ring-head
+		 * decoder off, while the client's later kickoffs are already
+		 * written in the tracker segment.  Only client-authored releases
+		 * are applied (forward-only, read-back proven).
+		 */
+		if (!rrc && ring_pa)
+			svc_ddx_tracker_follow(vgpu, ch, ring_pa, ring_ap);
+
+		/*
 		 * ISSUE-0002 (r47 diag): run the deferred CE USERD sweep for a
 		 * channel whose layout probe never accepted. The second sweep
 		 * is armed here, 27 s after the first, so it lands after the
@@ -52047,6 +52334,14 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 					ch->ddx_cache_payload;
 				svc.chan[k].ddx_cache_valid =
 					ch->ddx_cache_valid;
+				svc.chan[k].ddx_seg_va = ch->ddx_seg_va;
+				svc.chan[k].ddx_seg_off = ch->ddx_seg_off;
+				svc.chan[k].ddx_seg_span = ch->ddx_seg_span;
+				svc.chan[k].ddx_follow_va = ch->ddx_follow_va;
+				svc.chan[k].ddx_follow_pay = ch->ddx_follow_pay;
+				svc.chan[k].ddx_follow_n = ch->ddx_follow_n;
+				svc.chan[k].ddx_follow_log = ch->ddx_follow_log;
+				svc.chan[k].ddx_reset = ch->ddx_reset;
 				svc.chan[k].zero_held = ch->zero_held;
 				svc.chan[k].userd_reg = ch->userd_reg;
 				svc.chan[k].userd_ddx_decl =

@@ -19346,6 +19346,43 @@ MODULE_PARM_DESC(sema_gl_vs_prelude,
 #define GSP_PHYS_VS_COUNT 24u
 #define GSP_PHYS_VS_BYTES (GSP_PHYS_VS_STRIDE * GSP_PHYS_VS_COUNT)
 
+/*
+ * gl-drawiab E4: synthesize the c788 DRAW_IAB invocation.
+ *
+ * The EGL lane's admitted window carries CALL_MME_MACRO(0) as an IMMD
+ * (op 4, imm 0xd48) and CALL_MME_MACRO(57); it never carries the draw
+ * call.  The E1 slot-0 A/B re-pointed the CALL(0) target at IR 0x265 but
+ * left the call an IMMD, so DRAW_IAB read the wrong argument shape and
+ * the engine raised MISSING_MACRO_DATA.  The release carrier that did
+ * execute the body (c788/c807) ran the ten-word ONE_INCR form at method
+ * 0x3910:
+ *
+ *	hdr  = 0xA00A0E44 (op 5, count 10, method 0x3910)
+ *	args = 4, 8, 3, 6, 9, 12, 15, 18, 21, 24
+ *
+ * (modeFlags=GL_TRIANGLES, numVertexCounts=8, cumulative counts
+ * 3,6,...,24; Mesa mme_tu104_sim emits BEGIN(4) + eight
+ * SET_VERTEX_ARRAY_START(0,3,...,21)/DRAW_VERTEX_ARRAY(3)/END(0)
+ * sequences).  The body reads its arguments from the CALL data path,
+ * not from the IMMD, which is what this knob supplies.
+ *
+ * The value is the per-boot synthetic-draw budget (0 = off).  The draw
+ * is emitted only into an admitted beef 3D window that still has its
+ * CALL(0) run, after a stream-0 bind the same relocation pass rewrote
+ * to an engine-visible shadow VA; without a vertex source the emitter
+ * fails closed and leaves the window byte-identical.
+ */
+static u32 gsp_phys_rmcall_gr_mme_draw_iab;
+module_param_named(sema_gl_mme_draw_iab, gsp_phys_rmcall_gr_mme_draw_iab,
+		   uint, 0644);
+MODULE_PARM_DESC(sema_gl_mme_draw_iab,
+	"Emit the c788 DRAW_IAB CALL(34) (ONE_INCR 0x3910, args 4/8/3/6/9/12/15/18/21/24) at an admitted beef 3D window's CALL(0) site after prepending the stream-0 bind; value = max synthetic draws per boot (0 = off; needs sema_gl_mme_golden_force/sa_golden_fill for slot 34)");
+static bool gsp_phys_rmcall_gr_mme_draw_iab_vb;
+module_param_named(sema_gl_mme_draw_iab_vb, gsp_phys_rmcall_gr_mme_draw_iab_vb,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_draw_iab_vb,
+	"Author a deterministic 24x28 B clip-space triangle list at family+0x400 and bind stream 0 to it for the synthetic DRAW_IAB (fails closed if the family page is absent, unmapped or overlapped; default 0)");
+
 static bool gsp_phys_vs_f32_ok(u32 w)
 {
 	u32 e = (w >> 23) & 0xffu;
@@ -19455,6 +19492,84 @@ static u32 gsp_phys_gr_vs_scan(const struct gsp_phys_gr_submit *req,
 	}
 	pr_info("vgsp-gr: VS-SCAN no candidate (best=%u)\n", best);
 	return 0;
+}
+
+
+/*
+ * gl-drawiab E4: author a deterministic 24-vertex, 28-byte-stride
+ * clip-space triangle list into the launch's family page (the page that
+ * carries the client's program/SPH images) at +0x400, and return its
+ * engine-visible guest VA.  Attribute 0 is R32G32 float position at
+ * offset 0; attribute 2 is R32G32B32A32 float colour at offset 12 (the
+ * synthetic bind emits 0x1160/0x1164/0x1168 for exactly that layout).
+ * Each group of three vertices is a viewport-covering triangle, and the
+ * DRAW_IAB generator emits eight 3-vertex draws, so every count has a
+ * guaranteed non-empty raster area.  The family page must be in the
+ * launch page set with a direct-mappable HPA and no inline record may
+ * target the destination; otherwise no block is written (fail closed).
+ */
+#define GSP_PHYS_DRAW_IAB_VB_OFF	0x400u
+#define GSP_PHYS_DRAW_IAB_VB_STRIDE	28u
+#define GSP_PHYS_DRAW_IAB_VB_FLOATS	(GSP_PHYS_DRAW_IAB_VB_STRIDE / 4u)
+
+static bool gsp_phys_gr_draw_iab_author_vb(const struct gsp_phys_gr_submit *req,
+					   u64 *base_out, u32 *size_out)
+{
+	u32 blk[GSP_PHYS_VS_COUNT * GSP_PHYS_DRAW_IAB_VB_FLOATS];
+	const struct gsp_phys_gr_page *pg = NULL;
+	u64 fam, dst;
+	u32 i, pi;
+
+	if (!req || !req->prog_va || !base_out || !size_out)
+		return false;
+	fam = req->prog_va & ~(u64)(GSP_PHYS_PAGE_SIZE - 1);
+	dst = fam + GSP_PHYS_DRAW_IAB_VB_OFF;
+	if (GSP_PHYS_DRAW_IAB_VB_OFF + sizeof(blk) > GSP_PHYS_PAGE_SIZE)
+		return false;
+	for (i = 0; i < GSP_PHYS_VS_COUNT; i++) {
+		u32 v = i % 3u;
+		u32 x = (v == 1u) ? 0x40400000u : 0xbf800000u; /* +3.0 / -1.0 */
+		u32 y = (v == 2u) ? 0x40400000u : 0xbf800000u;
+		u32 *row = &blk[i * GSP_PHYS_DRAW_IAB_VB_FLOATS];
+
+		row[0] = x;		/* position.x (clip space) */
+		row[1] = y;		/* position.y */
+		row[2] = 0u;		/* padding */
+		row[3] = 0x3f800000u;	/* colour.r */
+		row[4] = 0x3f800000u;	/* colour.g */
+		row[5] = 0x3f800000u;	/* colour.b */
+		row[6] = 0x3f800000u;	/* colour.a */
+	}
+	for (pi = 0; pi < req->n_pages; pi++) {
+		if ((req->pages[pi].guest_va &
+		     ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) != fam ||
+		    !req->pages[pi].hpa)
+			continue;
+		pg = &req->pages[pi];
+		break;
+	}
+	if (!pg)
+		return false;
+	for (i = 0; i < req->n_inl; i++) {
+		const struct gsp_phys_gr_inline *inl = &req->inl[i];
+		u64 io, ie;
+
+		if ((inl->dst_va & ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) != fam)
+			continue;
+		io = inl->dst_va & (GSP_PHYS_PAGE_SIZE - 1);
+		ie = io + inl->len;
+		if (io < GSP_PHYS_DRAW_IAB_VB_OFF + sizeof(blk) &&
+		    GSP_PHYS_DRAW_IAB_VB_OFF < ie)
+			return false;
+	}
+	if (!pfn_valid((unsigned long)(pg->hpa >> PAGE_SHIFT)))
+		return false;
+	memcpy((u8 *)__va(pg->hpa) + GSP_PHYS_DRAW_IAB_VB_OFF, blk,
+	       sizeof(blk));
+	dma_wmb();
+	*base_out = dst;
+	*size_out = sizeof(blk);
+	return true;
 }
 
 /* Does the window carry the VERTEX_STREAM_TURING CALL(2) run (0x3810)? */
@@ -35204,6 +35319,219 @@ gr_page_unmapped:
 				pr_info("vgsp-gr: MME-VS-PRELUDE-NO-BLOB h=0x%x push=0x%llx (no sticky 0x3810 payload and no 24x20 B vertex block in the tracked data pages)\n",
 					req->h_object, req->push_va);
 			}
+		}
+
+		/*
+		 * gl-drawiab E4: emit the c788 DRAW_IAB at this window's
+		 * CALL(0) site.  See the sema_gl_mme_draw_iab comment for
+		 * the argument form and why E1's IMMD call could not use it.
+		 * The block prepended ahead of the draw is the minimum state
+		 * the emitted methods consume: the attribute descriptors the
+		 * EGL window never carries (0x1160..0x1168), the stream-0
+		 * FORMAT/LOCATION pair (0x1c00/0x1c04/0x1c08), the Turing
+		 * stream SIZE pair (0x600/0x604) and, when the client's
+		 * VERTEX_STREAM_TURING call was captured, its 0x3810 run.
+		 * RT0 (sema_gl_rt0_fix/rt0_synth), the viewport
+		 * (sema_gl_viewport) and the SPH stage images (sph_bind) are
+		 * emitted by the existing preludes.  SA[34] is pinned just
+		 * ahead of the call so the draw cannot resolve to a stale
+		 * entry.  No vertex source, no CALL(0), no SA[34] or any
+		 * relocation mismatch -> nothing is emitted (fail closed).
+		 */
+		if (READ_ONCE(gsp_phys_rmcall_gr_mme_draw_iab) && beef_lane &&
+		    stream3d && !release && win3d_n) {
+			static u32 draw_iab_done, draw_iab_log, draw_iab_scan_n;
+			u32 budget = READ_ONCE(gsp_phys_rmcall_gr_mme_draw_iab);
+			u32 din[40], dout[40];
+			u32 dn = 0, don = 0, ddrop = 0, drel = 0, drel_exp = 0;
+			u32 ins = win3d_n, r = 0, call0 = 0, call0span = 0;
+			u32 sa_ent[64];
+			u64 sa_mask, dbase = 0;
+			u32 dsz = 0x00100000u, dfmt = 0x1014u;
+			u32 vcall[5], gent = 0, gn = 0;
+			const u32 *gw = NULL;
+			bool dcall = false, vb_ok = false, sa_ok = false;
+			const char *vsrc = "none";
+
+			if (draw_iab_done >= budget)
+				goto draw_iab_done;
+			sa_mask = gsp_sema_mme_sa_get(sa_ent, 64);
+			if ((sa_mask & (1ull << 34)) && sa_ent[34])
+				sa_ok = true;
+			else if (gsp_phys_gr_golden_slot(34u, &gent, &gw, &gn) &&
+				 gn)
+				sa_ok = true;
+			/*
+			 * The EGL draw is CALL(0) as an IMMD (op 4, method
+			 * 0x3800).  Insert after that run so the client's
+			 * fixed-const setup executes first; the rest of the
+			 * window (CALL(57) and the semaphores) follows.
+			 */
+			while (sa_ok && r < win3d_n) {
+				u32 h = stream_patch[r];
+				u32 op = (h >> 29) & 7u;
+				u32 cnt = (h >> 16) & 0x1fffu;
+				u32 span = 1u;
+
+				if ((op == 1u || op == 3u || op == 5u) &&
+				    cnt && r + 1u + cnt <= win3d_n)
+					span = 1u + cnt;
+				if (op == 4u &&
+				    (((h & 0xfffu) << 2) == 0x3800u)) {
+					call0 = r;
+					call0span = span;
+					break;
+				}
+				r += span;
+			}
+			if (!sa_ok) {
+				if (draw_iab_log < 16u) {
+					draw_iab_log++;
+					pr_info("vgsp-gr: MME-DRAW-IAB-NOSA h=0x%x push=0x%llx (slot 34 has no client or golden SA entry; no draw emitted)\n",
+						req->h_object, req->push_va);
+				}
+				goto draw_iab_done;
+			}
+			if (!call0span) {
+				if (draw_iab_log < 16u) {
+					draw_iab_log++;
+					pr_info("vgsp-gr: MME-DRAW-IAB-NOCALL h=0x%x push=0x%llx (window has no CALL(0) IMMD run; no draw emitted)\n",
+						req->h_object, req->push_va);
+				}
+				goto draw_iab_done;
+			}
+			if (READ_ONCE(gsp_phys_rmcall_gr_mme_draw_iab_vb) &&
+			    gsp_phys_gr_draw_iab_author_vb(req, &dbase, &dsz)) {
+				dfmt = 0x101cu;
+				vb_ok = true;
+				vsrc = "auth";
+			}
+			if (!vb_ok && gsp_sema_gl_vs_call(vcall) &&
+			    !vcall[1] && !vcall[3] && vcall[4] >= 0x1000u &&
+			    !(vcall[4] & 3u)) {
+				dbase = (u64)vcall[4];
+				dsz = (vcall[2] > dbase &&
+				       vcall[2] - dbase <= 0x1000000u) ?
+				      (u32)(vcall[2] - dbase) : 0x00100000u;
+				dcall = true;
+				vb_ok = true;
+				vsrc = "slot2";
+			}
+			if (!vb_ok && draw_iab_scan_n < 4u) {
+				u32 voff = 0;
+
+				draw_iab_scan_n++;
+				if (gsp_phys_gr_vs_scan(req, &dbase, &voff)) {
+					dsz = 0x00100000u;
+					vb_ok = true;
+					vsrc = "scan";
+				}
+			}
+			if (!vb_ok) {
+				if (draw_iab_log < 16u) {
+					draw_iab_log++;
+					pr_info("vgsp-gr: MME-DRAW-IAB-NOVB h=0x%x push=0x%llx (no slot-2 payload, no scan block, no authored VB; no draw emitted)\n",
+						req->h_object, req->push_va);
+				}
+				goto draw_iab_done;
+			}
+			if (dbase > 0xffffffffULL) {
+				if (draw_iab_log < 16u) {
+					draw_iab_log++;
+					pr_info("vgsp-gr: MME-DRAW-IAB-SKIP reason=va-range base=0x%llx h=0x%x push=0x%llx\n",
+						(unsigned long long)dbase,
+						req->h_object, req->push_va);
+				}
+				goto draw_iab_done;
+			}
+			/* attributes the EGL window lacks + stream bind */
+			din[dn++] = (1u << 29) | (3u << 16) |
+				    ((0x1160u >> 2) & 0xfffu);
+			din[dn++] = 0x38400000u;	/* A0 R32G32 float, off 0 */
+			din[dn++] = 0x38200040u;	/* A1 inactive */
+			din[dn++] = 0x38200600u;	/* A2 float4, off 12 */
+			din[dn++] = (1u << 29) | (3u << 16) |
+				    ((0x1c00u >> 2) & 0xfffu);
+			din[dn++] = dfmt;
+			din[dn++] = (u32)(dbase >> 32) & 0xffu;
+			din[dn++] = (u32)dbase & 0xfffffffcU;
+			drel_exp++;
+			din[dn++] = (1u << 29) | (2u << 16) |
+				    ((0x600u >> 2) & 0xfffu);
+			din[dn++] = 0u;
+			din[dn++] = dsz;
+			if (dcall) {
+				din[dn++] = (5u << 29) | (5u << 16) |
+					    ((0x3810u >> 2) & 0xfffu);
+				din[dn++] = vcall[0];
+				din[dn++] = vcall[1];
+				din[dn++] = vcall[2];
+				din[dn++] = vcall[3];
+				din[dn++] = vcall[4];
+				drel_exp += 2u;
+			}
+			/* the c788 ten-word call: hdr + 10 args */
+			din[dn++] = 0xa00a0e44u;
+			din[dn++] = 4u;
+			din[dn++] = 8u;
+			din[dn++] = 3u;
+			din[dn++] = 6u;
+			din[dn++] = 9u;
+			din[dn++] = 12u;
+			din[dn++] = 15u;
+			din[dn++] = 18u;
+			din[dn++] = 21u;
+			din[dn++] = 24u;
+			drel = gsp_phys_rmcall_gr_3d_patch_window(
+				din, dn, dout, &don, &ddrop, req, &n_shadow,
+				bar0, epoch);
+			if (don != dn || drel != drel_exp || ddrop ||
+			    win3d_n + dn + 3u >
+			    GSP_PHYS_RMCALL_GR_METHOD_WORDS) {
+				if (draw_iab_log < 16u) {
+					draw_iab_log++;
+					pr_info("vgsp-gr: MME-DRAW-IAB-SKIP reloc=%u/%u kept=%u/%u drop=%u base=0x%llx h=0x%x push=0x%llx\n",
+						drel, drel_exp, don, dn, ddrop,
+						(unsigned long long)dbase,
+						req->h_object, req->push_va);
+				}
+				goto draw_iab_done;
+			}
+			{
+				u32 final_n = don + 3u;
+
+				/*
+				 * SA[34] <- 0x265 (or the client's entry) is
+				 * a slot/entry pair, not an address, so it is
+				 * added after the relocation pass and lands
+				 * ahead of the CALL(34) it serves.
+				 */
+				memmove(&dout[3], dout, (size_t)don * 4u);
+				dout[0] = (2u << 29) | (2u << 16) |
+					  ((0x11cu >> 2) & 0xfffu);
+				dout[1] = 34u;
+				dout[2] = (sa_mask & (1ull << 34)) &&
+					  sa_ent[34] ? sa_ent[34] : gent;
+				ins = call0 + call0span;
+				memmove(&stream_patch[ins + final_n],
+					&stream_patch[ins],
+					(size_t)(win3d_n - ins) * 4u);
+				memcpy(&stream_patch[ins], dout,
+				       (size_t)final_n * 4u);
+				win3d_n += final_n;
+				draw_iab_done++;
+				if (draw_iab_log < 16u) {
+					draw_iab_log++;
+					pr_info("vgsp-gr: MME-DRAW-IAB-SYNTH base=0x%llx size=0x%x fmt=0x%x src=%s call=%u sa34=0x%x words=%u at=%u reloc=%u/%u h=0x%x push=0x%llx\n",
+						(unsigned long long)dbase,
+						dsz, dfmt, vsrc,
+						dcall ? 1u : 0u, dout[2],
+						final_n, ins, drel, drel_exp,
+						req->h_object, req->push_va);
+				}
+			}
+draw_iab_done:
+			;
 		}
 		/*
 		 * SESSION 153-CONTINUED-62: surface (render-target) prelude -
