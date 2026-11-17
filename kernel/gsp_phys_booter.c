@@ -35435,7 +35435,15 @@ gr_page_unmapped:
 				}
 				goto draw_iab_done;
 			}
-			if (dbase > 0xffffffffULL) {
+			/*
+			 * The 0x1c00 stream-0 location is a 40-bit GPU VA split
+			 * across the 0x1c04 (upper 8 bits) / 0x1c08 (low 32,
+			 * dword aligned) pair below; the family pages the
+			 * guest binds (and the authored block at family+0x400)
+			 * live above 4 GB in these boots. Only a value that
+			 * cannot be encoded in that pair fails closed.
+			 */
+			if (dbase > 0xffffffffffULL) {
 				if (draw_iab_log < 16u) {
 					draw_iab_log++;
 					pr_info("vgsp-gr: MME-DRAW-IAB-SKIP reason=va-range base=0x%llx h=0x%x push=0x%llx\n",
