@@ -23421,6 +23421,47 @@ static u32 gsp_phys_gr_surf_pre[GSP_PHYS_GR_SURF_PRE_WORDS];	/* patched */
 static u32 gsp_phys_gr_surf_pre_in[GSP_PHYS_GR_SURF_PRE_WORDS];
 static u32 gsp_phys_gr_surf_pre_n;	/* patched words, 0 = none */
 static u32 gsp_phys_gr_surf_pre_gen;	/* capture gen the patch is from */
+static u32 gsp_phys_gr_surf_pre_pair = 1;	/* pair hi/lo word offset */
+
+/*
+ * r12: the captured colour-target run has two shapes - the legacy raw run
+ * `[hdr 0x20020200][hi][lo][w][h][fmt][mem][td][0]` (pair at 1/2) and the
+ * rt0-design flattened form `[0x20010487][CT select][hdr][hi][lo]...`
+ * (pair at 3/4, see svc_surf_prelude_capture). The alias preference and
+ * the retarget check used fixed indices 1/2 and therefore overwrote the
+ * CT-select data and the 0x800 method header of the flattened form with
+ * the alias address. The result parses as SEC_OP 0 (SSDM) single words,
+ * which the physical PBDMA refuses: r12e/r12e2 `intr0=00040000` PBENTRY
+ * at the release carrier, engine wedged (WEDGE-REARM rc=-110). Locate the
+ * 0x800 pair in the patched buffer and use its real offset.
+ */
+static u32 gsp_phys_gr_surf_pre_pair_off(const u32 *w, u32 n)
+{
+	u32 off = 0;
+
+	while (off < n) {
+		u32 hdr = w[off];
+		u32 op = (hdr >> 29) & 7u;
+		u32 cnt = (hdr >> 16) & 0xfffu;
+		u32 addr = (hdr & 0x1fffu) << 2;
+		u32 span = 1u;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    off + 1u + cnt <= n)
+			span = 1u + cnt;
+		else {
+			off++;
+			continue;
+		}
+		if (op == 1u && addr >= 0x800u && addr < 0xc00u &&
+		    (addr & 0x3fu) == 0u && cnt >= 2u &&
+		    off + 2u < n)
+			return off + 1u;
+		off += span;
+	}
+	return 0;
+}
+
 /*
  * eng75: force the SURF prelude / RT0 target to the contiguous big-surface
  * alias (gsp_phys_gr_surf[].alias) instead of the data-rec bounce base.
@@ -36404,10 +36445,12 @@ draw_iab_done:
 					want = gsp_phys_gr_surf_launch_target(
 						req);
 					if (want) {
+						u32 po =
+							gsp_phys_gr_surf_pre_pair;
 						u64 have =
-							((u64)(gsp_phys_gr_surf_pre[1] &
+							((u64)(gsp_phys_gr_surf_pre[po] &
 							       0xffu) << 32) |
-							(u64)(gsp_phys_gr_surf_pre[2] &
+							(u64)(gsp_phys_gr_surf_pre[po + 1u] &
 							      0xfffffffcu);
 
 						if (have != want) {
@@ -36441,6 +36484,15 @@ draw_iab_done:
 						&gsp_phys_gr_surf_pre_n,
 						&sdrop, req, &n_shadow,
 						bar0, epoch);
+					{
+						u32 po =
+							gsp_phys_gr_surf_pre_pair_off(
+								gsp_phys_gr_surf_pre,
+								gsp_phys_gr_surf_pre_n);
+
+						if (po)
+							gsp_phys_gr_surf_pre_pair = po;
+					}
 					WRITE_ONCE(gsp_phys_gr_surf_pre_gen,
 						   spg);
 					{
@@ -36448,12 +36500,13 @@ draw_iab_done:
 
 						if (surf_patch_log < 16u) {
 							surf_patch_log++;
-							pr_info("vgsp-gr: SURF-PRELUDE patched gen=%u raw=%u kept=%u dropped=%u reloc=%u target=0x%llx h=0x%x push=0x%llx\n",
+							pr_info("vgsp-gr: SURF-PRELUDE patched gen=%u raw=%u kept=%u dropped=%u reloc=%u pair=%u target=0x%llx h=0x%x push=0x%llx\n",
 								spg, sn,
 								gsp_phys_gr_surf_pre_n,
 								sdrop, srel,
-								((u64)(gsp_phys_gr_surf_pre[1] & 0xffu) << 32) |
-								(u64)(gsp_phys_gr_surf_pre[2] & 0xfffffffcu),
+								gsp_phys_gr_surf_pre_pair,
+								((u64)(gsp_phys_gr_surf_pre[gsp_phys_gr_surf_pre_pair] & 0xffu) << 32) |
+								(u64)(gsp_phys_gr_surf_pre[gsp_phys_gr_surf_pre_pair + 1u] & 0xfffffffcu),
 								req->h_object,
 								req->push_va);
 						}
@@ -36464,7 +36517,8 @@ draw_iab_done:
 				 * (see sema_gl_surf_alias_pref).
 				 */
 				if (READ_ONCE(gsp_phys_gr_surf_alias_pref) &&
-				    gsp_phys_gr_surf_pre_n >= 3u) {
+				    gsp_phys_gr_surf_pre_pair + 1u <
+				    gsp_phys_gr_surf_pre_n) {
 					u64 sva2 = 0;
 					u32 sn2 = 0, di;
 
@@ -36477,12 +36531,15 @@ draw_iab_done:
 								continue;
 							{
 								u64 al = gsp_phys_gr_surf[di].alias;
+								u32 po =
+									gsp_phys_gr_surf_pre_pair;
 
-								gsp_phys_gr_surf_pre[1] =
+								gsp_phys_gr_surf_pre[po] =
 									(u32)(al >> 32) & 0xffu;
-								gsp_phys_gr_surf_pre[2] =
+								gsp_phys_gr_surf_pre[po + 1u] =
 									(u32)al & 0xfffffffcu;
-								pr_info("vgsp-gr: SURF-ALIAS-PREF target=0x%llx h=0x%x push=0x%llx\n",
+								pr_info("vgsp-gr: SURF-ALIAS-PREF pair=%u target=0x%llx h=0x%x push=0x%llx\n",
+									po,
 									(unsigned long long)al,
 									req->h_object,
 									req->push_va);
