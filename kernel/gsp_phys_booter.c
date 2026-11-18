@@ -241,6 +241,30 @@ static inline u32 gsp_phys_gr_settle_iters(void)
 }
 
 /*
+ * r9x (zero-write retire floor).  The retire wait's no-writes branch ends
+ * after a fixed 120 scans; each scan hashes every tracked page, so a launch
+ * that genuinely wrote nothing (the store wall) pays the full floor before
+ * the copy-out: r9x2 measured `output retirement wait: 0/1024 pages changed
+ * after 1328 ms (no writes)` on the successful beef0100 launch, whose poll
+ * itself broke after 10498 us.  Keep 120 as the default (the floor exists to
+ * catch a late store ramp), but make it A/B-able so a live lane can measure
+ * the cost independently of the store-wall fix.  0 exits at the first
+ * zero-change scan; values above 300 are clamped to the loop bound.
+ */
+static u32 gsp_phys_gr_nowrite_iters = 120;
+module_param_named(gsp_phys_gr_nowrite_iters, gsp_phys_gr_nowrite_iters,
+		   uint, 0644);
+MODULE_PARM_DESC(gsp_phys_gr_nowrite_iters,
+	"GR retire wait: scan floor before a zero-changed-page launch is declared (default 120; each scan ~11 ms for 1024 pages; clamped to 300)");
+
+static inline u32 gsp_phys_gr_nowrite_iters_value(void)
+{
+	u32 v = READ_ONCE(gsp_phys_gr_nowrite_iters);
+
+	return v > 300u ? 300u : v;
+}
+
+/*
  * COPYWIT fail4 r224 follow-up: the r224 OUT-PAGE-WIT dumps proved the
  * engine's outputs are structurally corrupted (row bands >= 16 replicate a
  * single tile per buffer) while the copy-out write/read pairs agree
@@ -5262,7 +5286,7 @@ static u32 gsp_phys_mme_fast_ms = 400u;
 static bool gsp_phys_rmcall_gr_ds_mask_clear;
 module_param_named(sema_mme_fast_ms, gsp_phys_mme_fast_ms, uint, 0644);
 MODULE_PARM_DESC(sema_mme_fast_ms,
-	"Spin-sample the MME fault registers right after each GR launch doorbell for this many ms, logging every transition before the GSP-RM clears them (0 = off; default 400)");
+	"Spin-sample the MME fault registers right after each GR launch doorbell for this many ms, logging every transition before the GSP-RM clears them (0 = off; default 400; read only with sema_mme_forensic=1)");
 
 /*
  * SESSION 153-CONTINUED-106: post-timeout re-spin. The r1363 chronology
@@ -5275,7 +5299,27 @@ MODULE_PARM_DESC(sema_mme_fast_ms,
 static u32 gsp_phys_mme_post_ms = 2000u;
 module_param_named(sema_mme_post_ms, gsp_phys_mme_post_ms, uint, 0644);
 MODULE_PARM_DESC(sema_mme_post_ms,
-	"Post-timeout MME fault-register re-spin length in ms on the first GR launch-timeout exits (0 = off; default 2000)");
+	"Post-timeout MME fault-register re-spin length in ms on the first GR launch-timeout exits (0 = off; default 2000; read only with sema_mme_forensic=1)");
+
+/*
+ * r9x (live-lane latency): the two spins above run synchronously on the
+ * submit thread, after the doorbell and before the launch poll. They are
+ * pure observation, but a live forwarding lane pays them on every launch:
+ * r9x2 measured a 2800 ms launch spin on the beef draw and 20000 ms post
+ * spins on the first timeout exits, while every spin reported events=0
+ * (no fault). glxgears produced 3 frames in 11.7 s (~3.9 s/frame), and a
+ * successful launch whose poll broke after 10498 us still reported
+ * elapsed_ms=2375 of host-side staging/retire work. Default the spins OFF
+ * for live work; a forensic boot sets sema_mme_forensic=1 and the
+ * historical budgets above to reproduce the pre-reset transition log
+ * exactly. The launch poll's own per-tick grfifo poison check still drives
+ * WEDGE-RECOVER for a poison that is still asserted; only the sub-poll
+ * self-cleared witness needs the gate.
+ */
+static bool gsp_phys_mme_forensic;
+module_param_named(sema_mme_forensic, gsp_phys_mme_forensic, bool, 0644);
+MODULE_PARM_DESC(sema_mme_forensic,
+	"Run the blocking MME launch/post fault-register spins (default 0 = off for live launches; 1 = forensic budgets from sema_mme_fast_ms/sema_mme_post_ms)");
 
 /*
  * SESSION 153-CONTINUED-83: store-side emission forensics.
@@ -5500,6 +5544,13 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 	ktime_t t_end;
 	bool poisoned = false;
 
+	/*
+	 * r9x: never block a live launch for observation. See the
+	 * sema_mme_forensic comment beside the budgets; a diagnostic boot
+	 * opts in and gets the exact historical spin.
+	 */
+	if (!READ_ONCE(gsp_phys_mme_forensic))
+		return false;
 	/*
 	 * SESSION 153-CONTINUED-106: the budget was 48, which a beef-lane boot
 	 * with the wedged-engine relaunch train exhausts long before the
@@ -19205,6 +19256,53 @@ MODULE_PARM_DESC(sema_gl_mme_pack_release_ms,
 	"Settle delay before the saved-window release carrier fires (clamped 20..5000 ms; default 100)");
 
 /*
+ * GL-LAUNCH: deterministic DRAW_IAB retry.
+ *
+ * r9f4 lost the draw because the only CALL(0)-bearing window of the boot
+ * arrived BEFORE the split pack was complete/latched, so MME-CALL-HOLD
+ * elided its CALL runs; the pack then completed on a non-draw window and
+ * no later draw window appeared. The saved-window release carrier already
+ * snapshots the held window and replays it through the normal build path
+ * after the pack is resident, but it was hard-wired to caller-supplied
+ * sema_gl_mme_pack_release and the E4 emitter skipped release launches.
+ * This knob makes the retry self-contained: a held window that carried a
+ * synthetic DRAW_IAB is saved/armed/replayed even when the generic release
+ * is off, and the E4 emitter runs on that replay. Default 0 (A/B).
+ */
+static bool gsp_phys_rmcall_gr_mme_draw_retry;
+module_param_named(sema_gl_mme_draw_retry,
+		   gsp_phys_rmcall_gr_mme_draw_retry, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_draw_retry,
+	"Arm the saved-window release for a held DRAW_IAB-bearing window even when sema_gl_mme_pack_release is 0 (default 0; needs sema_gl_mme_draw_iab and a completed pack)");
+
+/*
+ * GL-LAUNCH: constant-buffer re-arm inside the synthetic DRAW_IAB block.
+ *
+ * The window-level MME-CB-STATE (0x2380..0x238c) is emitted before the
+ * window; the client's intervening state/calls can leave the engine-visible
+ * selector at 0 by the time the synthetic draw fetches constants, which is
+ * the GPCCLIENT_GCC VA-0 FAULT_PTE seen after a completed draw (r7e6/
+ * r9f3). With this knob the same selector group is re-emitted immediately
+ * before CALL_MME_MACRO(34), from the launch's translated CB alias, and
+ * the emitter fails closed when no translated CB state exists this launch.
+ * Default 0 (A/B).
+ */
+static bool gsp_phys_rmcall_gr_mme_draw_cb;
+module_param_named(sema_gl_mme_draw_cb,
+		   gsp_phys_rmcall_gr_mme_draw_cb, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_draw_cb,
+	"Re-emit the engine-visible CB selector group (0x2380..0x238c) inside the synthetic DRAW_IAB block; fail closed when no translated CB state exists (default 0)");
+
+/*
+ * The E4 emitter marks the launch whose block carries the synthetic
+ * CALL_MME_MACRO(34). release_save() runs later in the same build; this
+ * marker lets it retain a draw window whose RAW stream has no 0x3910 run.
+ */
+static u32 gsp_phys_gr_mme_draw_last_h;
+static u64 gsp_phys_gr_mme_draw_last_push;
+static bool gsp_phys_gr_mme_draw_owed;
+
+/*
  * Release-launch SA re-arm. The saved-window release launch replays the
  * held window with emit_prelude=false (the pack is already resident), so
  * the per-launch SA re-arm block is the only writer of the START-ADDRESS
@@ -19922,13 +20020,18 @@ static void gsp_phys_gr_mme_release_save(const struct gsp_phys_gr_submit *req,
 	unsigned long flags;
 	bool draw_ia, keep = false;
 	bool call2;
+	bool retry = READ_ONCE(gsp_phys_rmcall_gr_mme_draw_retry);
+	bool retry_only = retry &&
+			  !READ_ONCE(gsp_phys_rmcall_gr_mme_pack_release);
+	bool draw_owed;
 	const char *prefer = NULL;
 	u32 old_h = 0, old_win = 0;
 	u32 vs_pre[24];
 	u32 vs_n = 0;
 	static u32 prefer_log;
 
-	if (!READ_ONCE(gsp_phys_rmcall_gr_mme_pack_release) || !req)
+	if ((!retry &&
+	     !READ_ONCE(gsp_phys_rmcall_gr_mme_pack_release)) || !req)
 		return;
 	/* Beef-only: the saved-window release exists for the direct-GL lane. */
 	if ((req->h_object & 0xfffff000u) != 0xbeef0000u)
@@ -19947,6 +20050,12 @@ static void gsp_phys_gr_mme_release_save(const struct gsp_phys_gr_submit *req,
 	}
 	draw_ia = gsp_phys_gr_mme_window_has_draw_ia(req->stream,
 						     req->stream_n);
+	draw_owed = READ_ONCE(gsp_phys_gr_mme_draw_owed) &&
+		    READ_ONCE(gsp_phys_gr_mme_draw_last_h) == req->h_object &&
+		    READ_ONCE(gsp_phys_gr_mme_draw_last_push) == req->push_va;
+	draw_ia = draw_ia || draw_owed;
+	if (retry_only && !draw_ia)
+		return;
 	call2 = gsp_phys_gr_mme_window_has_call2(req->stream, req->stream_n);
 	gsp_phys_gr_mme_call_census(req, held, win_n);
 	spin_lock_irqsave(&gsp_phys_gr_mme_release_lock, flags);
@@ -20271,9 +20380,10 @@ static void gsp_phys_gr_mme_release_save(const struct gsp_phys_gr_submit *req,
 			req->h_object, win_n);
 	}
 	pr_info("vgsp-gr: MME-CARRY-SAVE h=0x%x win=%u held=%u draw_ia=%u "
-		"raw=%u vs_pre=%u push=0x%llx\n",
-		req->h_object, win_n, held, draw_ia, req->stream_n,
-		vs_n / 4u, (unsigned long long)req->push_va);
+		"retry=%u owed=%u raw=%u vs_pre=%u push=0x%llx\n",
+		req->h_object, win_n, held, draw_ia, retry, draw_owed,
+		req->stream_n, vs_n / 4u,
+		(unsigned long long)req->push_va);
 }
 
 /*
@@ -20290,9 +20400,12 @@ static void gsp_phys_gr_mme_release_arm(u32 h, u64 push, u32 gen)
 	struct gsp_phys_gr_mme_release_state *s = &gsp_phys_gr_mme_release;
 	unsigned long flags;
 	bool pack_done, golden, ok = false, fresh;
+	bool retry = READ_ONCE(gsp_phys_rmcall_gr_mme_draw_retry);
+	bool retry_only = retry &&
+			  !READ_ONCE(gsp_phys_rmcall_gr_mme_pack_release);
 	u32 ms, h_object, held, win_n, pdg;
 
-	if (!READ_ONCE(gsp_phys_rmcall_gr_mme_pack_release))
+	if (!retry && !READ_ONCE(gsp_phys_rmcall_gr_mme_pack_release))
 		return;
 	ms = gsp_phys_gr_mme_release_due_ms();
 	spin_lock_irqsave(&gsp_phys_gr_mme_release_lock, flags);
@@ -20328,7 +20441,7 @@ static void gsp_phys_gr_mme_release_arm(u32 h, u64 push, u32 gen)
 	fresh = pack_done && pdg != 0u && pdg != s->fired_gen;
 	if (s->valid && held && win_n &&
 	    (h_object & 0xfffff000u) == 0xbeef0000u &&
-	    fresh && golden) {
+	    fresh && golden && (!retry_only || s->draw_ia)) {
 		s->armed = true;
 		s->gen = gen;
 		s->arm_h = h;
@@ -20355,7 +20468,8 @@ void gsp_phys_gr_mme_release_rearm(void)
 	u32 arm_h = READ_ONCE(s->arm_h);
 	u64 arm_push = READ_ONCE(s->arm_push);
 
-	if (!READ_ONCE(gsp_phys_rmcall_gr_mme_pack_release))
+	if (!READ_ONCE(gsp_phys_rmcall_gr_mme_pack_release) &&
+	    !READ_ONCE(gsp_phys_rmcall_gr_mme_draw_retry))
 		return;
 	/*
 	 * Unconditional on a valid, non-consumed record: release_arm() is the
@@ -20407,8 +20521,13 @@ bool gsp_phys_gr_mme_release_take(u32 h_object, u32 *held, u32 *win)
 	const char *reason = NULL;
 	unsigned long flags;
 	bool pack_done, retryable = false;
+	bool retry = READ_ONCE(gsp_phys_rmcall_gr_mme_draw_retry);
+	bool retry_only = retry &&
+			  !READ_ONCE(gsp_phys_rmcall_gr_mme_pack_release);
 	u32 sh, sheld, swin, pdg;
 
+	if (!retry && !READ_ONCE(gsp_phys_rmcall_gr_mme_pack_release))
+		return false;
 	spin_lock_irqsave(&gsp_phys_gr_mme_release_lock, flags);
 	if (s->consumed) {
 		spin_unlock_irqrestore(&gsp_phys_gr_mme_release_lock, flags);
@@ -20440,6 +20559,8 @@ bool gsp_phys_gr_mme_release_take(u32 h_object, u32 *held, u32 *win)
 		reason = "h-mismatch";
 	else if ((h_object & 0xfffff000u) != 0xbeef0000u)
 		reason = "not-beef";
+	else if (retry_only && !s->draw_ia)
+		reason = "no-draw";
 	else if (!gsp_phys_gr_golden_ready())
 		reason = "golden-lost";
 	else if (pdg != 0u && pdg == s->fired_gen)
@@ -26085,7 +26206,27 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		    READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force) &&
 		    (READ_ONCE(gsp_phys_gr_mme_pack_done_h) == req->h_object ||
 		     READ_ONCE(gsp_phys_gr_mme_pack_done_gen) != 0u)) {
+			u32 pack_gen = READ_ONCE(gsp_phys_gr_mme_pack_done_gen);
+			bool pack_gen_match = (pack_gen == pl_gen);
 			static u32 pack_rearm_log;
+
+			/*
+			 * GL-LAUNCH: a new client capture generation with the
+			 * pack cursor already at maxa must not release calls
+			 * against a generation whose prelude never loaded
+			 * (r9f4 gen=4: MME-PRELUDE part 0/649, then REARM,
+			 * then the FE park). Calls stay held (fail closed).
+			 */
+			if (!pack_gen_match) {
+				if (pack_rearm_log < 8u) {
+					pack_rearm_log++;
+					pr_info("vgsp-gr: MME-PACK-REARM-SKIP reason=gen-mismatch gen=%u done=%u h=0x%x push=0x%llx (calls stay held)\n",
+						pl_gen, pack_gen,
+						req->h_object,
+						(unsigned long long)req->push_va);
+				}
+				goto pack_rearm_done;
+			}
 
 			/*
 			 * This client launch is the release: the saved-window
@@ -26122,6 +26263,8 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 					req->h_object,
 					(unsigned long long)req->push_va);
 		}
+pack_rearm_done:
+		;
 		/*
 		 * r1487 STREAM-DAMAGE: an earlier chunk of this same push was
 		 * dropped (LOAD-ONLY carrier or the arming window hold), so
@@ -28702,7 +28845,7 @@ gsp_phys_gr_output_retire_wait(const struct gsp_phys_gr_submit *req,
 			why = " (settled)";
 			break;
 		}
-		if (changed == 0 && iter >= 120u) {
+		if (changed == 0 && iter >= gsp_phys_gr_nowrite_iters_value()) {
 			why = " (no writes)";
 			break;
 		}
@@ -35539,7 +35682,11 @@ gr_page_unmapped:
 		 * nothing is emitted (fail closed).
 		 */
 		if (READ_ONCE(gsp_phys_rmcall_gr_mme_draw_iab) && beef_lane &&
-		    stream3d && !release && win3d_n) {
+		    stream3d && win3d_n &&
+		    (!release ||
+		     READ_ONCE(gsp_phys_rmcall_gr_mme_draw_retry))) {
+			bool draw_retry_rel = release &&
+				READ_ONCE(gsp_phys_rmcall_gr_mme_draw_retry);
 			static u32 draw_iab_done, draw_iab_log, draw_iab_scan_n;
 			u32 budget = READ_ONCE(gsp_phys_rmcall_gr_mme_draw_iab);
 			u32 din[64], dout[64];
@@ -35555,7 +35702,7 @@ gr_page_unmapped:
 			bool dfull = false, sa_from_client = false, pin_sa;
 			const char *vsrc = "none";
 
-			if (draw_iab_done >= budget)
+			if (draw_iab_done >= budget && !draw_retry_rel)
 				goto draw_iab_done;
 			sa_mask = gsp_sema_mme_sa_get(sa_ent, 64);
 			if ((sa_mask & (1ull << 34)) && sa_ent[34]) {
@@ -35745,6 +35892,87 @@ gr_page_unmapped:
 				din[dn++] = vcall[4];
 				drel_exp += 2u;
 			}
+			/*
+			 * GL-LAUNCH: re-program the engine-visible CB
+			 * selector immediately before the draw. The
+			 * window-level MME-CB-STATE is emitted before the
+			 * window; the client's intervening state/calls can
+			 * leave the selector at 0 when the synthetic draw
+			 * fetches constants (r7e6/r9f3 GPCCLIENT_GCC VA-0).
+			 * Fail closed when the knob is on and this launch
+			 * has no translated CB state.
+			 */
+			if (READ_ONCE(gsp_phys_rmcall_gr_mme_draw_cb)) {
+				u32 cb_off = READ_ONCE(gsp_phys_gr_mme_cb_off) &
+					     0xffffu;
+				u32 cb_sv = READ_ONCE(
+					gsp_phys_rmcall_gr_mme_seed_val);
+				u64 cb_va = 0;
+				bool cb_ok = false;
+
+				if (!cb_sv)
+					cb_ok = gsp_sema_mme_scratch18_get(
+						&cb_sv);
+				else
+					cb_ok = true;
+				if (cb_ok && cb_sv) {
+					u64 v = (u64)cb_sv << 8;
+					u64 abase = 0;
+
+					if (READ_ONCE(
+					     gsp_phys_rmcall_gr_mme_cb_alias) &&
+					    gsp_phys_gr_cb_alias_locked(
+						    req, v, 7u, &abase)) {
+						cb_va = abase;
+					} else if (READ_ONCE(
+						   gsp_phys_rmcall_gr_mme_seed_xlat)) {
+						u32 up_w = (u32)((v >> 32) &
+								 0xffu);
+						u32 lo_w = (u32)v &
+							   0xfffffffcU;
+						u32 n_sh = 0;
+
+						if (gsp_phys_rmcall_gr_3d_reloc(
+							    &up_w, &lo_w, req,
+							    &n_sh))
+							cb_va = ((u64)(up_w &
+								       0xffu) << 32) |
+								(u64)(lo_w &
+								      0xfffffffcU);
+					} else {
+						cb_va = v;
+					}
+				}
+				if (!cb_va) {
+					if (draw_iab_log < 16u) {
+						draw_iab_log++;
+						pr_info("vgsp-gr: MME-DRAW-IAB-SKIP reason=cb-state h=0x%x push=0x%llx\n",
+							req->h_object,
+							req->push_va);
+					}
+					goto draw_iab_done;
+				}
+				din[dn++] = (1u << 29) | (1u << 16) |
+					    ((0x2380u >> 2) & 0xfffu);
+				din[dn++] = 0x7000u;
+				din[dn++] = (1u << 29) | (1u << 16) |
+					    ((0x2384u >> 2) & 0xfffu);
+				din[dn++] = (u32)(cb_va >> 32) & 0xffu;
+				din[dn++] = (1u << 29) | (1u << 16) |
+					    ((0x2388u >> 2) & 0xfffu);
+				din[dn++] = (u32)cb_va & 0xfffffffcU;
+				din[dn++] = (1u << 29) | (1u << 16) |
+					    ((0x238cu >> 2) & 0xfffu);
+				din[dn++] = cb_off;
+				if (draw_iab_log < 16u) {
+					draw_iab_log++;
+					pr_info("vgsp-gr: MME-DRAW-IAB-CB h=0x%x push=0x%llx va=0x%llx off=0x%04x retry=%u\n",
+						req->h_object, req->push_va,
+						(unsigned long long)cb_va,
+						cb_off,
+						draw_retry_rel ? 1u : 0u);
+				}
+			}
 			/* the c788 ten-word call: hdr + 10 args */
 			din[dn++] = 0xa00a0e44u;
 			din[dn++] = 4u;
@@ -35822,7 +36050,13 @@ gr_page_unmapped:
 				memcpy(&stream_patch[ins], dout,
 				       (size_t)don * 4u);
 				win3d_n += don;
-				draw_iab_done++;
+				if (!draw_retry_rel)
+					draw_iab_done++;
+				WRITE_ONCE(gsp_phys_gr_mme_draw_owed, true);
+				WRITE_ONCE(gsp_phys_gr_mme_draw_last_h,
+					   req->h_object);
+				WRITE_ONCE(gsp_phys_gr_mme_draw_last_push,
+					   req->push_va);
 				if (draw_iab_log < 16u) {
 					draw_iab_log++;
 					pr_info("vgsp-gr: MME-DRAW-IAB-SYNTH base=0x%llx size=0x%x fmt=0x%x src=%s call=%u pin=%u full=%u sa34=0x%x va=%02x:%08x subst=%02x:%08x words=%u at=%u window=%u reloc=%u/%u h=0x%x push=0x%llx\n",

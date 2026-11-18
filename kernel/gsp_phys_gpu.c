@@ -1055,24 +1055,29 @@ EXPORT_SYMBOL_GPL(gsp_phys_gr_retry_fast_value);
 
 /*
  * F2 first-poll window (gsp_phys_gr_first_poll_ms; default 2500, clamped to
- * [1000, 30000]). With gsp_phys_gr_retry_fast=1 the FIRST poll window of a
+ * [50, 30000]). With gsp_phys_gr_retry_fast=1 the FIRST poll window of a
  * forwarded GR launch (before any re-arm) uses this instead of the fixed 5 s,
  * so the fast re-arm path above starts earlier; with retry_fast=0 the launch
  * keeps today's exact behavior and this knob is not read. The later ladder
- * windows keep their own constants.
+ * windows keep their own constants. The lower clamp is 50 ms (was 1000) so a
+ * live lane can A/B a short first window once the blocking forensic spins are
+ * off. r9x2's successful beef0100 launch broke its poll after 10498 us (the
+ * engine release was observable far earlier than the diagnostic budgets),
+ * while the same launch's total elapsed was 2375 ms of host-side staging;
+ * the window's job is only to observe the release, not to wait out a fault.
  */
 static unsigned int gsp_phys_gr_first_poll_ms_param = 2500u;
 module_param_named(gsp_phys_gr_first_poll_ms,
 		   gsp_phys_gr_first_poll_ms_param, uint, 0644);
 MODULE_PARM_DESC(gsp_phys_gr_first_poll_ms,
-		 "First GR launch poll window in ms, clamped [1000,30000], read when gsp_phys_gr_retry_fast=1 (default 2500)");
+		 "First GR launch poll window in ms, clamped [50,30000], read when gsp_phys_gr_retry_fast=1 (default 2500)");
 
 unsigned int gsp_phys_gr_first_poll_ms_value(void)
 {
 	unsigned int v = gsp_phys_gr_first_poll_ms_param;
 
-	if (v < 1000u)
-		v = 1000u;
+	if (v < 50u)
+		v = 50u;
 	if (v > 30000u)
 		v = 30000u;
 	return v;

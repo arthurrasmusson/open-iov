@@ -29678,6 +29678,25 @@ MODULE_PARM_DESC(sema_ddx_quick,
 	"Run the DDX tracker follower at the top of the service pass, before the scrub/rebuild (default 1)");
 
 /*
+ * r9x (DDX burst drain).  The follower used to probe exactly eight 24-byte
+ * slots per call.  A GL frame's kick burst authors more than eight slots in
+ * one go (r9x2: a 16-slot frame burst), so a burst took several service
+ * passes; each pass also runs the scrub/probe work, and one pass can be
+ * longer than the client's 3 s short timeout, which leaves `WAIT (2, 8,
+ * 0x8000, GET, PUT)` with PUT ahead of GET.  Drain every consecutive
+ * client-authored slot in one call, starting at the word's next slot and
+ * stopping at the first slot that does not apply (a hole, a stale tail or
+ * the next generation).  The sequence/read-back proofs are unchanged: only
+ * the client's own C36F payload for the next GP_GET is ever applied.
+ * Default 64 (covers a 16-slot frame plus any queue behind it); 8 = the
+ * historical probe count.
+ */
+static unsigned int gsp_sema_ddx_drain_max = 64;
+module_param_named(sema_ddx_drain_max, gsp_sema_ddx_drain_max, uint, 0644);
+MODULE_PARM_DESC(sema_ddx_drain_max,
+	"Max consecutive DDX tracker slots applied per follower call (default 64; 8 = historical 8-slot probe)");
+
+/*
  * r1780 round-9 (rebuild hold).  svc_rebuild() scans guest RAM for 5-7 s
  * inside the single service pass and runs before the pump, so a DDX kick
  * that arrives during the scan is not applied until it finishes: longer
@@ -29898,6 +29917,36 @@ refuse:
 	*get = 0;
 }
 
+/*
+ * r1780 round-8: count tracker releases the follower applied.  The service
+ * loop uses the per-iteration delta to keep its tight (msleep(1)) path while
+ * the DDX is idling: the client writes exactly one kick and then waits for
+ * the equality, so the next kick arrives only after this apply.  A full
+ * 10 s discovery rebuild in the middle of that handshake is what stretches
+ * the client's 3 s short-timeout to a WAIT/Failed-to-idle in the r7x log.
+ *
+ * r9x: the declarations live above svc_ddx_head_decode() so the hot-lane
+ * predicate can also lift that decoder's 100 ms rate limit.
+ */
+static u64 svc_ddx_applied;
+static unsigned long svc_ddx_last_apply;
+
+/*
+ * r9x (hot DDX lane): true while the follower applied within the rebuild
+ * hold window.  The 100 ms head-decode rate limit exists to keep a cold
+ * discovery pass cheap; on a hot lane a freshly re-created generation must
+ * anchor at the next pass, not up to 100 ms later, because the client's
+ * IdleChannel short timeout is 3 s and the anchor is what lets the segment
+ * drain start.  The scan itself stays bounded (8/32 entries).
+ */
+static bool svc_ddx_lane_hot(void)
+{
+	unsigned long hold = msecs_to_jiffies(gsp_sema_ddx_rebuild_hold_ms);
+
+	return svc_ddx_last_apply && hold &&
+	       time_before(jiffies, svc_ddx_last_apply + hold);
+}
+
 static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 				struct svc_channel *ch, u64 ring_pa,
 				int ring_ap)
@@ -29921,11 +29970,13 @@ static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 		return;
 	if (!svc_userd_ddx_family(ch))
 		return;
-	if (ch->ddx_head_at && time_before(jiffies, ch->ddx_head_at)) {
+	if (ch->ddx_head_at && time_before(jiffies, ch->ddx_head_at) &&
+	    !svc_ddx_lane_hot()) {
 		reason = "rate";
 		goto miss;
 	}
-	ch->ddx_head_at = jiffies + msecs_to_jiffies(100);
+	if (!svc_ddx_lane_hot())
+		ch->ddx_head_at = jiffies + msecs_to_jiffies(100);
 	svc_ddx_state_store(vgpu, ch);
 	if (!ring_pa || ring_ap < 0) {
 		reason = "no-ring";
@@ -30417,17 +30468,6 @@ static bool svc_ddx_seg_anchor(struct nv_vgpu_device *vgpu,
  * which is the nvPush user; the 0xbfef kick family keeps its own path.
  */
 /*
- * r1780 round-8: count tracker releases the follower applied.  The service
- * loop uses the per-iteration delta to keep its tight (msleep(1)) path while
- * the DDX is idling: the client writes exactly one kick and then waits for
- * the equality, so the next kick arrives only after this apply.  A full
- * 10 s discovery rebuild in the middle of that handshake is what stretches
- * the client's 3 s short-timeout to a WAIT/Failed-to-idle in the r7x log.
- */
-static u64 svc_ddx_applied;
-static unsigned long svc_ddx_last_apply;
-
-/*
  * r1780 round-9 (X/DDX notifier lane): NvNotification layout
  * (nvgputypes.h) is 16 bytes: timeStamp u64 @0, info32 @8, info16 @12,
  * status u16 @14.  The nvPush notifier block (the RM's errorNotifierMem,
@@ -30528,6 +30568,7 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 	u32 gap = SVC_APERTURE_SYS;
 	int tap = SVC_APERTURE_SYS;
 	bool gok = false, pid = false;
+	bool applied = false;
 	int read_rc;
 
 	(void)ring_pa;
@@ -30648,6 +30689,8 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 	if (ch->ddx_seg_off >= span)
 		ch->ddx_seg_off = 0;
 	probes = 8;
+	if (gsp_sema_ddx_drain_max > probes)
+		probes = min_t(u32, gsp_sema_ddx_drain_max, per);
 	for (i = 0; i < probes; i++) {
 		u8 buf[24];
 		u32 w0, w1, w2, pay, w4, w5;
@@ -30655,6 +30698,7 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 		u32 off, gidx, slot;
 		u32 mark;
 		bool proven = false;
+		bool did = false;
 
 		off = ch->ddx_seg_off;
 		if (off + 24u > span)
@@ -30703,6 +30747,8 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 			u32 back = 0;
 			int prc;
 
+			did = true;
+			applied = true;
 			ch->ddx_follow_n++;
 			svc_ddx_applied++;
 			svc_ddx_last_apply = jiffies;
@@ -30767,6 +30813,15 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 		}
 next:
 		ch->ddx_seg_off = (off + 24u >= span) ? 0 : off + 24u;
+		/*
+		 * r9x: single-pass burst drain.  After at least one apply,
+		 * the first slot that does not apply is the end of the
+		 * client's consecutive run (a hole, a stale tail, or the
+		 * next generation's slot 0 behind a sequence gap).  Stop
+		 * there; the next pass re-aims from the new word.
+		 */
+		if (applied && !did)
+			break;
 	}
 	svc_ddx_state_store(vgpu, ch);
 }
@@ -30774,10 +30829,11 @@ next:
 /*
  * r1780 round-9 (DDX lane cadence): run the follower once at the top of the
  * service pass, before the scrub/probes/rebuild.  The follower is bounded
- * (8 slot probes), idempotent and forward-only, and persists its state
- * through svc_ddx_state_store(), so the pump's later call simply continues
- * from the new word.  Snapshot the DDX channels under the lock exactly like
- * svc_client_slot_sweep() does, then run outside it.
+ * (sema_ddx_drain_max consecutive slots, default 64), idempotent and
+ * forward-only, and persists its state through svc_ddx_state_store(), so the
+ * pump's later call simply continues from the new word.  Snapshot the DDX
+ * channels under the lock exactly like svc_client_slot_sweep() does, then
+ * run outside it.
  */
 static void svc_ddx_quick_pass(struct nv_vgpu_device *vgpu)
 {
@@ -55313,7 +55369,15 @@ static int svc_thread(void *arg)
 			 * client wrote during the previous pass is applied (and
 			 * its notifier retired) at the top of this one instead
 			 * of after seconds of unrelated work.
+			 *
+			 * r9x: count the quick pass in the progress delta too.
+			 * It is the first apply site of the iteration; without
+			 * this the burst drain below only earns the tight
+			 * msleep(1) path when the pump's own follower is the
+			 * one that applied, and a pass that drained a whole
+			 * frame would still pay the slow-pass sleep.
 			 */
+			ddx_before = svc_ddx_applied;
 			svc_ddx_quick_pass(vgpu);
 			svc_handle_probe(vgpu);
 			svc_handle_walk_probe(vgpu);
@@ -55364,7 +55428,6 @@ static int svc_thread(void *arg)
 			 * was just scheduled; run everything now.
 			 */
 			done_before = svc.gpfifo_entries_done;
-			ddx_before = svc_ddx_applied;
 			svc.doorbell_pending = false;
 			svc_pump_channels(vgpu);
 			if (svc.gpfifo_entries_done != done_before ||
