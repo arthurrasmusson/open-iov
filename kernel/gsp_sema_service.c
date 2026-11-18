@@ -911,11 +911,13 @@ struct svc_channel {
 	 * 100 ms per channel (persisted immediately - the stalled branch
 	 * skips the end-of-pass write-back); ddx_cache_* hold the last
 	 * decoded release for the mode-2 forward-only diagnostic re-apply.
-	 * All four are zeroed by the registration memset, so a
-	 * re-registration or a generation change never inherits a dead
-	 * session's release.
+	 * The registration memset zeroes them; a same-session, same-handle
+	 * re-registration (the DDX's FREE/ALLOC retry) carries the
+	 * client-authored target forward, while the segment geometry,
+	 * cursor and pacing are re-derived (r1780 round-7).
 	 */
 	unsigned long	ddx_head_at;
+	unsigned long	ddx_anchor_at;	/* layout-anchor probe pacing */
 	u64	ddx_cache_va;
 	u32	ddx_cache_payload;
 	bool	ddx_cache_valid;
@@ -928,8 +930,10 @@ struct svc_channel {
 	 * own GP_GET field (push_va - 24*GP_GET); ddx_seg_off is the next
 	 * 24-byte slot to probe; ddx_seg_span is the segment size in bytes.
 	 * ddx_follow_* record the last applied value and the bounded
-	 * receipt counters.  All are zeroed by the registration memset, so
-	 * a re-registration never inherits a dead generation's cursor.
+	 * receipt counters.  The registration memset zeroes the segment
+	 * base/cursor (a new allocation must be re-derived from the layout
+	 * and the live word); only the client-authored target is carried
+	 * across a same-session re-registration (round-7).
 	 */
 	u64	ddx_seg_va;
 	u32	ddx_seg_off;
@@ -3033,6 +3037,16 @@ void gsp_sema_service_channel_add(const struct sema_channel_desc *desc)
 		u8 keep_gr_index = 0, keep_ce_index = 0;
 		bool keep_pub_armed = false;
 		u32 keep_counter_gen = 0;
+		/*
+		 * r1780 round-7: the DDX channel is re-created between its
+		 * DMA-init attempts (FREE then ALLOC of the same handle) and
+		 * the client keeps the same client-authored tracker VA. Carry
+		 * only that target; the segment base, cursor, reset flag and
+		 * every rate/pacing field are re-derived from the layout and
+		 * the live word so a new allocation is never read through the
+		 * old view.
+		 */
+		u64 keep_ddx_cache_va = 0;
 		DECLARE_BITMAP(keep_rel_done, SVC_GPFIFO_MAX_BITS);
 		bool same = ch->valid && ch->vgpu == desc->vgpu &&
 			    ch->h_object == desc->h_object;
@@ -3071,6 +3085,7 @@ void gsp_sema_service_channel_add(const struct sema_channel_desc *desc)
 			 */
 			keep_pub_armed = ch->gr_pub_armed;
 			keep_counter_gen = ch->counter_gen;
+			keep_ddx_cache_va = ch->ddx_cache_va;
 			bitmap_copy(keep_rel_done, ch->rel_done,
 				    SVC_GPFIFO_MAX_BITS);
 		}
@@ -3089,6 +3104,14 @@ void gsp_sema_service_channel_add(const struct sema_channel_desc *desc)
 				    SVC_GPFIFO_MAX_BITS);
 			ch->gr_pub_armed = keep_pub_armed;
 			ch->counter_gen = keep_counter_gen;
+			/*
+			 * r1780 round-7: carry only the client-authored
+			 * tracker target.  The segment base, cursor, reset
+			 * flag, last-release cache and every rate/pacing
+			 * field stay zero so the follower re-anchors on the
+			 * new generation's layout and live word.
+			 */
+			ch->ddx_cache_va = keep_ddx_cache_va;
 		}
 		/*
 		 * r1652: restore the class2d notification target saved before the
@@ -29588,6 +29611,7 @@ static void svc_ddx_state_store(struct nv_vgpu_device *vgpu,
 		if (svc.chan[i].valid && svc.chan[i].vgpu == vgpu &&
 		    svc.chan[i].h_object == ch->h_object) {
 			svc.chan[i].ddx_head_at = ch->ddx_head_at;
+			svc.chan[i].ddx_anchor_at = ch->ddx_anchor_at;
 			svc.chan[i].ddx_cache_va = ch->ddx_cache_va;
 			svc.chan[i].ddx_cache_payload =
 				ch->ddx_cache_payload;
@@ -29969,6 +29993,121 @@ miss:
 }
 
 /*
+ * r1780 round-7 (X fresh-channel anchor).
+ *
+ * The X DDX re-creates its nvPush channel between DMA-init attempts (FREE
+ * then ALLOC of the same handle).  The fresh ring VA resolves through a
+ * non-VAS source (a linear push window / stale pin while 0x10005's page
+ * directory is being rebuilt), and its head can read zero or carry only
+ * the main NOP push while the client's C36F releases are already written
+ * in the progress-tracker segment.  The head decoder then has no anchor
+ * and the follower (which needs both ddx_seg_va and ddx_cache_va) does
+ * nothing.
+ *
+ * The segment location is fixed by the client's own push layout, not by
+ * the ring content: nvidia-push packs one allocation as
+ * [main pushbuffer][GPFIFO entries][progress tracker] and the RM channel
+ * registration carries the entry-array VA (gpFifoOffset).  The 570.144
+ * layout places the tracker at
+ *     ALIGN_UP(gpfifo_va + gpfifo_entries * 8, 128)
+ * (the 128-byte LBDAT workaround alignment).  Live arithmetic: ring
+ * 0x120090000, entries 8192 -> 0x1200a0000, exactly the 24-byte C36F
+ * slots the receipts show.  Reading that segment needs no ring entry and
+ * no head decode; every value still comes from the client's own words and
+ * is applied forward-only through the normal release path.  The probe is
+ * bounded (8 slots) and paced like the head decode (100 ms).
+ */
+#define SVC_DDX_SEG_ALIGN	0x80u
+#define SVC_DDX_SEG_PROBE	8u
+
+static u64 svc_ddx_seg_layout_va(const struct svc_channel *ch)
+{
+	u64 base;
+
+	if (!ch->gpfifo_va || !ch->gpfifo_entries)
+		return 0;
+	base = ch->gpfifo_va + (u64)ch->gpfifo_entries * 8u;
+	return (base + SVC_DDX_SEG_ALIGN - 1) &
+	       ~(u64)(SVC_DDX_SEG_ALIGN - 1);
+}
+
+/* The C36F tracker shape (INC_METHOD 5 args, SEM_ADDR_LO; RELEASE 32-bit). */
+static bool svc_ddx_c36f_release(const u8 *buf, u64 *rel, u32 *pay)
+{
+	u32 w0, w1, w2, w4, w5;
+
+	memcpy(&w0, buf + 0, 4);
+	memcpy(&w1, buf + 4, 4);
+	memcpy(&w2, buf + 8, 4);
+	memcpy(pay, buf + 12, 4);
+	memcpy(&w4, buf + 16, 4);
+	memcpy(&w5, buf + 20, 4);
+	if ((w0 >> 28) != 2u || ((w0 >> 16) & 0xffu) != 5u ||
+	    (w0 & 0x1fffu) != 0x17u)
+		return false;
+	if ((w5 & 0x3u) != 1u || w4 || !*pay)
+		return false;
+	*rel = ((u64)w2 << 32) | w1;
+	return *rel != 0;
+}
+
+/*
+ * Derive the tracker segment from the channel geometry and adopt it once a
+ * slot proves the C36F shape with a self-consistent slot index.  The first
+ * generation's reset first kick lands in slot 0; later generations keep the
+ * modulo rule, so a stale tail cannot anchor a different slot.  When the
+ * target VA was carried across the re-registration it must match, which
+ * keeps a foreign segment from stealing the follower.
+ */
+static bool svc_ddx_seg_anchor(struct nv_vgpu_device *vgpu,
+			       struct svc_channel *ch)
+{
+	u64 base;
+	u32 per, span, i;
+
+	per = ch->gpfifo_entries / 2;
+	if (!per)
+		return false;
+	base = svc_ddx_seg_layout_va(ch);
+	if (!base)
+		return false;
+	if (ch->ddx_seg_va == base && ch->ddx_cache_va)
+		return true;
+	if (ch->ddx_anchor_at && time_before(jiffies, ch->ddx_anchor_at))
+		return false;
+	ch->ddx_anchor_at = jiffies + msecs_to_jiffies(100);
+	/* The stalled/paced path skips the end-of-pass write-back. */
+	svc_ddx_state_store(vgpu, ch);
+	span = per * 24u;
+	for (i = 0; i < SVC_DDX_SEG_PROBE && i < per; i++) {
+		u8 buf[24];
+		u64 rel = 0;
+		u32 pay = 0, gidx;
+
+		if (svc_read_va_push(vgpu, ch, base + (u64)i * 24u, buf,
+				     sizeof(buf)))
+			continue;
+		if (!svc_ddx_c36f_release(buf, &rel, &pay))
+			continue;
+		gidx = (pay >> 18) & 0x3fffu;
+		if ((gidx % per) != i)
+			continue;	/* not this slot's payload */
+		if (rel < 0x120000000ULL || rel >= 0x121000000ULL)
+			continue;
+		if (ch->ddx_cache_va && ch->ddx_cache_va != rel)
+			continue;
+		ch->ddx_cache_va = rel;
+		ch->ddx_seg_va = base;
+		ch->ddx_seg_span = span;
+		ch->ddx_seg_off = 0;	/* the follower re-aims from the word */
+		pr_info_ratelimited("sema-ddx: layout-anchor h=0x%x seg=0x%llx span=0x%x slot=%u rel=0x%llx pay=0x%x\n",
+			ch->h_object, base, span, i, rel, pay);
+		return true;
+	}
+	return false;
+}
+
+/*
  * r1780 round-5 (X/DDX idle-DMA liveness): follow the client's own
  * progress-tracker segment.
  *
@@ -30034,6 +30173,15 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 		ch->ddx_seg_span = span;
 		ch->ddx_seg_off = 0;
 	}
+	/*
+	 * r1780 round-7: a fresh/re-created channel may never decode a ring
+	 * release, so derive the segment from the client's push layout when
+	 * the head did not anchor it.  A segment learned from a decoded ring
+	 * entry always wins; both are client-authored and the layout probe
+	 * only supplies the location, never the value.
+	 */
+	if (!ch->ddx_seg_va || !ch->ddx_cache_va)
+		(void)svc_ddx_seg_anchor(vgpu, ch);
 	tva = ch->ddx_cache_va;
 	if (!ch->ddx_seg_va || !tva)
 		return;
@@ -30045,8 +30193,20 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 	 * the head decoder/pending path to resolve it rather than applying a
 	 * value we cannot compare.
 	 */
-	if (svc_sem_read(vgpu, tva, &cur))
+	if (svc_sem_read(vgpu, tva, &cur)) {
+		/*
+		 * r1780 round-7: a target carried across the re-creation
+		 * that no longer maps must not block the layout anchor from
+		 * adopting the new generation's client-authored target on a
+		 * later pass.  A temporarily dead VAS simply re-adopts the
+		 * same slot target once it heals.
+		 */
+		if (ch->ddx_seg_va) {
+			ch->ddx_cache_va = 0;
+			svc_ddx_state_store(vgpu, ch);
+		}
 		return;
+	}
 	if (!cur)
 		ch->ddx_reset = true;
 	have_cur = true;
@@ -48656,6 +48816,16 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 		 */
 		if (!rrc && ring_pa)
 			svc_ddx_tracker_follow(vgpu, ch, ring_pa, ring_ap);
+		else if (svc_userd_ddx_family(ch))
+			/*
+			 * r1780 round-7: a re-created DDX ring can be
+			 * unresolvable (or resolve to a stale/zero page)
+			 * while the layout tracker segment is already
+			 * client-authored.  The follower needs no ring
+			 * translation, so give it the pass; its layout
+			 * probe is paced and its applies stay forward-only.
+			 */
+			svc_ddx_tracker_follow(vgpu, ch, 0, -1);
 
 		/*
 		 * ISSUE-0002 (r47 diag): run the deferred CE USERD sweep for a
@@ -52329,6 +52499,7 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 				 * on the stalled path, which skips this
 				 * write-back). */
 				svc.chan[k].ddx_head_at = ch->ddx_head_at;
+				svc.chan[k].ddx_anchor_at = ch->ddx_anchor_at;
 				svc.chan[k].ddx_cache_va = ch->ddx_cache_va;
 				svc.chan[k].ddx_cache_payload =
 					ch->ddx_cache_payload;

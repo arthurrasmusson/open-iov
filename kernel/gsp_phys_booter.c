@@ -19382,6 +19382,33 @@ module_param_named(sema_gl_mme_draw_iab_vb, gsp_phys_rmcall_gr_mme_draw_iab_vb,
 		   bool, 0644);
 MODULE_PARM_DESC(sema_gl_mme_draw_iab_vb,
 	"Author a deterministic 24x28 B clip-space triangle list at family+0x400 and bind stream 0 to it for the synthetic DRAW_IAB (fails closed if the family page is absent, unmapped or overlapped; default 0)");
+/*
+ * gl-e4trap: pin SA[34] ahead of the synthetic CALL(34).
+ *
+ * The pin is the C597 pair LOAD_MME_START_ADDRESS_RAM_POINTER(0x11c) <-
+ * 34, LOAD_MME_START_ADDRESS_RAM(0x120) <- entry, i.e. an INC (op 1)
+ * two-data-word run.  It is only needed when slot 34 was served from the
+ * golden library without sema_gl_mme_sa_golden_fill (a client SA mask /
+ * the fill already publishes the entry, and the pack re-emits it every
+ * generation).
+ *
+ * The emitter pins only when the entry is NOT in the captured SA mask
+ * (golden-library fallback without the fill); a client-mask entry is
+ * already published by the pack.  This knob forces the pin.
+ *
+ * The pair is built into the block BEFORE the relocation/drop pass.  It
+ * must never be prepended after that pass: the pre-fc5efeaa code emitted
+ * it post-pass with (2u << 29), which is the single-word STORE_SDM
+ * (SEC_OP 2) tertiary encoding the physical PBDMA refuses (PBENTRY,
+ * "invalid method encoding used in method") - the r6e3 WINPROBE caught
+ * exactly that header (0x40020047) parked in PB_DATA0 while the FE never
+ * retired.  Default 0 = auto (pin only on the golden-fallback path).
+ */
+static bool gsp_phys_rmcall_gr_mme_draw_iab_pin;
+module_param_named(sema_gl_mme_draw_iab_pin,
+		   gsp_phys_rmcall_gr_mme_draw_iab_pin, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_draw_iab_pin,
+	"Force the SA[34] pin ahead of the synthetic DRAW_IAB as an INC 0x11c pair inside the validated block (default 0 = auto: pin only when slot 34 came from the golden library, not the client SA mask/fill)");
 
 static bool gsp_phys_vs_f32_ok(u32 w)
 {
@@ -35333,10 +35360,11 @@ gr_page_unmapped:
 		 * VERTEX_STREAM_TURING call was captured, its 0x3810 run.
 		 * RT0 (sema_gl_rt0_fix/rt0_synth), the viewport
 		 * (sema_gl_viewport) and the SPH stage images (sph_bind) are
-		 * emitted by the existing preludes.  SA[34] is pinned just
-		 * ahead of the call so the draw cannot resolve to a stale
-		 * entry.  No vertex source, no CALL(0), no SA[34] or any
-		 * relocation mismatch -> nothing is emitted (fail closed).
+		 * emitted by the existing preludes.  SA[34] is visible to the
+		 * call through the client/golden SA table (and is optionally
+		 * re-pinned, see sema_gl_mme_draw_iab_pin).  No vertex source,
+		 * no CALL(0), no SA[34] or any relocation/grammar mismatch ->
+		 * nothing is emitted (fail closed).
 		 */
 		if (READ_ONCE(gsp_phys_rmcall_gr_mme_draw_iab) && beef_lane &&
 		    stream3d && !release && win3d_n) {
@@ -35348,17 +35376,19 @@ gr_page_unmapped:
 			u32 sa_ent[64];
 			u64 sa_mask, dbase = 0;
 			u32 dsz = 0x00100000u, dfmt = 0x1014u;
-			u32 vcall[5], gent = 0, gn = 0;
+			u32 vcall[5], gent = 0, gn = 0, sa_val = 0;
 			const u32 *gw = NULL;
 			bool dcall = false, vb_ok = false, sa_ok = false;
+			bool sa_from_client = false, pin_sa;
 			const char *vsrc = "none";
 
 			if (draw_iab_done >= budget)
 				goto draw_iab_done;
 			sa_mask = gsp_sema_mme_sa_get(sa_ent, 64);
-			if ((sa_mask & (1ull << 34)) && sa_ent[34])
+			if ((sa_mask & (1ull << 34)) && sa_ent[34]) {
 				sa_ok = true;
-			else if (gsp_phys_gr_golden_slot(34u, &gent, &gw, &gn) &&
+				sa_from_client = true;
+			} else if (gsp_phys_gr_golden_slot(34u, &gent, &gw, &gn) &&
 				 gn)
 				sa_ok = true;
 			/*
@@ -35452,6 +35482,35 @@ gr_page_unmapped:
 				}
 				goto draw_iab_done;
 			}
+			sa_val = sa_from_client ? sa_ent[34] : gent;
+			/*
+			 * SA[34] pin: LOAD_MME_START_ADDRESS_RAM_POINTER
+			 * (0x11c) <- 34 then LOAD_MME_START_ADDRESS_RAM
+			 * (0x120) <- entry, i.e. an INC (op 1) pair.  The
+			 * pack only publishes the entries present in the
+			 * captured SA mask, so a slot served from the golden
+			 * library without sema_gl_mme_sa_golden_fill needs
+			 * this write; a client-mask entry (or the fill) is
+			 * already resident and the pin is omitted.  The knob
+			 * forces it.
+			 *
+			 * It is built into the block so the relocation/drop
+			 * pass validates it.  It must never be prepended
+			 * after that pass: the pre-gl-e4trap code did exactly
+			 * that with (2u << 29), the single-word STORE_SDM
+			 * (SEC_OP 2) tertiary encoding the physical PBDMA
+			 * refuses with PBENTRY ("invalid method encoding used
+			 * in method") - the r6e3 stall (WINPROBE PB_DATA0 =
+			 * 0x40020047) and the FE park behind it.
+			 */
+			pin_sa = !sa_from_client ||
+				 READ_ONCE(gsp_phys_rmcall_gr_mme_draw_iab_pin);
+			if (pin_sa) {
+				din[dn++] = (1u << 29) | (2u << 16) |
+					    ((0x11cu >> 2) & 0xfffu);
+				din[dn++] = 34u;
+				din[dn++] = sa_val;
+			}
 			/* attributes the EGL window lacks + stream bind */
 			din[dn++] = (1u << 29) | (3u << 16) |
 				    ((0x1160u >> 2) & 0xfffu);
@@ -35494,7 +35553,7 @@ gr_page_unmapped:
 				din, dn, dout, &don, &ddrop, req, &n_shadow,
 				bar0, epoch);
 			if (don != dn || drel != drel_exp || ddrop ||
-			    win3d_n + dn + 3u >
+			    win3d_n + dn >
 			    GSP_PHYS_RMCALL_GR_METHOD_WORDS) {
 				if (draw_iab_log < 16u) {
 					draw_iab_log++;
@@ -35505,36 +35564,68 @@ gr_page_unmapped:
 				}
 				goto draw_iab_done;
 			}
+			/*
+			 * gl-e4trap grammar guard: the block must contain only
+			 * method-bearing runs.  A single-word SDM packet
+			 * (SEC_OP 0/2/6) is refused by the physical PBDMA
+			 * (PBENTRY), and an overrunning count would make the
+			 * engine execute payload words as headers.  The walk
+			 * uses the same op/count rule as every other scanner
+			 * in this file; fail closed (leave the window
+			 * byte-identical) rather than inject either.
+			 */
 			{
-				u32 final_n = don + 3u;
+				u32 g = 0;
+				bool gfmt_bad = false;
 
-				/*
-				 * SA[34] <- 0x265 (or the client's entry) is
-				 * a slot/entry pair, not an address, so it is
-				 * added after the relocation pass and lands
-				 * ahead of the CALL(34) it serves.
-				 */
-				memmove(&dout[3], dout, (size_t)don * 4u);
-				dout[0] = (2u << 29) | (2u << 16) |
-					  ((0x11cu >> 2) & 0xfffu);
-				dout[1] = 34u;
-				dout[2] = (sa_mask & (1ull << 34)) &&
-					  sa_ent[34] ? sa_ent[34] : gent;
+				while (g < don) {
+					u32 gh = dout[g];
+					u32 gop = (gh >> 29) & 7u;
+					u32 gcnt = (gh >> 16) & 0x1fffu;
+					u32 gspan = 1u;
+
+					if ((gop == 1u || gop == 3u ||
+					     gop == 5u) && gcnt)
+						gspan = 1u + gcnt;
+					if (gop == 0u || gop == 2u ||
+					    gop == 6u || g + gspan > don) {
+						gfmt_bad = true;
+						break;
+					}
+					g += gspan;
+				}
+				if (gfmt_bad) {
+					if (draw_iab_log < 16u) {
+						draw_iab_log++;
+						pr_info("vgsp-gr: MME-DRAW-IAB-SKIP reason=gfmt word=%u h=0x%x push=0x%llx\n",
+							g, req->h_object,
+							req->push_va);
+					}
+					goto draw_iab_done;
+				}
+			}
+			{
+				u32 b = (pin_sa ? 3u : 0u) + 6u;
+
 				ins = call0 + call0span;
-				memmove(&stream_patch[ins + final_n],
+				memmove(&stream_patch[ins + don],
 					&stream_patch[ins],
 					(size_t)(win3d_n - ins) * 4u);
 				memcpy(&stream_patch[ins], dout,
-				       (size_t)final_n * 4u);
-				win3d_n += final_n;
+				       (size_t)don * 4u);
+				win3d_n += don;
 				draw_iab_done++;
 				if (draw_iab_log < 16u) {
 					draw_iab_log++;
-					pr_info("vgsp-gr: MME-DRAW-IAB-SYNTH base=0x%llx size=0x%x fmt=0x%x src=%s call=%u sa34=0x%x words=%u at=%u reloc=%u/%u h=0x%x push=0x%llx\n",
+					pr_info("vgsp-gr: MME-DRAW-IAB-SYNTH base=0x%llx size=0x%x fmt=0x%x src=%s call=%u pin=%u sa34=0x%x va=%02x:%08x words=%u at=%u window=%u reloc=%u/%u h=0x%x push=0x%llx\n",
 						(unsigned long long)dbase,
 						dsz, dfmt, vsrc,
-						dcall ? 1u : 0u, dout[2],
-						final_n, ins, drel, drel_exp,
+						dcall ? 1u : 0u,
+						pin_sa ? 1u : 0u, sa_val,
+						dout[b] & 0xffu,
+						dout[b + 1] & 0xfffffffcU,
+						don, ins, win3d_n,
+						drel, drel_exp,
 						req->h_object, req->push_va);
 				}
 			}
