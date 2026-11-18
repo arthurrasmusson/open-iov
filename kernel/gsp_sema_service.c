@@ -1077,6 +1077,26 @@ struct svc_vaspace {
 				 * client's copies fail rc=-2) */
 };
 
+/*
+ * r25 (CUDA DEVICE): a DUP_OBJECT of a VA space can arrive BEFORE the
+ * source VAS is registered (live 570.144 CUDA shape: the GL client dups the
+ * CUDA VAS 0x5c000007 as 0xcaf0004c at t, then SET_PAGE_DIRECTORY registers
+ * only 0xcaf0004c at t+4 ms). The one-shot alias in
+ * gsp_sema_service_vaspace_alias() then finds no source and the CUDA
+ * channel's own VAS (0x5c000007, named by its context share) is never
+ * registered - the GR completion-counter page 0x20400f000 cannot be walked
+ * and every CUDA GR release starves. Remember the pending pair and apply it
+ * when the source is registered.
+ */
+#define SVC_VAS_ALIAS_MAX	16
+struct svc_vas_alias {
+	bool	valid;
+	u32	h_dst;
+	u32	h_src;
+};
+static struct svc_vas_alias svc_vas_alias_tab[SVC_VAS_ALIAS_MAX];
+static u32 svc_vas_alias_next;
+
 struct svc_lat {
 	bool	valid;
 	u64	va;
@@ -2807,6 +2827,26 @@ bool gsp_sema_service_vaspace_alias(u32 h_dst, u32 h_src)
 			found = true;
 			break;
 		}
+	if (!found) {
+		/*
+		 * r25: the source VAS is not registered yet (the dup can
+		 * precede its SET_PAGE_DIRECTORY). Remember the pair so
+		 * gsp_sema_service_vaspace_add() can register the alias when
+		 * the source lands.
+		 */
+		for (i = 0; i < SVC_VAS_ALIAS_MAX; i++) {
+			if (svc_vas_alias_tab[i].valid &&
+			    svc_vas_alias_tab[i].h_dst == h_dst &&
+			    svc_vas_alias_tab[i].h_src == h_src)
+				break;
+		}
+		if (i == SVC_VAS_ALIAS_MAX) {
+			i = svc_vas_alias_next++ % SVC_VAS_ALIAS_MAX;
+			svc_vas_alias_tab[i].valid = true;
+			svc_vas_alias_tab[i].h_dst = h_dst;
+			svc_vas_alias_tab[i].h_src = h_src;
+		}
+	}
 	spin_unlock_irqrestore(&svc.vas_lock, flags);
 	if (!found)
 		return false;
@@ -4015,6 +4055,53 @@ void gsp_sema_service_vaspace_add(const struct sema_vaspace_desc *desc)
 		pr_info("sema-svc: VA space 0x%x page directory 0x%llx entries=%u aperture=%s\n",
 			desc->h_vaspace, desc->pdb, desc->num_entries,
 			desc->b_vidmem ? "vidmem" : "sysmem");
+
+	/*
+	 * r25: apply any DUP_OBJECT alias that arrived before this source VAS
+	 * was registered (see svc_vas_alias_tab). A dup names the SAME page
+	 * directory under two handles, so whichever handle is registered
+	 * first teaches the other. The live CUDA shape registers only the
+	 * GL client's duplicate (0xcaf0004c) while the CUDA channel's own
+	 * VAS (0x5c000007, named by its context share) is never published -
+	 * without this the GR counter page 0x20400f000 cannot be walked
+	 * through the channel's own VAS. Mark the pair applied before
+	 * recursing so a self-referential pair cannot loop.
+	 */
+	{
+		u32 pending[SVC_VAS_ALIAS_MAX];
+		u32 np = 0;
+
+		spin_lock_irqsave(&svc.vas_lock, flags);
+		for (i = 0; i < SVC_VAS_ALIAS_MAX; i++) {
+			u32 other;
+
+			if (!svc_vas_alias_tab[i].valid)
+				continue;
+			if (svc_vas_alias_tab[i].h_src == desc->h_vaspace)
+				other = svc_vas_alias_tab[i].h_dst;
+			else if (svc_vas_alias_tab[i].h_dst == desc->h_vaspace)
+				other = svc_vas_alias_tab[i].h_src;
+			else
+				continue;
+			svc_vas_alias_tab[i].valid = false;
+			if (np < SVC_VAS_ALIAS_MAX)
+				pending[np++] = other;
+		}
+		spin_unlock_irqrestore(&svc.vas_lock, flags);
+		for (i = 0; i < (int)np; i++) {
+			struct sema_vaspace_desc ad;
+
+			memset(&ad, 0, sizeof(ad));
+			ad.h_vaspace = pending[i];
+			ad.pdb = desc->pdb;
+			ad.num_entries = desc->num_entries;
+			ad.b_vidmem = desc->b_vidmem;
+			ad.verified = desc->verified;
+			gsp_sema_service_vaspace_add(&ad);
+			pr_info("sema-svc: VAS alias 0x%x <-> 0x%x applied on registration (pdb=0x%llx)\n",
+				pending[i], desc->h_vaspace, desc->pdb);
+		}
+	}
 }
 
 void gsp_sema_service_vaspace_del(u32 h_vaspace)

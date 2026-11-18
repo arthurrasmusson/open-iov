@@ -33,7 +33,12 @@ else
 fi
 
 glog=$(log_file guest-accept-cuda)
-guest_exec "CUDA_TIMEOUT=20 CUDA_LIST='victory_mail vector_add' bash /tmp/guest-accept.sh --cuda" 900 \
+# The CUDA context init (VAS + page directories + 20 GR channels) takes
+# ~20 s on the emulated GSP; a 20 s per-binary budget cut the run before
+# the DEVICE line and made the hard "runtime enumerates a device"
+# assertion fail. 60 s matches the campaign recipe and still bounds a
+# wedged kernel.
+guest_exec "CUDA_TIMEOUT=60 CUDA_LIST='victory_mail vector_add' bash /tmp/guest-accept.sh --cuda" 900 \
     >"$glog" 2>&1
 grep -E '^(ok|not ok) guest\.|^CUDA_TEST|^GUEST_ACCEPT_RESULT' "$glog" || true
 

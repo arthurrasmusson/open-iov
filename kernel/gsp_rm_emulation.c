@@ -3738,6 +3738,78 @@ static void gsp_rm_tsg_vas_retire(struct nv_vgpu_device *vgpu, u32 h_client,
 	}
 }
 
+/*
+ * r25 (CUDA DEVICE): the CUDA/UVM kernel-RM GR channels carry their address
+ * space in the CONTEXT SHARE, not in the channel or the TSG. Live 570.144
+ * shape (r23 CUDA probe): the channel (class 0xc46f) has hVASpace == 0 and
+ * hContextShare == 0x5c000013; the context share (class 0x9067,
+ * NV_CTXSHARE_ALLOCATION_PARAMETERS) has hVASpace == 0x5c000007; the TSG
+ * (class 0xa06c) also has hVASpace == 0. Without this association the channel
+ * registers with vas=0x0 vas_known=0, the progress service cannot resolve its
+ * ring/userd through the client's own page tables, and the CUDA context setup
+ * never reaches the kernel launch (no DEVICE line). Record the context
+ * share's VAS so the hVASpace==0 channel inheritance below can use it.
+ */
+#define GSPRM_CTXSHARE_VAS_MAX	32
+struct gsp_rm_ctxshare_vas {
+	struct nv_vgpu_device *vgpu;
+	u32 h_client;
+	u32 h_ctxshare;
+	u32 h_vaspace;
+};
+static struct gsp_rm_ctxshare_vas gsp_rm_ctxshare_vas_tab[GSPRM_CTXSHARE_VAS_MAX];
+static u32 gsp_rm_ctxshare_vas_next;
+
+static void gsp_rm_ctxshare_vas_note(struct nv_vgpu_device *vgpu, u32 h_client,
+				     u32 h_ctxshare, u32 h_vaspace)
+{
+	u32 i;
+
+	if (!h_ctxshare || !h_vaspace)
+		return;
+	for (i = 0; i < GSPRM_CTXSHARE_VAS_MAX; i++) {
+		if (gsp_rm_ctxshare_vas_tab[i].vgpu == vgpu &&
+		    gsp_rm_ctxshare_vas_tab[i].h_client == h_client &&
+		    gsp_rm_ctxshare_vas_tab[i].h_ctxshare == h_ctxshare) {
+			gsp_rm_ctxshare_vas_tab[i].h_vaspace = h_vaspace;
+			return;
+		}
+	}
+	i = gsp_rm_ctxshare_vas_next++ % GSPRM_CTXSHARE_VAS_MAX;
+	gsp_rm_ctxshare_vas_tab[i].vgpu = vgpu;
+	gsp_rm_ctxshare_vas_tab[i].h_client = h_client;
+	gsp_rm_ctxshare_vas_tab[i].h_ctxshare = h_ctxshare;
+	gsp_rm_ctxshare_vas_tab[i].h_vaspace = h_vaspace;
+}
+
+static u32 gsp_rm_ctxshare_vas_lookup(struct nv_vgpu_device *vgpu, u32 h_client,
+				      u32 h_ctxshare)
+{
+	u32 i;
+
+	for (i = 0; i < GSPRM_CTXSHARE_VAS_MAX; i++) {
+		if (gsp_rm_ctxshare_vas_tab[i].vgpu == vgpu &&
+		    gsp_rm_ctxshare_vas_tab[i].h_client == h_client &&
+		    gsp_rm_ctxshare_vas_tab[i].h_ctxshare == h_ctxshare)
+			return gsp_rm_ctxshare_vas_tab[i].h_vaspace;
+	}
+	return 0;
+}
+
+static void gsp_rm_ctxshare_vas_retire(struct nv_vgpu_device *vgpu,
+				       u32 h_client, u32 h_object)
+{
+	u32 i;
+
+	for (i = 0; i < GSPRM_CTXSHARE_VAS_MAX; i++) {
+		if (gsp_rm_ctxshare_vas_tab[i].vgpu == vgpu &&
+		    gsp_rm_ctxshare_vas_tab[i].h_client == h_client &&
+		    gsp_rm_ctxshare_vas_tab[i].h_ctxshare == h_object)
+			memset(&gsp_rm_ctxshare_vas_tab[i], 0,
+			       sizeof(gsp_rm_ctxshare_vas_tab[i]));
+	}
+}
+
 static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 				    u32 h_parent,
 				    u32 h_object, const u8 *params,
@@ -3833,6 +3905,26 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 
 		if (h_vas)
 			desc.h_vaspace = h_vas;
+	}
+	/*
+	 * r25: the CUDA/UVM kernel-RM GR channels carry the address space in
+	 * the context share (class 0x9067), not in the channel or the TSG
+	 * (both hVASpace == 0 in the live 570.144 shape). Inherit it so the
+	 * progress service resolves the channel's ring/userd through the
+	 * client's own page tables instead of the global VA-keyed tables.
+	 */
+	if (!desc.h_vaspace && params_size >= 28) {
+		u32 h_ctxshare = 0;
+
+		memcpy(&h_ctxshare, params + 24, 4);
+		if (h_ctxshare) {
+			u32 h_vas = gsp_rm_ctxshare_vas_lookup(ctx->vgpu,
+							       h_client,
+							       h_ctxshare);
+
+			if (h_vas)
+				desc.h_vaspace = h_vas;
+		}
 	}
 	memcpy(&desc.cid, params + GSPRM_CHAN_CID, 4);
 	memcpy(&desc.instance_pa, params + GSPRM_CHAN_INSTANCE_MEM, 8);
@@ -4207,6 +4299,20 @@ static void gsp_rm_handle_rm_alloc(struct gsp_emu_context *ctx,
 		memcpy(&h_vaspace, params + 8, 4);
 		if (h_vaspace)
 			gsp_rm_tsg_vas_note(ctx->vgpu, hc, ho, h_vaspace);
+	}
+	/*
+	 * r25: class 0x9067 is FERMI_CONTEXT_SHARE_A. Its
+	 * NV_CTXSHARE_ALLOCATION_PARAMETERS carry hVASpace @0 (verified live:
+	 * params 0x5c000007,1,0x3f). The CUDA/UVM kernel-RM GR channels name
+	 * their address space only through this object, so record it for the
+	 * hVASpace==0 channel inheritance in gsp_rm_register_channel().
+	 */
+	if (class_id == 0x9067 && params_size >= 4) {
+		u32 h_vaspace = 0;
+
+		memcpy(&h_vaspace, params, 4);
+		if (h_vaspace)
+			gsp_rm_ctxshare_vas_note(ctx->vgpu, hc, ho, h_vaspace);
 	}
 
 	if (gsp_rm_is_channel_class(class_id))
@@ -6062,6 +6168,7 @@ static void gsp_rm_handle_free(struct gsp_emu_context *ctx, const u8 *elem,
 	gsp_rm_mem_object_retire(rm, hRoot, hObjOld);
 	gsp_sema_service_channel_del(ctx->vgpu, hObjOld);
 	gsp_rm_tsg_vas_retire(ctx->vgpu, hRoot, hObjOld);
+	gsp_rm_ctxshare_vas_retire(ctx->vgpu, hRoot, hObjOld);
 
 	/*
 	 * Retire event records that refer to the object being freed. Posting an
