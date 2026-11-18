@@ -1644,6 +1644,8 @@ struct sema_svc {
 	u64			opadd_log;		/* fail4: every op appended */
 	u64			op2d_raw_log;		/* r458: raw 2D-shaped copy pushes */
 	u64			dmatrace_log;		/* fail4: denied-transfer trace */
+	u64			pt_replay_allow;	/* r5: inline-PTE replay re-admitted */
+	u32			pt_replay_log;		/* r5: bounded ptreplay witness */
 	u64			pend_dbg_log;		/* fail4 r305: pending/hold witness */
 	u64			snap_gate_log;		/* fail4 r311: capture-gate witness */
 	u64			copyent_log;		/* fail4: svc_copy entry trace */
@@ -8261,6 +8263,17 @@ struct svc_memset_op {
 	u32	rows;
 	u32	dpitch;
 	u32	spitch;
+	/*
+	 * r5 (2026-11-17): a physical-destination CE copy whose source lies
+	 * inside the decoded push itself (the UVM page-table inline PTE
+	 * batch: NOP header + inline data + CE memcopy). The source bytes
+	 * are already in the decoder's buffer and are immutable for this
+	 * decode pass, so the executor writes them directly instead of
+	 * re-resolving a push-buffer VA that may have no translation yet.
+	 * NULL for every other copy; never persisted across passes (the ops
+	 * array is per-decode local state).
+	 */
+	const u8 *inline_src;
 };
 
 /* Decoder state carried across the methods of one push. */
@@ -15357,6 +15370,79 @@ static int svc_fwd_operand_hpa(struct nv_vgpu_device *vgpu, u8 kind,
 			       u64 pa, u32 off, u32 bytes, u64 *hpa,
 			       u32 *out_off);
 
+/*
+ * r5 (2026-11-17): forward a CE copy whose source is the push's own inline
+ * data directly from the decoded buffer (default on). Scoped to CUDA/UVM
+ * CE-pool channels and physical destinations: those are the UVM page-table
+ * inline PTE batches, idempotent to re-run, and the only class the
+ * replay-deny wall was leaving un-authored. 0 restores the historical
+ * source-VA resolution path for A/B.
+ */
+bool gsp_sema_ce_inline_forward = true;
+
+/*
+ * r5 (2026-11-17): for a CUDA/UVM CE-pool push, consult the content-
+ * discovered directory before the unverified VA-keyed pins and the linear
+ * window on EVERY page of a multi-page push (default on). The window is
+ * only a base-page content-verified guess: its continuation pages are
+ * linear PA guesses and answered real UVM PTE batches with all-zero pages
+ * while the discovered walk named the real pages (sema-pushdec src=3
+ * first8=64000002 00000000, norel, 12700-byte multi-run push). 0 restores
+ * the old pins/window-first order for A/B.
+ */
+bool gsp_sema_cuda_pool_multipage_trust = true;
+
+static u32 gsp_sema_inline_log;
+
+/*
+ * r5 (2026-11-17): execute a CE copy whose source is the push's own inline
+ * data (struct svc_memset_op.inline_src). The hardware copies those bytes
+ * verbatim; resolving the source VA again can fail (the push page has no
+ * trusted translation on the first pass) and, worse, the failure used to
+ * mark the slot complete so every later replay denied the copy
+ * (sema-dmatrace denied ... trusted=1 replay=1). The destination is always
+ * physical here (the UVM page-table pages are vidmem/sysmem PAs), so the
+ * write path is the aperture-aware accessor. Idempotent: the same bytes at
+ * the same PA every time, which is why a replay is safe to admit.
+ */
+static int svc_copy_inline(struct nv_vgpu_device *vgpu, u64 dst, u32 aperture,
+			   const u8 *src, size_t total, u64 *done_out)
+{
+	u32 ap = (aperture == CE_APERTURE_VID) ? SVC_APERTURE_FB
+					       : SVC_APERTURE_SYS;
+	size_t o = 0;
+
+	if (done_out)
+		*done_out = 0;
+	if (!src || !total)
+		return -EINVAL;
+	if (gsp_sema_dbg && svc.copyent_log < 128) {
+		size_t n = min_t(size_t, total, 16);
+
+		svc.copyent_log++;
+		pr_info("sema-copyent: h=0x%x dst=0x%llx src=inline total=%zu rows=0 dpitch=0x0 spitch=0x0 dphys=1 dap=%u sphys=0 sap=0 first%zu=%*phN\n",
+			svc.cur_ch, dst, total, aperture, n, (int)n, src);
+	}
+	while (o < total) {
+		size_t chunk = min_t(size_t, total - o,
+				     SEMA_PAGE_SIZE -
+				     ((dst + o) & (SEMA_PAGE_SIZE - 1)));
+
+		if (svc_write_ap(vgpu, dst + o, ap, (void *)(src + o),
+				 chunk))
+			return -EIO;
+		o += chunk;
+	}
+	if (done_out)
+		*done_out = total;
+	if (gsp_sema_dbg && gsp_sema_inline_log < 96) {
+		gsp_sema_inline_log++;
+		pr_info("sema-inline: h=0x%x dst=0x%llx bytes=%zu ap=%u (push-authored inline copy, no source translation)\n",
+			svc.cur_ch, dst, total, aperture);
+	}
+	return 0;
+}
+
 /* r402 row-wise wrapper: see svc_fill. The source advances by spitch. */
 /* r402: read-only resolver probe (defined with the GR fill diagnostics). */
 static const char *svc_gr_src_probe(struct nv_vgpu_device *vgpu, u64 va,
@@ -17316,7 +17402,12 @@ svc_wait_done:
 				     (u64)m->elem * m->count;
 			u64 ce_done = 0;
 
-			if (m->type == 1)
+			if (m->type == 1 && m->inline_src)
+				rc = svc_copy_inline(vgpu, m->dst,
+						     m->aperture,
+						     m->inline_src,
+						     m->bytes, &ce_done);
+			else if (m->type == 1)
 				rc = svc_copy(vgpu, m->dst, m->src, m->bytes,
 					      m->phys, m->aperture,
 					      m->src_phys, m->src_aperture,
@@ -17436,6 +17527,19 @@ svc_wait_done:
 		     (m->type == 0 && !m->phys && m->dst >= SVC_VAS_FLOOR)) &&
 		    !svc_opfail_latched(m->dst))
 			svc.op_tr_pending = 1;
+		/*
+		 * r5: a failed push-authored inline copy (the UVM page-table
+		 * PTE batch) owes its write but must not arm a hold: keep the
+		 * slot INCOMPLETE via op_owed so a later pass retries the
+		 * (idempotent) copy instead of classifying it as a replay and
+		 * denying it forever (sema-dmatrace denied trust=1
+		 * replay=1). No release is withheld, so a destination that
+		 * never becomes writable cannot wedge the channel.
+		 */
+		if (rc != 0 && rc != SVC_COPY_FORWARDED &&
+		    m->type == 1 && m->inline_src && m->phys &&
+		    !svc_opfail_latched(m->dst))
+			svc.op_owed = 1;
 		if (gsp_sema_dbg && m->bytes == 256 && svc.sem256_log < 64) {
 			svc.sem256_log++;
 			pr_info("sema-256: type=%u dst=0x%llx src=0x%llx bytes=%llu rc=%d h=0x%x done=%llu nomap=%llu fail=%llu\n",
@@ -17577,6 +17681,29 @@ static bool svc_stream_parse(const u8 *buf, u32 len)
 static bool svc_method_stream_plausible(const u8 *buf, u32 len)
 {
 	return svc_stream_parse(buf, len);
+}
+
+/*
+ * r5 (2026-11-17): CE push whose first method run is inline data (op 3
+ * NON_INC) with method groups after it. That is the UVM page-table PTE
+ * batch shape (4196 = 4 + 4096 + CE methods; 12700 = three such runs plus
+ * the 8-byte PTE writes, TLB invalidate and the tracking release). Such a
+ * slot's operations are idempotent: they copy push-resident bytes to fixed
+ * physical page-table addresses. A replay that finds no completed op for
+ * the slot may therefore re-run them safely instead of denying them.
+ */
+static bool svc_ce_inline_push(const u8 *buf, u32 len)
+{
+	u32 hdr, op, cnt;
+
+	if (!buf || len < 12)
+		return false;
+	memcpy(&hdr, buf, 4);
+	op = (hdr >> 29) & 7u;
+	cnt = (hdr >> 16) & 0xfffu;
+	if (op != 3u || !cnt)
+		return false;
+	return 4u + cnt * 4u < len;
 }
 
 /*
@@ -25657,6 +25784,7 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 						(st.remap_comp & 0x7) : 4;
 					struct svc_memset_op *m = &ops[n_ops];
 
+					m->inline_src = NULL;
 					m->type = 0;
 					m->dst = st.offset_out;
 					/* SESSION 153 CONT.25: blocklinear
@@ -25933,6 +26061,34 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 								dl - 64,
 								buf + 64);
 					}
+					/*
+					 * r5: a physical-destination CE
+					 * copy whose source lies in THIS
+					 * push's inline data (the UVM
+					 * page-table PTE batch: NOP header
+					 * + inline payload + CE memcopy).
+					 * Forward the exact decoded bytes;
+					 * re-resolving the push-buffer VA
+					 * can fail before its translation
+					 * lands, and the old failure marked
+					 * the slot complete so every replay
+					 * denied the copy. The bytes are
+					 * immutable for this decode pass and
+					 * the write is idempotent.
+					 */
+					m->inline_src = NULL;
+					if (gsp_sema_ce_inline_forward &&
+					    m->phys && !m->src_phys &&
+					    !m->rows && !st.have_src_origin &&
+					    m->bytes &&
+					    m->bytes <= SEMA_PAGE_SIZE &&
+					    svc_ce_uvm_pool_channel(ch) &&
+					    m->src >= push_va &&
+					    m->src + m->bytes <=
+						push_va + len)
+						m->inline_src =
+							buf + (u32)(m->src -
+								    push_va);
 					n_ops++;
 					ops_seq++;
 				} else if (gsp_sema_dbg && svc.dma_skip_log < 32) {
@@ -27240,6 +27396,8 @@ static void svc_session_flush(void)
 	svc.pushtrace_all = 0;
 	svc.opadd_log = 0;
 	svc.dmatrace_log = 0;
+	svc.pt_replay_allow = 0;
+	svc.pt_replay_log = 0;
 	svc.copyent_log = 0;
 	svc_wait_log = 0;
 	svc_wait_pass_log = 0;
@@ -28637,6 +28795,9 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 			       size_t len, bool skip_ipin)
 {
 	u8 *p = buf;
+	size_t total_len = len;
+	u64 start_va = va;
+	bool pool_push = svc_ce_uvm_pool_channel(ch);
 
 	/* r820: per-read; the decode reads it right after the call. */
 	svc_read_last_promote = false;
@@ -28694,6 +28855,52 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 			}
 		}
 
+		/*
+		 * r5 (2026-11-17): a CUDA/UVM CE-pool push is one buffer;
+		 * every page of a multi-page entry is authored by the same
+		 * guest write. The VA-keyed pins and the linear window are
+		 * unverified guesses (the window content-verifies only its
+		 * base page), and on the 12700-byte UVM PTE batch
+		 * (3 x [NOP header + 4096-byte inline PTE payload + CE
+		 * memcopy]) they answered the continuation pages with
+		 * all-zero pages while the content-discovered directory
+		 * named the real ones. Consult the discovered directory
+		 * first on EVERY page of such a push; the pins/window/trusted
+		 * chain stay the fallback when it has no answer. Set by
+		 * sema_cuda_pool_multipage_trust.
+		 */
+		if (pool_push && !done && total_len > SEMA_PAGE_SIZE &&
+		    gsp_sema_cuda_pool_multipage_trust) {
+			u64 tpa = 0;
+			int tap = SVC_APERTURE_SYS;
+
+			if (!svc_walk_discovered(vgpu, page_va, &tpa, &tap) &&
+			    tpa) {
+				tpa += va & (SEMA_PAGE_SIZE - 1);
+				if (!svc_read_ap(vgpu, tpa, svc_ap_of(tap),
+						 p, chunk) &&
+				    (!first || memchr_inv(p, 0, chunk))) {
+					pa = tpa;
+					svc_read_last_src = 4;
+					svc_read_last_pa = tpa;
+					svc_trust_src = 6;
+					/*
+					 * Content-verified answer: heal the
+					 * learned table so the CE op
+					 * executor resolves the inline
+					 * source page through the same
+					 * translation (the prefix-gated
+					 * channel-VAS heal above cannot
+					 * store a payload page).
+					 */
+					svc_lat_store(page_va,
+						      tpa & ~(u64)(SEMA_PAGE_SIZE - 1),
+						      tap);
+					done = true;
+				}
+			}
+		}
+
 		for (src = 0; src < 5 && !done; src++) {
 			bool via_ipin = false;
 			bool untrusted = false;
@@ -28734,6 +28941,22 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 							win_pa);
 				break;
 			case 3:
+				/*
+				 * r5: never let the linear window answer a
+				 * page of a multi-page CUDA/UVM CE-pool
+				 * push. Only the window's base page is
+				 * content-verified; its continuation pages
+				 * are linear PA guesses and were measured
+				 * answering real 12700-byte PTE batches
+				 * with all-zero pages (src=3 first8=
+				 * 64000002 00000000, tail zero, norel).
+				 * The discovered walk / pins / trusted
+				 * chain run before this; a miss here means
+				 * the push must go through the content
+				 * rescue instead of authoring zeros.
+				 */
+				if (pool_push && total_len > SEMA_PAGE_SIZE)
+					continue;
 				if (!have_win)
 					continue;
 				pa = win_pa + (va & (SEMA_PAGE_SIZE - 1));
@@ -29024,6 +29247,33 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 		p += chunk;
 		va += chunk;
 		len -= chunk;
+	}
+	/*
+	 * r5: every real CE push ends with its release/launch method group
+	 * (SET_SEMAPHORE_A/B/PAYLOAD + LAUNCH_DMA), which is non-zero by
+	 * construction. A multi-page CUDA/UVM page-table push whose last 64
+	 * bytes are all zero was read partially: the first page answered
+	 * (NOP header + PTE payload) and the continuation pages came from a
+	 * wrong source, so the CE method groups and the release are missing.
+	 * The old lenient stream parser accepted that as "plausible" because
+	 * it skips trailing zeros, decoded no release and held the entry for
+	 * the whole grace (sema-push tail=000... norel, 12700-byte pushes).
+	 * Treat it as a failed read so the caller's rescue/walk retry authors
+	 * the real pages instead of consuming a partial push.
+	 */
+	if (gsp_sema_cuda_pool_multipage_trust && pool_push &&
+	    total_len >= 4100u &&
+	    !memchr_inv((const u8 *)buf + total_len - 64, 0, 64)) {
+		static u32 putail_log;
+
+		if (putail_log < 64) {
+			putail_log++;
+			pr_info("sema-putail: h=0x%x va=0x%llx len=%zu tail64 all-zero src=%u sub=%u -> retry (partial multi-page CE push)\n",
+				ch->h_object, start_va, total_len,
+				(unsigned)svc_read_last_src,
+				(unsigned)svc_trust_src);
+		}
+		return -EAGAIN;
 	}
 	return 0;
 }
@@ -51179,6 +51429,44 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 							svc.ops_reident++;
 						}
 						/*
+						 * r5: a poisoned replay slot. An
+						 * untrusted/partial first pass
+						 * decoded the UVM page-table
+						 * inline push with no op (its
+						 * source operand did not resolve)
+						 * and still marked the slot
+						 * complete, so every later pass
+						 * with the real content was a
+						 * replay and the CE copy was
+						 * denied forever (sema-dmatrace
+						 * denied trusted=1 replay=1).
+						 * The inline PTE copy is
+						 * idempotent (fixed bytes to a
+						 * fixed physical page-table PA);
+						 * when NO op of the slot ever
+						 * completed, admit the ops again
+						 * so the existing CE decoder
+						 * authors the PTE pages.
+						 */
+						if (entry_replay && entry_ident &&
+						    gsp_sema_ce_inline_forward &&
+						    svc_ce_uvm_pool_channel(ch) &&
+						    idx < SVC_GPFIFO_MAX_BITS &&
+						    ch->slot_ops_done[idx] == 0 &&
+						    svc_ce_inline_push(pb, len)) {
+							entry_replay = false;
+							entry_done = 0;
+							svc.pt_replay_allow++;
+							if (svc.pt_replay_log < 32) {
+								svc.pt_replay_log++;
+								pr_info("sema-ptreplay: h=0x%x idx=%llu va=0x%llx len=%u (inline PTE push; no op ever ran -> re-decode with ops)\n",
+									ch->h_object,
+									(unsigned long long)idx,
+									(unsigned long long)va,
+									len);
+							}
+						}
+						/*
 						 * Fills/copies execute only for CE
 						 * channels: the push was written for the
 						 * copy engine, so its method space is
@@ -53124,6 +53412,19 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 				 */
 				svc.chan[k].expected_sem_payload =
 					ch->expected_sem_payload;
+				/*
+				 * r5: entry_want is set on the pump's
+				 * snapshot copy when an entry is first
+				 * examined. Without this write-back the
+				 * stored channel keeps 0, so every later
+				 * pass prints want=0 and the "already
+				 * delivered by another path" shortcut
+				 * (and svc_entry_want_reached) can never
+				 * fire: the 12700-byte UVM page-table
+				 * entry paid the full grace even after
+				 * its release had been applied.
+				 */
+				svc.chan[k].entry_want = ch->entry_want;
 				bitmap_copy(svc.chan[k].rel_done, ch->rel_done,
 					    SVC_GPFIFO_MAX_BITS);
 				svc.chan[k].last_rel_va = ch->last_rel_va;

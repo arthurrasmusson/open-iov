@@ -2843,6 +2843,26 @@ module_param_named(sema_pool_grace_ms, gsp_sema_pool_grace_ms, uint, 0644);
 MODULE_PARM_DESC(sema_pool_grace_ms, "CE hold for a UVM pool channel with no decoded release in ms (default 2000)");
 
 /*
+ * r5 (2026-11-17): forward a UVM CE copy whose source is the push's own
+ * inline data (the page-table PTE batch) directly from the decoded push
+ * buffer instead of re-resolving the push-buffer VA. The inline bytes are
+ * immutable for the decode pass and the write is idempotent, so the PTE
+ * pages are authored even when the source page has no translation yet.
+ */
+module_param_named(sema_ce_inline_forward, gsp_sema_ce_inline_forward, bool, 0644);
+MODULE_PARM_DESC(sema_ce_inline_forward, "Forward a UVM CE inline-data copy from the decoded push buffer (default 1)");
+
+/*
+ * r5 (2026-11-17): for a CUDA/UVM CE-pool push, consult the content-
+ * discovered directory before the VA-keyed pins and the linear window on
+ * every page of a multi-page entry. The window is content-verified only
+ * at its base page; these pushes are multi-page PTE batches. 0 restores
+ * pins/window-first.
+ */
+module_param_named(sema_cuda_pool_multipage_trust, gsp_sema_cuda_pool_multipage_trust, bool, 0644);
+MODULE_PARM_DESC(sema_cuda_pool_multipage_trust, "Prefer the discovered directory for every page of a multi-page UVM CE push (default 1)");
+
+/*
  * Skip executing the pushed work (CE memsets/copies) while still applying the
  * semaphore releases. The client only observes releases; skipping the shadow
  * writes removes the per-push execution cost that dominates the context-init

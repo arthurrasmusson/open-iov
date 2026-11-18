@@ -19570,6 +19570,80 @@ module_param_named(sema_gl_mme_draw_iab_pin,
 		   gsp_phys_rmcall_gr_mme_draw_iab_pin, bool, 0644);
 MODULE_PARM_DESC(sema_gl_mme_draw_iab_pin,
 	"Force the SA[34] pin ahead of the synthetic DRAW_IAB as an INC 0x11c pair inside the validated block (default 0 = auto: pin only when slot 34 came from the golden library, not the client SA mask/fill)");
+/*
+ * gl-contract: order the synthesized DRAW_IAB after the window's own
+ * state/constant calls instead of immediately after CALL(0).
+ *
+ * The EGL draw window carries CALL(0) (the fixed-constant setup) and
+ * CALL(57) (LOAD_CONSTANT_BUFFER_BUG2548370) back to back.  The E4
+ * emitter historically inserted its block after CALL(0), so the
+ * synthetic DRAW_IAB executed before the client's constant load.  The
+ * DRAW_IAB body itself reads no shadow state: it consumes only the CALL
+ * data words and emits BEGIN/SET_VERTEX_ARRAY_START/DRAW_VERTEX_ARRAY/
+ * END.  Those methods are consumed by the engine with whatever state the
+ * preceding calls and methods established, so the load must precede the
+ * draw.  With this knob the block is placed after the last
+ * CALL_MME_MACRO run of the window (CALL(57)/44/58), making the draw the
+ * last call of the window.  Default 0 keeps the historical CALL(0)
+ * insertion byte-identical.
+ */
+static bool gsp_phys_rmcall_gr_mme_draw_order;
+module_param_named(sema_gl_mme_draw_order, gsp_phys_rmcall_gr_mme_draw_order,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_draw_order,
+	"Insert the synthetic DRAW_IAB after the window's last CALL_MME_MACRO run instead of immediately after CALL(0), so the client's CALL(57) constant load precedes the draw (default 0)");
+/*
+ * gl-contract: bind the colour target inside the synthetic block.
+ *
+ * The EGL draw window's 0x800 bind is sticky context state; the replay
+ * can inherit a stale window bind or a corrupted SURF-PRELUDE cut.  The
+ * draw must store to the RT the host tracks and copies out, so the block
+ * emits the same 0x800 group sema_gl_rt0_synth emits (target/width/
+ * height/format from the sema_gl_rt0_* params, plus SET_CT_SELECT(0))
+ * immediately before the draw.  The surface-alias scan maps the guest VA
+ * to the contiguous shadow run and the block's relocation pass rewrites
+ * the pair; an unencodable identity fails closed.
+ */
+static bool gsp_phys_rmcall_gr_mme_draw_rt0;
+module_param_named(sema_gl_mme_draw_rt0, gsp_phys_rmcall_gr_mme_draw_rt0,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_draw_rt0,
+	"Bind the sema_gl_rt0_target colour target (0x800 group, alias-scanned and relocated) inside the synthetic DRAW_IAB block immediately before the draw, so it cannot inherit a stale/corrupt window bind (default 0)");
+/*
+ * gl-contract: replay the window's constant-buffer bind-group entry.
+ *
+ * BIND_GROUP_CONSTANT_BUFFER (0x2410) is the shader-slot -> constant
+ * buffer binding the VTG program fetches through.  The EGL draw window
+ * does not carry it (the client's setup window does), and without it the
+ * constant cache resolves the fetch to VA 0 (GPCCLIENT_GCC FAULT_PTE),
+ * which is the poison that follows the completed DRAW_IAB.  The run is
+ * copied verbatim from the same window; when the window carries none the
+ * emitter fails closed rather than issue a draw with an unknown CB.
+ */
+static bool gsp_phys_rmcall_gr_mme_draw_bindg;
+module_param_named(sema_gl_mme_draw_bindg, gsp_phys_rmcall_gr_mme_draw_bindg,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_draw_bindg,
+	"Replay the window's captured BIND_GROUP_CONSTANT_BUFFER (0x2410) run inside the synthetic DRAW_IAB block before CALL(34); fail closed when the window carries none (default 0)");
+static u32 gsp_phys_rmcall_gr_mme_draw_bindg_val;
+module_param_named(sema_gl_mme_draw_bindg_val,
+		   gsp_phys_rmcall_gr_mme_draw_bindg_val, uint, 0644);
+MODULE_PARM_DESC(sema_gl_mme_draw_bindg_val,
+	"Literal BIND_GROUP_CONSTANT_BUFFER(0) value to emit when the window carries no 0x2410 run and sema_gl_mme_draw_bindg=1 (0 = fail closed; the live EGL setup window writes 0x10)");
+/*
+ * gl-contract: replay the client's CALL(57) constant load inside the
+ * block.  The EGL draw window carries LOAD_CONSTANT_BUFFER_BUG2548370
+ * (0x39c8, nine data words) but the campaign drops slot 57 and the
+ * call-hold/release machinery can elide it; the draw's shader then
+ * fetches a fixed constant buffer that was never loaded for this draw.
+ * The header + data words are copied verbatim after the CB selector and
+ * before CALL(34); the load is a pure method emission (no operands).
+ */
+static bool gsp_phys_rmcall_gr_mme_draw_cb_load;
+module_param_named(sema_gl_mme_draw_cb_load,
+		   gsp_phys_rmcall_gr_mme_draw_cb_load, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_draw_cb_load,
+	"Replay the window's CALL_MME_MACRO(57) LOAD_CONSTANT_BUFFER run inside the synthetic DRAW_IAB block after the CB selector and before CALL(34), so the draw's constants are loaded even when the window call is dropped/held (default 0)");
 
 static bool gsp_phys_vs_f32_ok(u32 w)
 {
@@ -35689,9 +35763,14 @@ gr_page_unmapped:
 				READ_ONCE(gsp_phys_rmcall_gr_mme_draw_retry);
 			static u32 draw_iab_done, draw_iab_log, draw_iab_scan_n;
 			u32 budget = READ_ONCE(gsp_phys_rmcall_gr_mme_draw_iab);
-			u32 din[64], dout[64];
+			u32 din[192], dout[192];
 			u32 dn = 0, don = 0, ddrop = 0, drel = 0, drel_exp = 0;
 			u32 ins = win3d_n, r = 0, call0 = 0, call0span = 0;
+			u32 last_call_end = 0, cb57_off = 0, cb57_cnt = 0;
+			u32 bindg_off = 0, bindg_cnt = 0;
+			u32 dorder = 0, drt0 = 0, dcb57 = 0, dbindg = 0;
+			u64 drt0_va = 0;
+			u32 drt0_fmt = 0;
 			u32 sa_ent[64];
 			u64 sa_mask, dbase = 0, dsubst = 0;
 			u32 dsz = 0x00100000u, dfmt = 0x1014u;
@@ -35717,20 +35796,35 @@ gr_page_unmapped:
 			 * fixed-const setup executes first; the rest of the
 			 * window (CALL(57) and the semaphores) follows.
 			 */
+			dorder = READ_ONCE(gsp_phys_rmcall_gr_mme_draw_order) ?
+				 1u : 0u;
 			while (sa_ok && r < win3d_n) {
 				u32 h = stream_patch[r];
 				u32 op = (h >> 29) & 7u;
 				u32 cnt = (h >> 16) & 0x1fffu;
+				u32 m = (h & 0x1fffu) << 2;
 				u32 span = 1u;
 
 				if ((op == 1u || op == 3u || op == 5u) &&
 				    cnt && r + 1u + cnt <= win3d_n)
 					span = 1u + cnt;
-				if (op == 4u &&
-				    (((h & 0xfffu) << 2) == 0x3800u)) {
+				if (op == 4u && m == 0x3800u && !call0span) {
 					call0 = r;
 					call0span = span;
-					break;
+				}
+				if ((op == 5u && m >= 0x3910u &&
+				     m < 0x3b10u) ||
+				    (op == 4u && m == 0x3800u)) {
+					if (r + span > last_call_end)
+						last_call_end = r + span;
+					if (op == 5u && m == 0x39c8u && cnt) {
+						cb57_off = r;
+						cb57_cnt = cnt;
+					}
+				}
+				if (op == 1u && m == 0x2410u && cnt) {
+					bindg_off = r;
+					bindg_cnt = cnt;
 				}
 				r += span;
 			}
@@ -35893,6 +35987,73 @@ gr_page_unmapped:
 				drel_exp += 2u;
 			}
 			/*
+			 * gl-contract: bind the colour target inside the
+			 * synthetic block.  The EGL draw window's own
+			 * 0x800 bind is sticky context state and can be a
+			 * stale window bind or a corrupted SURF-PRELUDE
+			 * cut; the draw must store to the RT the host
+			 * tracks and copies out.  The group is the same
+			 * one sema_gl_rt0_synth emits (0x800 format/
+			 * width/height/... + SET_CT_SELECT(0)).  The
+			 * surface-alias scan maps the guest VA to the
+			 * contiguous shadow run and the relocation pass
+			 * below rewrites the pair; an unencodable identity
+			 * fails closed (a blind RT is worse than no draw).
+			 */
+			if (READ_ONCE(gsp_phys_rmcall_gr_mme_draw_rt0)) {
+				u64 tva = READ_ONCE(gsp_phys_gr_rt0_target);
+				u32 tw = READ_ONCE(gsp_phys_gr_rt0_w);
+				u32 th = READ_ONCE(gsp_phys_gr_rt0_h);
+				u32 tf = READ_ONCE(gsp_phys_gr_rt0_fmt);
+				u32 tm = READ_ONCE(gsp_phys_gr_rt0_mem);
+				bool ttd = READ_ONCE(gsp_phys_gr_rt0_td);
+				u32 sn = ttd ?
+					GSP_PHYS_GR_RT0_BIND_EXT_WORDS :
+					GSP_PHYS_GR_RT0_BIND_WORDS;
+
+				if (!tva || !tw || !th || tw > 0x4000u ||
+				    th > 0x4000u ||
+				    dn + sn > (u32)ARRAY_SIZE(din)) {
+					if (draw_iab_log < 16u) {
+						draw_iab_log++;
+						pr_info("vgsp-gr: MME-DRAW-IAB-SKIP reason=rt0-config h=0x%x push=0x%llx\n",
+							req->h_object,
+							req->push_va);
+					}
+					goto draw_iab_done;
+				}
+				{
+					u32 s0 = dn;
+
+					din[dn++] = ttd ?
+						0x20080200u : 0x20060200u;
+					din[dn++] = (u32)(tva >> 32) &
+						    0xffu;
+					din[dn++] = (u32)tva &
+						    0xfffffffcU;
+					din[dn++] = tw;
+					din[dn++] = th;
+					din[dn++] = tf;
+					din[dn++] = tm;
+					if (ttd) {
+						din[dn++] = 1u;
+						din[dn++] = 0u;
+					}
+					din[dn++] = 0x20010487u;
+					din[dn++] = 0x0fac6881u;
+					gsp_phys_gr_surface_alias_scan_locked(
+						&din[s0], sn, req);
+					drt0_va =
+						((u64)(din[s0 + 1] & 0xffu)
+						 << 32) |
+						(u64)(din[s0 + 2] &
+						      0xfffffffcu);
+					drt0_fmt = tf;
+				}
+				drel_exp++;
+				drt0 = 1u;
+			}
+			/*
 			 * GL-LAUNCH: re-program the engine-visible CB
 			 * selector immediately before the draw. The
 			 * window-level MME-CB-STATE is emitted before the
@@ -35973,6 +36134,79 @@ gr_page_unmapped:
 						draw_retry_rel ? 1u : 0u);
 				}
 			}
+			/*
+			 * gl-contract: replay the client's own
+			 * LOAD_CONSTANT_BUFFER (CALL(57), 0x39c8) inside
+			 * the block.  The window carries the run, but the
+			 * call-hold/release machinery can elide it (the
+			 * campaign drops slot 57) and the block may be
+			 * ordered before it; the draw's shader then
+			 * fetches a constant buffer that was never loaded.
+			 * The header and data words are copied verbatim
+			 * (the load emits methods only; no operands).
+			 */
+			if (READ_ONCE(gsp_phys_rmcall_gr_mme_draw_cb_load)) {
+				u32 k;
+
+				if (!cb57_off || !cb57_cnt ||
+				    dn + 1u + cb57_cnt >
+				    (u32)ARRAY_SIZE(din)) {
+					if (draw_iab_log < 16u) {
+						draw_iab_log++;
+						pr_info("vgsp-gr: MME-DRAW-IAB-SKIP reason=cb57 h=0x%x push=0x%llx (window has no 0x39c8 run)\n",
+							req->h_object,
+							req->push_va);
+					}
+					goto draw_iab_done;
+				}
+				din[dn++] = stream_patch[cb57_off];
+				for (k = 0; k < cb57_cnt; k++)
+					din[dn++] =
+						stream_patch[cb57_off + 1u + k];
+				dcb57 = 1u;
+			}
+			/*
+			 * gl-contract: replay the window's constant-buffer
+			 * bind-group entry (BIND_GROUP_CONSTANT_BUFFER,
+			 * 0x2410).  This is the shader-slot -> CB binding
+			 * the VTG program fetches through; the EGL draw
+			 * window does not carry it (the setup window does),
+			 * and without it the constant cache resolves the
+			 * fetch to VA 0 (GPCCLIENT_GCC FAULT_PTE).  The
+			 * run is copied verbatim; fail closed when absent
+			 * so a draw with an unknown CB is never emitted.
+			 */
+			if (READ_ONCE(gsp_phys_rmcall_gr_mme_draw_bindg)) {
+				u32 bv = READ_ONCE(
+					gsp_phys_rmcall_gr_mme_draw_bindg_val);
+
+				if (bindg_off && bindg_cnt &&
+				    dn + 1u + bindg_cnt <=
+				    (u32)ARRAY_SIZE(din)) {
+					u32 k;
+
+					din[dn++] = stream_patch[bindg_off];
+					for (k = 0; k < bindg_cnt; k++)
+						din[dn++] =
+							stream_patch[bindg_off +
+								    1u + k];
+				} else if (bv && dn + 2u <=
+					   (u32)ARRAY_SIZE(din)) {
+					din[dn++] = (1u << 29) |
+						    (1u << 16) |
+						    ((0x2410u >> 2) & 0xfffu);
+					din[dn++] = bv;
+				} else {
+					if (draw_iab_log < 16u) {
+						draw_iab_log++;
+						pr_info("vgsp-gr: MME-DRAW-IAB-SKIP reason=bindg h=0x%x push=0x%llx (window has no 0x2410 run and bindg_val=0)\n",
+							req->h_object,
+							req->push_va);
+					}
+					goto draw_iab_done;
+				}
+				dbindg = 1u;
+			}
 			/* the c788 ten-word call: hdr + 10 args */
 			din[dn++] = 0xa00a0e44u;
 			din[dn++] = 4u;
@@ -36044,6 +36278,8 @@ gr_page_unmapped:
 				u32 b = (pin_sa ? 3u : 0u) + awords + 2u;
 
 				ins = call0 + call0span;
+				if (dorder && last_call_end > ins)
+					ins = last_call_end;
 				memmove(&stream_patch[ins + don],
 					&stream_patch[ins],
 					(size_t)(win3d_n - ins) * 4u);
@@ -36072,6 +36308,15 @@ gr_page_unmapped:
 						don, ins, win3d_n,
 						drel, drel_exp,
 						req->h_object, req->push_va);
+				}
+				if (draw_iab_log < 16u) {
+					draw_iab_log++;
+					pr_info("vgsp-gr: MME-DRAW-IAB-STATE h=0x%x push=0x%llx order=%u ins=%u rt0=%u rt0va=0x%llx rt0fmt=0x%x cb57=%u bindg=%u bindg_n=%u\n",
+						req->h_object, req->push_va,
+						dorder, ins, drt0,
+						(unsigned long long)drt0_va,
+						drt0_fmt, dcb57, dbindg,
+						bindg_cnt);
 				}
 				/*
 				 * gl-pe: the engine-side proof of the emitted

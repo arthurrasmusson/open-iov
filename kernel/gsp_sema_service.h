@@ -352,6 +352,17 @@ extern bool gsp_sema_pool_rank_rel;
 extern unsigned gsp_sema_pool_grace_ms;
 
 /*
+ * r5 (2026-11-17): forward a CUDA/UVM CE copy whose source is the push's own
+ * inline data from the decoded buffer (sema_ce_inline_forward), and consult
+ * the content-discovered directory before the unverified pins/window on
+ * every page of a multi-page pool push
+ * (sema_cuda_pool_multipage_trust). Both default on; 0 restores the
+ * historical source-VA resolution and pins/window-first order for A/B.
+ */
+extern bool gsp_sema_ce_inline_forward;
+extern bool gsp_sema_cuda_pool_multipage_trust;
+
+/*
  * Master diagnostic switch for the per-push/per-doorbell/per-op tracing
  * (module parameter sema_dbg). Off by default so a healthy boot leaves the
  * kernel log quiet; the watch knobs below only take effect while it is on.
