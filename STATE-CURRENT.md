@@ -62,10 +62,11 @@
 >   refresh.
 >
 > Live at check (read-only): host uptime 23 h 47 m (boot 2026-11-17 ~12:46);
-> a round-26 campaign (`r26a`) was just starting (early cycle: `qemu-nbd`
-> connecting; `vgsp` not yet loaded at the observation instant); no mdev, no
-> QEMU yet; `nvidia` loaded for the host's own GPU; pstore empty; no Xid/Oops;
-> no module action, no guest command, no reboot initiated during the check.
+> a round-26 campaign (`r26a`) was in progress (the first observation caught
+> its early cycle; by the end of the docs round `vgsp` was loaded, an mdev was
+> created and QEMU was running); `nvidia` loaded for the host's own GPU;
+> pstore empty; no Xid/Oops; no module action, no guest command, no reboot
+> initiated during the check.
 > The open-iov.org wiki was refreshed alongside this snapshot (11 pages plus
 > the Main Page; `check_site.py` 68 pages, 0 problems).
 >
