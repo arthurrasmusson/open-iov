@@ -161,6 +161,14 @@ bool gsp_phys_work_forward_enabled(void);
 bool gsp_phys_gr_forward_enabled(void);
 
 /*
+ * r19: the trusted-alias generation cached for a captured surface VA (0 when
+ * no entry exists). A non-zero generation is the r14 "gen 0 -> N trusted"
+ * owner-VAS rebuild receipt; the GL window selection keys the clear-bearing
+ * replay on it. Pass 0 for "any captured surface".
+ */
+u32 gsp_phys_gr_surf_alias_gen(u64 va);
+
+/*
  * True when the gsp_phys_guest_mem module parameter is set (default 0: the
  * debugfs rm-call ladder stays entirely on module-owned buffers, exactly as
  * before). When set, ladder triggers 6 (W2G) and 7 (G2H) may point the real

@@ -10068,6 +10068,58 @@ struct svc_gl_sec {
 	bool kick_notify_seen;
 };
 static struct svc_gl_sec svc_gl;	/* service thread only */
+
+/*
+ * r19: deterministic accepted-window selection (the r14 winning condition).
+ *
+ * The r14/r17 boots that stored the engine clear had an accepted GL window
+ * carrying NVC597_CLEAR_SURFACE (0x19D0) - or the direct-GL CALL(0) IMMD
+ * (0x3800) - together with the trusted captured-surface alias rebuild
+ * ("SURFACE alias REBUILD ... gen 0 -> 1 trusted").  The r18 boots accepted
+ * a later state window without either and the synthetic DRAW_IAB block was
+ * never emitted (`MME-DRAW-IAB-NOCALL`), so the surface stayed black.
+ *
+ * Keep one full replay context (window bytes + the operand/page seeds that
+ * window was captured with) for the clear-bearing window, and when a later
+ * window of the same channel has neither marker once the alias is trusted,
+ * replay the kept window instead of the clear-less one.  The push identity
+ * (VA/hash/order/release) stays the current launch's, so the guest's own
+ * completion/release still advances.
+ */
+#define SVC_GL_KEEP_WORDS	448u
+struct svc_gl_win_keep {
+	bool valid;
+	u32 h_object;
+	u64 surf_va;
+	u32 alias_gen;	/* gen at archive time (0 = archived pre-rebuild) */
+	u32 stream_off;
+	u32 stream_n;
+	u32 push_n;
+	u32 push_qmd_hdr;
+	u32 push_qmd_end;
+	u32 n_prog_binds;
+	u64 prog_bind_va[SVC_GR_CAND_PROG_BINDS];
+	u32 prog_bind_slot[SVC_GR_CAND_PROG_BINDS];
+	u32 n_inline;
+	struct svc_gr_inline inline_recs[SVC_GR_INLINE_MAX];
+	u32 n_pointer;
+	u64 pointer_va[SVC_GR_POINTER_MAX];
+	u32 pointer_word[SVC_GR_POINTER_MAX];
+	u64 prog_va;
+	u64 param_va;
+	u32 param_size;
+	u32 raw[SVC_GL_KEEP_WORDS];
+};
+static struct svc_gl_win_keep svc_gl_win_keep;
+static u32 svc_gl_win_keep_log;
+/*
+ * r19: on by default (the round's determinism requirement); 0 restores the
+ * historical last-window-wins acceptance for an A/B.
+ */
+static bool svc_gl_win_keep_on = true;
+module_param_named(sema_gl_win_keep, svc_gl_win_keep_on, bool, 0644);
+MODULE_PARM_DESC(sema_gl_win_keep,
+	"Deterministic accepted-window selection: replay the r14 winning window (clear 0x19D0 or CALL(0) + trusted SURFACE alias rebuild) when a later window carries neither (default 1; 0 = legacy last-window-wins)");
 /*
  * SESSION 153-CONTINUED-11: the channel's sticky per-slot shader types
  * (SET_PIPELINE_SHADER(j) TYPE field). Sticky like the C597 bind: the init
@@ -13243,6 +13295,135 @@ static bool svc_gl_win_has_draw_call0(const u8 *buf, u32 len, u32 start_off,
 	return false;
 }
 
+/*
+ * r19: the r14 winning-window predicate.  The boots that stored the engine
+ * clear carried NVC597_CLEAR_SURFACE (0x19D0) inside the accepted window;
+ * the boots that stored nothing accepted a later state window without it.
+ * Scan the admitted window with the replay's own run grammar (interior
+ * methods included, like svc_gl_win_has_draw).
+ */
+static bool svc_gl_win_has_clear(const u8 *buf, u32 len, u32 start_off,
+				 u32 at_off)
+{
+	const u32 *win = (const u32 *)buf;
+	u32 r, end, n;
+
+	if (!buf || start_off >= at_off || at_off > len)
+		return false;
+	r = start_off / 4u;
+	end = at_off / 4u;
+	n = len / 4u;
+	while (r < end && r < n) {
+		u32 h = win[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0x1fffu;
+		u32 span = 1u;
+		u32 m = (h & 0xfffu) << 2;
+
+		if ((op <= 3u || op == 5u) && cnt && r + 1u + cnt <= end)
+			span = 1u + cnt;
+		if (op == 4u && m == 0x19d0u)
+			return true;
+		if ((op == 1u || op == 3u || op == 5u) && cnt) {
+			u32 k;
+
+			for (k = 0; k < span; k++)
+				if (m + 4u * k == 0x19d0u)
+					return true;
+		}
+		r += span;
+	}
+	return false;
+}
+
+/*
+ * r19: archive the accepted clear-bearing window with the capture context
+ * that window was launched with (page/operand seeds), bounded to the
+ * single-block replay size.  Called after the candidate was marked
+ * stream_3d, so stream_off/stream_n are final.
+ */
+static bool svc_gl_win_keep_take(const struct svc_gr_cand_rec *c, u32 h,
+				 u64 sva, u32 gen)
+{
+	u32 n, off;
+
+	if (!c || !c->stream_3d)
+		return false;
+	n = c->stream_n;
+	off = c->stream_off;
+	if (!n || n > SVC_GL_KEEP_WORDS || off + n > c->push_n ||
+	    off + n > SVC_GR_PUSH_WORDS)
+		return false;
+	memset(&svc_gl_win_keep, 0, sizeof(svc_gl_win_keep));
+	svc_gl_win_keep.valid = true;
+	svc_gl_win_keep.h_object = h;
+	svc_gl_win_keep.surf_va = sva;
+	svc_gl_win_keep.alias_gen = gen;
+	svc_gl_win_keep.stream_off = 0;
+	svc_gl_win_keep.stream_n = n;
+	svc_gl_win_keep.push_n = n;
+	svc_gl_win_keep.push_qmd_hdr = 0;
+	svc_gl_win_keep.push_qmd_end = 0;
+	memcpy(svc_gl_win_keep.raw, &c->raw[off], (size_t)n * 4u);
+	svc_gl_win_keep.n_prog_binds = c->n_prog_binds;
+	memcpy(svc_gl_win_keep.prog_bind_va, c->prog_bind_va,
+	       sizeof(svc_gl_win_keep.prog_bind_va));
+	memcpy(svc_gl_win_keep.prog_bind_slot, c->prog_bind_slot,
+	       sizeof(svc_gl_win_keep.prog_bind_slot));
+	svc_gl_win_keep.n_inline = c->n_inline;
+	memcpy(svc_gl_win_keep.inline_recs, c->inline_recs,
+	       sizeof(svc_gl_win_keep.inline_recs));
+	svc_gl_win_keep.n_pointer = c->n_pointer;
+	memcpy(svc_gl_win_keep.pointer_va, c->pointer_va,
+	       sizeof(svc_gl_win_keep.pointer_va));
+	memcpy(svc_gl_win_keep.pointer_word, c->pointer_word,
+	       sizeof(svc_gl_win_keep.pointer_word));
+	svc_gl_win_keep.prog_va = c->prog_va;
+	svc_gl_win_keep.param_va = c->param_va;
+	svc_gl_win_keep.param_size = c->param_size;
+	return true;
+}
+
+/*
+ * r19: replay the kept clear-bearing window on this launch.  Only the
+ * window/operand context is swapped; the current capture's identity and
+ * release fields stay, so GPFIFO bookkeeping and the client's completion
+ * word are unchanged.
+ */
+static bool svc_gl_win_keep_apply(struct svc_gr_cand_rec *c)
+{
+	if (!c || !svc_gl_win_keep.valid || !svc_gl_win_keep.stream_n ||
+	    svc_gl_win_keep.stream_n > SVC_GR_PUSH_WORDS ||
+	    svc_gl_win_keep.stream_n > SVC_GL_KEEP_WORDS)
+		return false;
+	c->stream_3d = true;
+	c->stream_off = 0;
+	c->stream_n = svc_gl_win_keep.stream_n;
+	c->stream_rel = 0;
+	c->push_n = svc_gl_win_keep.stream_n;
+	c->push_qmd_hdr = 0;
+	c->push_qmd_end = 0;
+	memcpy(c->raw, svc_gl_win_keep.raw,
+	       (size_t)svc_gl_win_keep.stream_n * 4u);
+	c->n_prog_binds = svc_gl_win_keep.n_prog_binds;
+	memcpy(c->prog_bind_va, svc_gl_win_keep.prog_bind_va,
+	       sizeof(c->prog_bind_va));
+	memcpy(c->prog_bind_slot, svc_gl_win_keep.prog_bind_slot,
+	       sizeof(c->prog_bind_slot));
+	c->n_inline = svc_gl_win_keep.n_inline;
+	memcpy(c->inline_recs, svc_gl_win_keep.inline_recs,
+	       sizeof(c->inline_recs));
+	c->n_pointer = svc_gl_win_keep.n_pointer;
+	memcpy(c->pointer_va, svc_gl_win_keep.pointer_va,
+	       sizeof(c->pointer_va));
+	memcpy(c->pointer_word, svc_gl_win_keep.pointer_word,
+	       sizeof(c->pointer_word));
+	c->prog_va = svc_gl_win_keep.prog_va;
+	c->param_va = svc_gl_win_keep.param_va;
+	c->param_size = svc_gl_win_keep.param_size;
+	return true;
+}
+
 static void svc_gl_rt_note(const u8 *buf, u32 len, u64 h, u64 push)
 {
 	u32 A[4] = { 0 }, B[4] = { 0 }, W[4] = { 0 }, H[4] = { 0 };
@@ -14562,6 +14743,61 @@ static void svc_gl_flush(struct nv_vgpu_device *vgpu,
 		svc_gr_cand.stream_3d = true;
 		svc_gr_cand.stream_off = svc_gl.start_off / 4u;
 		svc_gr_cand.stream_n = (at_off - svc_gl.start_off) / 4u;
+		/*
+		 * r19: deterministic accepted-window selection on the r14
+		 * winning condition. Archive the window that carries the
+		 * client's clear (0x19D0) or the direct-GL CALL(0) marker
+		 * once the captured surface's trusted alias rebuild exists;
+		 * when a later window of the same channel carries neither,
+		 * replay the archived clear-bearing window instead of the
+		 * clear-less one (the r18 `MME-DRAW-IAB-NOCALL` class).
+		 * sema_gl_win_keep=0 restores last-window-wins for an A/B.
+		 */
+		if (READ_ONCE(svc_gl_win_keep_on)) {
+			bool wclear = svc_gl_win_has_clear(buf, len,
+							   svc_gl.start_off,
+							   at_off);
+			bool wcall0 = svc_gl_win_has_draw_call0(buf, len,
+								svc_gl.start_off,
+								at_off);
+			u64 sva = 0;
+			u32 sgen = 0;
+
+			(void)gsp_sema_surf_va_get(&sva, NULL);
+			if (sva)
+				sgen = gsp_phys_gr_surf_alias_gen(sva);
+			if ((wclear || wcall0) && sgen &&
+			    svc_gl_win_keep_take(&svc_gr_cand,
+						 ch->h_object, sva, sgen)) {
+				if (svc_gl_win_keep_log < 32u) {
+					svc_gl_win_keep_log++;
+					pr_info("sema-gl: GL-WIN-SELECT keep h=0x%x push=0x%llx clear=%u call0=%u win=%u alias_gen=%u sva=0x%llx (r14 winning window archived)\n",
+						ch->h_object, push_va,
+						wclear ? 1u : 0u,
+						wcall0 ? 1u : 0u,
+						svc_gl_win_keep.stream_n,
+						sgen,
+						(unsigned long long)sva);
+				}
+			} else if (!wclear && !wcall0 && sgen &&
+				   svc_gl_win_keep.valid &&
+				   svc_gl_win_keep.h_object ==
+				   ch->h_object &&
+				   (!svc_gl_win_keep.surf_va ||
+				    svc_gl_win_keep.surf_va == sva) &&
+				   svc_gl_win_keep_apply(&svc_gr_cand)) {
+				if (svc_gl_win_keep_log < 32u) {
+					svc_gl_win_keep_log++;
+					pr_info("sema-gl: GL-WIN-SELECT take h=0x%x push=0x%llx cur=%u kept=%u alias_gen=%u sva=0x%llx (clear-bearing window replayed)\n",
+						ch->h_object, push_va,
+						(at_off -
+						 svc_gl.start_off) / 4u,
+						svc_gr_cand.stream_n,
+						sgen,
+						(unsigned long long)sva);
+				}
+			}
+		}
 		pr_info("sema-gl: 3D stream marked h=0x%x push=0x%llx window=%u words @off=0x%x (verbatim replay from the C597 bind)\n",
 			ch->h_object, push_va, svc_gr_cand.stream_n,
 			svc_gl.start_off);

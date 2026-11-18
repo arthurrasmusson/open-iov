@@ -30227,6 +30227,26 @@ static bool gsp_phys_gr_surf_alias_ready(void)
 }
 
 /*
+ * r19: trusted-alias generation for a captured surface. The r14 winning
+ * boots all carried the "SURFACE alias REBUILD ... gen 0 -> 1 trusted
+ * owner=1" receipt before the accepted window stored; the r18 boots that
+ * accepted a later clear-less window had no such link. The GL window
+ * selection (sema service) archives the clear-bearing window and only
+ * substitutes it once this returns non-zero for the captured surface VA.
+ */
+u32 gsp_phys_gr_surf_alias_gen(u64 va)
+{
+	u32 i, n = READ_ONCE(gsp_phys_gr_surf_n);
+
+	for (i = 0; i < n && i < ARRAY_SIZE(gsp_phys_gr_surf); i++) {
+		if (va && gsp_phys_gr_surf[i].va != va)
+			continue;
+		return READ_ONCE(gsp_phys_gr_surf[i].gen);
+	}
+	return 0;
+}
+
+/*
  * r1490: the effective engine target of the captured surface ON THIS LAUNCH.
  * The captured-surface rec set (gsp_sema_gr_surf_recs) is global - it is the
  * last C597 colour-target bind a trusted channel emitted - while a launch's
