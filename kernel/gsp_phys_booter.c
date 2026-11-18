@@ -30518,7 +30518,21 @@ static u32 gsp_phys_gr_wit_report(const char *where)
 			gsp_phys_gr_fnv1a64(p, GSP_PHYS_PAGE_SIZE) : 0;
 
 		if (fp != gsp_phys_gr_wit_csum[k]) {
+			u64 sva = 0;
+			u32 sn = 0;
+
 			changed++;
+			/*
+			 * r21: a changed page inside the captured render-target
+			 * span is the engine store the client's CE readback must
+			 * sample. Publish it to the sema service so the
+			 * readback holds queued before this launch can run (and
+			 * release) as soon as the pixels are really there.
+			 */
+			if (gsp_sema_surf_va_get(&sva, &sn) && sva && sn &&
+			    gsp_phys_gr_wit_va[k] >= sva &&
+			    gsp_phys_gr_wit_va[k] < sva + ((u64)sn << 12))
+				gsp_sema_gr_surf_store_note();
 			if (!first_pa) {
 				first_pa = gsp_phys_gr_wit_pa[k];
 				first_va = gsp_phys_gr_wit_va[k];

@@ -676,6 +676,17 @@ bool gsp_sema_gr_surf_recs(u64 *va, u32 *n);
 void gsp_sema_gr_surf_engine_note(u64 va, u64 hpa);
 
 /*
+ * r21 (GL pixel gate, last link): the captured surface's first engine store
+ * witness. The booter's retire report calls this when a changed page lies
+ * inside the captured render-target span, i.e. a launch that targets the
+ * surface has executed and its output is in the engine page. The CE readback
+ * paths hold (bounded) while no such store has landed since the capture, so
+ * glReadPixels cannot sample the pre-clear zeros the asynchronous archived
+ * clear replay leaves behind.
+ */
+void gsp_sema_gr_surf_store_note(void);
+
+/*
  * SESSION 153-CONTINUED-63: the captured MME START-ADDRESS RAM table
  * (macro slot -> IR instruction address; present-bitmask returned, entries
  * copied into `entries`). The prelude buffer is capped at 512 words, so

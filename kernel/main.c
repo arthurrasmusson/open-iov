@@ -802,6 +802,25 @@ static ssize_t nv_vgpu_vfio_dev_read(struct vfio_device *vdev, char __user *buf,
 	    vgpu->bars[1].vaddr && count <= 8) {
 		u64 bar1_off = (u64)pos - (1ULL << 40);
 
+		/*
+		 * r21 GL readback forensics: a CPU read of the low aperture
+		 * (the direct-GL CE destination window) through the BAR1
+		 * shadow is the visibility path a sysmem CE write cannot
+		 * satisfy. Bounded so a hot loop cannot flood dmesg.
+		 */
+		if (gsp_sema_dbg && bar1_off >= 0x4000000ULL &&
+		    bar1_off < 0x5000000ULL) {
+			static u32 bar1_low_log;
+			u32 v = 0;
+
+			if (bar1_low_log < 512) {
+				memcpy(&v, vgpu->bars[1].vaddr + bar1_off,
+				       count > 4 ? 4 : count);
+				pr_info("vgsp: BAR1-READ off=0x%llx size=%zu val=0x%x\n",
+					bar1_off, count, v);
+				bar1_low_log++;
+			}
+		}
 		if (copy_to_user(buf, vgpu->bars[1].vaddr + bar1_off, count))
 			return -EFAULT;
 		*ppos += count;

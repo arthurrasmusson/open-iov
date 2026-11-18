@@ -6068,6 +6068,33 @@ static int svc_lookup(struct nv_vgpu_device *vgpu, u64 va, u64 *addr, int *ap)
 }
 
 /*
+ * r21 (GL pixel gate, last link): a low-aperture CE destination is the
+ * driver's D2H staging buffer, and the driver re-homes it per readback (the
+ * guest-side CPU mapping's PFNs move, measured with tools/guest-diag/
+ * mapsnap.py: 0x237c77 -> 0x344046 -> 0x344320 on one boot). The VA-keyed
+ * pin/learned caches answer the previous frame's pages, so the host wrote a
+ * buffer the CPU no longer read (red in the old page, black in the frame).
+ * Resolve these destinations through the live page tables only: the
+ * channel's own VAS when it has one, else the registered-VAS walk.
+ */
+static int svc_lookup_live(struct nv_vgpu_device *vgpu, u64 va, u64 *addr,
+			   int *ap)
+{
+	u64 pa = 0;
+	int wap = SVC_APERTURE_SYS;
+
+	if (!svc_chanvas_lookup(vgpu, va, addr, ap))
+		return 0;
+	if (!svc_walk_vaspaces(vgpu, va & ~(u64)(SEMA_PAGE_SIZE - 1),
+			       &pa, &wap)) {
+		*addr = pa + (va & (SEMA_PAGE_SIZE - 1));
+		*ap = wap;
+		return 0;
+	}
+	return -ENOENT;
+}
+
+/*
  * Resolve a VA for the bridge/IO helpers: try the CE operand path first (the
  * bridge's operands are the same kind of client device pointers the copy data
  * path resolves, including the incremental targeted scan and its pending
@@ -15715,6 +15742,56 @@ static const char *svc_gr_src_probe(struct nv_vgpu_device *vgpu, u64 va,
 				    u64 *pa_out, u32 *ap_out);
 
 /*
+ * r21 (GL pixel gate, last link): hold the captured-surface CE readback
+ * until the launch that produces the pixels has retired. The archived clear
+ * window is replayed asynchronously, so the client's glReadPixels push can
+ * reach the copy executor while the surface still holds pre-clear zeros.
+ * svc_surf_store_gen is bumped by the booter's retire witness for a changed
+ * page inside the captured span; the hold is bounded so a wedged launch
+ * cannot strand the client.
+ */
+static u64 svc_surf_store_gen;
+static unsigned long svc_surf_hold_at;
+static u32 svc_surf_hold_log;
+static bool svc_surf_store_hold;   /* r21: opt-in experimental ordering hold (see receipt note) */
+static unsigned svc_surf_store_hold_ms = 20000;
+module_param_named(sema_gl_readback_hold, svc_surf_store_hold, bool, 0644);
+MODULE_PARM_DESC(sema_gl_readback_hold,
+	"r21: opt-in experimental hold of a captured-surface CE readback (and its release) until a launch targeting the surface has retired with a changed page, bounded by sema_gl_readback_hold_ms (default 0; enabled for the ordering A/B)");
+module_param_named(sema_gl_readback_hold_ms, svc_surf_store_hold_ms, uint, 0644);
+MODULE_PARM_DESC(sema_gl_readback_hold_ms,
+	"r21: bound on the captured-surface readback hold in ms (default 20000; the client's own timeouts are >= 60 s)");
+
+void gsp_sema_gr_surf_store_note(void)
+{
+	WRITE_ONCE(svc_surf_store_gen, READ_ONCE(svc_surf_store_gen) + 1);
+}
+
+/*
+ * r21: true while a captured-surface readback must wait for the surface's
+ * first engine store.
+ */
+static bool svc_surf_readback_hold(u64 va)
+{
+	u64 gen = READ_ONCE(svc_surf_store_gen);
+
+	if (!READ_ONCE(svc_surf_store_hold) || gen)
+		return false;
+	if (!svc_surf_hold_at)
+		svc_surf_hold_at = jiffies;
+	if (time_before(jiffies,
+			svc_surf_hold_at +
+			msecs_to_jiffies(READ_ONCE(svc_surf_store_hold_ms))))
+		return true;
+	if (svc_surf_hold_log < 16) {
+		svc_surf_hold_log++;
+		pr_info("vgsp-sema: SURF-HOLD expire va=0x%llx gen=%llu (no engine store landed; readback proceeds with current content)\n",
+			va, gen);
+	}
+	return false;
+}
+
+/*
  * r18 (GL pixel gate, last link): the captured render target's pages are
  * resolved through the LAUNCH's engine mapping - the HPA the booter wired
  * into the alias PTEs / the bounce record's writeback target - instead of
@@ -15805,7 +15882,29 @@ static int svc_copy_1d(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t tot
 		u64 pa;
 		u32 aper;
 
-		if (svc_vas_has(dst)) {
+		/*
+		 * r21 (GL pixel gate, last link): the low-aperture CE
+		 * destination is the driver's D2H staging buffer and is
+		 * re-homed per readback. Resolve it from the live page tables
+		 * first; the ledger/pin chain below can hold the previous
+		 * frame's page (measured: a 2 MB CPU mapping at the same user
+		 * VA moved 0x237c77 -> 0x344046 -> 0x344320 across three
+		 * readbacks). The ledger is updated so other readers follow.
+		 */
+		if (dst >= SVC_LOW_REL_VA_LO && dst < 0x10000000ULL &&
+		    !svc_lookup_live(vgpu, dst, &pa, &aper)) {
+			dst = pa;
+			dst_aperture = (aper == SVC_APERTURE_FB) ?
+				CE_APERTURE_VID : CE_APERTURE_SYS;
+			dst_prov = 3;
+			dst_virt = true;
+			svc_ledger_store(dst_orig,
+					 pa & ~(u64)(SEMA_PAGE_SIZE - 1),
+					 svc_ap_of(aper));
+			svc_pin_store(dst_orig,
+				      pa & ~(u64)(SEMA_PAGE_SIZE - 1),
+				      (int)svc_ap_of(aper));
+		} else if (svc_vas_has(dst)) {
 			dst_shadow = true;
 		} else if (!svc_ledger_lookup(dst, &pa, &aper)) {
 			/*
@@ -16023,6 +16122,26 @@ static int svc_copy_1d(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t tot
 		 * page (r17c). See svc_surf_copy_page.
 		 */
 		if (svc_surf_copy_page(src, &spa, &sap, &shpa)) {
+			/*
+			 * r21: the engine page for this captured-surface
+			 * source exists, but the launch that produces its
+			 * content may not have executed yet - the archived
+			 * clear window is replayed asynchronously and the
+			 * client's glReadPixels push can beat it here. Hold
+			 * the copy (svc_run_ops holds the entry and withholds
+			 * its release for a >=256 KB copy) until a launch
+			 * targeting the surface retires with a changed page,
+			 * bounded by sema_gl_readback_hold_ms.
+			 */
+			if (svc_surf_store_hold &&
+			    !READ_ONCE(svc_surf_store_gen) && !svc_surf_hold_at &&
+			    svc_surf_hold_log < 16) {
+				svc_surf_hold_log++;
+				pr_info("sema-gl: SURF-HOLD src=0x%llx dst=0x%llx bytes=0x%zx (captured surface has no engine store yet; readback held)\n",
+					src, dst, total);
+			}
+			if (svc_surf_readback_hold(src))
+				return -ENOENT;
 			if (shpa) {
 				src_surf_hpa = true;
 				src_surf_addr = shpa;
@@ -20035,6 +20154,13 @@ static u64 svc_pass_hash;	/* r391f: this decode pass's push content hash */
  */
 unsigned gsp_sema_push_raw;
 unsigned gsp_sema_push_raw_small;
+/* r21: CE/engine-channel pushes were excluded from the verbatim dump; the
+ * readback copy's release group and operand methods live in exactly those
+ * small pushes. Opt-in, bounded by the same small-push budget. */
+static bool gsp_sema_push_raw_ce;
+module_param_named(sema_push_raw_ce, gsp_sema_push_raw_ce, bool, 0644);
+MODULE_PARM_DESC(sema_push_raw_ce,
+		 "r21: dump the CE/engine channels' small pushes (readback copy + release groups) with the sema_push_raw_small budget");
 static u32 svc_mme_census_flag;
 module_param_named(sema_push_raw_small, gsp_sema_push_raw_small, uint, 0644);
 MODULE_PARM_DESC(sema_push_raw_small,
@@ -26977,8 +27103,28 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 				svc_wait_rel_have = true;
 				st.have_rel = 1;
 
+				/*
+				 * r21 (GL pixel gate, final link): the CE
+				 * D2H copy's completion release is a
+				 * SET_SEMAPHORE pair in the LOW aperture
+				 * (measured: va=0x41a0460 payload=0x4601 on
+				 * the readback push). The historical
+				 * high-VA gate skipped it, so the driver
+				 * waited on the copy fence until its ~10 s
+				 * timeout and glReadPixels returned the
+				 * buffer it had never been told was ready
+				 * (every readback measured 11 s). Accept
+				 * the low release arena here as well; the
+				 * ops-order guard below queues it through
+				 * the pending pass whenever the pass carries
+				 * work, so the fence cannot clear before
+				 * the copy lands.
+				 */
 				if (st.have_sem && st.sem_payload &&
-				    sem_va >= SEMA_VA_LO && sem_va < SEMA_VA_HI) {
+				    ((sem_va >= SEMA_VA_LO &&
+				      sem_va < SEMA_VA_HI) ||
+				     (sem_va >= SVC_LOW_REL_VA_LO &&
+				      sem_va < SEMA_VA_LO))) {
 					int rrc2;
 
 					/* X-DMA tracker fix: cache only the
@@ -43817,6 +43963,9 @@ void gsp_sema_gr_surf_engine_note(u64 va, u64 hpa)
 		/* A new capture: forget the previous surface's pages. */
 		WRITE_ONCE(svc_surf_engine_n, 0);
 		WRITE_ONCE(svc_surf_engine_span_va, sva);
+		/* ...and its store witness: the new surface has no content yet. */
+		WRITE_ONCE(svc_surf_store_gen, 0);
+		svc_surf_hold_at = 0;
 	}
 	hpa &= ~(u64)(SEMA_PAGE_SIZE - 1);
 	n = READ_ONCE(svc_surf_engine_n);
@@ -48846,10 +48995,26 @@ static void svc_ahead_copy_in(struct nv_vgpu_device *vgpu, u32 ch_h,
 	{
 		u64 shpa = 0;
 
-		if (svc_surf_copy_page(src_va, &spa, &sap, &shpa))
+		if (svc_surf_copy_page(src_va, &spa, &sap, &shpa)) {
+			/*
+			 * r21: the utilsweep is the other materializer of
+			 * the same client D2H copy. While the captured
+			 * surface has no engine store yet, do not run it on
+			 * stale zeros (nor consume its once-key): retry with
+			 * the same 100 ms throttle the unmapped-destination
+			 * path uses, bounded by sema_gl_readback_hold_ms.
+			 */
+			if (svc_surf_readback_hold(src_va)) {
+				svc_ahead_copy_retry_push = push_va;
+				svc_ahead_copy_retry_dst = dst_va;
+				svc_ahead_copy_retry_at =
+					jiffies + msecs_to_jiffies(100);
+				return;
+			}
 			src_rc = 0;
-		else
+		} else {
 			src_rc = svc_lookup(vgpu, src_va, &spa, &sap);
+		}
 	}
 	if (src_rc || sap == SVC_APERTURE_FB) {
 		svc_ahead_copy_in_skip++;
@@ -48868,6 +49033,19 @@ static void svc_ahead_copy_in(struct nv_vgpu_device *vgpu, u32 ch_h,
 	}
 	sample = svc_copy_sample_hash(vgpu, src_va, bytes);
 	key = hash ^ (sample * 2);
+	/*
+	 * r21: the low-aperture destination is re-homed per readback; fold the
+	 * live destination page into the freshness key so a remap re-runs the
+	 * copy once to the pages the CPU mapping now reads (a source-content
+	 * key alone kept the copy pinned to the previous frame's page).
+	 */
+	if (dst_va < 0x10000000ULL) {
+		u64 dseed = 0;
+		int dap0 = SVC_APERTURE_SYS;
+
+		if (!svc_lookup_live(vgpu, dst_va, &dseed, &dap0))
+			key ^= (dseed >> 12) * 0x9e3779b97f4a7c15ULL;
+	}
 	if (svc_inline_once_seen(push_va, key, dst_va, (u32)bytes))
 		return;
 	/*
@@ -48899,7 +49077,12 @@ static void svc_ahead_copy_in(struct nv_vgpu_device *vgpu, u32 ch_h,
 			rc = -EIO;
 			break;
 		}
-		dst_rc = svc_lookup(vgpu, dst_va + done, &dpa, &dap);
+		dst_rc = -ENOENT;
+		if (dst_va + done < 0x10000000ULL)
+			dst_rc = svc_lookup_live(vgpu, dst_va + done,
+						 &dpa, &dap);
+		if (dst_rc)
+			dst_rc = svc_lookup(vgpu, dst_va + done, &dpa, &dap);
 		if (dst_rc) {
 			rc = -ENOENT;
 			break;
@@ -49056,6 +49239,8 @@ static u32 svc_gr_ahead_push(struct nv_vgpu_device *vgpu, struct svc_channel *ch
 	u32 dst_origin_x = 0, dst_origin_y = 0;
 	u32 have_src_origin = 0, have_dst_origin = 0;
 	u32 last_dma = 0, last_remap = 0;
+	u32 ce_sem_hi = 0, ce_sem_lo = 0, ce_sem_pay = 0;
+	u32 ce_sem_have = 0;
 	u32 cp_subch = ~0u;
 	bool used_tail = false;
 	bool forward = gsp_phys_gr_forward_enabled();
@@ -49319,7 +49504,30 @@ static u32 svc_gr_ahead_push(struct nv_vgpu_device *vgpu, struct svc_channel *ch
 			u32 k, n = count > 4 ? 4 : count;
 			u32 vv[4] = { w0, w1, w2, w3 };
 
-			if (addr >= 0x400 && addr <= 0x41c && n) {
+			if (addr == CE_M_SET_SEMAPHORE_A) {
+				/*
+				 * r21: the copy's completion release. The
+				 * main decode only accepts the high-VA form
+				 * of this pair; the utilsweep materializes
+				 * pushes the main walk can skip (the second
+				 * D2H half), so track the pair here and
+				 * queue it at its LAUNCH_DMA - after the
+				 * copy has run.
+				 */
+				ce_sem_hi = w0;
+				if (count >= 2) {
+					ce_sem_lo = w1;
+					ce_sem_have = 1;
+				}
+				if (count >= 3)
+					ce_sem_pay = w2;
+			} else if (addr == CE_M_SET_SEMAPHORE_B) {
+				ce_sem_lo = w0;
+				ce_sem_have = 1;
+			} else if (addr == CE_M_SET_SEMAPHORE_PAY) {
+				ce_sem_pay = w0;
+				ce_sem_have = 1;
+			} else if (addr >= 0x400 && addr <= 0x41c && n) {
 				for (k = 0; k < n; k++) {
 					switch (addr + 4 * k) {
 					case 0x400:
@@ -49496,7 +49704,7 @@ static u32 svc_gr_ahead_push(struct nv_vgpu_device *vgpu, struct svc_channel *ch
 							 pitch_out :
 							 line_len) +
 							dst_origin_x;
-					if (inline_only)
+					if (inline_only) {
 						svc_ahead_copy_in(vgpu,
 							ch->h_object, push_va,
 							svc_push_hash(buf,
@@ -49504,6 +49712,29 @@ static u32 svc_gr_ahead_push(struct nv_vgpu_device *vgpu, struct svc_channel *ch
 							src_f, dst_f,
 							line_len,
 							line_count, dma);
+						/*
+						 * r21: queue this copy's
+						 * low-aperture completion
+						 * release (the second D2H
+						 * half's fence reached the
+						 * driver only through this
+						 * sweep, so the client
+						 * waited out its ~10 s
+						 * timeout before reading).
+						 */
+						if (ce_sem_have && ce_sem_pay) {
+							u64 sva =
+								((u64)ce_sem_hi << 32) |
+								ce_sem_lo;
+
+							if (sva >= SVC_LOW_REL_VA_LO &&
+							    sva < SEMA_VA_LO) {
+								svc_pending_add(sva,
+									ce_sem_pay, 0);
+								nrel++;
+							}
+						}
+					}
 					else if (forward) {
 						svc_gr_copy_pend_add(ch->h_object,
 							push_va, svc_push_hash(buf,
@@ -49959,6 +50190,9 @@ static void svc_gr_util_sweep_n(struct nv_vgpu_device *vgpu,
 				memcpy(&svc_util_wit.t0, nbuf, 4);
 			if (tl_a >= 8)
 				memcpy(&svc_util_wit.t1, nbuf + 4, 4);
+			if (gsp_sema_push_raw_ce && ch->engine_type)
+				svc_push_raw_dump(pbuf, rlen, va,
+						  ch->h_object);
 			before = svc_gr_ahead_inline_writes;
 			(void)svc_gr_ahead_push(vgpu, ch, pbuf, rlen, nbuf,
 						tl_a, va, true);

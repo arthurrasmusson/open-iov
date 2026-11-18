@@ -50,6 +50,46 @@ static double now_s(void)
 	return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
+static double wall_s(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_REALTIME, &ts);
+	return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+/*
+ * Guest physical pages backing a mapping: the host can read them from the
+ * guest-RAM file to prove what the driver's CPU read actually sees.
+ */
+static void print_pfns(const char *tag, void *addr, size_t len)
+{
+	unsigned long long ents[4] = {0};
+	off_t off = ((off_t)(unsigned long)addr / 4096) * 8;
+	int fd, i, n = 0;
+	size_t pages = (len + 4095) / 4096;
+
+	fd = open("/proc/self/pagemap", O_RDONLY);
+	if (fd < 0)
+		return;
+	if (pread(fd, ents, sizeof(ents[0]) * (pages > 4 ? 4 : pages),
+		  off) <= 0) {
+		close(fd);
+		return;
+	}
+	close(fd);
+	fprintf(stderr, "T %s pfns", tag);
+	for (i = 0; i < 4 && (size_t)i < pages; i++) {
+		unsigned long long e = ents[i];
+
+		fprintf(stderr, " %llx",
+			(e & (1ULL << 63)) ? (e & ((1ULL << 55) - 1)) : 0ULL);
+		n++;
+	}
+	fprintf(stderr, " (%d pages%s)\n", n,
+		(n && !(ents[0] & (1ULL << 63))) ? ", not present" : "");
+}
+
 static unsigned int count_frame(struct gzframe_hdr *hdr, const char *tag,
 				double t0)
 {
@@ -60,10 +100,11 @@ static unsigned int count_frame(struct gzframe_hdr *hdr, const char *tag,
 		if (px[i * 4] || px[i * 4 + 1] || px[i * 4 + 2])
 			nb++;
 	fprintf(stderr,
-		"T %s t=%.3f hdr magic=0x%x %ux%u seq=%u nonblack=%u "
-		"(counted %u) px0=(%u,%u,%u)\n", tag, now_s() - t0,
-		hdr->magic, hdr->w, hdr->h, hdr->seq, hdr->nonblack,
+		"T %s t=%.3f wall=%.3f hdr magic=0x%x %ux%u seq=%u "
+		"nonblack=%u (counted %u) px0=(%u,%u,%u)\n", tag, now_s() - t0,
+		wall_s(), hdr->magic, hdr->w, hdr->h, hdr->seq, hdr->nonblack,
 		nb, px[0], px[1], px[2]);
+	print_pfns(tag, hdr, 32 + (size_t)hdr->w * hdr->h * 4);
 	return nb;
 }
 
@@ -143,6 +184,7 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	hdr = p;
+	print_pfns("map", p, len);
 	t0 = now_s();
 	/*
 	 * Two readbacks. The first runs as soon as the app asks (the

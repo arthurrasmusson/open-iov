@@ -112,6 +112,7 @@ struct gl_api {
 	void (*read_px)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
 	void (*finish)(void);
 	void (*get_iv)(GLenum, GLint *);
+	GLenum (*get_err)(void);
 };
 
 static struct gl_api glapi;
@@ -172,6 +173,7 @@ static int resolve_glapi(void)
 				  GLenum, void *))gz_glsym("glReadPixels");
 	glapi.finish = (void (*)(void))gz_glsym("glFinish");
 	glapi.get_iv = (void (*)(GLenum, GLint *))gz_glsym("glGetIntegerv");
+	glapi.get_err = (GLenum (*)(void))gz_glsym("glGetError");
 	if (!glapi.bind_fb || !glapi.gen_fb || !glapi.gen_rb ||
 	    !glapi.bind_rb || !glapi.rb_storage || !glapi.fb_rb ||
 	    !glapi.check_fb || !glapi.read_px || !glapi.finish ||
@@ -270,12 +272,21 @@ static unsigned int count_nonblack(void)
 
 static void read_fbo(GLuint fbo)
 {
+	struct timespec ts0, ts1;
+	double ms;
+	GLenum err;
 	GLint prev = 0;
 
+	clock_gettime(CLOCK_MONOTONIC, &ts0);
 	glapi.get_iv(GL_READ_FRAMEBUFFER_BINDING, &prev);
 	glapi.bind_fb(GL_READ_FRAMEBUFFER, fbo);
 	glapi.read_px(0, 0, fw, fh, GL_RGBA, GL_UNSIGNED_BYTE, shm_px);
+	err = glapi.get_err ? glapi.get_err() : 0;
 	glapi.bind_fb(GL_READ_FRAMEBUFFER, (GLuint)prev);
+	clock_gettime(CLOCK_MONOTONIC, &ts1);
+	ms = (double)(ts1.tv_sec - ts0.tv_sec) * 1000.0 +
+	     (double)(ts1.tv_nsec - ts0.tv_nsec) / 1e6;
+	gzlog("[gzes] readback fbo=%u ms=%.1f err=0x%x\n", fbo, ms, err);
 }
 
 static void publish_frame(void)
