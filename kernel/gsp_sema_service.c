@@ -10898,6 +10898,69 @@ const u8 *gsp_sema_gl_ps_img(u32 *len_out)
 }
 
 /*
+ * r12 (GL geometry stage): the synthesized header-only GEOMETRY SPH image
+ * (SPH V4T1, SHADER_TYPE=4, SASS_VERSION=5, 128 bytes). The DS validates
+ * the bound GS stage even when it is disabled, so the stage image must
+ * exist at the family page offset the booter binds (family+0x780, or
+ * family+0xe80 with sema_gl_sph_gs_addr=1). The sema service authors it
+ * from a captured push; the booter also authors it for a saved-window
+ * release family page that has no capture. `maps` selects the attribute
+ * map variant exactly like the capture path (see sema_gl_sph_gs_maps);
+ * `mode` bit0 is the mesh-dummy FASTGS form.
+ */
+u32 gsp_sema_gl_gs_img(u8 *out, u32 cap, u32 maps, u32 mode)
+{
+	u32 w[32] = {
+		0x000a1081u, 0x00000000u,
+		0x01000000u, 0x07000000u,
+		0x00000003u, 0xf0000000u,
+		0x00000000u, 0x00000000u,
+		0x00000000u, 0x00000000u,
+		0x0000000fu, 0x00000000u,
+		0x00000000u, 0x0000f000u,
+		0x00000000u, 0x00000000u,
+		0x00000000u, 0x000f0000u,
+		0x00000000u, 0x00000000u,
+		0x00000000u, 0x00000000u,
+		0x00000000u, 0x00000000u,
+		0x00000000u, 0x00000000u,
+		0x00000000u, 0x00000000u,
+		0x00000000u, 0x00000000u,
+		0x00000000u, 0x00000000u,
+	};
+
+	if (!out || cap < sizeof(w))
+		return 0;
+	if (maps == 1u) {
+		w[5] = 0u;
+		w[10] = 0u;
+		w[13] = 0u;
+		w[17] = 0u;
+	} else if (maps == 2u) {
+		w[5] = 0x80000000u;
+		w[10] = 0u;
+		w[13] = 0x0000f000u;
+		w[17] = 0u;
+	} else if (maps == 3u) {
+		w[17] = 0u;
+	} else if (maps == 4u || maps == 6u) {
+		w[5] = 0xf0000000u;
+		w[10] = 0x0000000fu;
+		w[13] = 0x00008000u;
+		w[17] = 0u;
+	} else if (maps == 5u) {
+		w[5] = 0u;
+		w[10] = 0u;
+		w[13] = 0x00008000u;
+		w[17] = 0u;
+	}
+	if (mode & 1u)
+		w[0] |= (1u << 24);
+	memcpy(out, w, sizeof(w));
+	return sizeof(w);
+}
+
+/*
  * SESSION 153 (GL client draw sections): the GL client's own per-frame
  * pushes bind TURING_A (0xC597) exactly like the X server's one-shot
  * section, but carry no program/param/release operands at all (measured:
@@ -14258,24 +14321,7 @@ static void svc_gl_flush(struct nv_vgpu_device *vgpu,
 			 */
 			if (gsp_phys_rmcall_gr_sph_gs_img_value() &&
 			    n_recs < SVC_GL_PROG_MAX) {
-				u32 gs_words[32] = {
-					0x000a1081u, 0x00000000u,
-					0x01000000u, 0x07000000u,
-					0x00000003u, 0xf0000000u,
-					0x00000000u, 0x00000000u,
-					0x00000000u, 0x00000000u,
-					0x0000000fu, 0x00000000u,
-					0x00000000u, 0x0000f000u,
-					0x00000000u, 0x00000000u,
-					0x00000000u, 0x000f0000u,
-					0x00000000u, 0x00000000u,
-					0x00000000u, 0x00000000u,
-					0x00000000u, 0x00000000u,
-					0x00000000u, 0x00000000u,
-					0x00000000u, 0x00000000u,
-					0x00000000u, 0x00000000u,
-					0x00000000u, 0x00000000u,
-				};
+				u32 gs_words[32];
 				u32 gs_maps =
 					gsp_phys_rmcall_gr_sph_gs_maps_value();
 				u64 dst = fam +
@@ -14286,46 +14332,15 @@ static void svc_gl_flush(struct nv_vgpu_device *vgpu,
 
 				/*
 				 * SESSION 155 CONT 12: map A/B (see the
-				 * sema_gl_sph_gs_maps comment). 0 keeps the
-				 * pass-through header above.
+				 * sema_gl_sph_gs_maps comment), now via the
+				 * shared r12 image builder so the booter can
+				 * author the same bytes for a family page that
+				 * has no captured push.
 				 */
-				if (gs_maps == 1u) {
-					gs_words[5] = 0u;
-					gs_words[10] = 0u;
-					gs_words[13] = 0u;
-					gs_words[17] = 0u;
-				} else if (gs_maps == 2u) {
-					gs_words[5] = 0x80000000u;
-					gs_words[10] = 0u;
-					gs_words[13] = 0x0000f000u;
-					gs_words[17] = 0u;
-				} else if (gs_maps == 3u) {
-					gs_words[17] = 0u;
-				} else if (gs_maps == 4u || gs_maps == 6u) {
-					/* IMAP = previous OMAP; OMAP =
-					 * PS IMAP exactly (POSITION.W).
-					 * maps=6 is the live-derived
-					 * variant: the booter rewrites
-					 * the whole 216-bit blocks from
-					 * the bound VTG/PS images at
-					 * authoring time; these words
-					 * are the safe fallback when the
-					 * booter cannot derive. */
-					gs_words[5] = 0xf0000000u;
-					gs_words[10] = 0x0000000fu;
-					gs_words[13] = 0x00008000u;
-					gs_words[17] = 0u;
-				} else if (gs_maps == 5u) {
-					/* mesh-dummy IMAP, OMAP POSITION.W. */
-					gs_words[5] = 0u;
-					gs_words[10] = 0u;
-					gs_words[13] = 0x00008000u;
-					gs_words[17] = 0u;
-				}
-				/* SESSION 155 CONT 13: mesh-dummy FASTGS
-				 * form (bit24 ENABLE_FAST_G_S). */
-				if (gsp_phys_rmcall_gr_sph_gs_mode_value() & 1u)
-					gs_words[0] |= (1u << 24);
+				(void)gsp_sema_gl_gs_img((u8 *)gs_words,
+							 sizeof(gs_words),
+							 gs_maps,
+							 gsp_phys_rmcall_gr_sph_gs_mode_value());
 
 				for (pi4 = 0; pi4 < svc_gl.n_progs; pi4++)
 					if (svc_gl.progs[pi4] == dst)

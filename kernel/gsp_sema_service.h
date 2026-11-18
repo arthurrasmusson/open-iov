@@ -759,6 +759,14 @@ const u8 *gsp_sema_gl_vs_img(u32 *len_out);
 const u8 *gsp_sema_gl_ps_img(u32 *len_out);
 
 /*
+ * r12 (GL geometry stage): fill `out` with the synthesized header-only
+ * GEOMETRY SPH image (128 B) for the given map variant/mode. Returns the
+ * byte count (0 on a short buffer). Used by the capture path and by the
+ * GR booter's family-page authoring.
+ */
+u32 gsp_sema_gl_gs_img(u8 *out, u32 cap, u32 maps, u32 mode);
+
+/*
  * SESSION 153-CONTINUED-68: furthest IR instruction covered by the CAPTURED
  * 0x114 uploads (pc + ceil(code words / 3)). The GR launch builder places
  * its end-noop macro stub at this address (aligned past the replayed

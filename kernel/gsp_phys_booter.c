@@ -34914,6 +34914,128 @@ gr_page_unmapped:
 				}
 			}
 			/*
+			 * r12 (GL geometry stage): author the synthesized
+			 * header-only GEOMETRY SPH at the bind offset
+			 * (family+0x780, or +0xe80 with sema_gl_sph_gs_addr)
+			 * when the page holds no GS SPH. The j=4 bind the
+			 * SPH-BIND prelude emits points there with ENABLE=0,
+			 * but the DS validates the bound GS stage anyway
+			 * (SPH18 check2); an empty image leaves the draw to
+			 * retire without stores even after the PS half is
+			 * fixed. Same overlap/keep rules as the PS authoring;
+			 * maps=6 keeps the live-derived fallback that the
+			 * GS-MAP block below then rewrites from the actual
+			 * VTG/PS images.
+			 */
+			if (gsp_phys_rmcall_gr_sph_gs_img_value() && fam) {
+				static u32 sph_gs_log;
+				const struct gsp_phys_gr_page *gpg2 = NULL;
+				u32 gsoff = gsp_phys_rmcall_gr_sph_gs_addr_value() ?
+					0xe80u : 0x780u;
+				u8 gsw[128];
+				u32 glen, gpi, gi;
+				bool govl = false;
+
+				glen = gsp_sema_gl_gs_img(
+					gsw, sizeof(gsw),
+					gsp_phys_rmcall_gr_sph_gs_maps_value(),
+					gsp_phys_rmcall_gr_sph_gs_mode_value());
+				for (gpi = 0; gpi < req->n_pages; gpi++) {
+					if ((req->pages[gpi].guest_va &
+					     ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) !=
+					    fam || !req->pages[gpi].hpa)
+						continue;
+					gpg2 = &req->pages[gpi];
+					break;
+				}
+				if (glen > GSP_PHYS_PAGE_SIZE - gsoff)
+					glen = GSP_PHYS_PAGE_SIZE - gsoff;
+				for (gi = 0; gi < req->n_inl; gi++) {
+					const struct gsp_phys_gr_inline *inl =
+						&req->inl[gi];
+					u64 io, ie;
+
+					if ((inl->dst_va &
+					     ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) !=
+					    fam)
+						continue;
+					io = inl->dst_va &
+					     (GSP_PHYS_PAGE_SIZE - 1);
+					ie = io + inl->len;
+					if (io < gsoff + glen && gsoff < ie)
+						govl = true;
+				}
+				if (!glen || !gpg2) {
+					if (sph_gs_log < 64u) {
+						sph_gs_log++;
+						pr_info("vgsp-gr: SPH-GS-AUTH-SKIP reason=%s fam=0x%llx off=0x%x h=0x%x push=0x%llx\n",
+							!glen ? "no-img" :
+							"no-page", fam, gsoff,
+							req->h_object,
+							req->push_va);
+					}
+				} else {
+					u32 gw0 = get_unaligned_le32(
+						(const u8 *)__va(gpg2->hpa) +
+						gsoff);
+					bool gok = ((gw0 >> 10) & 0xfu) == 4u;
+
+					if (gok) {
+						if (sph_gs_log < 64u) {
+							sph_gs_log++;
+							pr_info("vgsp-gr: SPH-GS keep fam=0x%llx dst=0x%llx first=%08x (GS SPH present) h=0x%x push=0x%llx\n",
+								fam,
+								fam + gsoff, gw0,
+								req->h_object,
+								req->push_va);
+						}
+					} else if (govl) {
+						if (sph_gs_log < 64u) {
+							sph_gs_log++;
+							pr_info("vgsp-gr: SPH-GS-AUTH-SKIP reason=overlap fam=0x%llx off=0x%x len=%u first=%08x h=0x%x push=0x%llx\n",
+								fam, gsoff, glen,
+								gw0,
+								req->h_object,
+								req->push_va);
+						}
+					} else if (!pfn_valid((unsigned long)
+							      (gpg2->hpa >>
+							       PAGE_SHIFT))) {
+						if (sph_gs_log < 64u) {
+							sph_gs_log++;
+							pr_info("vgsp-gr: SPH-GS-AUTH-SKIP reason=no-hpa fam=0x%llx off=0x%x hpa=0x%llx h=0x%x push=0x%llx\n",
+								fam, gsoff,
+								gpg2->hpa,
+								req->h_object,
+								req->push_va);
+						}
+					} else {
+						memcpy((u8 *)__va(gpg2->hpa) +
+						       gsoff, gsw, glen);
+						dma_wmb();
+						if (sph_gs_log < 64u) {
+							sph_gs_log++;
+							pr_info("vgsp-gr: SPH-GS-AUTHOR fam=0x%llx dst=0x%llx len=%u first=%08x w5=%08x w13=%08x (was %08x) h=0x%x push=0x%llx\n",
+								fam,
+								fam + gsoff, glen,
+								get_unaligned_le32(
+									gsw),
+								get_unaligned_le32(
+									gsw + 20u),
+								get_unaligned_le32(
+									gsw + 52u),
+								gw0,
+								req->h_object,
+								req->push_va);
+						}
+						gsp_phys_gr_sph_alias_receipt(
+							fam, fam + gsoff, 0,
+							gpg2->hpa + gsoff,
+							"gsauth");
+					}
+				}
+			}
+			/*
 			 * eng89c: live-derived GS attribute map (maps=6).
 			 * The DS stage-4 check2 compares the GS IMAP with the
 			 * previous stage's OMAP and the GS OMAP with the PS IMAP.
