@@ -47866,81 +47866,170 @@ static u64 svc_ahead_inline_trunc;
 #define SVC_AHEAD_COPY_IN_MAX (4ULL << 20)
 
 /*
- * SESSION 128: materialize one TURING_DMA_COPY_A pitch copy-in that an
+ * r15: content sample for the copy-out freshness key. A direct-GL readback
+ * copy is re-swept from the same pre-built ring entry every pass, so the
+ * once-only key must include the SOURCE bytes: the FBO content changes when
+ * the producing launch stores, and the copy must run again for the new
+ * content (otherwise the client reads the pre-clear buffer forever).
+ */
+static u64 svc_copy_sample_hash(struct nv_vgpu_device *vgpu, u64 src_va,
+				u64 bytes)
+{
+	u8 sb[64];
+	u64 h = 0xcbf29ce484222325ULL;
+	u32 n = 0, i;
+
+	if (!bytes)
+		return 0;
+	if (bytes <= sizeof(sb)) {
+		if (!svc_read_va(vgpu, src_va, sb, (size_t)bytes))
+			n = (u32)bytes;
+	} else {
+		if (!svc_read_va(vgpu, src_va, sb, 32))
+			n = 32;
+		if (!svc_read_va(vgpu, src_va + bytes - 32, sb + 32, 32))
+			n += 32;
+	}
+	for (i = 0; i < n; i++)
+		h = (h ^ sb[i]) * 0x100000001b3ULL;
+	return h;
+}
+
+/*
+ * SESSION 128: materialize one TURING_DMA_COPY_A pitch copy that an
  * unprocessed copy-class channel carried - src bytes live in the client's
  * staging buffer (guest RAM, resolved through the trusted walk like any
- * operand page), dst is the vidmem page the driver staged the upload for
- * (code heap / constant store). This is the emulated engine write for the
- * copy the real CE would perform; it is once-only keyed by (push_va,
- * content hash, dst, bytes) so re-scans of a stable ring are free.
+ * operand page), dst is the page the driver staged the destination for
+ * (code heap / constant store / the direct-GL readback buffer). This is the
+ * emulated engine write for the copy the real CE would perform; it is
+ * once-only keyed by (push_va, content hash, dst, bytes, SOURCE SAMPLE) so
+ * re-scans of a stable ring are free while a new source content re-runs it.
+ *
+ * r15 FIX: the old destination gate was inverted - svc_lookup() returns 0
+ * on success, so `svc_lookup() || dap == FB` was TRUE only when the lookup
+ * FAILED. A resolved SYS destination (the direct-GL FBO -> linear readback
+ * buffer, exactly the post-clear glReadPixels transfer) was therefore
+ * skipped on every boot where its page was known, while an unresolved one
+ * fell through to the VA shadow and the guest read zeros. The destination
+ * is now written through the resolved (pa, aperture) per page; a page that
+ * cannot be resolved fails the copy instead of silently shadowing it.
  */
 static u64 svc_ahead_copy_in_skip;
+static u64 svc_ahead_copy_out_run;
+static u64 svc_ahead_copy_out_log;
+static unsigned long svc_ahead_copy_retry_at;
+static u64 svc_ahead_copy_retry_push;
+static u64 svc_ahead_copy_retry_dst;
 static void svc_ahead_copy_in(struct nv_vgpu_device *vgpu, u32 ch_h,
 			      u64 push_va, u64 hash, u64 src_va, u64 dst_va,
 			      u32 row, u32 rows, u32 dma)
 {
-	static u8 cb[65536];
+	static u8 cb[4096];
 	u64 bytes = (u64)row * (rows ? rows : 1);
 	u64 done = 0;
-	u64 spa = 0, dpa = 0;
-	int sap = SVC_APERTURE_SYS, dap = SVC_APERTURE_SYS;
-	int rc = 0;
-	bool src_ok, dst_ok;
+	u64 spa = 0;
+	int sap = SVC_APERTURE_SYS;
+	int rc = 0, src_rc, dst_rc = 0;
+	u64 sample, key;
+	u64 first_pa = 0;
+	int first_ap = SVC_APERTURE_SYS;
+	u8 sb[8] = {0}, db[8] = {0};
 
 	if (!bytes || src_va < SVC_LOW_REL_VA_LO || src_va >= SEMA_VA_HI ||
 	    dst_va < SVC_LOW_REL_VA_LO || dst_va >= SEMA_VA_HI)
 		return;
 	/*
-	 * Only the upload direction is materialized: the source must be a
-	 * resolved client page in sysmem/guest RAM (the staging buffer the
-	 * client CPU-wrote), and the destination must be vidmem (resolved to
-	 * the FB aperture) or a not-yet-resolved VA whose bytes the VA
-	 * shadow will hold. A resolved SYS destination is a copy-OUT (the
-	 * engine reading vidmem into a client buffer): replaying it here
-	 * would overwrite the client's buffer with shadow garbage before the
-	 * producing launch ran, so it is skipped - the GR channels' copy-out
-	 * machinery owns that direction.
+	 * The source must be a resolved client page in sysmem/guest RAM: the
+	 * upload direction's staging buffer or the direct-GL render target.
 	 */
-	src_ok = !svc_lookup(vgpu, src_va, &spa, &sap) && sap != SVC_APERTURE_FB;
-	dst_ok = svc_lookup(vgpu, dst_va, &dpa, &dap) ||
-		 dap == SVC_APERTURE_FB;
-	if (!src_ok || !dst_ok) {
+	src_rc = svc_lookup(vgpu, src_va, &spa, &sap);
+	if (src_rc || sap == SVC_APERTURE_FB) {
 		svc_ahead_copy_in_skip++;
 		if (svc_ahead_copy_in_skip <= 8)
-			pr_info("sema-utilsweep: copy-in skipped (src_ok=%d dst_ok=%d) push=0x%llx src=0x%llx dst=0x%llx bytes=0x%llx\n",
-				src_ok, dst_ok, push_va, src_va, dst_va,
-				bytes);
+			pr_info("sema-utilsweep: copy skipped (src_rc=%d src_ap=%d) push=0x%llx src=0x%llx dst=0x%llx bytes=0x%llx\n",
+				src_rc, sap, push_va, src_va, dst_va, bytes);
 		return;
 	}
 	if (bytes > SVC_AHEAD_COPY_IN_MAX) {
 		svc_ahead_inline_trunc++;
 		if (svc_ahead_inline_trunc <= 8)
-			pr_warn("sema-utilsweep: copy-in too large push=0x%llx src=0x%llx dst=0x%llx bytes=0x%llx cap=0x%llx\n",
+			pr_warn("sema-utilsweep: copy too large push=0x%llx src=0x%llx dst=0x%llx bytes=0x%llx cap=0x%llx\n",
 				push_va, src_va, dst_va, bytes,
 				SVC_AHEAD_COPY_IN_MAX);
 		return;
 	}
-	if (svc_inline_once_seen(push_va, hash, dst_va, (u32)bytes))
+	sample = svc_copy_sample_hash(vgpu, src_va, bytes);
+	key = hash ^ (sample * 2);
+	if (svc_inline_once_seen(push_va, key, dst_va, (u32)bytes))
 		return;
-	svc_inline_once_store(push_va, hash, dst_va, (u32)bytes);
+	/*
+	 * A destination that is not mapped YET (the client maps the readback
+	 * buffer after the fence) must be retried, not consumed: throttle a
+	 * failed identity to 100 ms so the sweep does not re-read it at its
+	 * full pass rate.
+	 */
+	if (svc_ahead_copy_retry_push == push_va &&
+	    svc_ahead_copy_retry_dst == dst_va &&
+	    time_before(jiffies, svc_ahead_copy_retry_at))
+		return;
+	svc_read_va(vgpu, src_va, sb, sizeof(sb));
+	/*
+	 * Resolve each destination page on its own: a 4 KB-crossing copy need
+	 * not be physically contiguous, and writing a chunk through one page's
+	 * PA would corrupt the following guest page.
+	 */
 	while (done < bytes) {
-		u32 chunk = bytes - done > sizeof(cb) ?
-			    (u32)sizeof(cb) : (u32)(bytes - done);
+		u64 dpa = 0;
+		int dap = SVC_APERTURE_SYS;
+		u32 chunk = (u32)min_t(u64, bytes - done,
+				       SEMA_PAGE_SIZE -
+					       ((dst_va + done) &
+						(SEMA_PAGE_SIZE - 1)));
 
 		rc = svc_read_va(vgpu, src_va + done, cb, chunk);
 		if (rc) {
 			rc = -EIO;
 			break;
 		}
-		rc = svc_grce_inline_write(vgpu, dst_va + done, cb, chunk,
-					   ch_h);
+		dst_rc = svc_lookup(vgpu, dst_va + done, &dpa, &dap);
+		if (dst_rc) {
+			rc = -ENOENT;
+			break;
+		}
+		if (!done) {
+			first_pa = dpa;
+			first_ap = dap;
+		}
+		rc = svc_write_ap(vgpu, dpa, dap, cb, chunk);
 		if (rc)
 			break;
 		done += chunk;
 	}
-	svc_gr_ahead_inline_writes++;
-	pr_info("sema-utilsweep: copy-in src=0x%llx -> dst=0x%llx bytes=0x%llx dma=0x%x done=0x%llx rc=%d h=0x%x\n",
-		src_va, dst_va, bytes, dma, done, rc, ch_h);
+	if (!rc) {
+		svc_inline_once_store(push_va, key, dst_va, (u32)bytes);
+		svc_ahead_copy_retry_push = 0;
+		svc_ahead_copy_retry_dst = 0;
+		svc_ahead_copy_out_run++;
+		svc_gr_ahead_inline_writes++;
+		svc_read_ap(vgpu, first_pa, first_ap, db, sizeof(db));
+		if (svc_ahead_copy_out_log < 32) {
+			svc_ahead_copy_out_log++;
+			pr_info("sema-utilsweep: copy-out src=0x%llx -> dst=0x%llx bytes=0x%llx dma=0x%x done=0x%llx pa=0x%llx ap=%d src8=%*phN dst8=%*phN h=0x%x\n",
+				src_va, dst_va, bytes, dma, done, first_pa,
+				first_ap, (int)sizeof(sb), sb,
+				(int)sizeof(db), db, ch_h);
+		}
+		return;
+	}
+	/* Do not consume a copy whose destination is not mapped yet. */
+	svc_ahead_copy_retry_push = push_va;
+	svc_ahead_copy_retry_dst = dst_va;
+	svc_ahead_copy_retry_at = jiffies + msecs_to_jiffies(100);
+	svc_ahead_copy_in_skip++;
+	if (svc_ahead_copy_in_skip <= 8)
+		pr_info("sema-utilsweep: copy failed push=0x%llx src=0x%llx dst=0x%llx bytes=0x%llx dma=0x%x done=0x%llx dst_rc=%d rc=%d h=0x%x\n",
+			push_va, src_va, dst_va, bytes, dma, done, dst_rc,
+			rc, ch_h);
 }
 
 /* One 4-byte word of a method stream that may continue into the tail. */
