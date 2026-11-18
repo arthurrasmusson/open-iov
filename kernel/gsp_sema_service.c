@@ -18060,6 +18060,21 @@ module_param_named(sema_gr_fb_push, gsp_sema_gr_fb_push, bool, 0644);
 MODULE_PARM_DESC(sema_gr_fb_push,
 	"Scan the FB shadow for an unreadable GR push of the same length and pin the VA to the found window (default 0)");
 
+/*
+ * r20: serve an all-zero GR push page from the same content-gated FB
+ * shadow window the unreadable-push rescue uses. The direct-GL client's
+ * inline-data/batch pages (the 0x4250110 / 0x4001078 class) read all zero
+ * through every guest-RAM translation for whole boots - the ring
+ * translation is recycled/duplicated - while the client's own bytes can
+ * still be mirrored in the BAR1 shadow. A zero first chunk is not a
+ * "plausible NOP" for a multi-KB GR entry: real work entries never start
+ * all-zero. 0 = historical zero-read behaviour (A/B).
+ */
+static bool gsp_sema_pb_serve = 1;
+module_param_named(sema_pb_serve, gsp_sema_pb_serve, bool, 0644);
+MODULE_PARM_DESC(sema_pb_serve,
+	"Serve an all-zero beef GR push from the content-gated FB shadow window (default 1)");
+
 struct svc_fb_push_hit {
 	u32 len;
 	u32 n;
@@ -18180,6 +18195,10 @@ static bool svc_fb_push_image_ok(const u8 *p, u32 len)
 	return false;
 }
 
+static u32 svc_fb_plaus_n;
+static u64 svc_fb_plaus_first;
+static u32 svc_pbserve_cond_log;
+
 static bool svc_fb_push_rescue(struct nv_vgpu_device *vgpu, u32 h_object,
 			       u64 va, u32 len, u8 *out, u64 *off_out)
 {
@@ -18228,8 +18247,16 @@ static bool svc_fb_push_rescue(struct nv_vgpu_device *vgpu, u32 h_object,
 
 		if (!svc_method_stream_plausible(base + off, pre))
 			continue;
-		if (!svc_fb_push_window_ok(base + off, len))
+		if (!svc_fb_push_window_ok(base + off, len)) {
+			/* r20: a prefix-plausible page that fails the
+			 * full gate is the signature of a stale/other
+			 * image; count it so a failed serve is
+			 * diagnosable. */
+			svc_fb_plaus_n++;
+			if (!svc_fb_plaus_first)
+				svc_fb_plaus_first = off;
 			continue;
+		}
 		memcpy(out, base + off, len);
 		*off_out = off;
 		for (i = 0; i < ARRAY_SIZE(hits); i++) {
@@ -18266,12 +18293,26 @@ static bool svc_fb_push_rescue(struct nv_vgpu_device *vgpu, u32 h_object,
 		if (hi > lo + len) {
 			for (o = lo; o + len <= hi; o += 4) {
 				u32 lead;
+				bool ok;
 
 				memcpy(&lead, base + o, 4);
-				if (lead != SVC_FB_STATE_LEAD &&
-				    lead != SVC_FB_SPH_VTG_LEAD)
-					continue;
-				if (!svc_fb_push_image_ok(base + o, len))
+				if (lead == SVC_FB_STATE_LEAD ||
+				    lead == SVC_FB_SPH_VTG_LEAD)
+					ok = svc_fb_push_image_ok(base + o,
+								  len);
+				else
+					/* r20: a general push image (the
+					 * zero-read inline-data/batch
+					 * class) needs the same strict
+					 * method-stream gate, not the
+					 * draw-state lead. */
+					ok = gsp_sema_pb_serve &&
+					     len >= 512u &&
+					     svc_method_stream_plausible(base + o,
+									min_t(u32, len, 64)) &&
+					     svc_fb_push_window_ok(base + o,
+								   len);
+				if (!ok)
 					continue;
 				memcpy(out, base + o, len);
 				*off_out = o;
@@ -18292,10 +18333,11 @@ static bool svc_fb_push_rescue(struct nv_vgpu_device *vgpu, u32 h_object,
 			}
 		}
 	}
-	if (log < 16) {
+	if (log < 64) {
 		log++;
-		pr_info("sema-chan: FB-PUSH rescue h=0x%x va=0x%llx len=%u: no content-gated window in 0x%llx shadow\n",
-			h_object, va, len, lim);
+		pr_info("sema-chan: FB-PUSH rescue h=0x%x va=0x%llx len=%u: no content-gated window in 0x%llx shadow (prefix-plausible=%u first=0x%llx)\n",
+			h_object, va, len, lim, svc_fb_plaus_n,
+			svc_fb_plaus_first);
 	}
 	return false;
 }
@@ -28950,6 +28992,43 @@ static u64 svc_push_pa_ceiling(void)
 }
 
 /*
+ * r20: readable beef GR push-page anchors. The direct-GL client's
+ * pushbuffer is one allocation; when a page of it reads correctly through
+ * a validated source, its (VA page, PA page) pair is a content-proven
+ * sample of the allocation's linear window. The all-zero inline-data /
+ * batch pages (0x4250110 / 0x4001078 class) have no page-table
+ * translation the host can trust, but they sit a few hundred KB from a
+ * readable entry in the same buffer. The heal below extrapolates from
+ * these anchors and accepts the candidate only when its content is
+ * non-zero, so a wrong anchor costs one read and can never be adopted
+ * silently. Service-thread only; the newest 8 distinct anchors win.
+ */
+#define SVC_ANCHOR_MAX 8
+#define SVC_ANCHOR_SPAN (4ULL << 20)
+static u64 svc_anchor_va[SVC_ANCHOR_MAX];
+static u64 svc_anchor_pa[SVC_ANCHOR_MAX];
+static u32 svc_anchor_next;
+
+static void svc_anchor_note(u64 va_page, u64 pa_page)
+{
+	u32 i;
+
+	va_page &= ~(u64)(SEMA_PAGE_SIZE - 1);
+	pa_page &= ~(u64)(SEMA_PAGE_SIZE - 1);
+	if (!va_page || !pa_page)
+		return;
+	for (i = 0; i < SVC_ANCHOR_MAX; i++) {
+		if (svc_anchor_va[i] == va_page) {
+			svc_anchor_pa[i] = pa_page;
+			return;
+		}
+	}
+	i = svc_anchor_next++ % SVC_ANCHOR_MAX;
+	svc_anchor_va[i] = va_page;
+	svc_anchor_pa[i] = pa_page;
+}
+
+/*
  * SESSION 153-CONTINUED-51: deterministic push-page resolution.
  *
  * The direct GL client's 5-7 KB window pushes routinely read back all
@@ -28971,13 +29050,15 @@ static u64 svc_push_pa_ceiling(void)
  * translation. Returns 0 when a replacement page was adopted (pa_out /
  * ap_out updated and `p` refilled), -ENOENT when nothing better exists.
  */
-static int svc_push_page_heal(struct nv_vgpu_device *vgpu, u32 h_object,
-			      u64 va, u64 net_pa, int net_ap, u8 *p,
-			      size_t chunk, u64 *pa_out, int *ap_out)
+static int svc_push_page_heal(struct nv_vgpu_device *vgpu,
+			      struct svc_channel *ch, u64 va, u64 net_pa,
+			      int net_ap, u8 *p, size_t chunk, u64 *pa_out,
+			      int *ap_out)
 {
 	u64 page_va = va & ~(u64)(SEMA_PAGE_SIZE - 1);
 	u64 off = va & (SEMA_PAGE_SIZE - 1);
 	u64 cur_page = net_pa & ~(u64)(SEMA_PAGE_SIZE - 1);
+	u32 h_object = ch ? ch->h_object : 0;
 	u64 lpa = 0, wpa = 0;
 	u32 lap = 0;
 	int wap = SVC_APERTURE_SYS;
@@ -29031,6 +29112,130 @@ static int svc_push_page_heal(struct nv_vgpu_device *vgpu, u32 h_object,
 			if (heal_log < 64) {
 				heal_log++;
 				pr_info("sema-pushheal: h=0x%x va=0x%llx walk pa=0x%llx (was 0x%llx, zero)\n",
+					h_object, (unsigned long long)va,
+					(unsigned long long)(wpa + off),
+					(unsigned long long)net_pa);
+			}
+			return 0;
+		}
+	}
+	/*
+	 * 3. The allocation's linear window, extrapolated from a readable
+	 *    entry page in the same client buffer (r20). The pushbuffer is
+	 *    one allocation; the page tables can lose a page (recycled VAS,
+	 *    replaced directory) while the allocation still holds the
+	 *    client's bytes at the same signed page delta from an anchor
+	 *    whose content was proven. A wrong anchor is rejected by the
+	 *    content check, so this can only adopt real client bytes.
+	 */
+	{
+		u32 i;
+
+		for (i = 0; i < SVC_ANCHOR_MAX; i++) {
+			s64 d;
+			u64 cpa;
+
+			if (!svc_anchor_va[i] || !svc_anchor_pa[i])
+				continue;
+			d = (s64)(page_va - svc_anchor_va[i]);
+			if (d < -(s64)SVC_ANCHOR_SPAN ||
+			    d > (s64)SVC_ANCHOR_SPAN)
+				continue;
+			if (d < 0 && (u64)(-d) > svc_anchor_pa[i])
+				continue;
+			cpa = (u64)((s64)svc_anchor_pa[i] + d);
+			if (cpa >= svc_push_pa_ceiling())
+				continue;
+			if (svc_read_ap(vgpu, cpa + off,
+					SVC_APERTURE_SYS, p, chunk) == 0 &&
+			    memchr_inv(p, 0, chunk)) {
+				svc_pin_store(page_va, cpa,
+					      SVC_APERTURE_SYS);
+				svc_lat_store(va, cpa + off,
+					      SVC_APERTURE_SYS);
+				*pa_out = cpa + off;
+				*ap_out = SVC_APERTURE_SYS;
+				if (heal_log < 64) {
+					heal_log++;
+					pr_info("sema-pushheal: h=0x%x va=0x%llx anchor pa=0x%llx (was 0x%llx, zero; anchor va=0x%llx pa=0x%llx)\n",
+						h_object,
+						(unsigned long long)va,
+						(unsigned long long)(cpa + off),
+						(unsigned long long)net_pa,
+						(unsigned long long)svc_anchor_va[i],
+						(unsigned long long)svc_anchor_pa[i]);
+				}
+				return 0;
+			}
+		}
+	}
+
+	/*
+	 * 4. Every registered VAS that maps this page, not just the newest
+	 *    one that answers. The client re-creates its context and the
+	 *    service table keeps the old directories; a replaced directory
+	 *    can answer a zeroed page for a VA whose live mapping (the one
+	 *    the ring and the entry share) holds the bytes the client wrote.
+	 */
+	{
+		u64 pas[8];
+		int aps[8];
+		int n, k;
+
+		n = svc_walk_vaspaces_collect(vgpu, page_va, pas, aps,
+					      ARRAY_SIZE(pas));
+		for (k = 0; k < n; k++) {
+			u32 map_ap = svc_ap_of(aps[k]);
+
+			if ((pas[k] & ~(u64)(SEMA_PAGE_SIZE - 1)) ==
+			    cur_page)
+				continue;
+			if (svc_read_ap(vgpu, pas[k] + off,
+					map_ap == SVC_APERTURE_FB ?
+						SVC_APERTURE_FB :
+						SVC_APERTURE_SYS,
+					p, chunk) == 0 &&
+			    memchr_inv(p, 0, chunk)) {
+				svc_pin_store(page_va,
+					      pas[k] &
+					      ~(u64)(SEMA_PAGE_SIZE - 1),
+					      (int)map_ap);
+				svc_lat_store(va, pas[k] + off,
+					      (int)map_ap);
+				*pa_out = pas[k] + off;
+				*ap_out = (int)map_ap;
+				if (heal_log < 64) {
+					heal_log++;
+					pr_info("sema-pushheal: h=0x%x va=0x%llx vas pa=0x%llx (was 0x%llx, zero; cand %d/%d)\n",
+						h_object,
+						(unsigned long long)va,
+						(unsigned long long)(pas[k] + off),
+						(unsigned long long)net_pa,
+						k + 1, n);
+				}
+				return 0;
+			}
+		}
+	}
+
+	/*
+	 * 5. The channel's declared linear push window (the ring-anchored
+	 *    pair): the client wrote the push through this allocation's
+	 *    window, so its page is the client's own bytes even when every
+	 *    page-table copy lost the mapping.
+	 */
+	if (ch && !svc_pb_win_lookup(ch, page_va, &wpa) &&
+	    wpa != 0 && (wpa & ~(u64)(SEMA_PAGE_SIZE - 1)) != cur_page) {
+		if (svc_read_ap(vgpu, wpa + off, SVC_APERTURE_SYS,
+				p, chunk) == 0 &&
+		    memchr_inv(p, 0, chunk)) {
+			svc_pin_store(page_va, wpa, SVC_APERTURE_SYS);
+			svc_lat_store(va, wpa + off, SVC_APERTURE_SYS);
+			*pa_out = wpa + off;
+			*ap_out = SVC_APERTURE_SYS;
+			if (heal_log < 64) {
+				heal_log++;
+				pr_info("sema-pushheal: h=0x%x va=0x%llx win pa=0x%llx (was 0x%llx, zero)\n",
 					h_object, (unsigned long long)va,
 					(unsigned long long)(wpa + off),
 					(unsigned long long)net_pa);
@@ -29146,6 +29351,7 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 	size_t total_len = len;
 	u64 start_va = va;
 	bool pool_push = svc_ce_uvm_pool_channel(ch);
+	bool shadow_full = false;	/* r20: whole entry served from FB */
 	/*
 	 * r12: a pool push that CROSSES a 4 KiB page is a multi-page read
 	 * even when its total length is short (observed: guarded 216-byte CE
@@ -29174,6 +29380,17 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 		int last_rc = -ENOENT;
 		int trusted_rc = 0;
 		u32 src;
+
+		/*
+		 * r20: the whole entry was already copied out of the FB
+		 * shadow by the serve block below; every chunk is in buf.
+		 */
+		if (shadow_full) {
+			p += chunk;
+			va += chunk;
+			len -= chunk;
+			continue;
+		}
 
 		have_win = !svc_pb_win_lookup(ch, page_va, &win_pa);
 
@@ -29416,6 +29633,20 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 			svc_read_last_src = (u8)src;
 			svc_read_last_pa = pa;
 			/*
+			 * r20: a non-zero page read through a validated
+			 * source is an anchor for the client's pushbuffer
+			 * allocation (see svc_anchor_note). The window
+			 * guess, the FB-shadow serve and the promote
+			 * booking are not that allocation's linear truth
+			 * and are excluded.
+			 */
+			if (first && !ch->engine_type &&
+			    (ch->h_object & 0xfffff000u) == 0xbeef0000u &&
+			    src != 3 && src != 8 && src != 9 && src != 11 &&
+			    svc_ap_of(ap) == SVC_APERTURE_SYS &&
+			    memchr_inv(p, 0, min_t(size_t, chunk, 64)))
+				svc_anchor_note(page_va, pa);
+			/*
 			 * SESSION 153-CONTINUED-46: zero-content rescue for the
 			 * direct GL client's push pages. r1032/r1033 evidence:
 			 * the beef family's 5-7 KB draws routinely read back
@@ -29512,15 +29743,76 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 				u64 hpa = pa;
 				int hap = ap;
 
-				if (!svc_push_page_heal(vgpu, ch->h_object,
-							va, pa, ap, p,
-							chunk, &hpa, &hap)) {
+				if (!svc_push_page_heal(vgpu, ch, va, pa, ap,
+							p, chunk, &hpa, &hap)) {
 					pa = hpa;
 					svc_read_last_src = 10;
 					svc_read_last_pa = hpa;
 				}
 				/* Not healed: the original (zero) source and
 				 * its label stay; nothing was adopted. */
+			}
+			/*
+			 * r20: the client's own bytes, served from the
+			 * emulated FB shadow. The GL client writes its
+			 * pushbuffer through the BAR1 aperture, so an entry
+			 * image is mirrored in the shadow even when every
+			 * guest-RAM translation of the VA answers a
+			 * recycled/duplicated zero page (the 0x4250110 /
+			 * 0x4001078 class). Content-gated exactly like the
+			 * unreadable-push rescue, whole-entry (the remaining
+			 * chunks are already in buf) and cached per length.
+			 */
+			if (!ch->engine_type && first && len >= 512u &&
+			    (ch->h_object & 0xfffff000u) == 0xbeef0000u &&
+			    !memchr_inv(p, 0, chunk) &&
+			    (svc_pbserve_cond_log < 8)) {
+				svc_pbserve_cond_log++;
+				pr_info("sema-pbserve: h=0x%x va=0x%llx len=%zu serve=%d fbpush=%d (zero first chunk, serve gate)\n",
+					ch->h_object, (unsigned long long)va,
+					total_len, gsp_sema_pb_serve ? 1 : 0,
+					gsp_sema_gr_fb_push ? 1 : 0);
+			}
+			if (gsp_sema_pb_serve && !ch->engine_type &&
+			    first && len >= 512u &&
+			    (ch->h_object & 0xfffff000u) == 0xbeef0000u &&
+			    !memchr_inv(p, 0, chunk) &&
+			    gsp_sema_gr_fb_push) {
+				u64 fbo = 0;
+
+				if (svc_fb_push_rescue(vgpu, ch->h_object,
+						       va, (u32)total_len,
+						       buf, &fbo)) {
+					static u32 pbserve_log;
+
+					svc_pin_store(page_va, fbo,
+						      SVC_APERTURE_FB);
+					svc_lat_store(va,
+						      fbo +
+						      (va & (SEMA_PAGE_SIZE - 1)),
+						      SVC_APERTURE_FB);
+					svc_read_last_src = 11;
+					svc_read_last_pa = fbo;
+					shadow_full = true;
+					if (pbserve_log < 64) {
+						u32 w0 = 0, w1 = 0;
+						u32 t0 = 0, t1 = 0;
+
+						pbserve_log++;
+						memcpy(&w0, buf, 4);
+						memcpy(&w1, buf + 4, 4);
+						if (total_len >= 8) {
+							memcpy(&t0, buf + total_len - 8, 4);
+							memcpy(&t1, buf + total_len - 4, 4);
+						}
+						pr_info("sema-pbserve: h=0x%x va=0x%llx len=%zu fb=0x%llx first8=%08x %08x tail8=%08x %08x (entry served from the client's FB shadow)\n",
+							ch->h_object,
+							(unsigned long long)va,
+							total_len,
+							(unsigned long long)fbo,
+							w0, w1, t0, t1);
+					}
+				}
 			}
 			/*
 			 * r820: name whether the trusted answer came from a

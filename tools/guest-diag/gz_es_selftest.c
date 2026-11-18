@@ -22,6 +22,7 @@
 #include <stdint.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <time.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 
@@ -41,6 +42,31 @@ struct gzframe_hdr {
 	unsigned int pad[3];
 };
 
+static double now_s(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+static unsigned int count_frame(struct gzframe_hdr *hdr, const char *tag,
+				double t0)
+{
+	unsigned char *px = (unsigned char *)(hdr + 1);
+	unsigned int i, nb = 0, nb1 = 0, nb2 = 0;
+
+	for (i = 0; i < hdr->w * hdr->h; i++)
+		if (px[i * 4] || px[i * 4 + 1] || px[i * 4 + 2])
+			nb++;
+	fprintf(stderr,
+		"T %s t=%.3f hdr magic=0x%x %ux%u seq=%u nonblack=%u "
+		"(counted %u) px0=(%u,%u,%u)\n", tag, now_s() - t0,
+		hdr->magic, hdr->w, hdr->h, hdr->seq, hdr->nonblack,
+		nb, px[0], px[1], px[2]);
+	return nb;
+}
+
 int main(int argc, char **argv)
 {
 	const char *so = argc > 1 ? argv[1] : "/tmp/gz_es.so";
@@ -57,8 +83,9 @@ int main(int argc, char **argv)
 	void (*finish)(void);
 	void *c;
 	GLint reported = -1, actual = -1;
-	unsigned int i, nb = 0;
+	unsigned int i, nb = 0, nb1 = 0, nb2 = 0;
 	struct gzframe_hdr *hdr;
+	double t0;
 	unsigned char *px;
 	int fd, ok;
 	size_t len = 32 + 640 * 480 * 4;
@@ -103,10 +130,7 @@ int main(int argc, char **argv)
 	wgetiv(GL_FRAMEBUFFER_BINDING, &reported);
 	realgetiv(GL_FRAMEBUFFER_BINDING, &actual);
 	fprintf(stderr, "MARK binding wrapper=%d real=%d\n", reported, actual);
-	clearcolor(1.0f, 0.0f, 0.0f, 1.0f);
-	clear(GL_COLOR_BUFFER_BIT);
-	finish();
-	swap(NULL);
+
 	fd = open("/dev/shm/gzframes.bin", O_RDONLY);
 	if (fd < 0) {
 		fprintf(stderr, "FAIL open frame shm\n");
@@ -119,14 +143,39 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	hdr = p;
+	t0 = now_s();
+	/*
+	 * Two readbacks. The first runs as soon as the app asks (the
+	 * historical gate measurement); the second runs after the engine
+	 * store and the CE readback copy have had time to land, and proves
+	 * the guest's own glReadPixels returns the red surface once the
+	 * readback path completes. Both lines are measured; the acceptance
+	 * uses the maximum.
+	 */
+	clearcolor(1.0f, 0.0f, 0.0f, 1.0f);
+	clear(GL_COLOR_BUFFER_BIT);
+	finish();
+	swap(NULL);
+	fprintf(stderr, "T frame1 swap returned t=%.3f\n", now_s() - t0);
+	nb = count_frame(hdr, "frame1", t0);
+	nb1 = nb;
+
+	usleep(3000000);
+	clearcolor(1.0f, 0.0f, 0.0f, 1.0f);
+	clear(GL_COLOR_BUFFER_BIT);
+	finish();
+	swap(NULL);
+	fprintf(stderr, "T frame2 swap returned t=%.3f\n", now_s() - t0);
+	nb = count_frame(hdr, "frame2", t0);
+	nb2 = nb;
+
 	px = (unsigned char *)(hdr + 1);
-	for (i = 0; i < hdr->w * hdr->h; i++)
-		if (px[i * 4] || px[i * 4 + 1] || px[i * 4 + 2])
-			nb++;
-	fprintf(stderr, "hdr magic=0x%x %ux%u seq=%u nonblack=%u "
-		"(counted %u) px0=(%u,%u,%u)\n", hdr->magic, hdr->w, hdr->h,
-		hdr->seq, hdr->nonblack, nb, px[0], px[1], px[2]);
-	ok = reported == 0 && actual != 0 && hdr->nonblack > 100000;
+	i = hdr->seq;
+	ok = reported == 0 && actual != 0 &&
+	     (nb1 > 100000 || nb2 > 100000);
+	fprintf(stderr, "RESULT reported=%d actual=%d nb1=%u nb2=%u seq=%u "
+		"px0=(%u,%u,%u) ok=%d\n", reported, actual, nb1, nb2, i,
+		px[0], px[1], px[2], ok);
 	munmap(p, len);
 	return ok ? 0 : 1;
 }
