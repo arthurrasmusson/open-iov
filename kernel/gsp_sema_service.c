@@ -28798,6 +28798,18 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 	size_t total_len = len;
 	u64 start_va = va;
 	bool pool_push = svc_ce_uvm_pool_channel(ch);
+	/*
+	 * r12: a pool push that CROSSES a 4 KiB page is a multi-page read
+	 * even when its total length is short (observed: guarded 216-byte CE
+	 * pushes at va=0x12002af40 whose last 24 bytes - the release group -
+	 * fall in the next page). Treat it like the r5 multi-page class:
+	 * consult the content-discovered directory on every page and never
+	 * let the linear window answer a page of it.
+	 */
+	bool pool_multi = pool_push &&
+		(total_len > SEMA_PAGE_SIZE ||
+		 (start_va & (SEMA_PAGE_SIZE - 1)) + total_len >
+		 SEMA_PAGE_SIZE);
 
 	/* r820: per-read; the decode reads it right after the call. */
 	svc_read_last_promote = false;
@@ -28869,7 +28881,7 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 		 * chain stay the fallback when it has no answer. Set by
 		 * sema_cuda_pool_multipage_trust.
 		 */
-		if (pool_push && !done && total_len > SEMA_PAGE_SIZE &&
+		if (pool_multi && !done &&
 		    gsp_sema_cuda_pool_multipage_trust) {
 			u64 tpa = 0;
 			int tap = SVC_APERTURE_SYS;
@@ -28955,7 +28967,7 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 				 * the push must go through the content
 				 * rescue instead of authoring zeros.
 				 */
-				if (pool_push && total_len > SEMA_PAGE_SIZE)
+				if (pool_multi)
 					continue;
 				if (!have_win)
 					continue;
@@ -29260,18 +29272,30 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 	 * the whole grace (sema-push tail=000... norel, 12700-byte pushes).
 	 * Treat it as a failed read so the caller's rescue/walk retry authors
 	 * the real pages instead of consuming a partial push.
+	 *
+	 * r12: the same partial-read class exists for SHORT pushes that cross
+	 * a 4 KiB page (216 B at va=0x12002af40: the trailing 24-byte
+	 * SET_SEMAPHORE/LAUNCH_DMA release group falls in the continuation
+	 * page). There the last 64 bytes still contain valid first-page
+	 * methods, so the zero run is checked over the 24-byte release group
+	 * itself when the push is short.
 	 */
 	if (gsp_sema_cuda_pool_multipage_trust && pool_push &&
-	    total_len >= 4100u &&
-	    !memchr_inv((const u8 *)buf + total_len - 64, 0, 64)) {
+	    ((total_len >= 4100u &&
+	      !memchr_inv((const u8 *)buf + total_len - 64, 0, 64)) ||
+	     (total_len >= 24u && pool_multi && total_len < 4100u &&
+	      !memchr_inv((const u8 *)buf + total_len - 24, 0, 24)))) {
 		static u32 putail_log;
 
 		if (putail_log < 64) {
 			putail_log++;
-			pr_info("sema-putail: h=0x%x va=0x%llx len=%zu tail64 all-zero src=%u sub=%u -> retry (partial multi-page CE push)\n",
+			pr_info("sema-putail: h=0x%x va=0x%llx len=%zu tail%s all-zero src=%u sub=%u -> retry (partial %s CE push)\n",
 				ch->h_object, start_va, total_len,
+				total_len >= 4100u ? "64" : "24",
 				(unsigned)svc_read_last_src,
-				(unsigned)svc_trust_src);
+				(unsigned)svc_trust_src,
+				pool_multi && total_len < 4100u ?
+				"page-crossing" : "multi-page");
 		}
 		return -EAGAIN;
 	}
