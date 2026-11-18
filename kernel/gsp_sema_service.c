@@ -15804,6 +15804,19 @@ struct svc_rb_copy {
 static struct {
 	bool valid;		/* snapshot content is armed for a readback */
 	bool req;		/* a captured-surface D2H copy was observed */
+	/*
+	 * r23: the readback surface follows the client's CE copy source. The
+	 * captured colour-target span is only the host's best current guess
+	 * (the last C597 bind); a client that re-creates its FBO reuses the
+	 * same 0x1200xxxxx window with a different VA, and the copy source is
+	 * the authority for what glReadPixels actually reads. When the source
+	 * is outside the captured span the readback surface is adopted from
+	 * it (span = the copy's bytes, extended by contiguous copies).
+	 */
+	bool adopt;		/* readback surface is the client's copy source */
+	u64 adopt_va;		/* page-aligned base of the adopted span */
+	u64 adopt_end;		/* end of the adopted span (exclusive) */
+	u64 adopt_gen;		/* store witness count for the adopted span */
 	u8 *buf;
 	u64 base_va;
 	u64 len;
@@ -15859,7 +15872,18 @@ static bool svc_rb_take_locked(struct nv_vgpu_device *vgpu, bool engine_only,
 
 	if (!vgpu)
 		return false;
-	if (!gsp_sema_surf_va_get(&sva, &sn) || !sva || !sn)
+	/*
+	 * r23: the snapshot covers the readback surface, which is the adopted
+	 * CE copy source when one is latched; otherwise it stays the captured
+	 * colour-target span (the r22 behaviour).
+	 */
+	if (svc_rb.adopt) {
+		sva = svc_rb.adopt_va;
+		sn = (u32)((svc_rb.adopt_end - svc_rb.adopt_va) >> 12);
+	} else if (!gsp_sema_surf_va_get(&sva, &sn)) {
+		return false;
+	}
+	if (!sva || !sn)
 		return false;
 	n = min_t(u32, sn, SVC_RB_SNAP_MAX_PAGES);
 	if (!svc_rb.buf) {
@@ -15888,7 +15912,8 @@ static bool svc_rb_take_locked(struct nv_vgpu_device *vgpu, bool engine_only,
 	svc_rb.req = false;
 	svc_rb.base_va = sva;
 	svc_rb.len = (u64)n << 12;
-	svc_rb.gen = READ_ONCE(svc_surf_store_gen);
+	svc_rb.gen = svc_rb.adopt ? READ_ONCE(svc_rb.adopt_gen) :
+				    READ_ONCE(svc_surf_store_gen);
 	svc_rb.vgpu = vgpu;
 	svc_rb.at = jiffies;
 	svc_rb.expire = jiffies + msecs_to_jiffies(READ_ONCE(svc_rb_win_ms));
@@ -15897,10 +15922,93 @@ static bool svc_rb_take_locked(struct nv_vgpu_device *vgpu, bool engine_only,
 
 		memcpy(&w0, svc_rb.buf, 4);
 		svc_rb_log++;
-		pr_info("vgsp-sema: RB-SNAP armed why=%s gen=%llu va=0x%llx pages=%u first0=%08x (readback pinned to this surface generation)\n",
-			why, svc_rb.gen, sva, n, w0);
+		pr_info("vgsp-sema: RB-SNAP armed why=%s gen=%llu va=0x%llx pages=%u first0=%08x%s (readback pinned to this surface generation)\n",
+			why, svc_rb.gen, sva, n, w0,
+			svc_rb.adopt ? " adopt=1" : "");
 	}
 	return true;
+}
+
+/*
+ * r23: is this VA a page of the adopted readback surface (the client's own
+ * CE copy source)? Read-only, safe from every context (the span is replaced
+ * under svc_rb_mtx but the values are independently latched).
+ */
+static bool svc_rb_span_has(u64 va)
+{
+	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
+
+	if (!READ_ONCE(svc_rb.adopt))
+		return false;
+	return page >= READ_ONCE(svc_rb.adopt_va) &&
+	       page < READ_ONCE(svc_rb.adopt_end);
+}
+
+/*
+ * r23: adopt the client's CE copy source as the readback surface.
+ *
+ * The captured colour-target span is a host-side guess (the last C597 bind);
+ * the client can re-create its FBO at a new VA while the copy (glReadPixels)
+ * names the surface it actually reads. The D2H pair (low staging destination,
+ * device-VA source) is the authority: when the source is outside the captured
+ * span, latch it as the readback surface. Contiguous copy halves extend the
+ * span (the observed 640x480 FBO arrives as two 0x96000-byte copies). A
+ * disjoint source starts a new surface and clears the previous snapshot, so
+ * the generation pin can never replay another surface's pixels.
+ *
+ * Resolution of the adopted pages goes through svc_surf_copy_page: the
+ * launch's engine HPA first, then the trusted owner-VAS resolver (exactly the
+ * captured surface's path), then the historical chain.
+ */
+static void svc_surf_rb_adopt(struct nv_vgpu_device *vgpu, u64 src_va,
+			      u64 dst_va, u64 bytes)
+{
+	u64 base, end, sva = 0;
+	u32 sn = 0;
+
+	if (!READ_ONCE(svc_rb_on) || !vgpu)
+		return;
+	if (dst_va < SVC_LOW_REL_VA_LO || dst_va >= 0x10000000ULL)
+		return;
+	if (src_va < SEMA_VA_LO || src_va >= SEMA_VA_HI)
+		return;
+	if (!bytes || bytes > (u64)SVC_RB_SNAP_MAX_PAGES * SEMA_PAGE_SIZE)
+		return;
+	base = src_va & ~(u64)(SEMA_PAGE_SIZE - 1);
+	end = (src_va + bytes + SEMA_PAGE_SIZE - 1) &
+	      ~(u64)(SEMA_PAGE_SIZE - 1);
+	mutex_lock(&svc_rb_mtx);
+	if (!svc_rb.adopt || base > svc_rb.adopt_end ||
+	    end < svc_rb.adopt_va) {
+		(void)gsp_sema_surf_va_get(&sva, &sn);
+		svc_rb_clear_locked("readopt");
+		svc_rb.adopt = true;
+		svc_rb.adopt_va = base;
+		svc_rb.adopt_end = end;
+		WRITE_ONCE(svc_rb.adopt_gen, 0);
+		svc_surf_hold_at = 0;
+		if (svc_rb_log < 32) {
+			svc_rb_log++;
+			pr_info("vgsp-sema: RB-SURF adopt src=0x%llx span=0x%llx-0x%llx captured=0x%llx+%u (readback surface follows the client CE copy source)\n",
+				src_va, base, end, sva, sn);
+		}
+	} else {
+		if (base < svc_rb.adopt_va)
+			svc_rb.adopt_va = base;
+		if (end > svc_rb.adopt_end)
+			svc_rb.adopt_end = end;
+		/*
+		 * The span grew (the FBO's second half): a snapshot taken on
+		 * the smaller span does not cover the new copies. Drop it;
+		 * the following note re-takes the full span when a store is
+		 * already on the record.
+		 */
+		if (svc_rb.valid &&
+		    (svc_rb.base_va != svc_rb.adopt_va ||
+		     svc_rb.len < svc_rb.adopt_end - svc_rb.adopt_va))
+			svc_rb.valid = false;
+	}
+	mutex_unlock(&svc_rb_mtx);
 }
 
 /* Serve a copy read from the armed snapshot when the VA is inside it. */
@@ -15940,31 +16048,45 @@ static void svc_surf_snap_copy_note(struct nv_vgpu_device *vgpu, u64 push_va,
 		svc_rb_clear_locked("expired");
 	svc_rb.req = true;
 	svc_rb.vgpu = vgpu;
-	if (!svc_rb.valid && READ_ONCE(svc_surf_store_gen))
-		(void)svc_rb_take_locked(vgpu, false, "copy");
-	if (svc_rb.valid) {
-		for (i = 0; i < svc_rb.copies_n; i++)
-			if (svc_rb.copies[i].src_va == src_va &&
-			    svc_rb.copies[i].dst_va == dst_va &&
-			    svc_rb.copies[i].bytes == bytes)
-				break;
-		if (i == svc_rb.copies_n &&
-		    svc_rb.copies_n < SVC_RB_COPIES) {
-			struct svc_rb_copy *c =
-				&svc_rb.copies[svc_rb.copies_n++];
+	/*
+	 * r23: take the snapshot when the readback surface already has an
+	 * engine store on the record - the captured span's global witness for
+	 * the r22 lane, the adopted span's own witness otherwise. Also
+	 * re-take when the armed snapshot does not cover this copy's source
+	 * range (a second FBO half extended the adopted span).
+	 */
+	if (!svc_rb.valid || src_va < svc_rb.base_va ||
+	    src_va + bytes > svc_rb.base_va + svc_rb.len) {
+		svc_rb.valid = false;
+		if (svc_rb.adopt ? READ_ONCE(svc_rb.adopt_gen) :
+				   READ_ONCE(svc_surf_store_gen))
+			(void)svc_rb_take_locked(vgpu, false, "copy");
+	}
+	/* req means "a copy is waiting for its surface's store" */
+	svc_rb.req = !svc_rb.valid;
+	/*
+	 * r23: arm the copy even when the snapshot is not ready yet. A
+	 * readback held before the engine store must be replayed from the
+	 * snapshot the store note takes in this same window.
+	 */
+	for (i = 0; i < svc_rb.copies_n; i++)
+		if (svc_rb.copies[i].src_va == src_va &&
+		    svc_rb.copies[i].dst_va == dst_va &&
+		    svc_rb.copies[i].bytes == bytes)
+			break;
+	if (i == svc_rb.copies_n && svc_rb.copies_n < SVC_RB_COPIES) {
+		struct svc_rb_copy *c = &svc_rb.copies[svc_rb.copies_n++];
 
-			c->push_va = push_va;
-			c->src_va = src_va;
-			c->dst_va = dst_va;
-			c->bytes = bytes;
-		}
-		svc_rb.expire = jiffies +
-				msecs_to_jiffies(READ_ONCE(svc_rb_win_ms));
-		if (svc_rb_log < 32) {
-			svc_rb_log++;
-			pr_info("vgsp-sema: RB-SNAP copy push=0x%llx src=0x%llx dst=0x%llx bytes=0x%llx gen=%llu (served from the pinned generation)\n",
-				push_va, src_va, dst_va, bytes, svc_rb.gen);
-		}
+		c->push_va = push_va;
+		c->src_va = src_va;
+		c->dst_va = dst_va;
+		c->bytes = bytes;
+	}
+	svc_rb.expire = jiffies + msecs_to_jiffies(READ_ONCE(svc_rb_win_ms));
+	if (svc_rb.valid && svc_rb_log < 32) {
+		svc_rb_log++;
+		pr_info("vgsp-sema: RB-SNAP copy push=0x%llx src=0x%llx dst=0x%llx bytes=0x%llx gen=%llu (served from the pinned generation)\n",
+			push_va, src_va, dst_va, bytes, svc_rb.gen);
 	}
 	mutex_unlock(&svc_rb_mtx);
 }
@@ -15995,18 +16117,48 @@ static void svc_surf_snap_store_note(void)
  * destination pages. Called immediately before the readback release is
  * delivered: the client's CPU read follows the release, so the pages the
  * live tables name at this instant are the ones it will read.
+ *
+ * r23: returns true when the caller must DEFER the release. A readback copy
+ * was armed before the engine's clear store landed (no snapshot yet); the
+ * client's CPU read follows this fence, so delivering it now would publish
+ * the pre-clear staging bytes. The caller keeps the release pending and the
+ * bounded window (sema_gl_readback_hold_ms) releases it even if no store ever
+ * lands, so a wedged launch cannot strand the client.
  */
-static void svc_surf_snap_replay(struct nv_vgpu_device *vgpu, u64 rel_va,
+static bool svc_surf_snap_replay(struct nv_vgpu_device *vgpu, u64 rel_va,
 				 const char *why)
 {
 	u32 i;
 
-	if (!READ_ONCE(svc_rb_on) || !READ_ONCE(svc_rb.valid))
-		return;
+	if (!READ_ONCE(svc_rb_on) || !READ_ONCE(svc_surf_store_hold))
+		return false;
+	if (!READ_ONCE(svc_rb.valid)) {
+		if (READ_ONCE(svc_rb.req) &&
+		    rel_va >= SVC_RB_REL_LO && rel_va < SVC_RB_REL_HI) {
+			if (!svc_surf_hold_at)
+				svc_surf_hold_at = jiffies;
+			if (time_before(jiffies,
+					svc_surf_hold_at +
+					msecs_to_jiffies(READ_ONCE(svc_surf_store_hold_ms)))) {
+				if (svc_surf_hold_log < 16) {
+					svc_surf_hold_log++;
+					pr_info("vgsp-sema: RB-REL-HOLD rel=0x%llx (%s) (readback fence deferred until the surface store lands)\n",
+						rel_va, why);
+				}
+				return true;
+			}
+			if (svc_surf_hold_log < 16) {
+				svc_surf_hold_log++;
+				pr_info("vgsp-sema: RB-REL-HOLD expire rel=0x%llx (%s) (no store; release proceeds)\n",
+					rel_va, why);
+			}
+		}
+		return false;
+	}
 	mutex_lock(&svc_rb_mtx);
 	if (!svc_rb.valid) {
 		mutex_unlock(&svc_rb_mtx);
-		return;
+		return false;
 	}
 	for (i = 0; i < svc_rb.copies_n; i++) {
 		struct svc_rb_copy *c = &svc_rb.copies[i];
@@ -16060,11 +16212,37 @@ static void svc_surf_snap_replay(struct nv_vgpu_device *vgpu, u64 rel_va,
 	mutex_unlock(&svc_rb_mtx);
 	/* the client CPU-reads the staging page after the release lands */
 	wmb();
+	return false;
 }
 
-void gsp_sema_gr_surf_store_note(void)
+/*
+ * r21/r23: a changed witness page landed on a render-target surface. The
+ * caller names the page; the captured span keeps the r22 global generation,
+ * and the adopted readback span (the client's own CE copy source) keeps its
+ * own. A store on the adopted surface also replaces a pre-store snapshot so
+ * the release-time replay ships the pixels the engine just wrote.
+ */
+void gsp_sema_gr_surf_store_note(u64 va)
 {
-	WRITE_ONCE(svc_surf_store_gen, READ_ONCE(svc_surf_store_gen) + 1);
+	u64 sva = 0;
+	u32 sn = 0;
+	bool cap = gsp_sema_surf_va_get(&sva, &sn) && sva && sn &&
+		   va >= sva && va < sva + ((u64)sn << 12);
+	bool ad = svc_rb_span_has(va);
+
+	if (!cap && !ad)
+		return;
+	if (ad) {
+		WRITE_ONCE(svc_rb.adopt_gen,
+			   READ_ONCE(svc_rb.adopt_gen) + 1);
+		mutex_lock(&svc_rb_mtx);
+		if (svc_rb.adopt && svc_rb.valid)
+			svc_rb.valid = false;
+		mutex_unlock(&svc_rb_mtx);
+	}
+	if (cap)
+		WRITE_ONCE(svc_surf_store_gen,
+			   READ_ONCE(svc_surf_store_gen) + 1);
 	svc_surf_snap_store_note();
 }
 
@@ -16074,8 +16252,25 @@ void gsp_sema_gr_surf_store_note(void)
  */
 static bool svc_surf_readback_hold(u64 va)
 {
-	u64 gen = READ_ONCE(svc_surf_store_gen);
+	u64 sva = 0, gen;
+	u32 sn = 0;
 
+	/*
+	 * r23: the hold follows the surface the copy reads. The captured
+	 * span keeps the r22 global generation; a page of the adopted
+	 * readback surface (the client's own copy source) is NEVER held at
+	 * the copy - the copy must execute so its once-key and staging page
+	 * track the surface, while the release fence below is deferred
+	 * (svc_surf_snap_replay) until the store lands. A page in neither
+	 * span is not a surface readback and is never held.
+	 */
+	if (svc_rb_span_has(va))
+		return false;
+	if (gsp_sema_surf_va_get(&sva, &sn) && sva && sn &&
+	    va >= sva && va < sva + ((u64)sn << 12))
+		gen = READ_ONCE(svc_surf_store_gen);
+	else
+		return false;
 	if (!READ_ONCE(svc_surf_store_hold) || gen)
 		return false;
 	if (!svc_surf_hold_at)
@@ -16414,6 +16609,14 @@ static int svc_copy_1d(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t tot
 		u32 sap = 0;
 
 		/*
+		 * r23: the client's D2H readback names the surface it reads.
+		 * When that source is outside the captured colour-target span
+		 * (the FBO was re-created at a new VA), adopt it as the
+		 * readback surface so the snapshot/pin resolve the pages the
+		 * client's own copy means, not the X-screen guess.
+		 */
+		svc_surf_rb_adopt(vgpu, src_orig, dst_orig, total);
+		/*
 		 * r18 (GL pixel gate, last link): a copy whose source is a
 		 * page of the captured render target reads the page the
 		 * ENGINE wrote, not whatever the VA-keyed pin chain answers
@@ -16434,23 +16637,25 @@ static int svc_copy_1d(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t tot
 			 * targeting the surface retires with a changed page,
 			 * bounded by sema_gl_readback_hold_ms.
 			 */
+			/*
+			 * r22/r23: this is a surface D2H copy on the main
+			 * walk too; pin the generation and arm the copy for
+			 * the release-time live-page replay. The note runs
+			 * BEFORE the hold: a held copy must be armed so the
+			 * store note's snapshot can be replayed when the
+			 * engine's pixels land.
+			 */
+			svc_surf_snap_copy_note(vgpu, 0, src_orig, dst_orig,
+						total);
 			if (svc_surf_store_hold &&
 			    !READ_ONCE(svc_surf_store_gen) && !svc_surf_hold_at &&
 			    svc_surf_hold_log < 16) {
 				svc_surf_hold_log++;
-				pr_info("sema-gl: SURF-HOLD src=0x%llx dst=0x%llx bytes=0x%zx (captured surface has no engine store yet; readback held)\n",
+				pr_info("sema-gl: SURF-HOLD src=0x%llx dst=0x%llx bytes=0x%zx (readback surface has no engine store yet; readback held)\n",
 					src, dst, total);
 			}
 			if (svc_surf_readback_hold(src))
 				return -ENOENT;
-			/*
-			 * r22: this is a captured-surface D2H copy on the
-			 * main walk too; pin the generation and arm it for
-			 * the release-time live-page replay (the utilsweep
-			 * half normally gets here first; the note dedups).
-			 */
-			svc_surf_snap_copy_note(vgpu, 0, src_orig, dst_orig,
-						total);
 			if (shpa) {
 				src_surf_hpa = true;
 				src_surf_addr = shpa;
@@ -20005,10 +20210,15 @@ static bool svc_rel_apply_launch(struct nv_vgpu_device *vgpu,
 		 * from the pinned generation to the live destination pages
 		 * before the fence lands, so the CPU read that follows sees
 		 * the frame even if the staging mapping re-homed since the
-		 * copy executed.
+		 * copy executed. r23: a release that arrives before the
+		 * surface store is deferred (bounded) instead of publishing
+		 * the pre-clear staging bytes; the pending pass re-applies.
 		 */
-		if (sem_va >= SVC_RB_REL_LO && sem_va < SVC_RB_REL_HI)
-			svc_surf_snap_replay(vgpu, sem_va, "launch");
+		if (sem_va >= SVC_RB_REL_LO && sem_va < SVC_RB_REL_HI &&
+		    svc_surf_snap_replay(vgpu, sem_va, "launch")) {
+			svc_pending_add(sem_va, payload, inc ? 1 : 0);
+			return false;
+		}
 		svc.pushes_pending++;
 		if (inc)
 			cur += payload;
@@ -28594,9 +28804,16 @@ static void svc_apply_pending(struct nv_vgpu_device *vgpu)
 		 * destination pages first (the client CPU-reads them right
 		 * after the fence). Harmless for any other low-aperture
 		 * release in the same window (same bytes, same pages).
+		 * r23: keep the entry pending while a readback is armed but
+		 * the surface store has not landed yet (bounded window).
 		 */
-		if (p->va >= SVC_RB_REL_LO && p->va < SVC_RB_REL_HI)
-			svc_surf_snap_replay(vgpu, p->va, "pending");
+		if (p->va >= SVC_RB_REL_LO && p->va < SVC_RB_REL_HI &&
+		    svc_surf_snap_replay(vgpu, p->va, "pending")) {
+			p->tries++;
+			svc_pending_note_starved(p);
+			i++;
+			continue;
+		}
 		if (!svc_sem_write(vgpu, 0, p->va,
 				   p->op ? cur + p->payload : p->payload)) {
 			svc.releases_applied++;
@@ -44332,22 +44549,30 @@ void gsp_sema_gr_surf_engine_note(u64 va, u64 hpa)
 	u64 sva = 0;
 	u32 sn = 0, i, n;
 	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
+	bool cap = false, ad = false;
 
 	if (!READ_ONCE(svc_surf_engine_on))
 		return;
 	if (!page || !hpa)
 		return;
-	if (!gsp_sema_surf_va_get(&sva, &sn) || !sva || !sn)
-		return;
-	if (page < sva || page >= sva + ((u64)sn << 12))
-		return;		/* not the captured surface's page */
-	if (READ_ONCE(svc_surf_engine_span_va) != sva) {
-		/* A new capture: forget the previous surface's pages. */
-		WRITE_ONCE(svc_surf_engine_n, 0);
+	if (gsp_sema_surf_va_get(&sva, &sn) && sva && sn &&
+	    page >= sva && page < sva + ((u64)sn << 12))
+		cap = true;
+	ad = svc_rb_span_has(page);
+	if (!cap && !ad)
+		return;		/* neither the captured nor the adopted surface */
+	if (cap && READ_ONCE(svc_surf_engine_span_va) != sva) {
+		/*
+		 * A new capture: forget the previous surface's pages. r23: an
+		 * adopted readback surface's notes must survive a capture
+		 * move - the client's copy still names that surface.
+		 */
+		if (!READ_ONCE(svc_rb.adopt)) {
+			WRITE_ONCE(svc_surf_engine_n, 0);
+			WRITE_ONCE(svc_surf_store_gen, 0);
+			svc_surf_hold_at = 0;
+		}
 		WRITE_ONCE(svc_surf_engine_span_va, sva);
-		/* ...and its store witness: the new surface has no content yet. */
-		WRITE_ONCE(svc_surf_store_gen, 0);
-		svc_surf_hold_at = 0;
 	}
 	hpa &= ~(u64)(SEMA_PAGE_SIZE - 1);
 	n = READ_ONCE(svc_surf_engine_n);
@@ -44364,8 +44589,8 @@ void gsp_sema_gr_surf_engine_note(u64 va, u64 hpa)
 	WRITE_ONCE(svc_surf_engine_n, n + 1);
 	if (svc_surf_engine_log < 8u) {
 		svc_surf_engine_log++;
-		pr_info("vgsp-sema: SURF-ENGINE note va=0x%llx hpa=0x%llx (page %u of the captured surface's engine mapping)\n",
-			page, hpa, n + 1u);
+		pr_info("vgsp-sema: SURF-ENGINE note va=0x%llx hpa=0x%llx (page %u of the %s surface's engine mapping)\n",
+			page, hpa, n + 1u, cap ? "captured" : "adopted");
 	}
 }
 
@@ -44395,8 +44620,10 @@ static bool svc_surf_engine_lookup(u64 va, u64 *hpa_out)
  *     page tables, used when a boot carries no recorded engine page, e.g.
  *     the very first launch before any alias/rec note),
  *  3. no answer - caller keeps the historical resolution.
- * Only VAs inside the CAPTURED surface span are considered, so ordinary
- * device buffers that share the 0x1200xxxxx window keep their own pages.
+ * Only VAs inside the captured surface span, or inside the r23 adopted
+ * readback span (the client's own CE copy source), are considered, so
+ * ordinary device buffers that share the 0x1200xxxxx window keep their own
+ * pages.
  */
 static bool svc_surf_copy_page(u64 va, u64 *pa_out, u32 *ap_out,
 			       u64 *hpa_out)
@@ -44404,6 +44631,7 @@ static bool svc_surf_copy_page(u64 va, u64 *pa_out, u32 *ap_out,
 	u64 sva = 0, hpa = 0;
 	u32 sn = 0;
 	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
+	bool span = false;
 
 	if (pa_out)
 		*pa_out = 0;
@@ -44413,9 +44641,12 @@ static bool svc_surf_copy_page(u64 va, u64 *pa_out, u32 *ap_out,
 		*hpa_out = 0;
 	if (!READ_ONCE(svc_surf_engine_on))
 		return false;
-	if (!gsp_sema_surf_va_get(&sva, &sn) || !sva || !sn)
-		return false;
-	if (page < sva || page >= sva + ((u64)sn << 12))
+	if (gsp_sema_surf_va_get(&sva, &sn) && sva && sn &&
+	    page >= sva && page < sva + ((u64)sn << 12))
+		span = true;
+	if (!span && svc_rb_span_has(page))
+		span = true;
+	if (!span)
 		return false;
 	if (hpa_out && svc_surf_engine_lookup(va, &hpa)) {
 		*hpa_out = hpa;
@@ -49390,14 +49621,31 @@ static void svc_ahead_copy_in(struct nv_vgpu_device *vgpu, u32 ch_h,
 	{
 		u64 shpa = 0;
 
+		/*
+		 * r23: a D2H copy whose source is outside the captured
+		 * colour-target span still names the client's own readback
+		 * surface. Adopt it before resolving so the engine mapping /
+		 * owner-VAS path serves this copy's pages.
+		 */
+		svc_surf_rb_adopt(vgpu, src_va, dst_va, bytes);
 		if (svc_surf_copy_page(src_va, &spa, &sap, &shpa)) {
 			/*
+			 * r22/r23: pin this readback to the generation it
+			 * reads now; the release-time replay re-writes it
+			 * to the live staging page the client will
+			 * CPU-read. Arm before the hold so a held copy is
+			 * replayed once the store lands.
+			 */
+			svc_surf_snap_copy_note(vgpu, push_va, src_va, dst_va,
+						bytes);
+			/*
 			 * r21: the utilsweep is the other materializer of
-			 * the same client D2H copy. While the captured
-			 * surface has no engine store yet, do not run it on
-			 * stale zeros (nor consume its once-key): retry with
-			 * the same 100 ms throttle the unmapped-destination
-			 * path uses, bounded by sema_gl_readback_hold_ms.
+			 * the same client D2H copy. While the readback
+			 * surface has no engine store yet, do not run it
+			 * on stale zeros (nor consume its once-key):
+			 * retry with the same 100 ms throttle the
+			 * unmapped-destination path uses, bounded by
+			 * sema_gl_readback_hold_ms.
 			 */
 			if (svc_surf_readback_hold(src_va)) {
 				svc_ahead_copy_retry_push = push_va;
@@ -49406,13 +49654,6 @@ static void svc_ahead_copy_in(struct nv_vgpu_device *vgpu, u32 ch_h,
 					jiffies + msecs_to_jiffies(100);
 				return;
 			}
-			/*
-			 * r22: pin this readback to the generation it reads
-			 * now; the release-time replay re-writes it to the
-			 * live staging page the client will CPU-read.
-			 */
-			svc_surf_snap_copy_note(vgpu, push_va, src_va, dst_va,
-						bytes);
 			src_rc = 0;
 		} else {
 			src_rc = svc_lookup(vgpu, src_va, &spa, &sap);
@@ -50158,15 +50399,25 @@ static u32 svc_gr_ahead_push(struct nv_vgpu_device *vgpu, struct svc_channel *ch
 									svc_pin_store(sva,
 										      dpa,
 										      svc_ap_of(dap));
-								svc_surf_snap_replay(vgpu,
-										     sva,
-										     "sweep");
-								if (svc_sem_write(vgpu, 0,
-										  sva,
-										  ce_sem_pay))
+								if (svc_surf_snap_replay(vgpu,
+											 sva,
+											 "sweep")) {
+									/*
+									 * r23: the surface store has not
+									 * landed; keep the fence pending
+									 * (bounded) instead of publishing
+									 * the pre-clear staging bytes.
+									 */
 									svc_pending_add(sva,
 											ce_sem_pay,
 											0);
+								} else if (svc_sem_write(vgpu, 0,
+										  sva,
+										  ce_sem_pay)) {
+									svc_pending_add(sva,
+											ce_sem_pay,
+											0);
+								}
 								nrel++;
 							}
 						}

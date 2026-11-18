@@ -677,14 +677,14 @@ void gsp_sema_gr_surf_engine_note(u64 va, u64 hpa);
 
 /*
  * r21 (GL pixel gate, last link): the captured surface's first engine store
- * witness. The booter's retire report calls this when a changed page lies
- * inside the captured render-target span, i.e. a launch that targets the
- * surface has executed and its output is in the engine page. The CE readback
- * paths hold (bounded) while no such store has landed since the capture, so
- * glReadPixels cannot sample the pre-clear zeros the asynchronous archived
- * clear replay leaves behind.
+ * witness. The booter's retire report calls this with the changed page's VA;
+ * a page inside the captured render-target span (r22) or inside the adopted
+ * readback surface (r23, the client's own CE copy source) is a store the
+ * readback must sample. The CE readback paths hold (bounded) while no such
+ * store has landed since the surface was armed, so glReadPixels cannot sample
+ * the pre-clear zeros the asynchronous archived clear replay leaves behind.
  */
-void gsp_sema_gr_surf_store_note(void);
+void gsp_sema_gr_surf_store_note(u64 va);
 
 /*
  * SESSION 153-CONTINUED-63: the captured MME START-ADDRESS RAM table
