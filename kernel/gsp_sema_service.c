@@ -15762,9 +15762,310 @@ module_param_named(sema_gl_readback_hold_ms, svc_surf_store_hold_ms, uint, 0644)
 MODULE_PARM_DESC(sema_gl_readback_hold_ms,
 	"r21: bound on the captured-surface readback hold in ms (default 20000; the client's own timeouts are >= 60 s)");
 
+/*
+ * r22 (GL pixel gate, final link): pin a captured-surface CE readback to the
+ * surface generation the copy wrote.
+ *
+ * r21 proved the copy executes from the launch's engine page (the red clear)
+ * and lands on the live low-aperture staging page, yet the client's read
+ * still saw zeros: the host's own replay of the archived window re-clears
+ * the surface a few seconds after the copy (r21i t=58444.65, pre=red
+ * post=zeros), and the driver's D2H staging mapping can re-home between the
+ * copy and the client's CPU read. The client's CE copy is a point-in-time
+ * copy in its own stream; a later host-side surface write must not change
+ * what that copy produced.
+ *
+ * Model: when a captured-surface readback copy is observed, arm a snapshot
+ * of the surface generation (taken at the first engine store after the
+ * request, or at the copy itself). While the readback is in flight every
+ * captured-surface copy read is served from the snapshot (so the re-clear
+ * cannot change the copy's content or make it re-run with zeros), and when
+ * the copy's low-aperture release is about to be delivered the armed copies
+ * are re-written from the snapshot to the destination pages the live page
+ * tables name at that moment (so a staging remap between copy and CPU read
+ * cannot hide the pixels). Bounded: one snapshot of the captured span, at
+ * most eight armed copies, a seconds-scale window. Opt-in via
+ * sema_gl_readback_pin for the A/B.
+ */
+#define SVC_RB_SNAP_MAX_PAGES	1024u
+#define SVC_RB_COPIES		8u
+/* The readback fence pair lives in the driver's low semaphore arena
+ * (measured 0x4180440/0x4180460 and 0x41a0440/0x41a0460). Unrelated
+ * low releases (0x4238xxx kernel trackers) must not re-write the
+ * staging pages (one resolved a stale low VA to vidmem 0xa00000). */
+#define SVC_RB_REL_LO		0x4100000ULL
+#define SVC_RB_REL_HI		0x4200000ULL
+struct svc_rb_copy {
+	u64 push_va;
+	u64 src_va;
+	u64 dst_va;
+	u64 bytes;
+};
+static struct {
+	bool valid;		/* snapshot content is armed for a readback */
+	bool req;		/* a captured-surface D2H copy was observed */
+	u8 *buf;
+	u64 base_va;
+	u64 len;
+	u64 gen;
+	struct nv_vgpu_device *vgpu;
+	unsigned long at;
+	unsigned long expire;
+	struct svc_rb_copy copies[SVC_RB_COPIES];
+	u32 copies_n;
+} svc_rb;
+static DEFINE_MUTEX(svc_rb_mtx);
+static unsigned long svc_rb_next_store;
+static u32 svc_rb_log;
+static u32 svc_rb_replay_log;
+static unsigned svc_rb_win_ms = 12000;
+static bool svc_rb_on;
+module_param_named(sema_gl_readback_pin, svc_rb_on, bool, 0644);
+MODULE_PARM_DESC(sema_gl_readback_pin,
+	"r22: pin a captured-surface CE readback to the surface generation the copy wrote (snapshot for the copy's reads; re-write the armed copies to the live destination pages when the copy's low-aperture release is delivered; default 0 = legacy readback for the A/B)");
+module_param_named(sema_gl_readback_pin_ms, svc_rb_win_ms, uint, 0644);
+MODULE_PARM_DESC(sema_gl_readback_pin_ms,
+	"r22: lifetime of an armed readback snapshot in ms (default 12000; refreshed while the copy is in flight)");
+
+static int svc_read_copy_src_live(struct nv_vgpu_device *vgpu, u64 va,
+				  void *buf, size_t len);
+static bool svc_surf_engine_lookup(u64 va, u64 *hpa_out);
+
+static void svc_rb_clear_locked(const char *why)
+{
+	if (!svc_rb.valid && !svc_rb.req)
+		return;
+	svc_rb.valid = false;
+	svc_rb.req = false;
+	svc_rb.copies_n = 0;
+	svc_rb.len = 0;
+	if (svc_rb_log < 32) {
+		svc_rb_log++;
+		pr_info("vgsp-sema: RB-SNAP clear (%s)\n", why);
+	}
+}
+
+/*
+ * Take the generation snapshot under svc_rb_mtx. engine_only reads each page
+ * through the launch's engine HPA (safe from the booter's retire witness, no
+ * resolver locks); otherwise the full copy-source reader is used (the svc
+ * thread's copy path).
+ */
+static bool svc_rb_take_locked(struct nv_vgpu_device *vgpu, bool engine_only,
+			       const char *why)
+{
+	u64 sva = 0;
+	u32 sn = 0, k, n;
+
+	if (!vgpu)
+		return false;
+	if (!gsp_sema_surf_va_get(&sva, &sn) || !sva || !sn)
+		return false;
+	n = min_t(u32, sn, SVC_RB_SNAP_MAX_PAGES);
+	if (!svc_rb.buf) {
+		svc_rb.buf = vzalloc((size_t)SVC_RB_SNAP_MAX_PAGES *
+				     SEMA_PAGE_SIZE);
+		if (!svc_rb.buf)
+			return false;
+	}
+	for (k = 0; k < n; k++) {
+		u64 va = sva + ((u64)k << 12);
+		u8 *dst = svc_rb.buf + (size_t)k * SEMA_PAGE_SIZE;
+
+		if (engine_only) {
+			u64 hpa = 0;
+
+			if (!svc_surf_engine_lookup(va, &hpa))
+				return false;
+			memcpy(dst, (u8 *)__va(hpa & ~(u64)(SEMA_PAGE_SIZE - 1)),
+			       SEMA_PAGE_SIZE);
+		} else if (svc_read_copy_src_live(vgpu, va, dst,
+						  SEMA_PAGE_SIZE)) {
+			return false;
+		}
+	}
+	svc_rb.valid = true;
+	svc_rb.req = false;
+	svc_rb.base_va = sva;
+	svc_rb.len = (u64)n << 12;
+	svc_rb.gen = READ_ONCE(svc_surf_store_gen);
+	svc_rb.vgpu = vgpu;
+	svc_rb.at = jiffies;
+	svc_rb.expire = jiffies + msecs_to_jiffies(READ_ONCE(svc_rb_win_ms));
+	if (svc_rb_log < 32) {
+		u32 w0 = 0;
+
+		memcpy(&w0, svc_rb.buf, 4);
+		svc_rb_log++;
+		pr_info("vgsp-sema: RB-SNAP armed why=%s gen=%llu va=0x%llx pages=%u first0=%08x (readback pinned to this surface generation)\n",
+			why, svc_rb.gen, sva, n, w0);
+	}
+	return true;
+}
+
+/* Serve a copy read from the armed snapshot when the VA is inside it. */
+static bool svc_surf_snap_read(u64 va, void *buf, size_t len)
+{
+	bool ok = false;
+
+	if (!READ_ONCE(svc_rb_on) || !READ_ONCE(svc_rb.valid))
+		return false;
+	mutex_lock(&svc_rb_mtx);
+	if (svc_rb.valid && va >= svc_rb.base_va &&
+	    va + len <= svc_rb.base_va + svc_rb.len) {
+		memcpy(buf, svc_rb.buf + (size_t)(va - svc_rb.base_va), len);
+		ok = true;
+	}
+	mutex_unlock(&svc_rb_mtx);
+	return ok;
+}
+
+/*
+ * A captured-surface D2H copy has been seen: request a snapshot and arm the
+ * copy for the release-time replay. Called before the copy reads its source.
+ */
+static void svc_surf_snap_copy_note(struct nv_vgpu_device *vgpu, u64 push_va,
+				    u64 src_va, u64 dst_va, u64 bytes)
+{
+	u32 i;
+
+	if (!READ_ONCE(svc_rb_on))
+		return;
+	if (dst_va < SVC_LOW_REL_VA_LO || dst_va >= SEMA_VA_LO)
+		return;
+	if (!bytes || bytes > (u64)SVC_RB_SNAP_MAX_PAGES * SEMA_PAGE_SIZE)
+		return;
+	mutex_lock(&svc_rb_mtx);
+	if (svc_rb.valid && time_after(jiffies, svc_rb.expire))
+		svc_rb_clear_locked("expired");
+	svc_rb.req = true;
+	svc_rb.vgpu = vgpu;
+	if (!svc_rb.valid && READ_ONCE(svc_surf_store_gen))
+		(void)svc_rb_take_locked(vgpu, false, "copy");
+	if (svc_rb.valid) {
+		for (i = 0; i < svc_rb.copies_n; i++)
+			if (svc_rb.copies[i].src_va == src_va &&
+			    svc_rb.copies[i].dst_va == dst_va &&
+			    svc_rb.copies[i].bytes == bytes)
+				break;
+		if (i == svc_rb.copies_n &&
+		    svc_rb.copies_n < SVC_RB_COPIES) {
+			struct svc_rb_copy *c =
+				&svc_rb.copies[svc_rb.copies_n++];
+
+			c->push_va = push_va;
+			c->src_va = src_va;
+			c->dst_va = dst_va;
+			c->bytes = bytes;
+		}
+		svc_rb.expire = jiffies +
+				msecs_to_jiffies(READ_ONCE(svc_rb_win_ms));
+		if (svc_rb_log < 32) {
+			svc_rb_log++;
+			pr_info("vgsp-sema: RB-SNAP copy push=0x%llx src=0x%llx dst=0x%llx bytes=0x%llx gen=%llu (served from the pinned generation)\n",
+				push_va, src_va, dst_va, bytes, svc_rb.gen);
+		}
+	}
+	mutex_unlock(&svc_rb_mtx);
+}
+
+/*
+ * The retire witness saw a changed page inside the captured span. If a
+ * readback copy is waiting for the frame's store, snapshot the surface now
+ * (the witness loop runs after the launch retired; every page is final).
+ * Bounded retry: a failed take (no engine mapping yet) is retried no faster
+ * than every 100 ms while the store burst runs.
+ */
+static void svc_surf_snap_store_note(void)
+{
+	if (!READ_ONCE(svc_rb_on) || !READ_ONCE(svc_rb.req) ||
+	    READ_ONCE(svc_rb.valid))
+		return;
+	if (time_before(jiffies, READ_ONCE(svc_rb_next_store)))
+		return;
+	WRITE_ONCE(svc_rb_next_store, jiffies + msecs_to_jiffies(100));
+	mutex_lock(&svc_rb_mtx);
+	if (!svc_rb.valid && svc_rb.req)
+		(void)svc_rb_take_locked(svc_rb.vgpu, true, "store");
+	mutex_unlock(&svc_rb_mtx);
+}
+
+/*
+ * r22: re-write every armed readback copy from the snapshot to the live
+ * destination pages. Called immediately before the readback release is
+ * delivered: the client's CPU read follows the release, so the pages the
+ * live tables name at this instant are the ones it will read.
+ */
+static void svc_surf_snap_replay(struct nv_vgpu_device *vgpu, u64 rel_va,
+				 const char *why)
+{
+	u32 i;
+
+	if (!READ_ONCE(svc_rb_on) || !READ_ONCE(svc_rb.valid))
+		return;
+	mutex_lock(&svc_rb_mtx);
+	if (!svc_rb.valid) {
+		mutex_unlock(&svc_rb_mtx);
+		return;
+	}
+	for (i = 0; i < svc_rb.copies_n; i++) {
+		struct svc_rb_copy *c = &svc_rb.copies[i];
+		u64 done = 0, first_pa = 0;
+		int first_ap = SVC_APERTURE_SYS;
+		int rc = 0;
+
+		if (c->src_va < svc_rb.base_va ||
+		    c->src_va + c->bytes > svc_rb.base_va + svc_rb.len)
+			continue;
+		while (done < c->bytes) {
+			u64 dpa = 0;
+			int dap = SVC_APERTURE_SYS;
+			u32 chunk = (u32)min_t(u64, c->bytes - done,
+					       SEMA_PAGE_SIZE -
+					       ((c->dst_va + done) &
+						(SEMA_PAGE_SIZE - 1)));
+			int r;
+
+			r = svc_lookup_live(vgpu, c->dst_va + done,
+					    &dpa, &dap);
+			if (r)
+				r = svc_lookup(vgpu, c->dst_va + done,
+					       &dpa, &dap);
+			if (r) {
+				rc = r;
+				break;
+			}
+			if (svc_write_ap(vgpu, dpa, (u32)dap,
+					 svc_rb.buf +
+					 (size_t)(c->src_va - svc_rb.base_va) +
+					 done, chunk)) {
+				rc = -EIO;
+				break;
+			}
+			if (!done) {
+				first_pa = dpa;
+				first_ap = dap;
+			}
+			done += chunk;
+		}
+		if (svc_rb_replay_log < 16) {
+			svc_rb_replay_log++;
+			pr_info("vgsp-sema: RB-REPLAY why=%s rel=0x%llx push=0x%llx src=0x%llx dst=0x%llx bytes=0x%llx done=0x%llx pa=0x%llx ap=%d gen=%llu rc=%d\n",
+				why, rel_va, c->push_va, c->src_va, c->dst_va,
+				c->bytes, done, first_pa, first_ap, svc_rb.gen,
+				rc);
+		}
+	}
+	svc_rb.expire = jiffies + msecs_to_jiffies(3000);
+	mutex_unlock(&svc_rb_mtx);
+	/* the client CPU-reads the staging page after the release lands */
+	wmb();
+}
+
 void gsp_sema_gr_surf_store_note(void)
 {
 	WRITE_ONCE(svc_surf_store_gen, READ_ONCE(svc_surf_store_gen) + 1);
+	svc_surf_snap_store_note();
 }
 
 /*
@@ -16142,6 +16443,14 @@ static int svc_copy_1d(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t tot
 			}
 			if (svc_surf_readback_hold(src))
 				return -ENOENT;
+			/*
+			 * r22: this is a captured-surface D2H copy on the
+			 * main walk too; pin the generation and arm it for
+			 * the release-time live-page replay (the utilsweep
+			 * half normally gets here first; the note dedups).
+			 */
+			svc_surf_snap_copy_note(vgpu, 0, src_orig, dst_orig,
+						total);
 			if (shpa) {
 				src_surf_hpa = true;
 				src_surf_addr = shpa;
@@ -16573,7 +16882,13 @@ static int svc_copy_1d(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t tot
 			 * r18: a captured-surface page reads the launch's
 			 * engine mapping (alias PTE / bounce writeback HPA),
 			 * never the same-VA duplicate the pin chain holds.
+			 * r22: a readback in flight reads the pinned
+			 * generation snapshot instead (the host's later
+			 * archived-window replay re-clears the surface).
 			 */
+			if (svc_surf_snap_read(src_orig + o, bounce, chunk)) {
+				goto src_page_done;
+			}
 			if (svc_surf_copy_page(src_orig + o, &spa, &sap,
 					       &shpa)) {
 				if (shpa) {
@@ -19684,6 +19999,16 @@ static bool svc_rel_apply_launch(struct nv_vgpu_device *vgpu,
 	 * bound per push). Increments keep the one-shot claim gate (`inc_apply`).
 	 */
 	if (pending || inc_apply || (!inc && payload > cur)) {
+		/*
+		 * r22: a captured-surface readback release is the client's
+		 * "the copy is complete" edge. Re-write the armed copies
+		 * from the pinned generation to the live destination pages
+		 * before the fence lands, so the CPU read that follows sees
+		 * the frame even if the staging mapping re-homed since the
+		 * copy executed.
+		 */
+		if (sem_va >= SVC_RB_REL_LO && sem_va < SVC_RB_REL_HI)
+			svc_surf_snap_replay(vgpu, sem_va, "launch");
 		svc.pushes_pending++;
 		if (inc)
 			cur += payload;
@@ -19704,8 +20029,7 @@ static bool svc_rel_apply_launch(struct nv_vgpu_device *vgpu,
 			svc.post_hint_until = jiffies + msecs_to_jiffies(SVC_POST_HINT_MS);
 			return true;
 		}
-	}
-	/*
+	}	/*
 	 * r506w: the exact-slot counter fallback is for COUNTER VAs only. Its
 	 * `release_pa ?: counter_pa` fallback writes (and forward-only-skips
 	 * against) the channel's REGISTERED slot, which belongs to a different
@@ -27639,6 +27963,11 @@ struct svc_pending_release {
 			 * r322: pool-rel cand resolved at decode (rrc=0,
 			 * h=channel) while svc_apply_pending with h=0
 			 * starved forever and hung the client). */
+	u32 vas;	/* r22: the live decoding VAS at add time; a
+			 * low-aperture copy fence is mapped only by the
+			 * channel's own page tables (the shared chain
+			 * learns it seconds late - measured after the
+			 * driver's wait expired). */
 	/*
 	 * Resolution attempts that found no translation for this VA.
 	 * Telemetry for ISSUE-0001: a pending release that keeps failing to
@@ -27716,6 +28045,7 @@ static void svc_pending_add(u64 va, u32 payload, u32 op)
 	svc_pending[i].op = op;
 	svc_pending[i].tries = 0;
 	svc_pending[i].h = svc.cur_ch;
+	svc_pending[i].vas = READ_ONCE(svc_cur_vas);
 }
 
 /*
@@ -28143,6 +28473,40 @@ static void svc_pending_note_starved(struct svc_pending_release *p)
 			p->va, p->payload, p->tries);
 }
 
+/*
+ * r22 (GL pixel gate, final link): seed a low-aperture release target
+ * through the decoding channel's own VAS. The shared trusted chain discovers
+ * these fence pages only on the periodic rebuild (measured r22a: the
+ * SET_SEMAPHORE pair at 0x41a0440/0x41a0460 landed 11.04 s after the
+ * readback push - after the driver's wait had already expired - while the
+ * copy itself ran at 1.6 s). The CE channel that decoded the release owns
+ * the page tables that map the fence; one direct walk pins the page so the
+ * release lands with the copy.
+ */
+static void svc_pending_seed_owner_vas(struct nv_vgpu_device *vgpu, u32 h,
+				       u32 vas, u64 va)
+{
+	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
+	u64 pa = 0;
+	int ap = SVC_APERTURE_SYS;
+	u32 ovas;
+
+	if (vas &&
+	    !svc_vas_lookup_h(vgpu, vas, page, &pa, &ap)) {
+		svc_pin_store(page, pa & ~(u64)(SEMA_PAGE_SIZE - 1),
+			      svc_ap_of(ap));
+		return;
+	}
+	if (!h)
+		return;
+	ovas = svc_channel_owner_vas(vgpu, h);
+	if (!ovas)
+		return;
+	if (svc_vas_lookup_h(vgpu, ovas, page, &pa, &ap))
+		return;
+	svc_pin_store(page, pa & ~(u64)(SEMA_PAGE_SIZE - 1), svc_ap_of(ap));
+}
+
 static void svc_apply_pending(struct nv_vgpu_device *vgpu)
 {
 	u32 i = 0;
@@ -28151,6 +28515,15 @@ static void svc_apply_pending(struct nv_vgpu_device *vgpu)
 		struct svc_pending_release *p = &svc_pending[i];
 		u32 cur = 0;
 
+		/*
+		 * r22: the client's copy fence is a low-aperture semaphore
+		 * owned by the channel that decoded it. Resolve it through
+		 * that channel's VAS before the generic read so the fence
+		 * lands with the copy instead of after the driver's wait
+		 * timeout (r22a: copy at +1.6 s, release at +11.04 s).
+		 */
+		if (p->va >= SVC_LOW_REL_VA_LO && p->va < SEMA_VA_LO)
+			svc_pending_seed_owner_vas(vgpu, p->h, p->vas, p->va);
 		if (svc_pool_sem_va(p->va)) {
 			u64 ppa = 0;
 			int pap = SVC_APERTURE_SYS;
@@ -28215,6 +28588,15 @@ static void svc_apply_pending(struct nv_vgpu_device *vgpu)
 			svc_pending[i] = svc_pending[--svc_pending_n];
 			continue;
 		}
+		/*
+		 * r22: the readback release is about to land; re-write the
+		 * armed copies from the pinned generation to the live
+		 * destination pages first (the client CPU-reads them right
+		 * after the fence). Harmless for any other low-aperture
+		 * release in the same window (same bytes, same pages).
+		 */
+		if (p->va >= SVC_RB_REL_LO && p->va < SVC_RB_REL_HI)
+			svc_surf_snap_replay(vgpu, p->va, "pending");
 		if (!svc_sem_write(vgpu, 0, p->va,
 				   p->op ? cur + p->payload : p->payload)) {
 			svc.releases_applied++;
@@ -44059,9 +44441,22 @@ static bool svc_surf_copy_page(u64 va, u64 *pa_out, u32 *ap_out,
  * page is read through the engine HPA (exactly what the GR writeback uses:
  * __va(hpa)), or through the resolved guest page when only the owner-VAS
  * answer exists; every other VA keeps the historical svc_lookup path.
+ *
+ * r22: a captured-surface readback in flight is served from the pinned
+ * generation snapshot (see the svc_rb block above), so the host's later
+ * replay of the archived window cannot change what the client's copy
+ * reads.
  */
 static int svc_read_copy_src(struct nv_vgpu_device *vgpu, u64 va, void *buf,
 			     size_t len)
+{
+	if (svc_surf_snap_read(va, buf, len))
+		return 0;
+	return svc_read_copy_src_live(vgpu, va, buf, len);
+}
+
+static int svc_read_copy_src_live(struct nv_vgpu_device *vgpu, u64 va, void *buf,
+				  size_t len)
 {
 	u8 *p = buf;
 
@@ -49011,6 +49406,13 @@ static void svc_ahead_copy_in(struct nv_vgpu_device *vgpu, u32 ch_h,
 					jiffies + msecs_to_jiffies(100);
 				return;
 			}
+			/*
+			 * r22: pin this readback to the generation it reads
+			 * now; the release-time replay re-writes it to the
+			 * live staging page the client will CPU-read.
+			 */
+			svc_surf_snap_copy_note(vgpu, push_va, src_va, dst_va,
+						bytes);
 			src_rc = 0;
 		} else {
 			src_rc = svc_lookup(vgpu, src_va, &spa, &sap);
@@ -49721,6 +50123,22 @@ static u32 svc_gr_ahead_push(struct nv_vgpu_device *vgpu, struct svc_channel *ch
 						 * sweep, so the client
 						 * waited out its ~10 s
 						 * timeout before reading).
+						 *
+						 * r22: the copy has just
+						 * run, so deliver the fence
+						 * now - the pending pass can
+						 * be seconds late (r22b:
+						 * copy at +7.2 s, fence at
+						 * +11.06 s, exactly when the
+						 * driver gave up). Resolve
+						 * the fence through the
+						 * registered VAS walk (the
+						 * destination path already
+						 * uses it), pin it, replay
+						 * any armed readback and
+						 * write the release; only a
+						 * failed write is left to
+						 * the pending retry.
 						 */
 						if (ce_sem_have && ce_sem_pay) {
 							u64 sva =
@@ -49729,8 +50147,26 @@ static u32 svc_gr_ahead_push(struct nv_vgpu_device *vgpu, struct svc_channel *ch
 
 							if (sva >= SVC_LOW_REL_VA_LO &&
 							    sva < SEMA_VA_LO) {
-								svc_pending_add(sva,
-									ce_sem_pay, 0);
+								u64 dpa = 0;
+								int dap =
+									SVC_APERTURE_SYS;
+
+								if (!svc_lookup_live(vgpu,
+										     sva,
+										     &dpa,
+										     &dap))
+									svc_pin_store(sva,
+										      dpa,
+										      svc_ap_of(dap));
+								svc_surf_snap_replay(vgpu,
+										     sva,
+										     "sweep");
+								if (svc_sem_write(vgpu, 0,
+										  sva,
+										  ce_sem_pay))
+									svc_pending_add(sva,
+											ce_sem_pay,
+											0);
 								nrel++;
 							}
 						}
