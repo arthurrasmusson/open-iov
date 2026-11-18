@@ -27130,7 +27130,12 @@ pack_rearm_done:
 					elided, req->h_object, req->push_va,
 					win3d_n, w);
 			p += w;
-		} else if (mme_draw_span && mme_draw_src > mme_draw_dst) {
+		} else if (mme_draw_span && mme_draw_src > mme_draw_dst &&
+			   !(READ_ONCE(gsp_phys_gr_mme_draw_owed) &&
+			     READ_ONCE(gsp_phys_gr_mme_draw_last_h) ==
+					req->h_object &&
+			     READ_ONCE(gsp_phys_gr_mme_draw_last_push) ==
+					req->push_va)) {
 			/*
 			 * Release window with the slot-34 DRAW_IAB call:
 			 * emit the head state binds, then the CALL(34) run
@@ -27138,6 +27143,17 @@ pack_rearm_done:
 			 * window without the moved run. This reproduces the
 			 * c716 DRAW-window call order (CALL(34) before the
 			 * 0x33/0x39 setup calls) that ran mac=0x22.
+			 *
+			 * r13: do NOT reorder when the synthetic DRAW_IAB
+			 * block was inserted into this same launch. The
+			 * block is [state binds][CALL(34)]; the plan's
+			 * first slot-34 run is then the block's own call,
+			 * and lifting it to the block's head would run the
+			 * draw before the authored attributes/stream/RT0
+			 * binds - the r12e10 0/300 zero-write shape (the
+			 * engine drew with the previous window's state).
+			 * The block already has the correct order, so the
+			 * window is emitted verbatim.
 			 */
 			u32 leadn = mme_draw_dst;
 			u32 midn = mme_draw_src - mme_draw_dst;
@@ -27158,6 +27174,11 @@ pack_rearm_done:
 				mme_draw_span, win3d_n, req->h_object,
 				req->push_va);
 		} else {
+			if (mme_draw_span && mme_draw_src > mme_draw_dst)
+				pr_info("vgsp-gr: MME-DRAW-MOVE-SKIP reason=synth-block src_off=0x%x dst_off=0x%x span=%u window=%u h=0x%x push=0x%llx\n",
+					mme_draw_src * 4u, mme_draw_dst * 4u,
+					mme_draw_span, win3d_n, req->h_object,
+					req->push_va);
 			memcpy(p, win3d, (size_t)win3d_n * 4);
 			p += win3d_n;
 		}
@@ -37249,7 +37270,7 @@ draw_iab_done:
 				gr3d_win_log++;
 				pr_info("vgsp-gr: 3D window dump h=0x%x push=0x%llx words=%u\n",
 					req->h_object, req->push_va, win3d_n);
-				for (wi = 0; wi < win3d_n && wi < 384;
+				for (wi = 0; wi < win3d_n && wi < 640;
 				     wi += 16)
 					pr_info("vgsp-gr: 3D win[%3u]: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
 						wi,
