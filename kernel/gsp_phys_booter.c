@@ -32780,25 +32780,41 @@ static void gsp_phys_gr_surface_alias_scan_locked(
 					if ((gen_move || backing_move) &&
 					    gsp_phys_gr_surf_rebuild_n < 32u) {
 						u64 nalias = 0;
+						struct gsp_sema_gr_reloc rr;
+						bool owner_ok =
+							!gsp_sema_gr_surf_resolve(
+								va, &rr) && rr.hpa;
 
 						if (gsp_phys_gr_surface_alias_locked(
 							    req, va, npages,
 							    &nalias, true)) {
 							gsp_phys_gr_surf_rebuild_n++;
-							pr_info("vgsp-gr: SURFACE alias REBUILD va=0x%llx pages=%llu -> 0x%llx (backing 0x%llx -> 0x%llx gen %u -> %u trusted)\n",
+							pr_info("vgsp-gr: SURFACE alias REBUILD va=0x%llx pages=%llu -> 0x%llx (backing 0x%llx -> 0x%llx gen %u -> %u trusted owner=%u)\n",
 								va, npages,
 								nalias,
 								gsp_phys_gr_surf[sdi].hpa0,
 								nh,
 								gsp_phys_gr_surf[sdi].gen,
-								cap_gen);
+								cap_gen,
+								owner_ok ? 1u : 0u);
 							gsp_phys_gr_surf[sdi].alias =
 								nalias;
 							gsp_phys_gr_surf[sdi].npages =
 								npages;
 							gsp_phys_gr_surf[sdi].hpa0 =
 								nh;
-							if (va == cap_va)
+							/*
+							 * r16: only retire
+							 * the seed when the
+							 * owner VAS actually
+							 * answered; a
+							 * fallback build is
+							 * retried next scan
+							 * (bounded by the 32
+							 * rebuild budget).
+							 */
+							if (va == cap_va &&
+							    owner_ok)
 								gsp_phys_gr_surf[sdi].gen =
 									cap_gen;
 						} else {
@@ -32810,30 +32826,51 @@ static void gsp_phys_gr_surface_alias_scan_locked(
 				}
 				goto next;	/* already aliased/updated */
 			}
-			if (gsp_phys_gr_surface_alias_locked(req, va, npages,
-							     &alias, false)) {
-				if (gsp_phys_gr_surf_n <
-				    ARRAY_SIZE(gsp_phys_gr_surf)) {
-					gsp_phys_gr_surf[gsp_phys_gr_surf_n].va =
-						va;
-					gsp_phys_gr_surf[gsp_phys_gr_surf_n]
-						.alias = alias;
-					gsp_phys_gr_surf[gsp_phys_gr_surf_n]
-						.npages = npages;
-					gsp_phys_gr_surf[gsp_phys_gr_surf_n]
-						.hpa0 =
-						gsp_phys_gr_surface_hpa_trusted(
-							req, va);
-					gsp_phys_gr_surf[gsp_phys_gr_surf_n]
-						.gen = va == cap_va ?
-							cap_gen : 0u;
-					gsp_phys_gr_surf_n++;
+			/*
+			 * r16: deterministic FBO store. A captured surface's
+			 * alias must be built through the trusted owner-VAS
+			 * resolver from the FIRST scan: the launch page set /
+			 * global chain can still answer the previous
+			 * allocation for the same VA (r15 boots captured
+			 * before the first alias, built it untrusted, and the
+			 * generation never moved, so no trusted rebuild ran
+			 * and the clear stored to dead pages). Build trusted
+			 * when a capture already exists (covers the boot where
+			 * the first scan IS the launch that stores), and seed
+			 * gen=0 on creation so the next scan performs the
+			 * deterministic "gen 0 -> N trusted" rebuild, the
+			 * receipt every r14 winning boot carried.
+			 */
+			{
+				bool cap_now = va == cap_va && cap_gen != 0u;
+
+				if (gsp_phys_gr_surface_alias_locked(req, va,
+								     npages,
+								     &alias,
+								     cap_now)) {
+					if (gsp_phys_gr_surf_n <
+					    ARRAY_SIZE(gsp_phys_gr_surf)) {
+						gsp_phys_gr_surf[gsp_phys_gr_surf_n].va =
+							va;
+						gsp_phys_gr_surf[gsp_phys_gr_surf_n]
+							.alias = alias;
+						gsp_phys_gr_surf[gsp_phys_gr_surf_n]
+							.npages = npages;
+						gsp_phys_gr_surf[gsp_phys_gr_surf_n]
+							.hpa0 =
+							gsp_phys_gr_surface_hpa_trusted(
+								req, va);
+						gsp_phys_gr_surf[gsp_phys_gr_surf_n]
+							.gen = 0u;
+						gsp_phys_gr_surf_n++;
+					}
+					pr_info("vgsp-gr: SURFACE alias va=0x%llx pages=%llu (%ux%u fmt=0x%x) -> 0x%llx (contiguous shadow run; operands rewritten trusted=%u cap_gen=%u)\n",
+						va, npages, w, h, fmt, alias,
+						cap_now ? 1u : 0u, cap_gen);
+				} else {
+					pr_info("vgsp-gr: SURFACE alias FAILED va=0x%llx (%ux%u fmt=0x%x): operands fall to the per-page path\n",
+						va, w, h, fmt);
 				}
-				pr_info("vgsp-gr: SURFACE alias va=0x%llx pages=%llu (%ux%u fmt=0x%x) -> 0x%llx (contiguous shadow run; operands rewritten)\n",
-					va, npages, w, h, fmt, alias);
-			} else {
-				pr_info("vgsp-gr: SURFACE alias FAILED va=0x%llx (%ux%u fmt=0x%x): operands fall to the per-page path\n",
-					va, w, h, fmt);
 			}
 		}
 next:
