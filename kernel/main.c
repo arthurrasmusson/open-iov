@@ -2862,6 +2862,18 @@ module_param_named(sema_pool_grace_ms, gsp_sema_pool_grace_ms, uint, 0644);
 MODULE_PARM_DESC(sema_pool_grace_ms, "CE hold for a UVM pool channel with no decoded release in ms (default 2000)");
 
 /*
+ * r27 (CUDA open problem 2): a fresh CE channel's pool word must still be 0.
+ * A non-zero word on the boot-cached pool page is residue from a freed
+ * previous-client page (read-back proof cannot tell), so the release waits
+ * for the client's own page tables (bounded) instead of being written
+ * backwards into a page the guest never polls. 0 = historical behaviour.
+ */
+module_param_named(sema_pool_firstrel_walk, gsp_sema_pool_firstrel_walk, bool, 0644);
+MODULE_PARM_DESC(sema_pool_firstrel_walk, "Defer a fresh CE channel's pool release while the boot-cached page holds residue (default 0; opt-in, see r27 handoff)");
+module_param_named(sema_pool_firstrel_ms, gsp_sema_pool_firstrel_ms, uint, 0644);
+MODULE_PARM_DESC(sema_pool_firstrel_ms, "Bound (ms) for that fresh-CE pool-page deferral (default 8000)");
+
+/*
  * r5 (2026-11-17): forward a UVM CE copy whose source is the push's own
  * inline data (the page-table PTE batch) directly from the decoded push
  * buffer instead of re-resolving the push-buffer VA. The inline bytes are
@@ -2880,6 +2892,15 @@ MODULE_PARM_DESC(sema_ce_inline_forward, "Forward a UVM CE inline-data copy from
  */
 module_param_named(sema_cuda_pool_multipage_trust, gsp_sema_cuda_pool_multipage_trust, bool, 0644);
 MODULE_PARM_DESC(sema_cuda_pool_multipage_trust, "Prefer the discovered directory for every page of a multi-page UVM CE push (default 1)");
+
+/*
+ * r27: apply the same discovered-directory authority to a SHORT
+ * (non-page-crossing) UVM CE push, under the full-stream + release proof.
+ * The pin/learned/window chain answered such a push VA with a ring page or
+ * zeros, so no release was decoded and the guest tracker starved.
+ */
+module_param_named(sema_pool_short_trust, gsp_sema_pool_short_trust, bool, 0644);
+MODULE_PARM_DESC(sema_pool_short_trust, "Prefer the discovered directory for a short (non-crossing) UVM CE push, content-proven (default 1)");
 
 /*
  * Skip executing the pushed work (CE memsets/copies) while still applying the

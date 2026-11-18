@@ -352,6 +352,14 @@ extern bool gsp_sema_pool_rank_rel;
 extern unsigned gsp_sema_pool_grace_ms;
 
 /*
+ * r27: do not trust a non-zero word on the boot-cached pool page for a
+ * fresh CE channel; defer until the client's own page tables answer
+ * (bounded by sema_pool_firstrel_ms). Default off (opt-in).
+ */
+extern bool gsp_sema_pool_firstrel_walk;
+extern unsigned gsp_sema_pool_firstrel_ms;
+
+/*
  * r5 (2026-11-17): forward a CUDA/UVM CE copy whose source is the push's own
  * inline data from the decoded buffer (sema_ce_inline_forward), and consult
  * the content-discovered directory before the unverified pins/window on
@@ -361,6 +369,12 @@ extern unsigned gsp_sema_pool_grace_ms;
  */
 extern bool gsp_sema_ce_inline_forward;
 extern bool gsp_sema_cuda_pool_multipage_trust;
+/*
+ * r27: the content-discovered directory is the authority for a SHORT
+ * (non-page-crossing) CE/UVM pool push as well, under the same full-stream
+ * + this-channel-release proof (sema_pool_short_trust, default on).
+ */
+extern bool gsp_sema_pool_short_trust;
 
 /*
  * Master diagnostic switch for the per-push/per-doorbell/per-op tracing

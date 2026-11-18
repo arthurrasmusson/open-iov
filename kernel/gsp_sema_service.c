@@ -2956,6 +2956,20 @@ bool gsp_sema_pool_rank_rel = true;
 unsigned gsp_sema_pool_grace_ms = 2000;
 
 /*
+ * r27 (CUDA open problem 2): bound for the fresh-CE-channel pool-page
+ * deferral (see svc_pool_firstrel_chan). While a CE channel has not yet
+ * decoded a release and the content-discovered directory is not populated,
+ * a non-zero word on the boot-cached pool page is residue and the release
+ * waits for the client's own page tables instead of being written backwards
+ * into a page the guest never polls. Default OFF: the observed r27 boots all
+ * had the discovered directory populated before the first pool write (the
+ * walk agreed with the cache), so this guard is unexercised and opt-in until
+ * a boot shows the r26a `src=bootcache cur=90 -> val=1` class again.
+ */
+bool gsp_sema_pool_firstrel_walk;
+unsigned gsp_sema_pool_firstrel_ms = 8000;
+
+/*
  * UVM semaphore-pool slot assignment for a CE channel (sema_pool_slot_model).
  *
  * UVM's GPU semaphore pool is a per-GPU bitmap: uvm_gpu_semaphore_alloc()
@@ -6047,6 +6061,24 @@ static u8 svc_trust_src;
 /* CUDA/UVM CE pool predicate (defined with the CE pool code below). */
 static bool svc_ce_uvm_pool_channel(const struct svc_channel *ch);
 
+/*
+ * r27 (CUDA open problem 2): a LEARNED (lat/map) pair that maps a device VA
+ * to the identical physical page is never a real translation. The client's
+ * GPU VA window and guest RAM are different mappings; a heuristic pair can
+ * degenerate to PA == VA and the read-back proof cannot catch it (the SYS
+ * aperture happily reads that address). Live r27c: svc.map answered
+ * va=0x120021d30 -> pa=0x120021d30 for a 124-byte UVM push and the page read
+ * all-zero, so the push decoded no release. The pool resolver already
+ * rejects this class ("never legit"); the general chain must too, so the
+ * structural page-table walks get their chance.
+ */
+static inline bool svc_devva_identity(u64 va, u64 pa)
+{
+	return va >= SEMA_VA_LO && pa &&
+	       (pa & ~(u64)(SEMA_PAGE_SIZE - 1)) ==
+	       (va & ~(u64)(SEMA_PAGE_SIZE - 1));
+}
+
 static int svc_lookup_trusted(struct nv_vgpu_device *vgpu, u64 va, u64 *addr,
 			      int *ap)
 {
@@ -6069,15 +6101,37 @@ static int svc_lookup_trusted(struct nv_vgpu_device *vgpu, u64 va, u64 *addr,
 		return 0;
 	}
 	if (!svc_lat_lookup(va, addr, ap)) {
-		svc_trust_src = 3;
-		return 0;
+		/*
+		 * r27: see the map branch below - an identity answer for a
+		 * device VA is a poisoned learned pair, never a translation.
+		 */
+		if (!svc_devva_identity(va, *addr)) {
+			svc_trust_src = 3;
+			return 0;
+		}
 	}
 	if (!svc_map_lookup(va, &pa)) {
-		*addr = pa;
-		*ap = SVC_APERTURE_SYS;
-		svc_lat_store(va, pa, SVC_APERTURE_SYS);
-		svc_trust_src = 4;
-		return 0;
+		/*
+		 * r27 (CUDA open problem 2): a discovered-pair entry that
+		 * maps a device VA to the identical physical address is
+		 * never a real translation - the client's GPU VA window and
+		 * guest RAM are different mappings, and the pool resolver
+		 * already rejects this class as "never legit". Live r27c:
+		 * svc.map answered va=0x120021d30 -> pa=0x120021d30
+		 * (identity, page reads all-zero) for a 124-byte UVM push
+		 * and shadowed the page-table walks that resolve the same
+		 * window (walk-probe: vas h=0xcaf00000 rc=0 for
+		 * va=0x120001000), so the push decoded no release and the
+		 * guest's tracker starved. Skip the identity pair and let
+		 * the structural walks answer.
+		 */
+		if (!svc_devva_identity(va, pa)) {
+			*addr = pa;
+			*ap = SVC_APERTURE_SYS;
+			svc_lat_store(va, pa, SVC_APERTURE_SYS);
+			svc_trust_src = 4;
+			return 0;
+		}
 	}
 	if (!svc_walk_vaspaces(vgpu, va & ~0xfffULL, addr, ap)) {
 		*addr += va & 0xfff;
@@ -7024,6 +7078,82 @@ static void svc_pool_boot_forget(u64 va)
 }
 
 /*
+ * r27 (CUDA open problem 2): the first releases of a CE channel.
+ *
+ * UVM zeroes a new channel's tracker slot before its first push, so the pool
+ * word a fresh channel polls must still be 0 when the host applies release
+ * payload 1..k. The boot cache is filled from read-back-proven sources, but
+ * the read-back proof cannot tell a live page from a freed-but-readable one,
+ * so on a fresh CUDA session it can hold the previous client's residue (live
+ * r26a: `pool-wr ... pa=0x111a98000 src=bootcache cur=90 -> val=1`, a
+ * backwards write to a page the guest never polled; the guest's own slot
+ * stayed 0 and uvm_tracker_wait never woke).
+ *
+ * A non-zero word on a fresh CE channel is therefore proof the cache is
+ * stale. Do not trust it: fall through to the structural walks so the
+ * release queues in svc_pending[] and lands on the page the client's own
+ * tables name once SET_PAGE_DIRECTORY publishes them (the discovered
+ * directory answered the pool VA in the r27b probe while every registered
+ * VAS missed). The deferral is bounded by sema_pool_firstrel_ms so a boot
+ * whose directory never appears still delivers through the cache.
+ */
+static struct {
+	u32		h;
+	unsigned long	at;
+} svc_pool_firstrel[SVC_MAX_CHANNELS];
+static u32 svc_pool_firstrel_n;
+static u32 svc_pool_firstrel_log;
+
+static bool svc_pool_firstrel_chan(struct nv_vgpu_device *vgpu, u32 h_object)
+{
+	unsigned long flags;
+	u32 i;
+	bool fresh = false;
+
+	if (!h_object)
+		return false;
+	spin_lock_irqsave(&svc.chan_lock, flags);
+	for (i = 0; i < SVC_MAX_CHANNELS; i++) {
+		if (!svc.chan[i].valid || svc.chan[i].vgpu != vgpu ||
+		    svc.chan[i].h_object != h_object)
+			continue;
+		fresh = svc.chan[i].engine_type &&
+			!svc.chan[i].last_rel_va;
+		break;
+	}
+	spin_unlock_irqrestore(&svc.chan_lock, flags);
+	return fresh;
+}
+
+/* False while the first-release window for this channel is still open. */
+static bool svc_pool_firstrel_expired(u32 h)
+{
+	u32 i;
+
+	for (i = 0; i < svc_pool_firstrel_n; i++) {
+		if (svc_pool_firstrel[i].h != h)
+			continue;
+		return time_after(jiffies, svc_pool_firstrel[i].at +
+				  msecs_to_jiffies(gsp_sema_pool_firstrel_ms));
+	}
+	if (svc_pool_firstrel_n < ARRAY_SIZE(svc_pool_firstrel)) {
+		svc_pool_firstrel[svc_pool_firstrel_n].h = h;
+		svc_pool_firstrel[svc_pool_firstrel_n].at = jiffies;
+		svc_pool_firstrel_n++;
+	}
+	return false;
+}
+
+static void svc_pool_firstrel_note(u32 h, u64 va, u64 pa, u32 cur)
+{
+	if (svc_pool_firstrel_log >= 16)
+		return;
+	svc_pool_firstrel_log++;
+	pr_info("sema-svc: pool-firstrel defer ch=0x%x va=0x%llx cache_pa=0x%llx cur=%u (fresh CE channel; boot cache holds residue, waiting for the client's own page tables)\n",
+		h, va, pa, cur);
+}
+
+/*
  * Resolve one pool-semaphore target the way the successful deferred apply did:
  * injected pin (host-verified ground truth), the verified cache, then the
  * targeted rm_mem record scan, whose result is read back before it is cached.
@@ -7178,17 +7308,33 @@ static int svc_pool_pa_resolve(struct nv_vgpu_device *vgpu, u32 h, u64 va,
 
 		if (!svc_read_ap(vgpu, pa, svc_ap_of(a), &bprobe,
 				 sizeof(bprobe))) {
-			svc_tr_clear_failure(page);
-			svc_pool_boot_hits++;
-			if (src)
-				*src = "bootcache";
-			*addr = pa;
-			*ap = a;
-			return 0;
+			/*
+			 * r27: see svc_pool_firstrel_chan(). A non-zero word
+			 * on a fresh CE channel while the content-discovered
+			 * directory has not been populated yet means this
+			 * cache entry is residue: skip it (no return) so the
+			 * structural sources below decide, and the release
+			 * queues for the page the client's tables name.
+			 */
+			if (gsp_sema_pool_firstrel_walk && bprobe &&
+			    !svc_pd_found &&
+			    svc_pool_firstrel_chan(vgpu, h) &&
+			    !svc_pool_firstrel_expired(h)) {
+				svc_pool_firstrel_note(h, va, pa, bprobe);
+			} else {
+				svc_tr_clear_failure(page);
+				svc_pool_boot_hits++;
+				if (src)
+					*src = "bootcache";
+				*addr = pa;
+				*ap = a;
+				return 0;
+			}
+		} else {
+			pr_info("sema-svc: pool-boot stale va=0x%llx pa=0x%llx (read-back failed; dropping)\n",
+				va, pa);
+			svc_pool_boot_forget(va);
 		}
-		pr_info("sema-svc: pool-boot stale va=0x%llx pa=0x%llx (read-back failed; dropping)\n",
-			va, pa);
-		svc_pool_boot_forget(va);
 	}
 	if (!svc_pool_pa_lookup(va, &pa, &a)) {
 		svc_tr_clear_failure(page);
@@ -15771,6 +15917,22 @@ bool gsp_sema_ce_inline_forward = true;
  * the old pins/window-first order for A/B.
  */
 bool gsp_sema_cuda_pool_multipage_trust = true;
+
+/*
+ * r27 (CUDA open problem 2): the same content-discovered directory is the
+ * authority for a SHORT, non-page-crossing CE/UVM pool push too (default
+ * on). The trusted pin/learned/window chain answered such a push VA with a
+ * page holding GPFIFO ring content (first word 0x036ad000 0x00000001) or
+ * zeros, so the stream carried no release, the pump held the entry in the
+ * `norel` loop, and the guest's UVM tracker starved on the pool word. The
+ * discovered walk resolves the same VA window (live r27b:
+ * `walk-probe va=0x121000000 discovered pdb=0xf8018000 found=1`,
+ * `discovered rc=0 pa=0x11e593000`, every registered VAS rc=-2). The
+ * candidate must still pass the full-stream parse plus this channel's
+ * release payload before it is pinned. 0 restores the historical
+ * trusted-chain-only order for A/B.
+ */
+bool gsp_sema_pool_short_trust = true;
 
 static u32 gsp_sema_inline_log;
 
@@ -27907,6 +28069,37 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 							pool_stale_drop = true;
 					}
 					/*
+					 * r26: the synthetic first-submission
+					 * release pre-writes payload 1 to
+					 * the channel's pool slot so a push
+					 * that can never be read still
+					 * unblocks the client. The channel's
+					 * own init push then decodes the
+					 * same absolute payload 1, which the
+					 * stale-drop rule discards, and the
+					 * pump held entry 0 forever waiting
+					 * for a payload the guest never
+					 * queued (live: norel on entry 0
+					 * while expected=2). Count that one
+					 * release as seen so the entry is
+					 * consumed and the channel advances
+					 * to the pushes whose payloads are
+					 * still outstanding; every later
+					 * stale payload keeps the historical
+					 * drop rule.
+					 */
+					if (pool_stale_drop && ch &&
+					    ch->engine_type &&
+					    ch->ce_index < 32 &&
+					    !ch->last_rel_va &&
+					    st.sem_payload == 1 &&
+					    svc_pool_sem_va(sem_va)) {
+						svc_rel_va_seen = sem_va;
+						svc_rel_count++;
+						svc_ce_initrel_until[
+							ch->ce_index] = 0;
+					}
+					/*
 					 * ISSUE-0002 r70: the residue rule
 					 * applies to the first translated
 					 * pool read of the session only.
@@ -28454,6 +28647,9 @@ static void svc_session_flush(void)
 	svc_opdef_reset_all();
 	svc_pool_pa_n = 0;
 	svc_pool_pa_next = 0;
+	/* r27: the fresh-CE pool-page deferral window is per session. */
+	svc_pool_firstrel_n = 0;
+	memset(svc_pool_firstrel, 0, sizeof(svc_pool_firstrel));
 	/*
 	 * m168 addendum (r171): the UVM semaphore pool is per-CLIENT, not
 	 * per-boot. The boot cache's conflict line proved it: the same VA
@@ -39434,6 +39630,31 @@ static bool svc_rescue_payload_ok(u32 slot, u32 want, const u8 *buf, u32 len)
 }
 
 /*
+ * r26 (CUDA cold boot): the first push of every UVM CE channel releases
+ * payload 1 (channel_init). The synthetic first-submission author may
+ * already have written that value to the pool slot, moving
+ * expected_sem_payload to 2 before the push itself is decoded; a rescue
+ * that demanded only the bumped value then rejected the channel's own init
+ * push and left the guest's tracker waiting forever on a page the host had
+ * never resolved. A channel that has never decoded a release may validate
+ * its content against payload 1 as well; every later push still requires
+ * the exact next payload.
+ */
+static bool svc_rescue_want_ok(const struct svc_channel *ch, const u8 *buf,
+			       u32 len)
+{
+	u32 slot = 4 * (u32)ch->ce_index;
+
+	if (svc_rescue_payload_ok(slot, ch->expected_sem_payload, buf, len) > 0)
+		return true;
+	if (ch->engine_type && !ch->last_rel_va &&
+	    ch->expected_sem_payload != 1 &&
+	    svc_rescue_payload_ok(slot, 1, buf, len) > 0)
+		return true;
+	return false;
+}
+
+/*
  * Verify a candidate page as the translation of one VA page of the entry's
  * push. The whole push is assembled by *direct physical reads*: the
  * candidate's VA page reads from cand_pa, every other page through the
@@ -39481,9 +39702,7 @@ static int svc_rescue_try(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 		off += chunk;
 	}
 	if (!rc && svc_stream_full_ok(full, entry_len) &&
-	    svc_rescue_payload_ok(4 * ch->ce_index,
-				  ch->expected_sem_payload, full,
-				  entry_len)) {
+	    svc_rescue_want_ok(ch, full, entry_len)) {
 		svc_pin_store(cand_va_page, cand_pa, SVC_APERTURE_SYS);
 		svc_lat_store(cand_va_page, cand_pa, SVC_APERTURE_SYS);
 		/*
@@ -39609,8 +39828,7 @@ static int svc_rescue_run_try(struct nv_vgpu_device *vgpu,
 	}
 
 	if (!rc && svc_stream_full_ok(full, entry_len) &&
-	    svc_rescue_payload_ok(4 * ch->ce_index, ch->expected_sem_payload,
-				  full, entry_len)) {
+	    svc_rescue_want_ok(ch, full, entry_len)) {
 		u32 i;
 
 		for (i = 0; i < npages; i++) {
@@ -39757,6 +39975,8 @@ static int svc_rescue_push_page(struct nv_vgpu_device *vgpu,
 		u8 *vb = kmalloc(entry_len, GFP_KERNEL);
 		int lrc = -ENOMEM, rrc = -ENOMEM;
 		bool plaus = false;
+		bool have = false;
+		bool disc = false;	/* r27: answer came from the walk */
 
 		if (vb) {
 			lrc = svc_lookup(vgpu, entry_va, &mpa, &map);
@@ -39766,15 +39986,99 @@ static int svc_rescue_push_page(struct nv_vgpu_device *vgpu,
 			if (!rrc)
 				plaus = svc_method_stream_plausible(vb,
 								    entry_len);
+			/*
+			 * r26: the cheap prefix plausibility is a GR/GL
+			 * perf gate, not proof. A CE/UVM pool push must
+			 * parse as a complete method stream and carry this
+			 * channel's release before the map answer may be
+			 * pinned: a stale content-scanned page holding only
+			 * the first 8 bytes of some unrelated push passed
+			 * the prefix test and shadowed the channel's real
+			 * init push page (pa=0x1060d5000 held 8 bytes while
+			 * the real page at the VAS translation carried the
+			 * full 40-byte SET_OBJECT/SET_SEMAPHORE/LAUNCH_DMA
+			 * push). A rejected map answer falls through to the
+			 * strong content rescue, which scans for the page
+			 * that actually validates.
+			 */
+			if (!lrc && !rrc && plaus && ch->engine_type) {
+				u32 slot = 4 * (u32)ch->ce_index;
+
+				plaus = svc_stream_full_ok(vb, entry_len) &&
+					(svc_rescue_payload_ok(slot,
+						ch->expected_sem_payload,
+						vb, entry_len) > 0 ||
+					 (!ch->last_rel_va &&
+					  svc_rescue_payload_ok(slot, 1,
+						vb, entry_len) > 0));
+			}
+			have = (!lrc && !rrc && plaus);
+			/*
+			 * r27 (CUDA open problem 2): the trusted chain above
+			 * is the wrong authority for a SHORT, non-page-crossing
+			 * CE/UVM pool push. The pin/learned/window layers are
+			 * VA-keyed guesses and answered a page whose content is
+			 * a GPFIFO ring (first word 0x036ad000 0x00000001) or
+			 * zeros, so the stream carried no release and the
+			 * guest's tracker starved on the pool word forever.
+			 * The client's own (self-discovered) page directory
+			 * answers that VA window - live r27b probe:
+			 * `walk-probe va=0x121000000 discovered pdb=0xf8018000
+			 * found=1` / `discovered rc=0 pa=0x11e593000` while
+			 * every registered VAS missed. Consult it here under
+			 * the same full-stream + this-channel-release proof the
+			 * trusted answer must pass; a validated answer is
+			 * pinned so the pump's re-read and the CE op executor
+			 * use it. Every later push keeps the historical order.
+			 */
+			if (!have && gsp_sema_pool_short_trust) {
+				u64 dpa = 0;
+				int dap = SVC_APERTURE_SYS;
+				u64 dpg = entry_va & ~(u64)(SEMA_PAGE_SIZE - 1);
+
+				if (!svc_walk_discovered(vgpu, dpg, &dpa, &dap) &&
+				    dpa &&
+				    !svc_pool_pa_identity(entry_va, dpa) &&
+				    !svc_read_ap(vgpu, dpa +
+						 (entry_va & (SEMA_PAGE_SIZE - 1)),
+						 svc_ap_of(dap), vb,
+						 entry_len)) {
+					bool dok =
+						svc_method_stream_plausible(vb,
+									    entry_len);
+
+					if (dok && ch->engine_type) {
+						u32 slot = 4 * (u32)ch->ce_index;
+
+						dok = svc_stream_full_ok(vb, entry_len) &&
+						      (svc_rescue_payload_ok(slot,
+							ch->expected_sem_payload,
+							vb, entry_len) > 0 ||
+						       (!ch->last_rel_va &&
+							svc_rescue_payload_ok(slot,
+							1, vb,
+							entry_len) > 0));
+					}
+					if (dok) {
+						mpa = dpa + (entry_va &
+							(SEMA_PAGE_SIZE - 1));
+						map = dap;
+						plaus = true;
+						disc = true;
+						have = true;
+					}
+				}
+			}
 			if (gsp_sema_trace_h &&
 			    (u32)ch->h_object == (u32)gsp_sema_trace_h &&
 			    time_after(jiffies, svc_perf_last)) {
 				svc_perf_last = jiffies + HZ;
-				pr_info("sema-perf: maprescue h=0x%x va=0x%llx len=%u lookup=%d pa=0x%llx ap=%d read=%d plaus=%d\n",
+				pr_info("sema-perf: maprescue h=0x%x va=0x%llx len=%u lookup=%d pa=0x%llx ap=%d read=%d plaus=%d disc=%d\n",
 					ch->h_object, entry_va, entry_len,
-					lrc, mpa, map, rrc, plaus);
+					lrc, mpa, map, rrc, plaus,
+					disc ? 1 : 0);
 			}
-			if (!lrc && !rrc && plaus) {
+			if (have) {
 				svc_pin_store(entry_va &
 					      ~(u64)(SEMA_PAGE_SIZE - 1),
 					      mpa &
@@ -39787,9 +40091,10 @@ static int svc_rescue_push_page(struct nv_vgpu_device *vgpu,
 					      map);
 				svc.rescue_map_ok++;
 				if (svc.rescue_map_ok <= 8)
-					pr_info("sema-svc: rescue via map h=0x%x va=0x%llx -> pa=0x%llx ap=%d (verified stream)\n",
+					pr_info("sema-svc: rescue via map h=0x%x va=0x%llx -> pa=0x%llx ap=%d (verified stream%s)\n",
 						ch->h_object, entry_va, mpa,
-						map);
+						map,
+						disc ? ", discovered dir" : "");
 				kfree(vb);
 				return 0;
 			}
