@@ -3451,6 +3451,16 @@ scrub_done:
 			desc->notifier_pa, desc->h_vaspace,
 			svc_vaspace_known(desc->h_vaspace),
 			desc->engine_type ? ch->ce_index : 0xffu);
+		/*
+		 * r28: the fresh-CE walk seed decision needs the exact
+		 * GPFIFO VA on the record (the r27 rewind attempt was gated
+		 * on a pool-window test and never fired; the registration
+		 * line has the value, this one makes it unambiguous).
+		 */
+		if (desc->engine_type)
+			pr_info("sema-svc: CE channel 0x%x gpfifo_va=0x%llx entries=%u ce_slot=%u (walk-seed candidate)\n",
+				desc->h_object, desc->gpfifo_va,
+				desc->gpfifo_entries, ch->ce_index);
 	}
 	else
 		pr_warn_ratelimited("sema-svc: channel 0x%x dropped: channel table full (%d)\n",
@@ -52316,6 +52326,49 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 							    rrc ? 0 : ring_pa,
 							    rrc ? -1 : ring_ap);
 			}
+		}
+
+		/*
+		 * r28 (CUDA open problem 2, the last walk seed): a fresh CE
+		 * channel can be discovered while the client has already
+		 * submitted a burst (the UVM channel-init sequence), and the
+		 * discovery-time put is then seeded as the walk position
+		 * (`last_get == put`), so every entry of the live backlog
+		 * stays unread until a later PUT arrives. Live r27e: the
+		 * pool CE channel 0xcaf00012 (gpfifo_va 0x121010000, 1024
+		 * entries) sat at put=38 with the pump at 38 for the whole
+		 * battery, and the ring only started decoding when the
+		 * guest's teardown added the 39th push. An entry loop that
+		 * starts at the producer's put proves nothing; seed it
+		 * BEHIND the put by up to one ring (0 on an unwrapped ring)
+		 * so the client's own entries 0..put-1 are decoded. The
+		 * matching expectation restart at payload 1 is the UVM
+		 * channel-init release (the pool word's residue belongs to
+		 * the previous session). The guard is the fresh-channel
+		 * one: no entry consumed and no tracking release decoded
+		 * yet. Re-applying it before the first consume is
+		 * idempotent; once submissions advance it can never fire.
+		 * This is deliberately NOT gated on svc_ce_uvm_pool_channel
+		 * (the r27 attempt's gate missed exactly this channel).
+		 */
+		if (ch->engine_type && ch->gpfifo_entries &&
+		    !ch->submissions && !ch->last_rel_va && put) {
+			u32 span = put < ch->gpfifo_entries ?
+				   put : ch->gpfifo_entries - 1;
+			u32 seed = (put % ch->gpfifo_entries +
+				    ch->gpfifo_entries - span) %
+				   ch->gpfifo_entries;
+
+			if (seed != (u32)ch->last_get ||
+			    !ch->expected_sem_payload) {
+				pr_info("sema-chan: fresh CE walk seed h=0x%x gpfifo_va=0x%llx ce=%u eng=%u put=%u ent=%u last=%u -> %u exp=1 (client backlog decoded before the first release)\n",
+					ch->h_object, ch->gpfifo_va,
+					ch->ce_index, ch->engine_type, put,
+					ch->gpfifo_entries,
+					(u32)ch->last_get, seed);
+			}
+			ch->last_get = seed;
+			ch->expected_sem_payload = 1;
 		}
 
 		/*
