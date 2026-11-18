@@ -10883,6 +10883,21 @@ const u8 *gsp_sema_gl_vs_img(u32 *len_out)
 }
 
 /*
+ * r12 (GL pixel stage): the published PIXEL image without stage-typed
+ * selection. The GR booter's family-page authoring (sema_gl_sph_ps_auth)
+ * copies this to family+0x0, the VA the synthesized j=5 bind uses, when
+ * that page holds no PS SPH. Same source order as the service's own
+ * stage-image records: operator hex override, else the captured/builtin
+ * known-good image.
+ */
+const u8 *gsp_sema_gl_ps_img(u32 *len_out)
+{
+	if (len_out)
+		*len_out = svc_gl_ps_len;
+	return svc_gl_ps_len ? svc_gl_ps : NULL;
+}
+
+/*
  * SESSION 153 (GL client draw sections): the GL client's own per-frame
  * pushes bind TURING_A (0xC597) exactly like the X server's one-shot
  * section, but carry no program/param/release operands at all (measured:

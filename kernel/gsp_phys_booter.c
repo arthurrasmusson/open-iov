@@ -22509,6 +22509,23 @@ module_param_named(sema_gl_sph_vtg_auth, gsp_phys_rmcall_gr_sph_vtg_auth,
 MODULE_PARM_DESC(sema_gl_sph_vtg_auth,
 	"Author the client's live VTG SPH image at family+0x900 and bind the synthesized VSA (j0) and window VSB (j1) there (default 1)");
 
+/*
+ * r12 (GL pixel stage): author the client's known-good PIXEL SPH image at
+ * the family page base (family+0x0), the VA the synthesized j=5 bind
+ * uses. The saved-window release carrier's draw-synth family page can be
+ * empty while the client's compiled PS bytes are published in the sema
+ * service (`sema_gl_ps_hex`/builtin); without a PS at the bind VA the
+ * fragment stage has no code and the draw retires with zero stores
+ * (r11e2: SPH-GS-SKIP reason=ps-invalid pw0=0, 0/300 pages changed).
+ * A page that already holds a PS SPH or is targeted by an inline record
+ * is never overwritten. Default 0 = A/B (the campaign enables it).
+ */
+static bool gsp_phys_rmcall_gr_sph_ps_auth;
+module_param_named(sema_gl_sph_ps_auth, gsp_phys_rmcall_gr_sph_ps_auth,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_sph_ps_auth,
+	"Author the client's published PIXEL SPH image at family+0x0 (the j=5 bind VA) when the page holds no PS header; default 0");
+
 bool gsp_phys_rmcall_gr_sph_bind_value(void)
 {
 	return READ_ONCE(gsp_phys_rmcall_gr_sph_bind);
@@ -34771,6 +34788,128 @@ gr_page_unmapped:
 							fam, fam + 0x900u, 0,
 							vpg->hpa, "auth");
 
+					}
+				}
+			}
+			/*
+			 * r12 (GL pixel stage): author the client's known-good
+			 * PIXEL SPH image at the family page base (family+0x0),
+			 * the VA the synthesized j=5 bind uses (0x2154 pair,
+			 * `lib_draw_fill` family layout: j5 at +0x0, j2 at
+			 * +0x200, j1 at +0x300/+0x900). The saved-window
+			 * release carrier replays a draw-synth family page
+			 * (r11e2: fam=0x121201000, prog=0x121201b00) whose
+			 * +0x0 is empty even though the client's compiled PS
+			 * bytes are published (`svc_gl_ps`, recovered from the
+			 * client's own init-push page). Without a PS at the
+			 * bind VA the fragment stage has no code: the SPH-GS
+			 * gate reported `reason=ps-invalid pw0=00000000` and
+			 * the draw retired `0/300 pages changed (no writes)`.
+			 * Refuse (never clobber) a page that already holds a
+			 * PS SPH (SHADER_TYPE=5 in bits 13:10) or one that an
+			 * inline record targets; the records are applied later
+			 * on the engine-visible page. Default 0 = A/B.
+			 */
+			if (READ_ONCE(gsp_phys_rmcall_gr_sph_ps_auth) && fam) {
+				static u32 sph_ps_log;
+				const struct gsp_phys_gr_page *ppg = NULL;
+				const u8 *psrc;
+				u32 plen = 0, ppi, pi;
+				bool povl = false;
+
+				psrc = gsp_sema_gl_ps_img(&plen);
+				for (ppi = 0; ppi < req->n_pages; ppi++) {
+					if ((req->pages[ppi].guest_va &
+					     ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) !=
+					    fam || !req->pages[ppi].hpa)
+						continue;
+					ppg = &req->pages[ppi];
+					break;
+				}
+				if (plen > GSP_PHYS_PAGE_SIZE)
+					plen = GSP_PHYS_PAGE_SIZE;
+				for (pi = 0; pi < req->n_inl; pi++) {
+					const struct gsp_phys_gr_inline *inl =
+						&req->inl[pi];
+					u64 io, ie;
+
+					if ((inl->dst_va &
+					     ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) !=
+					    fam)
+						continue;
+					io = inl->dst_va &
+					     (GSP_PHYS_PAGE_SIZE - 1);
+					ie = io + inl->len;
+					if (io < plen && 0 < ie)
+						povl = true;
+				}
+				if (!psrc || plen < 4u || !ppg) {
+					if (sph_ps_log < 64u) {
+						sph_ps_log++;
+						pr_info("vgsp-gr: SPH-PS-SKIP reason=%s fam=0x%llx h=0x%x push=0x%llx\n",
+							!psrc ? "no-src" :
+							plen < 4u ? "no-len" :
+							"no-page", fam,
+							req->h_object,
+							req->push_va);
+					}
+				} else {
+					u32 pw0 = get_unaligned_le32(
+						(const u8 *)__va(ppg->hpa));
+					bool pok = ((pw0 >> 10) & 0xfu) == 5u;
+
+					if (pok) {
+						if (sph_ps_log < 64u) {
+							sph_ps_log++;
+							pr_info("vgsp-gr: SPH-PS keep fam=0x%llx dst=0x%llx first=%08x (client PS present) h=0x%x push=0x%llx\n",
+								fam, fam, pw0,
+								req->h_object,
+								req->push_va);
+						}
+					} else if (povl) {
+						if (sph_ps_log < 64u) {
+							sph_ps_log++;
+							pr_info("vgsp-gr: SPH-PS-SKIP reason=overlap fam=0x%llx len=%u first=%08x h=0x%x push=0x%llx\n",
+								fam, plen, pw0,
+								req->h_object,
+								req->push_va);
+						}
+					} else if (!pfn_valid((unsigned long)
+							      (ppg->hpa >>
+							       PAGE_SHIFT))) {
+						if (sph_ps_log < 64u) {
+							sph_ps_log++;
+							pr_info("vgsp-gr: SPH-PS-SKIP reason=no-hpa fam=0x%llx dst=0x%llx len=%u hpa=0x%llx h=0x%x push=0x%llx\n",
+								fam, fam, plen,
+								ppg->hpa,
+								req->h_object,
+								req->push_va);
+						}
+					} else {
+						u32 pfirst =
+							get_unaligned_le32(psrc);
+						u32 pw6 = plen >= 28u ?
+							get_unaligned_le32(psrc + 24u) : 0u;
+						u32 pw13 = plen >= 56u ?
+							get_unaligned_le32(psrc + 52u) : 0u;
+						u32 pw17 = plen >= 72u ?
+							get_unaligned_le32(psrc + 68u) : 0u;
+
+						memcpy((u8 *)__va(ppg->hpa),
+						       psrc, plen);
+						dma_wmb();
+						if (sph_ps_log < 64u) {
+							sph_ps_log++;
+							pr_info("vgsp-gr: SPH-PS-AUTHOR fam=0x%llx dst=0x%llx len=%u first=%08x w6=%08x w13=%08x w17=%08x (was %08x) h=0x%x push=0x%llx\n",
+								fam, fam, plen,
+								pfirst, pw6, pw13,
+								pw17, pw0,
+								req->h_object,
+								req->push_va);
+						}
+						gsp_phys_gr_sph_alias_receipt(
+							fam, fam, 0,
+							ppg->hpa, "psauth");
 					}
 				}
 			}

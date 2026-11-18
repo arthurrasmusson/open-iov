@@ -752,6 +752,13 @@ const u8 *gsp_sema_gl_prog_img(u64 va, u32 *len_out);
 const u8 *gsp_sema_gl_vs_img(u32 *len_out);
 
 /*
+ * r12 (GL pixel stage): the published PIXEL (fragment) SPH+SASS image.
+ * The GR booter authors it at family+0x0 (the j=5 bind VA) when that
+ * page holds no PS SPH. NULL/0 when no image is loaded.
+ */
+const u8 *gsp_sema_gl_ps_img(u32 *len_out);
+
+/*
  * SESSION 153-CONTINUED-68: furthest IR instruction covered by the CAPTURED
  * 0x114 uploads (pc + ceil(code words / 3)). The GR launch builder places
  * its end-noop macro stub at this address (aligned past the replayed
