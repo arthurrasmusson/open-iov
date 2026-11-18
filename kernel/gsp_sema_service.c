@@ -40963,6 +40963,26 @@ module_param_named(sema_gr_copy_run_max, gsp_sema_gr_copy_run_max, uint, 0644);
 MODULE_PARM_DESC(sema_gr_copy_run_max,
 	"Max pending GRCE copy-outs executed per sweep pass (0 = unlimited)");
 
+/*
+ * r17 GL-clear pumpability: at the absolute defer cap a DEGENERATE argument
+ * fill (resolved pages < dropped pages) is normally refused fail-closed
+ * (r586/r612 above). A stream3d replay window's operand words also decode as
+ * pointer-shaped junk (the beef lane's 0x400047000 / 0x500050000 /
+ * 0x900097000 class) that can never translate; when the window's real data
+ * set is just the captured colour target (one page) those decoys made the
+ * fill degenerate and the CLEAR-bearing launch was refused at the cap on
+ * every pass (r17a: GR-STALL-fwd-hold win=410, no engine launch, no store).
+ * The window IS the draw: its operands are relocated by the replay, not
+ * dereferenced from the candidate list, so with this knob the stream3d lane
+ * forwards historically at the cap ("partial argument set" receipt) instead
+ * of refusing. Default off keeps the historical compute refusal.
+ */
+static uint gsp_sema_gr_stream3d_argfw;
+module_param_named(sema_gr_stream3d_argfw, gsp_sema_gr_stream3d_argfw,
+		   uint, 0644);
+MODULE_PARM_DESC(sema_gr_stream3d_argfw,
+	"1 = forward a stream3d replay at the defer cap despite a degenerate argument fill (GL clear pumpability)");
+
 static void svc_gr_copy_pend_run(struct nv_vgpu_device *vgpu)
 {
 	u32 i, ran = 0;
@@ -44772,6 +44792,37 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			surf_cand_used = true;
 		}
 		/*
+		 * r17 GL-clear pumpability: a candidate pointer that is
+		 * neither a device VA (the GMMU walk's >= SVC_VAS_FLOOR
+		 * space) nor inside the guest RAM window that
+		 * svc_push_pa_ceiling() describes cannot name a page in
+		 * either address model. The beef stream3d window's method
+		 * data decodes as exactly this junk. Counting it as an
+		 * unresolved argument page made the core fill degenerate
+		 * (n_data=1 dropped=20) and refused the CLEAR-bearing
+		 * launch at the defer cap on every pass (r17a). Skip it
+		 * before it can touch dropped/partial: a real operand page
+		 * always lives in one of the two windows. The captured
+		 * surface (low VA, below the ceiling) is unaffected.
+		 */
+		{
+			u64 grfill_ceil = svc_push_pa_ceiling();
+
+			if (!(base >= SVC_VAS_FLOOR) && grfill_ceil &&
+			    base >= grfill_ceil) {
+				static u32 grfill_decoy_log;
+
+				if (grfill_decoy_log < 16u) {
+					grfill_decoy_log++;
+					pr_info("vgsp-gr: GRFILL-DECOY va=0x%llx idx=%u kind=%c (neither guest RAM below 0x%llx nor device VA; operand-word junk, not counted)\n",
+						base, w,
+						is_arg[w] ? 'a' : 'b',
+						grfill_ceil);
+				}
+				continue;
+			}
+		}
+		/*
 		 * r1483: the captured surface's OWN VAS answers its pages
 		 * first (see svc_surf_pre_hvas). The global pin/ledger layers
 		 * are VA-keyed and another client's allocation sits at the
@@ -46766,7 +46817,9 @@ static bool svc_gr_request(struct nv_vgpu_device *vgpu,
 	 */
 	if (svc_fwd_req.gr_arg_partial && !svc_gr_data_stalled &&
 	    !svc_gr_defer_expired(svc_gr_cand.push_va) &&
-	    svc_gr_arg_defer_ok(svc_gr_cand.push_va)) {
+	    svc_gr_arg_defer_ok(svc_gr_cand.push_va) &&
+	    !(READ_ONCE(gsp_sema_gr_stream3d_argfw) &&
+	      svc_fwd_req.gr_stream_3d)) {
 		clear_bit_unlock(SVC_FWD_INFLIGHT, &svc_fwd_state);
 		mutex_unlock(&svc_fwd_lock);
 		svc_gr_busy_defer = true;
@@ -46779,6 +46832,17 @@ static bool svc_gr_request(struct nv_vgpu_device *vgpu,
 				svc_fwd_req.gr_dropped);
 		}
 		return false;
+	}
+	if (READ_ONCE(gsp_sema_gr_stream3d_argfw) &&
+	    svc_fwd_req.gr_arg_partial && svc_fwd_req.gr_stream_3d) {
+		static u32 gr_s3d_argfw_log;
+
+		if (gr_s3d_argfw_log < 32u) {
+			gr_s3d_argfw_log++;
+			pr_warn("vgsp-work: GR forward stream3d arg-override h=0x%x push=0x%llx (stream3d replay: %u unresolved candidate word(s) are decoys; forwarding now)\n",
+				ch->h_object, svc_gr_cand.push_va,
+				svc_fwd_req.gr_dropped);
+		}
 	}
 	/*
 	 * r586: the defer cap expired with argument pages still unresolved -
@@ -46809,7 +46873,9 @@ static bool svc_gr_request(struct nv_vgpu_device *vgpu,
 	 */
 	if (svc_fwd_req.gr_arg_partial && !svc_gr_data_stalled &&
 	    svc_gr_defer_expired(svc_gr_cand.push_va) &&
-	    svc_fwd_req.gr_n_data < svc_fwd_req.gr_dropped) {
+	    svc_fwd_req.gr_n_data < svc_fwd_req.gr_dropped &&
+	    !(READ_ONCE(gsp_sema_gr_stream3d_argfw) &&
+	      svc_fwd_req.gr_stream_3d)) {
 		svc.fwd_gr_refused++;
 		svc.fwd_gr_closed++;
 		if (svc_gr_cand.rel_va) {
