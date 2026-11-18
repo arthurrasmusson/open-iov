@@ -19411,6 +19411,41 @@ module_param_named(sema_gl_mme_draw_iab_vb, gsp_phys_rmcall_gr_mme_draw_iab_vb,
 MODULE_PARM_DESC(sema_gl_mme_draw_iab_vb,
 	"Author a deterministic 24x28 B clip-space triangle list at family+0x400 and bind stream 0 to it for the synthetic DRAW_IAB (fails closed if the family page is absent, unmapped or overlapped; default 0)");
 /*
+ * gl-pe: make the synthetic DRAW_IAB's vertex state self-contained.
+ *
+ * r8e decoded the PE_0 fault: the synthesized DRAW_IAB runs
+ * (mac=0x22) and then GPC0 GPCCLIENT_PE_0 raises FAULT_PTE
+ * ACCESS_TYPE_VIRT_READ @ 0x0.  The PE is the per-TPC primitive
+ * engine (vertex attribute fetch).  The emitted stream-0 bind is
+ * non-zero (0x1580400), so the fault is an attribute selector the
+ * E4 block did not write:
+ *   - a stale ACTIVE descriptor (A3..A15) selecting another enabled
+ *     stream whose replay-context LOCATION_B is 0 (c797/c811
+ *     measured VS3=0x1014/0/0), or
+ *   - an out-of-bounds stream fetch redirected to the unprogrammed
+ *     vertex-fetch substitute: SET_VERTEX_STREAM_SUBSTITUTE_A/B
+ *     (0xf84/0xf88), which the driver programs once at context init
+ *     ("Initialize the substitute address for out of bounds vertex
+ *     fetches", zeroBufferView) and which this replay context has
+ *     never seen, so it is 0.
+ *
+ * The E4 block had two gaps: it writes only A0..A2, and its
+ * SIZE=0x2a0 ends exactly at the last authored byte (a granular
+ * fetch of the last vertex crosses it).
+ * This knob closes both: the authored block gains a 64 B zero tail,
+ * the size covers it (0x2e0), the full 16-entry attribute bank is
+ * written (A1/A3..A15 INACTIVE, so no selector can leave stream 0),
+ * and 0xf84/0xf88 is pointed at the zero tail through the same
+ * relocation pass (the pair class the 3D patch already recognises).
+ * Any residual out-of-bounds fetch then reads zeroes, never VA 0.
+ * Default 0 = the r8e block unchanged.
+ */
+static bool gsp_phys_rmcall_gr_mme_draw_iab_vb_full;
+module_param_named(sema_gl_mme_draw_iab_vb_full,
+		   gsp_phys_rmcall_gr_mme_draw_iab_vb_full, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_draw_iab_vb_full,
+	"Make the synthetic DRAW_IAB vertex state self-contained: full A0..A15 bank (unused attributes INACTIVE), 64 B zero pad after the authored block and SET_VERTEX_STREAM_SUBSTITUTE (0xf84) pointed at it so out-of-bounds vertex fetches cannot fault at VA 0 (needs sema_gl_mme_draw_iab_vb=1; default 0)");
+/*
  * gl-e4trap: pin SA[34] ahead of the synthetic CALL(34).
  *
  * The pin is the C597 pair LOAD_MME_START_ADDRESS_RAM_POINTER(0x11c) <-
@@ -19566,20 +19601,33 @@ static u32 gsp_phys_gr_vs_scan(const struct gsp_phys_gr_submit *req,
 #define GSP_PHYS_DRAW_IAB_VB_OFF	0x400u
 #define GSP_PHYS_DRAW_IAB_VB_STRIDE	28u
 #define GSP_PHYS_DRAW_IAB_VB_FLOATS	(GSP_PHYS_DRAW_IAB_VB_STRIDE / 4u)
+/*
+ * gl-pe: the out-of-bounds vertex-fetch substitute must land in mapped
+ * memory.  The self-contained bind places a zero tail immediately after
+ * the authored vertices and points SET_VERTEX_STREAM_SUBSTITUTE at it;
+ * 64 B covers one 64 B fetch granule at the substitute address.
+ */
+#define GSP_PHYS_DRAW_IAB_VB_PAD	64u
 
 static bool gsp_phys_gr_draw_iab_author_vb(const struct gsp_phys_gr_submit *req,
-					   u64 *base_out, u32 *size_out)
+					   bool full, u64 *base_out,
+					   u32 *size_out, u64 *subst_out)
 {
-	u32 blk[GSP_PHYS_VS_COUNT * GSP_PHYS_DRAW_IAB_VB_FLOATS];
+	u32 blk[(GSP_PHYS_VS_COUNT * GSP_PHYS_DRAW_IAB_VB_FLOATS) +
+		(GSP_PHYS_DRAW_IAB_VB_PAD / 4u)];
+	const u32 words = GSP_PHYS_VS_COUNT * GSP_PHYS_DRAW_IAB_VB_FLOATS;
+	u32 blen = words * 4u;
 	const struct gsp_phys_gr_page *pg = NULL;
 	u64 fam, dst;
 	u32 i, pi;
 
-	if (!req || !req->prog_va || !base_out || !size_out)
+	if (!req || !req->prog_va || !base_out || !size_out || !subst_out)
 		return false;
+	if (full)
+		blen += GSP_PHYS_DRAW_IAB_VB_PAD;
 	fam = req->prog_va & ~(u64)(GSP_PHYS_PAGE_SIZE - 1);
 	dst = fam + GSP_PHYS_DRAW_IAB_VB_OFF;
-	if (GSP_PHYS_DRAW_IAB_VB_OFF + sizeof(blk) > GSP_PHYS_PAGE_SIZE)
+	if (GSP_PHYS_DRAW_IAB_VB_OFF + blen > GSP_PHYS_PAGE_SIZE)
 		return false;
 	for (i = 0; i < GSP_PHYS_VS_COUNT; i++) {
 		u32 v = i % 3u;
@@ -19594,6 +19642,14 @@ static bool gsp_phys_gr_draw_iab_author_vb(const struct gsp_phys_gr_submit *req,
 		row[4] = 0x3f800000u;	/* colour.g */
 		row[5] = 0x3f800000u;	/* colour.b */
 		row[6] = 0x3f800000u;	/* colour.a */
+	}
+	if (full) {
+		/* Zero tail: the OOB vertex-fetch substitute points here. */
+		for (i = words; i < words + GSP_PHYS_DRAW_IAB_VB_PAD / 4u; i++)
+			blk[i] = 0u;
+		*subst_out = dst + words * 4u;
+	} else {
+		*subst_out = 0;
 	}
 	for (pi = 0; pi < req->n_pages; pi++) {
 		if ((req->pages[pi].guest_va &
@@ -19613,17 +19669,16 @@ static bool gsp_phys_gr_draw_iab_author_vb(const struct gsp_phys_gr_submit *req,
 			continue;
 		io = inl->dst_va & (GSP_PHYS_PAGE_SIZE - 1);
 		ie = io + inl->len;
-		if (io < GSP_PHYS_DRAW_IAB_VB_OFF + sizeof(blk) &&
+		if (io < GSP_PHYS_DRAW_IAB_VB_OFF + blen &&
 		    GSP_PHYS_DRAW_IAB_VB_OFF < ie)
 			return false;
 	}
 	if (!pfn_valid((unsigned long)(pg->hpa >> PAGE_SHIFT)))
 		return false;
-	memcpy((u8 *)__va(pg->hpa) + GSP_PHYS_DRAW_IAB_VB_OFF, blk,
-	       sizeof(blk));
+	memcpy((u8 *)__va(pg->hpa) + GSP_PHYS_DRAW_IAB_VB_OFF, blk, blen);
 	dma_wmb();
 	*base_out = dst;
-	*size_out = sizeof(blk);
+	*size_out = blen;
 	return true;
 }
 
@@ -35487,16 +35542,17 @@ gr_page_unmapped:
 		    stream3d && !release && win3d_n) {
 			static u32 draw_iab_done, draw_iab_log, draw_iab_scan_n;
 			u32 budget = READ_ONCE(gsp_phys_rmcall_gr_mme_draw_iab);
-			u32 din[40], dout[40];
+			u32 din[64], dout[64];
 			u32 dn = 0, don = 0, ddrop = 0, drel = 0, drel_exp = 0;
 			u32 ins = win3d_n, r = 0, call0 = 0, call0span = 0;
 			u32 sa_ent[64];
-			u64 sa_mask, dbase = 0;
+			u64 sa_mask, dbase = 0, dsubst = 0;
 			u32 dsz = 0x00100000u, dfmt = 0x1014u;
 			u32 vcall[5], gent = 0, gn = 0, sa_val = 0;
+			u32 awords = 4u;
 			const u32 *gw = NULL;
 			bool dcall = false, vb_ok = false, sa_ok = false;
-			bool sa_from_client = false, pin_sa;
+			bool dfull = false, sa_from_client = false, pin_sa;
 			const char *vsrc = "none";
 
 			if (draw_iab_done >= budget)
@@ -35548,10 +35604,15 @@ gr_page_unmapped:
 				goto draw_iab_done;
 			}
 			if (READ_ONCE(gsp_phys_rmcall_gr_mme_draw_iab_vb) &&
-			    gsp_phys_gr_draw_iab_author_vb(req, &dbase, &dsz)) {
+			    gsp_phys_gr_draw_iab_author_vb(
+				    req,
+				    READ_ONCE(gsp_phys_rmcall_gr_mme_draw_iab_vb_full),
+				    &dbase, &dsz, &dsubst)) {
 				dfmt = 0x101cu;
 				vb_ok = true;
 				vsrc = "auth";
+				dfull = READ_ONCE(gsp_phys_rmcall_gr_mme_draw_iab_vb_full) &&
+					dsubst != 0;
 			}
 			if (!vb_ok && gsp_sema_gl_vs_call(vcall) &&
 			    !vcall[1] && !vcall[3] && vcall[4] >= 0x1000u &&
@@ -35628,12 +35689,28 @@ gr_page_unmapped:
 				din[dn++] = 34u;
 				din[dn++] = sa_val;
 			}
-			/* attributes the EGL window lacks + stream bind */
-			din[dn++] = (1u << 29) | (3u << 16) |
-				    ((0x1160u >> 2) & 0xfffu);
-			din[dn++] = 0x38400000u;	/* A0 R32G32 float, off 0 */
-			din[dn++] = 0x38200040u;	/* A1 inactive */
-			din[dn++] = 0x38200600u;	/* A2 float4, off 12 */
+			/*
+			 * gl-pe: normally the client's own A0..A2 triple is
+			 * re-emitted (the r1573 working shape).  The full
+			 * bank additionally writes A3..A15 INACTIVE so a
+			 * stale ACTIVE descriptor from the replay context
+			 * can neither fetch an offset outside the authored
+			 * stream nor select another (zero-location) stream
+			 * - the r8e PE_0 VA-0 class.
+			 */
+			awords = dfull ? 17u : 4u;
+			{
+				u32 a0 = dn;
+
+				din[dn++] = (1u << 29) |
+					    ((awords - 1u) << 16) |
+					    ((0x1160u >> 2) & 0xfffu);
+				din[dn++] = 0x38400000u; /* A0 R32G32B32, off 0 */
+				din[dn++] = 0x38200040u; /* A1 inactive */
+				din[dn++] = 0x38200600u; /* A2 float4, off 12 */
+				while (dn < a0 + awords)
+					din[dn++] = 0x38200040u; /* A3..A15 inactive */
+			}
 			din[dn++] = (1u << 29) | (3u << 16) |
 				    ((0x1c00u >> 2) & 0xfffu);
 			din[dn++] = dfmt;
@@ -35644,6 +35721,20 @@ gr_page_unmapped:
 				    ((0x600u >> 2) & 0xfffu);
 			din[dn++] = 0u;
 			din[dn++] = dsz;
+			/*
+			 * gl-pe: point the out-of-bounds vertex-fetch
+			 * substitute at the zero tail.  The 3D window patch
+			 * already recognises the 0xf84 [upper, lower] pair
+			 * and fails closed when the page cannot be mapped,
+			 * so this cannot publish a raw client VA.
+			 */
+			if (dfull) {
+				din[dn++] = (1u << 29) | (2u << 16) |
+					    ((0xf84u >> 2) & 0xfffu);
+				din[dn++] = (u32)(dsubst >> 32) & 0xffu;
+				din[dn++] = (u32)dsubst & 0xfffffffcU;
+				drel_exp++;
+			}
 			if (dcall) {
 				din[dn++] = (5u << 29) | (5u << 16) |
 					    ((0x3810u >> 2) & 0xfffu);
@@ -35722,7 +35813,7 @@ gr_page_unmapped:
 				}
 			}
 			{
-				u32 b = (pin_sa ? 3u : 0u) + 6u;
+				u32 b = (pin_sa ? 3u : 0u) + awords + 2u;
 
 				ins = call0 + call0span;
 				memmove(&stream_patch[ins + don],
@@ -35734,16 +35825,42 @@ gr_page_unmapped:
 				draw_iab_done++;
 				if (draw_iab_log < 16u) {
 					draw_iab_log++;
-					pr_info("vgsp-gr: MME-DRAW-IAB-SYNTH base=0x%llx size=0x%x fmt=0x%x src=%s call=%u pin=%u sa34=0x%x va=%02x:%08x words=%u at=%u window=%u reloc=%u/%u h=0x%x push=0x%llx\n",
+					pr_info("vgsp-gr: MME-DRAW-IAB-SYNTH base=0x%llx size=0x%x fmt=0x%x src=%s call=%u pin=%u full=%u sa34=0x%x va=%02x:%08x subst=%02x:%08x words=%u at=%u window=%u reloc=%u/%u h=0x%x push=0x%llx\n",
 						(unsigned long long)dbase,
 						dsz, dfmt, vsrc,
 						dcall ? 1u : 0u,
-						pin_sa ? 1u : 0u, sa_val,
+						pin_sa ? 1u : 0u,
+						dfull ? 1u : 0u, sa_val,
 						dout[b] & 0xffu,
 						dout[b + 1] & 0xfffffffcU,
+						dout[b + 6] & 0xffu,
+						dout[b + 7] & 0xfffffffcU,
 						don, ins, win3d_n,
 						drel, drel_exp,
 						req->h_object, req->push_va);
+				}
+				/*
+				 * gl-pe: the engine-side proof of the emitted
+				 * bind.  The relocated words are what the
+				 * stream carries; with full=1 the substitute
+				 * pair follows the size run.
+				 */
+				if (dfull && draw_iab_log <= 6u) {
+					u32 k = (pin_sa ? 3u : 0u);
+
+					pr_info("vgsp-gr: MME-DRAW-IAB-DBG hand h=0x%x push=0x%llx A[0..15]=%08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x VS0=%08x/%08x/%08x SZ0=%08x/%08x SUBST=%08x/%08x\n",
+						req->h_object, req->push_va,
+						dout[k + 1], dout[k + 2],
+						dout[k + 3], dout[k + 4],
+						dout[k + 5], dout[k + 6],
+						dout[k + 7], dout[k + 8],
+						dout[k + 9], dout[k + 10],
+						dout[k + 11], dout[k + 12],
+						dout[k + 13], dout[k + 14],
+						dout[k + 15], dout[k + 16],
+						dout[b - 1], dout[b], dout[b + 1],
+						dout[b + 3], dout[b + 4],
+						dout[b + 6], dout[b + 7]);
 				}
 			}
 draw_iab_done:

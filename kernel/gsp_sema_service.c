@@ -29619,6 +29619,104 @@ MODULE_PARM_DESC(sema_ddx_reset_clear,
 	"Clear the DDX post-reset latch after the follower applies the new generation's slot-0 value (default 1)");
 
 /*
+ * r1780 round-9 (X/DDX notifier lane).
+ *
+ * The DDX's IdleChannel arms the class-2d NvNotification at slot 11 of its
+ * nvPush notifier block (GPU VA 0x1200000b0 in the live runs; status u16 at
+ * +0x0e) and then waits for status == DONE_SUCCESS (0x0000).  On hardware
+ * the GPU writes the 16-byte NvNotification (timeStamp, info32, info16,
+ * status) when the push that carried SET_NOTIFY_A/B (0x104/0x108) and
+ * NOTIFY (0x10c) on subchannel 3 retires.  The emulation authors it in
+ * svc_notify2d_write(), but only when the pump decodes that push.
+ *
+ * In the r8x generation the push that arms the notifier is the client's
+ * 1524-byte main push at VA 0x120010004, and the resolver reads it as
+ * unreadable (sema-pushdec ... src=2 pa=0xa10004 unreadable=1 first8=0;
+ * "stalled VA #2"), so the decode path never reaches the NOTIFY.  The
+ * periodic fallbacks (svc_notify2d_keepalive slots 1..3,
+ * svc_client_slot_sweep 0x8000 records) run once per service pass, and a
+ * pass can take seconds (discovery rebuild lat=6.9-7.2 s, plus the PMA
+ * scrub), longer than the client's 3 s NV_PUSH_NOTIFIER_SHORT_TIMEOUT.  The
+ * wait then prints "WAIT (2, 8, 0x8000, GET, PUT)" (short timeout, GET one
+ * behind) and, once the tracker catches up, "WAIT (0, 8, 0x8000, GET, GET)"
+ * (PUT == GET, status still IN_PROGRESS); nvPushWaitForNotifier() then
+ * forces the status to DONE_SUCCESS itself and the frame costs 3 s.
+ *
+ * The tracker follower is independent of that unreadable main push: it
+ * reads the client's C36F segment and applies the client's own release
+ * payload forward-only with a read-back proof.  At that instant the
+ * client's main.putOffset has advanced past the whole submission (the
+ * tracker release is the last push of the kick), so the GPU would have
+ * written the armed notifier.  Complete it there.
+ *
+ * This is forward-only, not fabricated: it runs only after a proven apply
+ * of the client's own payload (the client's PUT advanced), writes only a
+ * record that the client itself armed (status == 0x8000) and never writes
+ * slot 0 - the nvPush ERROR notifier (0xFFFF there is a channel error,
+ * CONT.457) - and never writes 0xFFFF anywhere.  Default 1; 0 = r8x.
+ */
+static bool gsp_sema_ddx_notif_retire = true;
+module_param_named(sema_ddx_notif_retire, gsp_sema_ddx_notif_retire, bool,
+		   0644);
+MODULE_PARM_DESC(sema_ddx_notif_retire,
+	"Complete the DDX channel's armed NvNotification at the moment the client's own tracker release is retired (default 1)");
+
+/*
+ * r1780 round-9 (DDX lane cadence).  The follower ran only inside
+ * svc_pump_channels(), which is after the pass's scrub/probe work: r8x2
+ * measured a 4 s pass in which the client's kick (already written in the
+ * segment) was applied only at the end, 4 s after the previous apply, so
+ * the client's 3 s idle expired.  Run the same bounded, idempotent,
+ * forward-only follower at the top of the pass as well, before the scrub
+ * and the discovery rebuild, so a kick written during the previous pass is
+ * applied (and its notifier retired) as soon as the next pass starts.
+ * Default 1; 0 = pump-only (r8x2).
+ */
+static bool gsp_sema_ddx_quick = true;
+module_param_named(sema_ddx_quick, gsp_sema_ddx_quick, bool, 0644);
+MODULE_PARM_DESC(sema_ddx_quick,
+	"Run the DDX tracker follower at the top of the service pass, before the scrub/rebuild (default 1)");
+
+/*
+ * r1780 round-9 (rebuild hold).  svc_rebuild() scans guest RAM for 5-7 s
+ * inside the single service pass and runs before the pump, so a DDX kick
+ * that arrives during the scan is not applied until it finishes: longer
+ * than the client's 3 s idle short-timeout even though page identity and
+ * the post-reset latch are correct (r8x: gen-2 slot 5 applied, rebuild #9
+ * lat=6956 ms, slot 6 only after it).  While the DDX lane applied a
+ * release within this window, defer the periodic discovery rebuild.  The
+ * window is rolling (every apply refreshes it) and capped by
+ * sema_ddx_rebuild_hold_max_ms since the last real rebuild, so discovery
+ * can never starve; a session flush or a missing session/direct base still
+ * rebuilds immediately.  The hold only defers the scan, never a release
+ * apply.  0 = r8x behaviour (rebuild every 10 s unconditionally).
+ */
+static unsigned int gsp_sema_ddx_rebuild_hold_ms = 60000;
+module_param_named(sema_ddx_rebuild_hold_ms, gsp_sema_ddx_rebuild_hold_ms,
+		   uint, 0644);
+MODULE_PARM_DESC(sema_ddx_rebuild_hold_ms,
+	"Defer the periodic discovery rebuild while a DDX follower applied within this many ms (default 60000; 0 = rebuild every 10 s)");
+static unsigned int gsp_sema_ddx_rebuild_hold_max_ms = 120000;
+module_param_named(sema_ddx_rebuild_hold_max_ms,
+		   gsp_sema_ddx_rebuild_hold_max_ms, uint, 0644);
+MODULE_PARM_DESC(sema_ddx_rebuild_hold_max_ms,
+	"Absolute cap on the DDX rebuild hold since the last rebuild (default 120000 ms; 0 = no cap)");
+
+/*
+ * r1780 round-9: the full-RAM fast sweep is an accelerator for releases
+ * whose VA->PA pair was just injected.  While the DDX lane is active it is
+ * not needed (the DDX releases come from its own segment through the
+ * follower) and it can add seconds to a pass.  Skip it for this guest
+ * while the hold is active; it resumes on the first idle pass.  Default 1;
+ * 0 = always sweep.
+ */
+static bool gsp_sema_ddx_hold_heavy = true;
+module_param_named(sema_ddx_hold_heavy, gsp_sema_ddx_hold_heavy, bool,
+		   0644);
+MODULE_PARM_DESC(sema_ddx_hold_heavy,
+	"Skip the full-RAM fast sweep for a guest while the DDX lane is active (default 1)");
+
+/*
  * r1780 round-4 (declared-latch lifetime).  The declared FBMEM USERD is the
  * driver's allocation site, not necessarily the page it writes: CONT.405
  * measured the live GP_PUT/GP_GET at the RM's BAR1 alias while the declared
@@ -30327,6 +30425,96 @@ static bool svc_ddx_seg_anchor(struct nv_vgpu_device *vgpu,
  * the client's 3 s short-timeout to a WAIT/Failed-to-idle in the r7x log.
  */
 static u64 svc_ddx_applied;
+static unsigned long svc_ddx_last_apply;
+
+/*
+ * r1780 round-9 (X/DDX notifier lane): NvNotification layout
+ * (nvgputypes.h) is 16 bytes: timeStamp u64 @0, info32 @8, info16 @12,
+ * status u16 @14.  The nvPush notifier block (the RM's errorNotifierMem,
+ * which is the same allocation nvPush maps for all its notifiers) lays out
+ * the internal slots first: raw 0 = error notifier, 1 = work-submit token,
+ * 2 = key rotation, 3..10 = per-subdevice submission tokens, 11+ = the
+ * client's notifier indices (raw = index*numSubDevices + sd + 11).  The
+ * DDX's class-2d notification is raw 11 (VA ...0b0) and its nvPush
+ * work-submission token is raw 3 (VA ...030); both are armed by the client
+ * and both are polled by nvPushWaitForNotifier.  Slot 0 is the ERROR
+ * notifier: 0xFFFF there is a channel error, so it is never written here.
+ */
+#define SVC_DDX_NOTIFY_SIZE	16u
+#define SVC_DDX_NOTIFY_STATUS	14u
+#define SVC_DDX_NOTIFY_TOKEN	(3u * SVC_DDX_NOTIFY_SIZE)
+#define SVC_DDX_NOTIFY_CLIENT	(11u * SVC_DDX_NOTIFY_SIZE)
+#define SVC_DDX_NOTIFY_INPROGRESS	0x8000u
+
+static u64 svc_ddx_notif_n;
+
+/*
+ * Complete the DDX channel's armed notifiers at the moment the client's own
+ * tracker release was retired (see sema_ddx_notif_retire).  `get_bytes` is
+ * the applied payload's GET in bytes (the client's main.putOffset) for the
+ * receipt only.  The record is addressed through the channel's registered
+ * notifier block; the block is page-aligned and the client's notifier VAs
+ * are its first page (VA 0x120000000 in the live runs), so the VA's low 12
+ * bits are the record offset.  Every write is preceded by an exact 0x8000
+ * read and followed by a status read-back; nothing else is touched.
+ */
+static void svc_ddx_notif_retire(struct nv_vgpu_device *vgpu,
+				 struct svc_channel *ch, u32 get_bytes)
+{
+	u32 offs[3];
+	int n = 0, i;
+	u64 ts;
+
+	if (!gsp_sema_ddx_notif_retire || !ch || ch->engine_type)
+		return;
+	if ((ch->h_object & 0xff000000u) != 0x01000000u)
+		return;
+	if (!ch->notifier_pa)
+		return;
+
+	/* The client's own SET_NOTIFY target, when the decode captured it. */
+	if (ch->notify2d_va) {
+		u32 o = (u32)(ch->notify2d_va & (SEMA_PAGE_SIZE - 1));
+
+		if (o && o + SVC_DDX_NOTIFY_SIZE <= SEMA_PAGE_SIZE)
+			offs[n++] = o;
+	}
+	/* nvPush's own work-submission token (raw 3) ... */
+	offs[n++] = SVC_DDX_NOTIFY_TOKEN;
+	/* ... and the first client notifier (raw 11) when no VA was captured. */
+	if (!ch->notify2d_va)
+		offs[n++] = SVC_DDX_NOTIFY_CLIENT;
+
+	ts = ktime_get_real_ns();
+	for (i = 0; i < n; i++) {
+		u64 pa = ch->notifier_pa + offs[i];
+		u8 nw[SVC_DDX_NOTIFY_SIZE];
+		u16 st = 0, rb = 0;
+
+		if (i && ch->notify2d_va &&
+		    offs[i] == (u32)(ch->notify2d_va & (SEMA_PAGE_SIZE - 1)))
+			continue;	/* same record as entry 0 */
+		if (svc_read_ap(vgpu, pa + SVC_DDX_NOTIFY_STATUS,
+				ch->notifier_as, &st, sizeof(st)))
+			continue;
+		if (st != SVC_DDX_NOTIFY_INPROGRESS)
+			continue;	/* not armed: the GPU writes nothing */
+		memset(nw, 0, sizeof(nw));
+		memcpy(nw, &ts, sizeof(ts));
+		if (svc_write_ap(vgpu, pa, ch->notifier_as, nw, sizeof(nw)))
+			continue;
+		if (svc_read_ap(vgpu, pa + SVC_DDX_NOTIFY_STATUS,
+				ch->notifier_as, &rb, sizeof(rb)) || rb)
+			continue;
+		gsp_rm_post_channel_event(vgpu, ch->h_object);
+		svc_ddx_notif_n++;
+		if (gsp_sema_dbg &&
+		    (svc_ddx_notif_n <= 48 || !(svc_ddx_notif_n & 1023)))
+			pr_info("sema-ddx: notif-retire h=0x%x slot=%u pa=0x%llx get=0x%x (client release retired; 0x8000 -> 0)\n",
+				ch->h_object, offs[i] / SVC_DDX_NOTIFY_SIZE,
+				pa, get_bytes);
+	}
+}
 
 static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 				   struct svc_channel *ch, u64 ring_pa,
@@ -30517,6 +30705,7 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 
 			ch->ddx_follow_n++;
 			svc_ddx_applied++;
+			svc_ddx_last_apply = jiffies;
 			ch->ddx_follow_va = ch->ddx_cache_va;
 			ch->ddx_follow_pay = ch->ddx_cache_payload;
 			expect = (((ch->ddx_cache_payload >> 18) & 0x3fffu) +
@@ -30553,6 +30742,20 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 			    ch->ddx_reset && gidx == 0 &&
 			    !prc && back == ch->ddx_cache_payload)
 				ch->ddx_reset = false;
+			/*
+			 * r1780 round-9 (X/DDX notifier lane): the
+			 * client's own release payload has been applied
+			 * and read back, so its main.putOffset advanced
+			 * past this submission and the GPU would have
+			 * completed the notifier the submission armed.
+			 * Complete it now (forward-only; only a record
+			 * reading 0x8000; slot 0 is never touched) so the
+			 * client's 3 s wait does not depend on the pump
+			 * decoding the (unreadable) main push or on the
+			 * once-per-pass sweep.
+			 */
+			if (!prc && back == ch->ddx_cache_payload)
+				svc_ddx_notif_retire(vgpu, ch, back);
 			if (ch->ddx_follow_log < 32) {
 				ch->ddx_follow_log++;
 				pr_info("sema-ddx: follow h=0x%x slot=%u va=0x%llx pay=0x%x get=%u gp=%u back=0x%x pa=0x%llx ap=%u rc=%d reset=%d proven=%d\n",
@@ -30566,6 +30769,64 @@ next:
 		ch->ddx_seg_off = (off + 24u >= span) ? 0 : off + 24u;
 	}
 	svc_ddx_state_store(vgpu, ch);
+}
+
+/*
+ * r1780 round-9 (DDX lane cadence): run the follower once at the top of the
+ * service pass, before the scrub/probes/rebuild.  The follower is bounded
+ * (8 slot probes), idempotent and forward-only, and persists its state
+ * through svc_ddx_state_store(), so the pump's later call simply continues
+ * from the new word.  Snapshot the DDX channels under the lock exactly like
+ * svc_client_slot_sweep() does, then run outside it.
+ */
+static void svc_ddx_quick_pass(struct nv_vgpu_device *vgpu)
+{
+	/*
+	 * Service-thread only (like svc_pump_channels' snapshot): static to
+	 * keep a large struct off the kthread stack.
+	 */
+	static struct svc_channel loc[4];
+	unsigned long flags;
+	int i, n = 0;
+
+	if (!gsp_sema_ddx_quick || !gsp_sema_ddx_tracker_follow)
+		return;
+	spin_lock_irqsave(&svc.chan_lock, flags);
+	for (i = 0; i < SVC_MAX_CHANNELS && n < ARRAY_SIZE(loc); i++) {
+		struct svc_channel *c = &svc.chan[i];
+
+		if (!c->valid || c->vgpu != vgpu || c->engine_type)
+			continue;
+		if ((c->h_object & 0xff000000u) != 0x01000000u)
+			continue;
+		loc[n++] = *c;
+	}
+	spin_unlock_irqrestore(&svc.chan_lock, flags);
+
+	for (i = 0; i < n; i++)
+		svc_ddx_tracker_follow(vgpu, &loc[i], 0, -1);
+}
+
+/*
+ * r1780 round-9 (rebuild hold): true while the DDX lane applied a release
+ * within sema_ddx_rebuild_hold_ms, capped by
+ * sema_ddx_rebuild_hold_max_ms since the guest's last real rebuild.  A
+ * scheduling hint only: it defers the discovery scan, never an apply.
+ */
+static bool svc_ddx_lane_active(const struct svc_guest_sess *sess)
+{
+	unsigned long hold, cap;
+
+	if (!svc_ddx_last_apply)
+		return false;
+	hold = msecs_to_jiffies(gsp_sema_ddx_rebuild_hold_ms);
+	if (!hold || !time_before(jiffies, svc_ddx_last_apply + hold))
+		return false;
+	cap = msecs_to_jiffies(gsp_sema_ddx_rebuild_hold_max_ms);
+	if (cap && sess &&
+	    time_after_eq(jiffies, (unsigned long)sess->last_build + cap))
+		return false;
+	return true;
 }
 
 /*
@@ -55038,6 +55299,7 @@ static int svc_thread(void *arg)
 		for (g = 0; g < n_vgpus; g++) {
 			struct svc_guest_sess *sess;
 			u64 done_before, ddx_before;
+			bool hold_rebuild;
 
 			vgpu = vgpus[g];
 			svc_shared_hold(vgpu);	/* CONT.36: GL slot-word keeper */
@@ -55045,6 +55307,14 @@ static int svc_thread(void *arg)
 			 * on every pass, not only when a completion is being
 			 * processed (see svc_client_slot_sweep). */
 			svc_client_slot_sweep(vgpu);
+			/*
+			 * r1780 round-9: service the DDX tracker lane before
+			 * the scrub and the discovery rebuild, so a kick the
+			 * client wrote during the previous pass is applied (and
+			 * its notifier retired) at the top of this one instead
+			 * of after seconds of unrelated work.
+			 */
+			svc_ddx_quick_pass(vgpu);
 			svc_handle_probe(vgpu);
 			svc_handle_walk_probe(vgpu);
 			svc_handle_chan_dump(vgpu);
@@ -55059,14 +55329,23 @@ static int svc_thread(void *arg)
 			 * svc_rebuild() publishes (svc.last_build).
 			 */
 			sess = svc_guest_get(vgpu, true);
+			hold_rebuild = svc_ddx_lane_active(sess);
 			if (svc_sess_flush || !svc.direct_base ||
 			    !sess ||
-			    time_after(jiffies,
-				       (unsigned long)(sess->last_build +
-						       10 * HZ))) {
+			    (time_after(jiffies,
+					(unsigned long)(sess->last_build +
+							10 * HZ)) &&
+			     !hold_rebuild)) {
 				svc_rebuild(vgpu);
 				if (sess)
 					sess->last_build = svc.last_build;
+			} else if (hold_rebuild && sess &&
+				   time_after(jiffies,
+					      (unsigned long)(sess->last_build +
+							      10 * HZ))) {
+				pr_info_ratelimited("sema-svc: rebuild deferred (DDX active, hold %u ms, cap %u ms)\n",
+						    gsp_sema_ddx_rebuild_hold_ms,
+						    gsp_sema_ddx_rebuild_hold_max_ms);
 			}
 
 			/*
@@ -55122,9 +55401,17 @@ static int svc_thread(void *arg)
 			 * applicable: run the fast sliced sweep while the
 			 * forced window is open (the pump's stall path also
 			 * uses it).
+			 *
+			 * r1780 round-9: while the DDX lane is active this
+			 * accelerator is not needed (its releases come from
+			 * its own segment through the follower) and a slice
+			 * can add seconds to the pass; skip it until the
+			 * lane goes idle.
 			 */
 			if (time_before(jiffies,
-					(unsigned long)svc.fast_force_until))
+					(unsigned long)svc.fast_force_until) &&
+			    !(gsp_sema_ddx_hold_heavy &&
+			      svc_ddx_lane_active(sess)))
 				svc_apply_sweep_slice(vgpu);
 		}
 
