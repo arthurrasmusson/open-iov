@@ -30421,8 +30421,17 @@ static void gsp_phys_gr_wit_capture(const struct gsp_phys_gr_submit *req)
 	 * pre-doorbell timing (after every module-side writer) makes the
 	 * baseline the guest content the engine starts from.
 	 */
-	for (k = 0; req && k < req->n_data; k++)
+	for (k = 0; req && k < req->n_data; k++) {
 		gsp_phys_gr_wit_note(req->data[k].va, req->data[k].hpa);
+		/*
+		 * r18: the GL/pixel readback path (CE copy-in/copy-out)
+		 * reads a captured-surface source through the HPA the
+		 * bounce writeback will target, not the VA-keyed pin chain.
+		 * Restricted to the captured surface span inside the note.
+		 */
+		gsp_sema_gr_surf_engine_note(req->data[k].va,
+					     req->data[k].hpa);
+	}
 	/*
 	 * eng72: also witness the launch's operand pages (req->pages: the
 	 * program/RT/surface alias pages). The DRAW_IAB's render target is
@@ -32454,6 +32463,14 @@ static bool gsp_phys_gr_surface_alias_locked(const struct gsp_phys_gr_submit *re
 					hpa = r.hpa;
 				}
 			}
+			/*
+			 * r18: the copy paths must read the captured
+			 * surface's D2H source through the same HPA this
+			 * alias PTE names; the VA-keyed pin chain can hold
+			 * the guest's own duplicate page for the same VA.
+			 */
+			if (k < npages)
+				gsp_sema_gr_surf_engine_note(pv, hpa);
 			put_unaligned_le64(
 				gsp_phys_rmcall_pte(hpa),
 				pt + (size_t)(GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES *

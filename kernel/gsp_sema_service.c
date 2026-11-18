@@ -15477,6 +15477,20 @@ static int svc_copy_inline(struct nv_vgpu_device *vgpu, u64 dst, u32 aperture,
 /* r402: read-only resolver probe (defined with the GR fill diagnostics). */
 static const char *svc_gr_src_probe(struct nv_vgpu_device *vgpu, u64 va,
 				    u64 *pa_out, u32 *ap_out);
+
+/*
+ * r18 (GL pixel gate, last link): the captured render target's pages are
+ * resolved through the LAUNCH's engine mapping - the HPA the booter wired
+ * into the alias PTEs / the bounce record's writeback target - instead of
+ * the generic VA-keyed pin chain. The chain can answer the guest's own
+ * duplicate page for the same VA (the dual-PA class), which is how the
+ * client's D2H readback returned zeros while the engine's page held the
+ * clear colour. Defined with the surface-rec code below.
+ */
+static bool svc_surf_copy_page(u64 va, u64 *pa_out, u32 *ap_out,
+			       u64 *hpa_out);
+static int svc_read_copy_src(struct nv_vgpu_device *vgpu, u64 va, void *buf,
+			     size_t len);
 static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 		    u32 dst_phys, u32 dst_aperture, u32 src_phys, u32 src_aperture,
 		    u64 *done_out, u32 rows, u32 dpitch, u32 spitch,
@@ -15535,6 +15549,9 @@ static int svc_copy_1d(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t tot
 	u32 dst_prov = 0, src_prov = 0;
 	bool bigcopy_this = false;
 	bool audit = total >= SVC_COPY_AUDIT_MIN;
+	/* r18: the source is a captured-surface page read via the launch HPA. */
+	bool src_surf_hpa = false;
+	u64 src_surf_addr = 0;
 	u8 *snap = NULL;
 	static u64 bigcopy_log;
 	static u32 shadow_dst_log;	/* r614 diag: shadow-lane dst witness */
@@ -15757,8 +15774,32 @@ static int svc_copy_1d(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t tot
 	if (!src_phys) {
 		u64 pa;
 		u32 aper;
+		u64 spa = 0, shpa = 0;
+		u32 sap = 0;
 
-		if (svc_vas_has(src)) {
+		/*
+		 * r18 (GL pixel gate, last link): a copy whose source is a
+		 * page of the captured render target reads the page the
+		 * ENGINE wrote, not whatever the VA-keyed pin chain answers
+		 * for the same VA. The client's D2H readback is exactly this
+		 * class: the chain answered the guest's own duplicate page
+		 * (zeros) while the launch's store landed on a different
+		 * page (r17c). See svc_surf_copy_page.
+		 */
+		if (svc_surf_copy_page(src, &spa, &sap, &shpa)) {
+			if (shpa) {
+				src_surf_hpa = true;
+				src_surf_addr = shpa;
+				src = src_orig;
+				src_aperture = CE_APERTURE_SYS;
+			} else {
+				src = spa;
+				src_aperture = (sap == SVC_APERTURE_FB) ?
+					CE_APERTURE_VID : CE_APERTURE_SYS;
+			}
+			src_prov = 7;	/* r18: captured-surface engine mapping */
+			src_virt = true;
+		} else if (svc_vas_has(src)) {
 			src_shadow = true;
 		} else if (src_orig >= SVC_VAS_FLOOR &&
 			   !svc_ledger_lookup(src, &pa, &aper)) {
@@ -15885,6 +15926,8 @@ static int svc_copy_1d(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t tot
 		bigcopy_this = true;
 		if (src_shadow) {
 			svc_vas_read(src_orig, sb, sizeof(sb));
+		} else if (src_surf_hpa) {
+			memcpy(sb, (u8 *)__va(src_surf_addr), sizeof(sb));
 		} else if (src_aperture == CE_APERTURE_VID) {
 			u8 *base = vgpu->bars[1].vaddr;
 
@@ -15969,6 +16012,7 @@ static int svc_copy_1d(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t tot
 	 * no engine-reachable address, so they are never forwarding candidates.
 	 */
 	if (!svc_fwd_cand.valid && !src_shadow && !dst_shadow &&
+	    !src_surf_hpa &&
 	    total >= 1 && total <= SEMA_PAGE_SIZE && !(total & 3)) {
 		u64 src_page = src & ~(u64)(SEMA_PAGE_SIZE - 1);
 		u64 dst_page = dst & ~(u64)(SEMA_PAGE_SIZE - 1);
@@ -16167,7 +16211,31 @@ static int svc_copy_1d(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t tot
 			u32 aper = 0;
 			u64 lpa = 0;
 			u32 lap = 0;
+			u64 spa = 0, shpa = 0;
+			u32 sap = 0;
 
+			/*
+			 * r18: a captured-surface page reads the launch's
+			 * engine mapping (alias PTE / bounce writeback HPA),
+			 * never the same-VA duplicate the pin chain holds.
+			 */
+			if (svc_surf_copy_page(src_orig + o, &spa, &sap,
+					       &shpa)) {
+				if (shpa) {
+					memcpy(bounce, (u8 *)__va(shpa), chunk);
+				} else if (sap == SVC_APERTURE_FB) {
+					u8 *base = vgpu->bars[1].vaddr;
+
+					if (!base ||
+					    spa + chunk >
+					    svc_fb_shadow_size(vgpu))
+						SVC_COPY_TRUNC_RET(-EINVAL);
+					memcpy(bounce, base + spa, chunk);
+				} else if (svc_read(vgpu, spa, bounce, chunk)) {
+					SVC_COPY_TRUNC_RET(-EIO);
+				}
+				goto src_page_done;
+			}
 			/*
 			 * r375: the landing table is the read-after-write
 			 * authority for device VAs (see the top-level src
@@ -16246,7 +16314,7 @@ static int svc_copy_1d(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t tot
 			if (svc_read(vgpu, src + o, bounce, chunk))
 				SVC_COPY_TRUNC_RET(-EIO);
 		}
-
+src_page_done:
 		/*
 		 * r367 TABLE-COPY witness: a page-table page/entry copy is
 		 * the guest's authoritative table content; dump the carried
@@ -43170,6 +43238,193 @@ bool gsp_sema_gr_surf_recs(u64 *va, u32 *n)
 	return true;
 }
 
+/*
+ * r18 (GL pixel gate, last link): the launch's ENGINE page for the captured
+ * render target.
+ *
+ * The captured-surface rec set (gsp_sema_gr_surf_recs) tracks where the
+ * engine's stores landed, and the booter rebuilds the surface alias from the
+ * launch's own HPAs, but the client's D2H readback (svc_copy_1d's low-VA
+ * source path and the utilsweep CE copy-out) resolved the surface VA through
+ * the generic VA-keyed pin chain and read the guest's own duplicate page for
+ * the same VA (r17c: copy-out src=0x120217000 -> pa=0x120c95000, zeros,
+ * while the engine wrote hpa=0x2de822000, red). A reader must read exactly
+ * the page the engine wrote or the engine's output is invisible.
+ *
+ * The booter records the (surface VA -> engine HPA) pair it actually wired
+ * (alias PTE / bounce record writeback target) here, scoped to the captured
+ * surface span. The copy paths consult this table first, then fall back to
+ * the trusted surface resolver (owner VAS), then to the historical chain.
+ * The table is per captured VA (reset when the capture names a new surface,
+ * upserted by VA so a re-created allocation's rebuild replaces its pages).
+ */
+struct svc_surf_engine_page {
+	u64 va;
+	u64 hpa;
+};
+static struct svc_surf_engine_page svc_surf_engine[SVC_GR_SURF_TRACK_MAX];
+static u32 svc_surf_engine_n;
+static u64 svc_surf_engine_span_va;
+static u32 svc_surf_engine_log;
+static u32 svc_surf_engine_on = 1;
+module_param_named(sema_gl_surf_readback, svc_surf_engine_on, uint, 0644);
+MODULE_PARM_DESC(sema_gl_surf_readback,
+	"r18: resolve captured-surface VAs in the CE copy-in/copy-out through the launch's engine mapping (alias PTE / bounce writeback HPA) before the VA-keyed pin chain (default 1; 0 = legacy readback for A/B)");
+
+void gsp_sema_gr_surf_engine_note(u64 va, u64 hpa)
+{
+	u64 sva = 0;
+	u32 sn = 0, i, n;
+	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
+
+	if (!READ_ONCE(svc_surf_engine_on))
+		return;
+	if (!page || !hpa)
+		return;
+	if (!gsp_sema_surf_va_get(&sva, &sn) || !sva || !sn)
+		return;
+	if (page < sva || page >= sva + ((u64)sn << 12))
+		return;		/* not the captured surface's page */
+	if (READ_ONCE(svc_surf_engine_span_va) != sva) {
+		/* A new capture: forget the previous surface's pages. */
+		WRITE_ONCE(svc_surf_engine_n, 0);
+		WRITE_ONCE(svc_surf_engine_span_va, sva);
+	}
+	hpa &= ~(u64)(SEMA_PAGE_SIZE - 1);
+	n = READ_ONCE(svc_surf_engine_n);
+	for (i = 0; i < n; i++) {
+		if (svc_surf_engine[i].va == page) {
+			WRITE_ONCE(svc_surf_engine[i].hpa, hpa);
+			return;
+		}
+	}
+	if (n >= ARRAY_SIZE(svc_surf_engine))
+		return;
+	svc_surf_engine[n].va = page;
+	WRITE_ONCE(svc_surf_engine[n].hpa, hpa);
+	WRITE_ONCE(svc_surf_engine_n, n + 1);
+	if (svc_surf_engine_log < 8u) {
+		svc_surf_engine_log++;
+		pr_info("vgsp-sema: SURF-ENGINE note va=0x%llx hpa=0x%llx (page %u of the captured surface's engine mapping)\n",
+			page, hpa, n + 1u);
+	}
+}
+
+/* Read-only lookup of the launch's engine HPA for a captured-surface VA. */
+static bool svc_surf_engine_lookup(u64 va, u64 *hpa_out)
+{
+	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
+	u32 i, n = READ_ONCE(svc_surf_engine_n);
+	u64 h;
+
+	for (i = 0; i < n; i++) {
+		if (svc_surf_engine[i].va != page)
+			continue;
+		h = READ_ONCE(svc_surf_engine[i].hpa);
+		if (!h)
+			return false;
+		*hpa_out = h + (va & (SEMA_PAGE_SIZE - 1));
+		return true;
+	}
+	return false;
+}
+
+/*
+ * r18: one captured-surface page for the copy paths. Priority:
+ *  1. the launch's engine mapping (the HPA the engine's stores landed on),
+ *  2. the trusted surface resolver (the captured bind's owner VAS; live
+ *     page tables, used when a boot carries no recorded engine page, e.g.
+ *     the very first launch before any alias/rec note),
+ *  3. no answer - caller keeps the historical resolution.
+ * Only VAs inside the CAPTURED surface span are considered, so ordinary
+ * device buffers that share the 0x1200xxxxx window keep their own pages.
+ */
+static bool svc_surf_copy_page(u64 va, u64 *pa_out, u32 *ap_out,
+			       u64 *hpa_out)
+{
+	u64 sva = 0, hpa = 0;
+	u32 sn = 0;
+	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
+
+	if (pa_out)
+		*pa_out = 0;
+	if (ap_out)
+		*ap_out = 0;
+	if (hpa_out)
+		*hpa_out = 0;
+	if (!READ_ONCE(svc_surf_engine_on))
+		return false;
+	if (!gsp_sema_surf_va_get(&sva, &sn) || !sva || !sn)
+		return false;
+	if (page < sva || page >= sva + ((u64)sn << 12))
+		return false;
+	if (hpa_out && svc_surf_engine_lookup(va, &hpa)) {
+		*hpa_out = hpa;
+		return true;
+	}
+	{
+		struct gsp_sema_gr_reloc r;
+
+		if (!gsp_sema_gr_surf_resolve(page, &r) && r.pa) {
+			if (pa_out)
+				*pa_out = (r.pa & ~(u64)(SEMA_PAGE_SIZE - 1)) +
+					  (va & (SEMA_PAGE_SIZE - 1));
+			if (ap_out)
+				*ap_out = r.ap;
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * r18: read a copy source that may be a captured-surface page. The surface
+ * page is read through the engine HPA (exactly what the GR writeback uses:
+ * __va(hpa)), or through the resolved guest page when only the owner-VAS
+ * answer exists; every other VA keeps the historical svc_lookup path.
+ */
+static int svc_read_copy_src(struct nv_vgpu_device *vgpu, u64 va, void *buf,
+			     size_t len)
+{
+	u8 *p = buf;
+
+	while (len) {
+		size_t chunk = min_t(size_t, len,
+				     SEMA_PAGE_SIZE - (va & (SEMA_PAGE_SIZE - 1)));
+		u64 pa = 0, hpa = 0;
+		u32 ap = 0;
+
+		if (svc_surf_copy_page(va, &pa, &ap, &hpa)) {
+			if (hpa) {
+				memcpy(p, (u8 *)__va(hpa), chunk);
+			} else if (ap == SVC_APERTURE_FB) {
+				u8 *base = vgpu->bars[1].vaddr;
+
+				if (!base || pa + chunk > svc_fb_shadow_size(vgpu))
+					return -EINVAL;
+				memcpy(p, base + pa, chunk);
+			} else if (svc_read(vgpu, pa, p, chunk)) {
+				return -EIO;
+			}
+		} else {
+			u64 rpa = 0;
+			int sap = SVC_APERTURE_SYS;
+
+			if (svc_lookup(vgpu, va, &rpa, &sap))
+				return -ENOENT;
+			if (svc_read_ap(vgpu, rpa,
+					sap == SVC_APERTURE_FB ?
+					SVC_APERTURE_FB : SVC_APERTURE_SYS,
+					p, chunk))
+				return -EIO;
+		}
+		p += chunk;
+		va += chunk;
+		len -= chunk;
+	}
+	return 0;
+}
+
 
 static u32 svc_gr_data_log;	/* m142: bounded per-page attribution log */
 static u32 svc_gr_src_log;	/* m150: bounded per-candidate source log */
@@ -43625,6 +43880,31 @@ int gsp_sema_gr_surf_resolve(u64 va, struct gsp_sema_gr_reloc *out)
 		}
 	}
 	return gsp_sema_gr_reloc_resolve(va, out);
+}
+
+/*
+ * r18 (GL pixel gate, last link): the fill's captured-surface page source.
+ * Same resolver the booter's alias PTEs use (owner VAS first, then the
+ * trusted chain). The VA-keyed pin chain can answer the guest's own
+ * duplicate page for the same VA (the dual-PA class), which truncated the
+ * rec run to page 0 while the engine wrote the alias pages; using the
+ * resolver keeps the recs and the engine target on the same pages.
+ */
+static bool svc_surf_resolve_for_fill(u64 va, u64 *pa_out, u32 *ap_out)
+{
+	struct gsp_sema_gr_reloc r;
+	static u32 log;
+
+	if (gsp_sema_gr_surf_resolve(va, &r) || !r.pa)
+		return false;
+	*pa_out = r.pa;
+	*ap_out = r.ap;
+	if (log < 8u) {
+		log++;
+		pr_info("vgsp-sema: surf-res va=0x%llx -> pa=0x%llx ap=%u hpa=0x%llx stage=%s (captured-surface resolver wins over the VA-keyed pin chain)\n",
+			va, r.pa, r.ap, r.hpa, r.stage);
+	}
+	return true;
 }
 
 /*
@@ -44854,6 +45134,7 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			struct svc_gr_data *rec;
 			bool shadow_serve = false;
 			bool surf_vas_answered = false;	/* r1483 */
+			bool surf_res_answered = false;	/* r18 */
 			int serve = SVC_GR_SHADOW_NONE;
 			bool real_content = false;	/* r635 */
 
@@ -44904,6 +45185,21 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 						pr_info("sema-gr: surf-vas h=0x%x va=0x%llx -> pa=0x%llx ap=%u (captured-surface VAS wins over the VA-keyed pin chain)\n",
 							surf_vas_h, va, pa, ap);
 					}
+				} else if (surf_cand_va &&
+					   wins[w] == surf_cand_va &&
+					   svc_surf_resolve_for_fill(
+						   va, &pa, &ap)) {
+					/*
+					 * r18 (GL pixel gate, last link):
+					 * the captured colour target's
+					 * pages come from the same
+					 * trusted surface resolver the
+					 * booter's alias PTEs use; the
+					 * m171 ledger preference below is
+					 * skipped for these pages.
+					 */
+					cand_anchored = true;
+					surf_res_answered = true;
 				} else if (!svc_ipin_lookup(va, &ipa, &iap)) {
 					pa = ipa;
 					ap = (u32)iap;
@@ -45081,7 +45377,8 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			 * aperture-aware (a SYS page and an FB page with the
 			 * same numeric address are not the same page).
 			 */
-			if (va >= SVC_VAS_FLOOR && !surf_vas_answered) {
+			if (va >= SVC_VAS_FLOOR && !surf_vas_answered &&
+			    !surf_res_answered) {
 				u64 lpa = 0;
 				u32 lap = 0;
 				u64 ipa = 0;
@@ -47947,13 +48244,18 @@ static u64 svc_copy_sample_hash(struct nv_vgpu_device *vgpu, u64 src_va,
 
 	if (!bytes)
 		return 0;
+	/*
+	 * r18: the freshness sample must see the content the ENGINE wrote for
+	 * a captured-surface source; the generic read can sample the same-VA
+	 * duplicate page and pin the copy to a stale (zeros) key forever.
+	 */
 	if (bytes <= sizeof(sb)) {
-		if (!svc_read_va(vgpu, src_va, sb, (size_t)bytes))
+		if (!svc_read_copy_src(vgpu, src_va, sb, (size_t)bytes))
 			n = (u32)bytes;
 	} else {
-		if (!svc_read_va(vgpu, src_va, sb, 32))
+		if (!svc_read_copy_src(vgpu, src_va, sb, 32))
 			n = 32;
-		if (!svc_read_va(vgpu, src_va + bytes - 32, sb + 32, 32))
+		if (!svc_read_copy_src(vgpu, src_va + bytes - 32, sb + 32, 32))
 			n += 32;
 	}
 	for (i = 0; i < n; i++)
@@ -48008,7 +48310,19 @@ static void svc_ahead_copy_in(struct nv_vgpu_device *vgpu, u32 ch_h,
 	 * The source must be a resolved client page in sysmem/guest RAM: the
 	 * upload direction's staging buffer or the direct-GL render target.
 	 */
-	src_rc = svc_lookup(vgpu, src_va, &spa, &sap);
+	/*
+	 * r18: a captured-surface source is a valid copy source even though
+	 * the VA-keyed chain answers the guest's own duplicate page for the
+	 * same VA; resolve it through the launch's engine mapping first.
+	 */
+	{
+		u64 shpa = 0;
+
+		if (svc_surf_copy_page(src_va, &spa, &sap, &shpa))
+			src_rc = 0;
+		else
+			src_rc = svc_lookup(vgpu, src_va, &spa, &sap);
+	}
 	if (src_rc || sap == SVC_APERTURE_FB) {
 		svc_ahead_copy_in_skip++;
 		if (svc_ahead_copy_in_skip <= 8)
@@ -48052,7 +48366,7 @@ static void svc_ahead_copy_in(struct nv_vgpu_device *vgpu, u32 ch_h,
 					       ((dst_va + done) &
 						(SEMA_PAGE_SIZE - 1)));
 
-		rc = svc_read_va(vgpu, src_va + done, cb, chunk);
+		rc = svc_read_copy_src(vgpu, src_va + done, cb, chunk);
 		if (rc) {
 			rc = -EIO;
 			break;

@@ -665,6 +665,17 @@ int gsp_sema_surf_clean_restore(u64 va, u64 npages);
 bool gsp_sema_gr_surf_recs(u64 *va, u32 *n);
 
 /*
+ * r18 (GL pixel gate, last link): record the launch's engine target page
+ * for the captured render target - the HPA the booter wired into the
+ * surface alias PTEs or the bounce record's writeback. The CE copy-in and
+ * the utilsweep copy-out read a captured-surface source through this
+ * mapping instead of the VA-keyed pin chain, which can answer the guest's
+ * own duplicate page for the same VA (zeros while the engine page holds the
+ * clear colour). Only VAs inside the captured surface span are recorded.
+ */
+void gsp_sema_gr_surf_engine_note(u64 va, u64 hpa);
+
+/*
  * SESSION 153-CONTINUED-63: the captured MME START-ADDRESS RAM table
  * (macro slot -> IR instruction address; present-bitmask returned, entries
  * copied into `entries`). The prelude buffer is capped at 512 words, so
