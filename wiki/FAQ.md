@@ -5,7 +5,7 @@
 > [`../docs/09-reference/glossary-and-faq.md`](../docs/09-reference/glossary-and-faq.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-17, tree `master @ 1db3831e`.
+Status: 2026-11-18, tree `master @ 78a63e3c`.
 
 ## Project and positioning
 
@@ -32,7 +32,10 @@ verify — the vector-add, matrix-multiply and transformer clients are green on
 fresh boots. If a specific workload fails, the known classes are: multi-megabyte
 staged transfers between guest and device memory (under repair, failure modes
 proven), and simultaneous CUDA guests (per-guest execution isolation is in
-progress). This is the project's known status, not a misconfiguration — see
+progress). On the 11-18 fresh-boot battery the device enumerates (`DEVICE
+NVIDIA GeForce RTX 2080 SUPER`, `78a63e3c`) but `cudaMalloc` stalls because
+the CUDA client creates no CE channel under its CE TSG (`0x5c00003b`); that
+is the tracked current wall. This is the project's known status, not a misconfiguration — see
 [`Project-Status.md`](Project-Status.md) and
 [`Execution-Frontier.md`](Execution-Frontier.md).
 
@@ -70,15 +73,16 @@ slots 44/57/58 — and is admitted, chunked and replayed verbatim. `CALL(0)`
 no longer wedges: eng89t resolves the immediate through client SA[0] (then
 golden) and elides not-resident calls to NOPs; c1026/c1027 entered the
 captured macro without trapping and c1027 produced the first DS with real
-stage data. Window and screen pixels are still the wall: the remaining gate
-is the client's per-draw MME macro body, never captured (the prelude carries
-only the 12 setup macros; the draw push has no `0x114/0x11c`), with the
-synthetic golden body the surviving wedge (`badf1201`); then the
-vertex/store and the window/screen present, with the per-boot X
-first-generation start lottery as the throughput limiter. A GZDoom video was
-separately delivered through the guest's **software GL** path (Mesa
-llvmpipe) as a guaranteed-quality deliverable — it is not a vGPU rendering
-claim. The
+stage data. **On 2026-11-18 the pixel gate closed** (`b5a68b9a`): the first
+clear/CALL(0)-bearing window is archived and replayed, the engine clear
+stores red on the guest surface, and the client's CE readback follows the
+copy's source VA with a generation-pinned snapshot and a with-the-copy fence
+(the measured ~11 s readback wait fell to 2.3-7.2 ms). Two consecutive boots
+read `GL_FRAME nonblack=291840 px0=(255,0,0)` and the live acceptance lane is
+green (`EXPECT_GL_PIXELS=closed`). Window and screen present pixels, X start
+speed and the boot lottery remain. A GZDoom video was separately delivered
+through the guest's **software GL** path (Mesa llvmpipe) as a
+guaranteed-quality deliverable — it is not a vGPU rendering claim. The
 guest Vulkan pipeline runs end to end (device
 → command buffer → fence → readback) but frames are black. See
 [`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md) and

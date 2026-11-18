@@ -1,5 +1,74 @@
 # Open-IOV Current State
 
+> **Snapshot: 2026-11-18 ~12:40 (SESSION 157 continued; HEAD `78a63e3c` ==
+> `vgpu/master`; the working tree carries only this docs refresh; a round-26
+> campaign (r26a) was starting at check; supersedes the 2026-11-17 ~01:20
+> entry below).**
+> The graphics front closed its **pixel gate**, and the CUDA front got its
+> device enumerating again on the acceptance battery.
+>
+> - **GL pixel gate closed (`b5a68b9a`, 2026-11-18 10:42).** A stock guest GL
+>   readback now reads a **non-black frame produced by the physical engine
+>   through the emulated vGPU**: two consecutive boots printed `GL_FRAME
+>   nonblack=291840 px0=(255,0,0)`, and the live acceptance lane is green
+>   (`t/04`: 5 assertions, 0 failed; `artifacts/acceptance/20261118T153847Z`).
+>   `EXPECT_GL_PIXELS=closed` in `tests/acceptance/expectations.env`; the
+>   proof frame is `backups/evidence-20261002-victory/r1780/r23j-artifact/`
+>   (`frame.raw/ppm/png/mp4`).
+> - **The readback chain, in order:** deterministic accepted-window selection
+>   (`f2a4f1be`: the first clear/CALL(0)-bearing window is archived once the
+>   surface alias exists and replayed when a later window carries neither);
+>   captured-surface engine-HPA notes (`0393a7c6`); zero-read pages healed
+>   from the client allocation window (`5bfc0681`); the low-aperture
+>   `SET_SEMAPHORE` readback fence and live destination page (`7fa7528e`);
+>   the fence delivered with the copy (11.03-11.05 s measured wait down to
+>   2.3-7.2 ms) plus a generation-pinned snapshot (`439c52c9`); and the D2H
+>   copy's source VA adopted as the readback surface (`b5a68b9a`,
+>   `RB-SURF adopt`). Receipts in the winning boots: `GL-WIN-SELECT keep ...
+>   clear=0 call0=1 alias_gen=1`, engine clear red (`OUT-UNCH ...
+>   guest=ff0000ff`), `RB-SNAP armed why=copy gen=300 first0=ff0000ff
+>   adopt=1`, `RB-REPLAY done=0x96000`, then the fence.
+> - **CUDA device enumerates (`78a63e3c`).** The CUDA kernel-RM GR channels
+>   now inherit the context-share (class `0x9067`) VA space when
+>   `hVASpace==0`, so they register `vas=0x5c000007 vas_known=1`; a deferred
+>   `DUP_OBJECT` VAS alias is recorded; the t/03 budget is 60 s. r25j:
+>   `CUDA_TEST victory_mail rc=137 ms=60093 DEVICE NVIDIA GeForce RTX 2080
+>   SUPER cc=7.5 sm=48 mem=1971585024`; `# cuda: 4 assertions, 0 failed`
+>   (`artifacts/acceptance/20261118T172545Z`) - there was no DEVICE line
+>   before this round.
+> - **Remaining CUDA wall (new, narrower):** after DEVICE the client stalls in
+>   `cudaMalloc` because it creates only the 20 GR channels - the CE TSG
+>   `0x5c00003b` (engineType 11) has **no CE channel**, so the UVM
+>   PTE-clear/`cudaMalloc` path has nowhere to submit. The battery still ends
+>   `rc=137` (`EXPECT_CUDA_BATTERY=open`); the 124 B page `va=0x12002cbf0`
+>   (and `0x12005d728`) still reads all-zero.
+> - **GL gate re-checked in r25j:** `t/04` green `GL_FRAME nonblack=192246`
+>   (`artifacts/acceptance/20261118T172344Z`); the first run in the same boot
+>   was black - the known boot lottery, not a regression.
+> - **The acceptance suite is the project gate now** (`1615f3cd`, 2026-11-17):
+>   `tests/acceptance/` fast/live/nightly lanes with TAP output, a CI nightly
+>   adapter, and explicit `EXPECT_*` gate flags (`EXPECT_GL_PIXELS=closed`,
+>   `EXPECT_CUDA_BATTERY=open`, `EXPECT_X_DDX=open`). The live lane SKIPs when
+>   a campaign holds the lock.
+> - Commits since the last snapshot: the round-13..23 wave (`360658dd`,
+>   `13b5e2d1`, `39ee162a`, `389c82f2`, `2182bbd5`, `96afb8d0`, `fc5efeaa`,
+>   `e090bcf1`, `fb11cd2e`, `64504976`, `b8aaa3dd`, `1ac583a6`, `e8debb87`,
+>   `912c1015`, `f000875d`, `dfaecc2d`, `ff5f5b45`, `6829cb2c`, `3c1b4a5d`,
+>   `5221e33c`, `7dc86d22`, `53da87e9`, `0393a7c6`, `f2a4f1be`, `5bfc0681`,
+>   `7fa7528e`, `439c52c9`, `b5a68b9a`), the acceptance suite and video
+>   tooling (`91405559`, `09848ccf`, `1615f3cd`, `3dee8976`, `82549107`,
+>   `3f029484`, `dde55e2d`), and the CUDA context-share VAS fix
+>   (`78a63e3c`); HEAD `78a63e3c` == `vgpu/master`, tree clean before this
+>   refresh.
+>
+> Live at check (read-only): host uptime 23 h 47 m (boot 2026-11-17 ~12:46);
+> a round-26 campaign (`r26a`) was just starting (early cycle: `qemu-nbd`
+> connecting; `vgsp` not yet loaded at the observation instant); no mdev, no
+> QEMU yet; `nvidia` loaded for the host's own GPU; pstore empty; no Xid/Oops;
+> no module action, no guest command, no reboot initiated during the check.
+> The open-iov.org wiki was refreshed alongside this snapshot (11 pages plus
+> the Main Page; `check_site.py` 68 pages, 0 problems).
+>
 > **Snapshot: 2026-11-17 ~01:20 (SESSION 157 continued; HEAD `1db3831e` ==
 > `vgpu/master`; the working tree carries only this docs refresh; supersedes
 > the 2026-11-16 ~22:55 entry below).**

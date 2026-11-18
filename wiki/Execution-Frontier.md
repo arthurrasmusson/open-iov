@@ -14,7 +14,7 @@
 > [`../docs/04-implementation/03-execution-frontier.md`](../docs/04-implementation/03-execution-frontier.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-17, tree `master @ 1db3831e`.
+Status: 2026-11-18, tree `master @ 78a63e3c`.
 Tags: `[live]` observed; `[wip]` partial; `[wall]` current blocker; theories
 are labelled as such.
 
@@ -72,6 +72,17 @@ matrix-multiply client (`victory_matmul`) prints `MATMUL n=256 bad=0` +
 under the module's own real GSP-RM session; the host CUDA bridge is not part
 of this path. Engine-authored completions relay to the guest and its
 synchronisation waits resolve.
+
+On the current fresh-boot battery the **device enumerates** again: after the
+CUDA kernel-RM GR channels inherit the context-share VAS (`78a63e3c`; five
+channels register `vas=0x5c000007 vas_known=1`), the t/03 run prints
+`CUDA_TEST victory_mail rc=137 ms=60093 DEVICE NVIDIA GeForce RTX 2080 SUPER
+cc=7.5 sm=48 mem=1971585024` with `# cuda: 4 assertions, 0 failed`
+(`artifacts/acceptance/20261118T172545Z`); before this round there was no
+DEVICE line. The new wall is narrower: the client creates only the 20 GR
+channels, and the CE TSG `0x5c00003b` (engineType 11) has no CE channel, so
+`cudaMalloc`/the UVM PTE-clear path has nowhere to submit and the battery
+still ends `rc=137` (`EXPECT_CUDA_BATTERY=open`).
 
 The leading edge has moved from the launch chain itself — it fires — to
 breadth and hardening around it:
@@ -157,13 +168,16 @@ immediate is resolved as an IR address through client SA[0] (then golden)
 and a not-resident call is elided to a NOP; c1026/c1027 entered the captured
 macro without trapping and c1027 produced the first DS with real stage data
 (`DS-FAST2 ds_after=83044206 stage=015e0900,015e0a00,015c0400`). The
-remaining gate is the client's **per-draw MME macro body**, never captured
-(the 59580-byte prelude carries only the 12 setup macros; the draw push has
-no `0x114/0x11c`), with the synthetic golden body the surviving wedge
-(`badf1201 pc=513 mac=0xf1`). The draw still does not store on the vGPU path
-(`wrote=0`, `0/1025`, `px0=0`), glxgears' window is black, a synchronous
-window draw can wedge X, and the per-boot X first-generation start lottery
-is the dominant throughput limiter. A GZDoom video was separately delivered
+**GL pixel gate closed on 2026-11-18** (`b5a68b9a`) without that
+per-draw macro body: the first clear/CALL(0)-bearing window is archived and
+replayed, the engine's clear stores red on the guest surface, and the client's
+CE readback follows the copy's source VA with a generation-pinned snapshot
+and a fence delivered with the copy (the measured ~11 s wait fell to
+2.3-7.2 ms). Two consecutive boots read `GL_FRAME nonblack=291840
+px0=(255,0,0)`, live `t/04` is green, and `EXPECT_GL_PIXELS=closed`; the
+proof frame is `r23j-artifact/`. What remains is the **window/screen
+present** (glxgears' window is black and a window draw can wedge X), X start
+speed, and the boot lottery. A GZDoom video was separately delivered
 through the guest's **software GL** path (Mesa llvmpipe) as a
 guaranteed-quality deliverable; it is not a vGPU rendering claim. The guest Vulkan
 pipeline's inline-to-memory upload arm is its gap. The full picture lives on
@@ -246,15 +260,16 @@ GZDoom a real NVIDIA GL context without Xorg/DDX, the real op=4 `CALL(0)`
 `0x3800` draw is admitted and replayed (12068 B at push `0x402f9d8`), and
 `CALL(0)` executes its captured macro without trapping (eng89t resolves the
 immediate through client SA[0]/golden and elides not-resident calls to
-NOPs); c1027 reached the first DS with real stage data. The remaining gate
-is the client's per-draw MME macro body, never captured (the prelude carries
-only the 12 setup macros; the draw push has no `0x114/0x11c`), with the
-synthetic golden body the surviving wedge (`badf1201`). A GZDoom video was
+NOPs); c1027 reached the first DS with real stage data. The **GL pixel gate
+then closed on 2026-11-18** (`b5a68b9a`): a stock guest `glReadPixels` reads
+a non-black frame produced by the physical engine through the emulated vGPU
+(`GL_FRAME nonblack=291840 px0=(255,0,0)`, two consecutive boots; live
+`t/04` green, `EXPECT_GL_PIXELS=closed`). What remains is the **window/screen
+present**, X start speed, and the boot lottery
+([`Graphics-Execution.md`](Graphics-Execution.md)). A GZDoom video was
 separately delivered through the guest's **software GL** path (Mesa
 llvmpipe) as a guaranteed-quality deliverable; it is not a vGPU rendering
-claim. The next work is the per-draw macro body, then the vertex/store, the
-window/screen present, and the per-boot X first-generation start lottery
-([`Graphics-Execution.md`](Graphics-Execution.md)).
+claim.
 
 ## 6. Lines of investigation (live)
 
@@ -268,15 +283,12 @@ window/screen present, and the per-boot X first-generation start lottery
 4. **Hold the acceptance battery** — vector-add, matrix-multiply and the
    transformer kernel; each entry is accepted only on its own verification
    output (`bad=0` + `STATUS OK`).
-5. **The graphics pixel frontier** — the real guest GL draw is now
-   submitted, admitted and replayed (`CALL(0)` `0x3800`, no wedge, first DS
-   with real stage data); next capture/verify the client's per-draw MME
-   macro body (the prelude carries only the setup macros) so the real body
-   executes instead of the synthetic golden one, then make the
-   render-target store visible (`GUEST-WIT` surface pages) so the draw
-   stores (`wrote>0`), then make the window/screen present land, and reduce
-   the per-boot X start lottery so the proven off-screen frames become
-   window pixels; the lanes, the walls and the milestone ladder are on
+5. **The graphics pixel frontier** — the guest GL readback pixel gate is
+   closed (2026-11-18: `GL_FRAME nonblack=291840`, live `t/04` green, the
+   readback fence and surface adoption landed). Next: make the window/screen
+   present land, reduce the per-boot X start lottery and the boot lottery,
+   and keep the pixel gate green while the CUDA CE-channel work runs; the
+   lanes, the walls and the milestone ladder are on
    [`Graphics-Execution.md`](Graphics-Execution.md).
 
 ## 7. Theories, resolved

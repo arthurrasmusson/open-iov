@@ -8,7 +8,7 @@
 > when the two disagree, the docs tree wins. Front door:
 > [`../docs/README.md`](../docs/README.md).
 
-Status: 2026-11-17, tree `master @ 1db3831e`. Tags: `[live]` proven with the
+Status: 2026-11-18, tree `master @ 78a63e3c`. Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented, default-off or parameter-gated;
 `[wip]` partial; `[wall]` current blocker; `[target]` named success latch;
 `[planned]` designed, not built.
@@ -133,7 +133,11 @@ guest: push + QMD + GPFIFO entry + doorbell (BAR0 0x88704)
 * **The staged-transfer class (compute).** Some large multi-chunk CUDA clients
   still mis-verify; the failure modes are proven (a release applied before
   the op it owes, a ledger-vs-writer page divergence, a readback racing a
-  writeback) and the fixes are in flight.
+  writeback) and the fixes are in flight. On the 11-18 battery the device
+  enumerates again (`DEVICE NVIDIA GeForce RTX 2080 SUPER`, `78a63e3c`,
+  context-share VAS); the narrower current wall is that the CUDA client
+  creates no CE channel under its CE TSG (`0x5c00003b`), so `cudaMalloc`
+  cannot submit.
 * **Every-boot reproducibility.** The boot-poisoning defect (wrong
   status-queue consumption cursor under the driver's swap mode) and the
   post-reboot ring-block ownership defect were root-caused and fixed; green
@@ -175,17 +179,18 @@ guest: push + QMD + GPFIFO entry + doorbell (BAR0 0x88704)
   `CALL(0)` `0x3800` draw is admitted and replayed; `CALL(0)` executes its
   captured macro without trapping (the immediate resolves through client
   SA[0] then golden, and not-resident calls are elided), and c1027 reached
-  the first DS with real stage data. The remaining gate is the client's
-  per-draw MME macro body, never captured (the prelude carries only the 12
-  setup macros; the draw push has no `0x114/0x11c`), with the synthetic
-  golden body the surviving wedge (`badf1201`). No non-black
-  **window/screen** frame has been produced through the NVIDIA path yet:
-  the next work is that macro body, then the vertex/store and the
-  window/screen present, with the per-boot X first-generation lottery as the
-  throughput limiter. A GZDoom video was separately delivered through the
-  guest's **software GL** path (Mesa llvmpipe) as a guaranteed-quality
-  deliverable; it is not a vGPU rendering claim. Those are the named
-  blockers. The lanes and the ladder are on
+  the first DS with real stage data. The **GL pixel gate then closed on
+  2026-11-18** (`b5a68b9a`) without that per-draw macro body: the first
+  clear/CALL(0)-bearing window is archived and replayed, the engine clear
+  stores red on the guest surface, the readback fence is delivered with the
+  copy (11.03-11.05 s measured down to 2.3-7.2 ms), and the CE D2H copy's
+  source VA is adopted as the readback surface. Two consecutive boots read
+  `GL_FRAME nonblack=291840 px0=(255,0,0)`, live `t/04` is green, and
+  `EXPECT_GL_PIXELS=closed`. What remains is the **window/screen present**,
+  X start speed and the boot lottery. A GZDoom video was separately delivered
+  through the guest's **software GL** path (Mesa llvmpipe) as a
+  guaranteed-quality deliverable; it is not a vGPU rendering claim. Those are
+  the named blockers. The lanes and the ladder are on
   [`Graphics-Execution.md`](Graphics-Execution.md).
 
 ## 6. Portability

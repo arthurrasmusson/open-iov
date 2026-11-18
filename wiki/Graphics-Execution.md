@@ -12,7 +12,7 @@
 > [`../docs/04-implementation/04-real-render-walls.md`](../docs/04-implementation/04-real-render-walls.md)
 > (the measured walls); the docs tree wins on disagreement.
 
-Status: 2026-11-17, tree `master @ 1db3831e`. Tags: `[live]` observed end to
+Status: 2026-11-18, tree `master @ 78a63e3c`. Tags: `[live]` observed end to
 end; `[wip]` partially built; `[wall]` current blocker; `[target]` defined
 success state; `[planned]` designed, not built.
 
@@ -268,9 +268,12 @@ swaps, and the GR backend no longer times out (the pair-close/pair-safe
    late-11-16 wave then crossed the guest submission gap: a real NVIDIA EGL
    context without Xorg/DDX, the real GZDoom op=4 `CALL(0)` `0x3800` draw
    admitted and replayed, `CALL(0)` entering its captured macro without
-   trapping, and the first DS with real stage data. The remaining gate is
-   the client's per-draw MME macro body (never captured), then the
-   vertex/store and the window/screen present.
+   trapping, and the first DS with real stage data. The **GL pixel gate closed on 2026-11-18** (`b5a68b9a`): a stock guest
+   `glReadPixels` now reads a non-black frame produced by the physical engine
+   through the emulated vGPU (`GL_FRAME nonblack=291840 px0=(255,0,0)`, two
+   consecutive boots; live `t/04` green, `EXPECT_GL_PIXELS=closed`). The
+   remaining public wall is the window/screen present (glxgears/X), X start
+   speed and the boot lottery.
 
 During bring-up the module also carries a **diagnostics-only mirror** for apps
 that spin on a shared progress word; it exists so a run can proceed while the
@@ -279,50 +282,30 @@ requires it switched off, along with any external poke.
 
 ## 6. Where the frontier is (ranked walls)
 
-1. **The per-draw MME macro body and the store** `[wall]`. The
-   **host-side chain is proven end to end** and the **guest submission gap
-   was crossed late on 2026-11-16**: an offscreen SDL EGL/GBM shim (`GZ_EGL`)
-   gives the guest a real NVIDIA GL context without Xorg/DDX
-   (`GL_RENDERER: NVIDIA GeForce RTX 2080 SUPER/PCIe/SSE2`,
-   `GL_VERSION: 4.6.0 NVIDIA 570.144`), and the real GZDoom draw window
-   surfaced — 12068 B at push `0x402f9d8`, an op=4 IMMD CALL to method
-   `0x3800` (`imm=0xd48=3400`) plus CALL slots 44/57/58
-   (`0x3960/0x39c8/0x39d0`), with no colour-target bind of its own.
-   Recognition now covers that real marker, admission happens on the marker
-   even without a bind, the CALL-bearing chunk is forced first, and every
-   chunk replays verbatim (c1025: `GL-FLUSH admitted=1`, `DRAW-WRITE
-   m=0x3800 op=4 data=0xd48`, `3D chunk launch ... draw=1`,
-   `MME-CALL-ARGS slot=0 data=0xd48`, `MME-EXEC-CALL slot=0`). **CALL(0) no
-   longer wedges**: eng89t resolves the immediate as an IR address through
-   the client SA[0] (then golden) and elides a not-resident op=4 CALL(0) to
-   a NOP (`MME-CALL-UNMAPPED ... reason=not-resident`); c1026/c1027 entered
-   the captured macro (`macro-status=00000004`, `mpc` 0->4) without
-   trapping, and c1027 produced the first DS with real stage data
-   (`DS-FAST2 ds_after=83044206 stage=015e0900,015e0a00,015c0400`). The trap
-   code `0x80001528` is a sticky `NV_PGRAPH_TRAPPED_ADDR` latch (bit31
-   INVALID, subch 0, method `0x1528` = `SET_SHADER_EXCEPTIONS`), not a
-   cause/PC; the surviving wedge is the synthetic golden macro body
-   (`badf1201 pc=513 mac=0xf1`) on a non-CALL(0) launch. **The remaining
-   gap is the client's per-draw MME macro body**, which was never captured:
-   the 59580-byte prelude carries only the 12 setup macros (573 code words,
-   pc 0..0x98), the draw push has no `0x114/0x11c`, and `0xd48` is a macro
-   length/argument, not an IR entry. Next: capture the per-draw `0x114`
-   upload (every beef push plus the X/2D channel) or implement/verify the
-   MME64 body, install it before the draw launch, then check `DS-FAST2
-   ds_after=8[01]`, `GUEST-WIT va=0x15d`, `wrote>0`, `px0!=0`. Stores on
-   the vGPU path still miss (`wrote=0`, `0/1025`, `px0=0`). Closed on the
-   way: the QMD-carrier theory (refuted), RT routing (the clear targets RT0
-   while the window binds RT1; RT0 bind verified 16x, still 61/61
-   `wrote=0`), and the `CODESRC` fault-park class (`17c7ed7c`; validated
-   boot: 31 relocations, 51 GR launches, 79 GP_GET advances, 0 `FAULT_PDE`,
-   0 `WEDGE-REARM`, `backend_ok=35`).
-2. **Window/screen present** `[wall]`. The pbuffer and off-screen frame paths
+**Closed - the GL pixel gate (2026-11-18).** The long per-draw-MME-macro
+investigation ended without that body being needed. The host archives the
+first accepted window that carries the client clear (0x19d0) or the direct-GL
+CALL(0) marker and replays it when a later window of the same channel carries
+neither (`f2a4f1be`, `sema_gl_win_keep`; receipt `GL-WIN-SELECT keep ...
+clear=0 call0=1 win=369 alias_gen=1`); the engine clear then stores red on
+the guest surface (`OUT-UNCH ... guest=ff0000ff`, `GUEST-WIT retire ...
+changed`); the CE D2H readback follows the copy's source VA rather than the
+X-screen guess (`b5a68b9a`, `RB-SURF adopt`), with a generation-pinned
+snapshot (`439c52c9`) and the low-aperture fence delivered with the copy
+(`7fa7528e`, `439c52c9`; the driver's measured ~11 s wait fell to 2.3-7.2 ms
+in the winning boots). Two consecutive boots read `GL_FRAME nonblack=291840
+px0=(255,0,0)`; the live acceptance lane is green (`t/04`, `EXPECT_GL_PIXELS=closed`); the proof frame is `r23j-artifact/{frame.raw,ppm,png,mp4}`. The
+per-draw macro body remains a research path (`[wip]`), not a pixel blocker.
+The boot lottery (an engine store after the guest's read, or no store at all)
+survives as a hardening item.
+
+1. **Window/screen present** `[wall]`. The pbuffer and off-screen frame paths
    are proven (`pixel=ff0000ff`, 500/500 non-black frames, captured videos),
    but a windowed present does not land: glxgears' window is black, the DDX
    shared-surface `gpuRefCount`/`lastKickoffRefCount` poll (W1) must be
    satisfied through a verified surface VA, and a synchronous window draw
    wedges X.
-3. **X screen-init and stability** `[wip]` (was `[wall]`). The idle-DMA/
+2. **X screen-init and stability** `[wip]` (was `[wall]`). The idle-DMA/
    ScreenInit class, the USERD-latch lifetime, the same-pass re-probe thrash,
    the post-ScreenInit Xorg kernel-mode spin (display-engine GET-past-PUT on a
    driver ring wrap) and the flip-event timeout are fixed, and X has stayed
@@ -337,7 +320,7 @@ requires it switched off, along with any external poke.
    marker/GET publication are handled; a guest kernel panic after a wedge is
    recovered by an offline
    filesystem check.
-4. **Non-black window frames and sustained rate** `[wall]`/`[target]`. Once
+3. **Non-black window frames and sustained rate** `[wall]`/`[target]`. Once
    the draw stores, the window/screen present and X screen-init land, the
    capture must show motion in a window, then 60 fps in one VM with no
    forcing, then two VMs on two mediated devices with non-black frames in
@@ -389,21 +372,26 @@ requires it switched off, along with any external poke.
 | Guest GL submission crossed (late 11-16): offscreen SDL EGL/GBM shim (`GZ_EGL`) gives GZDoom a real NVIDIA GL context without Xorg/DDX (`GL_RENDERER: NVIDIA GeForce RTX 2080 SUPER/PCIe/SSE2`, `GL_VERSION: 4.6.0 NVIDIA 570.144`; no llvmpipe) | `[live]` |
 | Real GZDoom draw decoded and admitted: 12068 B window at push `0x402f9d8`, op=4 IMMD CALL to method `0x3800` (`imm=0xd48`) plus slots 44/57/58 (`0x3960/0x39c8/0x39d0`), no `0x3910/0x3914`; marker recognition, bind-free admission, draw-chunk-first, verbatim chunk replay (`3D chunk launch ... draw=1`) | `[live]` |
 | `CALL(0)` executes without trapping: immediate resolved as an IR address through client SA[0] then golden (`MME-CALL-RESOLVE`), not-resident calls elided (`MME-CALL-UNMAPPED ... reason=not-resident`); c1026/c1027 entered the captured macro (`macro-status=00000004`, mpc 0->4), first DS with real stage data (`DS-FAST2 ds_after=83044206 stage=015e0900,015e0a00,015c0400`); trap `0x80001528` decoded as a sticky TRAPPED_ADDR latch, not a cause/PC | `[live]` |
-| Per-draw MME macro body: never captured (the 59580-B prelude carries only the 12 setup macros, 573 code words pc 0..0x98; the draw push has no `0x114/0x11c`; `0xd48` is a length/argument, not an IR entry); the surviving wedge is the synthetic golden body (`badf1201 pc=513 mac=0xf1`) on a non-CALL(0) launch; stores `wrote=0`, no `px_nonblack` | `[wall]` |
+| The GL pixel gate, closed 2026-11-18 (`b5a68b9a`): the first clear/CALL(0)-bearing window is archived and replayed, the engine clear stores red on the guest surface, the readback fence is delivered with the copy (11.03-11.05 s -> 2.3-7.2 ms), and the CE D2H copy's source VA is adopted as the readback surface; two consecutive boots read `GL_FRAME nonblack=291840 px0=(255,0,0)`, live `t/04` green | `[live]` |
+| Per-draw MME macro body capture (research path, not on the pixel critical path): never captured; the synthetic golden body (`badf1201`) remains the wedge on a non-CALL(0) launch | `[wip]` |
 | GZDoom video via the guest **software GL** path (Mesa llvmpipe): four byte-verified files (22 s flight + 18 s orbit, 640x480/1280x960, 30 fps) — a guaranteed-quality deliverable, **not** a vGPU rendering claim | `[live]` (software path) |
 | Pack-completion and shallow-boot lotteries gate the deterministic release (throughput limiters) | `[wip]` |
 | Window/screen present produces non-black window pixels | `[wall]` |
 | X screen-init first-generation lottery (`modeNum` parity; only an immediately-post-boot X passes DDX DMA init; dominant throughput limiter) | `[wip]` |
-| Non-black screen pixels from the emulated vGPU's 3D pipeline | `[wall]` |
+| Non-black **window/screen** pixels from the emulated vGPU's 3D pipeline | `[wall]` |
 | Windows/DirectX guests | `[planned]` |
 
 ## 8. What is not claimed
 
 * No **window/screen** pixel has been produced by the emulated vGPU's 3D
-  pipeline yet; every vGPU screen capture so far is black. The proven
-  non-black frames and the videos (45.4 s and 50 s) come from the off-screen
-  pbuffer path (pbuffer -> sysmem -> kvmfr ivshmem -> host reader), not from
-  a windowed X screen capture.
+  pipeline yet; every vGPU screen capture so far is black. What is proven is
+  a **guest GL readback**: a stock `glReadPixels` reads a non-black frame
+  (`GL_FRAME nonblack=291840 px0=(255,0,0)`, two consecutive boots) produced
+  by the physical engine through the emulated vGPU, enforced by the live
+  acceptance lane (`EXPECT_GL_PIXELS=closed`). The non-black frames and the
+  videos (45.4 s and 50 s) also come from the off-screen pbuffer path
+  (pbuffer -> sysmem -> kvmfr ivshmem -> host reader), not from a windowed X
+  screen capture.
 * **The 2026-11-16 GZDoom video is a software-GL deliverable, not a vGPU
   result.** It was rendered by Mesa llvmpipe inside the guest
   (`GL_RENDERER: llvmpipe`) and captured through the same SDL hook; it exists

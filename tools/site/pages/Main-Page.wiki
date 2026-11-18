@@ -20,7 +20,7 @@ The only new component is one host kernel module (<code>vgsp.ko</code>), which i
 * '''[[Documentation]]''' — the full index of this wiki.
 * '''[[FAQ]]''' — the questions we get asked most.
 
-== Project status (2026-11-09) ==
+== Project status (2026-11-18) ==
 {| class="wikitable"
 ! Area !! State
 |-
@@ -32,11 +32,11 @@ The only new component is one host kernel module (<code>vgsp.ko</code>), which i
 |-
 | CUDA userspace init and the driver-API smoke (ALL OK, 64-byte payload round-trips) || Working
 |-
-| Guest CUDA kernel execution on real hardware || Working — vector-add, matrix-multiply and transformer kernels run green on fresh boots; the battery's staged-transfer class and per-guest isolation are in progress
+| Guest CUDA kernel execution on real hardware || Working — vector-add, matrix-multiply and transformer kernels run green on fresh boots. On the 2026-11-18 battery the device enumerates again (the CUDA GR channels inherit the context-share VAS); the current narrower wall is that the client creates no CE channel under its CE TSG, so cudaMalloc stalls. The staged-transfer class and per-guest isolation remain in progress
 |-
 | Display and KMS (nvidia-modeset/NvKms, /dev/dri, X) || Working — the emulated display engine serves the modeset push buffers and notifier completion; NvKms registers, X settles and glxinfo reports OpenGL 4.6.0 with direct rendering
 |-
-| 3D graphics: Xorg + OpenGL, Vulkan || In progress — the display/KMS and GL stacks run, the 2D path is green, the DDX 3D replay executes, and the first real GPU readback is proven (pbuffer red pixel). The direct-GL client channel still emits only setup/notify kicks and a window draw wedges X, so direct-GL draw capture and the window/screen present are the current frontier — see [[Graphics Execution]], [[OpenGL]], [[Vulkan]]
+| 3D graphics: Xorg + OpenGL, Vulkan || In progress — the display/KMS and GL stacks run, X and the stock GLX path are green, the DDX 3D replay executes, and the GL pixel gate closed on 2026-11-18: a stock guest glReadPixels reads a non-black engine-rendered frame (GL_FRAME nonblack=291840), enforced by the live acceptance lane. The remaining frontier is the window/screen present, X start speed and the boot lottery — see [[Graphics Execution]], [[OpenGL]], [[Vulkan]]
 |-
 | Windows guests, multi-tenancy, migration, performance || Not yet — multiple mediated devices (different emulated VRAM sizes) and multiple guests already coexist; per-guest execution isolation is in progress
 |}

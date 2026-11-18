@@ -7,7 +7,7 @@
 > and [`../docs/03-architecture/10-interaction-and-scheduling.md`](../docs/03-architecture/10-interaction-and-scheduling.md)
 > for the full picture); the docs tree wins on disagreement.
 
-Status: 2026-11-17, tree `master @ 1db3831e`. Tags: `[live]` proven with the
+Status: 2026-11-18, tree `master @ 78a63e3c`. Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented default-off; `[wip]` partial;
 `[wall]` current blocker; `[target]` designed end state.
 
@@ -34,8 +34,9 @@ PASS THROUGH  (real hardware; correctness and performance)
   page tables / GMMU state used by the GPU                 [wip]
   channel execution: guest push buffers on real channels   [wip]
   compute (CUDA) kernel launches on the real engine        [live]
-  3D graphics method streams on the real engine            [wip]
-  rendered 3D pixels / video work (off-screen proven)      [wip]
+  3D graphics method streams on the real engine            [live]
+  rendered 3D pixels (guest readback proven 2026-11-18)    [live]
+  window/screen present, video work                        [wip]
   DMA, completion and fault interrupts relayed to the guest
 ```
 
@@ -136,7 +137,8 @@ RPC from the guest to "firmware":
    with engine-authored completions relayed to the guest; the direct GL
    client's GR and CE channels submit and retire, and graphics method streams
    execute in three shapes ([`Graphics-Execution.md`](Graphics-Execution.md));
-   rendered 3D pixels are the graphics frontier
+   guest-readable non-black frames are proven (2026-11-18); the window/screen
+   present is the graphics frontier
    ([`Execution-Frontier.md`](Execution-Frontier.md)).
 6. On the graphics side, the emulated display engine serves the modeset push
    buffers and the display notifier/completion (class-aware arm), so
@@ -167,11 +169,15 @@ RPC from the guest to "firmware":
    replayed, `CALL(0)` executes its captured macro without trapping (eng89t
    resolves the immediate through client SA[0]/golden and elides
    not-resident calls), and c1027 reached the first DS with real stage data.
-   The remaining gates are the client's per-draw MME macro body (never
-   captured; the prelude carries only the 12 setup macros, and the synthetic
-   golden body is the surviving wedge), then the vertex/store and the
-   window/screen present; the per-boot X first-generation start lottery is
-   the dominant throughput limiter. A GZDoom video was separately delivered
+   **The GL pixel gate then closed on 2026-11-18** (`b5a68b9a`): the first
+   clear/CALL(0)-bearing window is archived and replayed, the engine clear
+   stores red on the guest surface, and the client's CE readback follows the
+   copy's source VA with a generation-pinned snapshot and a with-the-copy
+   fence (the measured ~11 s wait fell to 2.3-7.2 ms). Two consecutive boots
+   read `GL_FRAME nonblack=291840 px0=(255,0,0)`, live `t/04` is green, and
+   `EXPECT_GL_PIXELS=closed`. The remaining gates are the window/screen
+   present, X start speed and the boot lottery; the per-draw MME macro body
+   is a research path. A GZDoom video was separately delivered
    through the guest's **software GL** path (Mesa llvmpipe) as a
    guaranteed-quality deliverable; it is not a vGPU rendering claim
    ([`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md)).
