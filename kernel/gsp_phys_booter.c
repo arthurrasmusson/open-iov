@@ -18445,6 +18445,34 @@ MODULE_PARM_DESC(sema_gl_mme_stub_pc,
 	"Explicit MME stub IR instruction address (0 = derive from capture ir_end; try 0xf0/0x100 for the IR-boundary A/B)");
 
 /*
+ * r7e9 GL STUB-BODY: stub SA[0]'s packed body while keeping its CALL(0)
+ * run in the window.
+ *
+ * The r7e6 launch executes the synthetic DRAW_IAB (slot 34) to its last
+ * instruction (`macro-status=0002227d(mpc=637 mac=0x22 run=0)`) and then
+ * poisons on the client's own CALL(0) setup macro (SETUP_FIXED_CONST,
+ * `MME-EXEC-CALL slot=0 addr=0x0 imm=0xd48`): the setup body emits a
+ * constant/attribute fetch whose address is never bound by the EGL state
+ * window, and the GPC reports `GPCCLIENT_GCC faulted @ 0x0_00000000,
+ * FAULT_PTE ACCESS_TYPE_VIRT_READ` (r7e6-kmsg:5733).  Dropping the
+ * CALL(0) run removes that poison (r7e7/r7e8) but also removes the
+ * anchor the E4 emitter inserts after (`MME-DRAW-IAB-NOCALL`).
+ *
+ * This knob (default 0, off) points SA[0] at the packed end-noop stub:
+ * the pack builder appends the 6-word stub to the packed IR image and
+ * publishes SA[0]=stub in the same generation's SA table, and
+ * gsp_phys_gr_mme_drop_calls keeps the CALL(0) IMMD run (op 4, one word,
+ * no CALL_MME_DATA - the noop-stub parameter-port stall class needs a
+ * multi-word run, so this shape is safe).  Both the anchor and the draw
+ * survive; the setup body cannot issue its unbound fetch.
+ */
+static bool gsp_phys_rmcall_gr_mme_stub_body_only;
+module_param_named(sema_gl_mme_stub_body_only,
+		   gsp_phys_rmcall_gr_mme_stub_body_only, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_stub_body_only,
+	"Point SA[0] at the packed end-noop stub while keeping the CALL(0) IMMD run (the E4 DRAW_IAB anchor) in the window (default 0; requires sema_gl_mme_prelude_pack=1)");
+
+/*
  * SESSION 153-CONTINUED-69: no-stall CALL drop. With the stub terminating
  * macros as pure NOPs the macro consumes none of the CALL_MME_DATA
  * parameter words the window pushes; the MME parameter port then
@@ -22831,6 +22859,27 @@ static u32 gsp_phys_gr_mme_drop_calls(u32 *win, u32 n, u64 sa_mask,
 			if (m >= 0x3800u && m <= 0x39fcu) {
 				u32 j = (m - 0x3800u) / 8u;
 
+				/*
+				 * r7e9: the stub-body knob keeps the
+				 * CALL(0) IMMD run as the E4 DRAW_IAB
+				 * anchor.  Exempt only op 4 (one word,
+				 * no CALL_MME_DATA): a multi-word call
+				 * into a noop stub backpressures the
+				 * parameter port (the r1142 stall
+				 * class), so those runs keep the normal
+				 * stub/drop decision.
+				 */
+				if (j == 0u && op == 4u &&
+				    READ_ONCE(gsp_phys_rmcall_gr_mme_stub_body_only) &&
+				    READ_ONCE(gsp_phys_rmcall_gr_mme_prelude_pack)) {
+					static u32 stub_keep_log;
+
+					if (stub_keep_log < 8u) {
+						stub_keep_log++;
+						pr_info("vgsp-gr: MME-STUB-BODY-KEEP slot=0 op4 run kept (SA[0] -> packed end-noop; E4 anchor preserved)\n");
+					}
+					continue;
+				}
 				if ((READ_ONCE(gsp_phys_rmcall_gr_keep_mask) &
 				     (1ull << j)) &&
 				    (READ_ONCE(gsp_phys_rmcall_gr_nop_param_mask) &
@@ -23887,6 +23936,29 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 					j = (mthd - 0x3800u) / 8u;
 					if (j >= 64u)
 						continue;
+					/*
+					 * r7e9: slot 0 is retargeted by
+					 * the pack overlay (SA[0] -> the
+					 * appended end-noop; see
+					 * sema_gl_mme_stub_body_only), so
+					 * never emit a second SA pair for
+					 * it here and keep its CALL run
+					 * out of the stub/drop path.
+					 */
+					if (j == 0u &&
+					    READ_ONCE(gsp_phys_rmcall_gr_mme_stub_body_only) &&
+					    READ_ONCE(gsp_phys_rmcall_gr_mme_prelude_pack)) {
+						for (t = 0; t < sa_ncov; t++)
+							if (sa_cov[t] == j)
+								have = true;
+						if (!have && sa_ncov < 40u) {
+							sa_cov[sa_ncov] = j;
+							sa_cov_ent[sa_ncov] =
+								sa_ent[j];
+							sa_ncov++;
+						}
+						continue;
+					}
 					/*
 					 * SESSION 153-CONTINUED-70: a kept slot
 					 * (sema_gl_mme_keep_mask) is never
@@ -25284,6 +25356,51 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 						pr_info("vgsp-gr: MME-SLOT0-FORCE entry=0x%x (was 0x%x) maxa=%u h=0x%x push=0x%llx\n",
 							s0, old0, maxa,
 							req->h_object,
+							req->push_va);
+					}
+				}
+				/*
+				 * r7e9 GL STUB-BODY (sema_gl_mme_stub_body_only):
+				 * append the end-noop stub to the packed image
+				 * and point SA[0] at it.  The CALL(0) IMMD run
+				 * stays in the window (gsp_phys_gr_mme_drop_calls
+				 * exemption), so the E4 emitter still finds its
+				 * anchor, but the engine executes the two-NOP
+				 * stub instead of the client setup body whose
+				 * unbound fetch is the post-DRAW_IAB
+				 * GPCCLIENT_GCC VA-0 FAULT_PTE (r7e6-kmsg:5733).
+				 * The stub rides the same generation as the pack,
+				 * so the pack SA table publishes SA[0] before
+				 * PACK-REARM releases any call.
+				 */
+				if (READ_ONCE(gsp_phys_rmcall_gr_mme_stub_body_only)) {
+					static u32 stub_body_log;
+					u32 sw = (maxa + 2u) / 3u * 3u;
+
+					if (sw + 6u <=
+					    ARRAY_SIZE(gsp_phys_gr_mme_ir_pack)) {
+						u32 q, old0 = (sa_mask & 1ull) ?
+							      sa_ent[0] : 0u;
+
+						for (q = 0; q < 6u; q++)
+							gsp_phys_gr_mme_ir_pack[sw + q] =
+								gsp_phys_gr_mme_stub_code[q];
+						sa_mask |= 1ull;
+						sa_ent[0] = sw / 3u;
+						gsp_sema_mme_sa_force(0, sw / 3u);
+						maxa = sw + 6u;
+						if (stub_body_log < 8u) {
+							stub_body_log++;
+							pr_info("vgsp-gr: MME-STUB-BODY slot=0 entry=0x%x (was=0x%x) pack_words=%u (SA[0] -> packed end-noop; CALL(0) run kept) h=0x%x push=0x%llx\n",
+								sw / 3u, old0,
+								maxa,
+								req->h_object,
+								req->push_va);
+						}
+					} else if (stub_body_log < 8u) {
+						stub_body_log++;
+						pr_info("vgsp-gr: MME-STUB-BODY-SKIP reason=no-room maxa=%u h=0x%x push=0x%llx\n",
+							maxa, req->h_object,
 							req->push_va);
 					}
 				}

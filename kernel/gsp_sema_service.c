@@ -943,12 +943,27 @@ struct svc_channel {
 	u32	ddx_follow_n;
 	u32	ddx_follow_log;
 	/*
+	 * r1780 round-8 (X/DDX page identity): the progressSemaphore is a
+	 * separate 4 KB NV01_MEMORY_SYSTEM allocation mapped into the
+	 * channel's own VAS; the client polls its CPU mapping of that page.
+	 * A same-session channel re-creation frees and re-maps the
+	 * allocation, so the tracker leaf PA changes while the GPU VA
+	 * (0x120001000) stays.  ddx_tracker_pa is the page the follower
+	 * proved through the channel's own page tables (not a VA-keyed pin
+	 * or learned entry) and ddx_seg_pa is the segment page the current
+	 * generation's slots were read from.  A PA change is the generation
+	 * boundary receipt; neither field is carried across re-registration.
+	 */
+	u64	ddx_tracker_pa;
+	u64	ddx_seg_pa;
+	/*
 	 * A client reset (__nvPushTestPushBuffer writes 0 to the tracker word
 	 * before its first kick) starts a new generation in the same segment.
 	 * The old tail remains until overwritten, so after a reset the follower
-	 * only accepts the first slot (GP_GET 0); the head decoder clears this
-	 * flag once it has decoded a later slot (GP_GET != 0), proving the new
-	 * generation has advanced past its first kick.
+	 * only accepts the first slot (GP_GET 0); after that slot is applied
+	 * the generation is anchored and the latch must clear so the client's
+	 * next kick (GP_GET 1) is applied.  The head decoder also clears it
+	 * when it decodes a later slot (GP_GET != 0).
 	 */
 	bool	ddx_reset;
 	/* r829: bounded count of zero-entry (bad-translation) holds; see the
@@ -3110,6 +3125,14 @@ void gsp_sema_service_channel_add(const struct sema_channel_desc *desc)
 			 * flag, last-release cache and every rate/pacing
 			 * field stay zero so the follower re-anchors on the
 			 * new generation's layout and live word.
+			 *
+			 * r1780 round-8: the target VA is unchanged but its
+			 * backing 4 KB allocation was freed and re-mapped by
+			 * the re-creation.  The follower re-proves the page
+			 * through the channel's own VAS (svc_ddx_pageid) on
+			 * its next pass and heals the VA-keyed pin/learned
+			 * entries from the service thread, so the old page
+			 * cannot answer for a write.
 			 */
 			ch->ddx_cache_va = keep_ddx_cache_va;
 		}
@@ -29563,6 +29586,39 @@ MODULE_PARM_DESC(sema_ddx_tracker_follow,
 	"Follow the DDX progress-tracker segment and apply each client-authored C36F release forward-only, independent of the USERD latch (default 1)");
 
 /*
+ * r1780 round-8 (X/DDX page identity).  The tracker word lives in a
+ * separate 4 KB NV01_MEMORY_SYSTEM allocation that the client polls
+ * through its CPU mapping; the GPU-side leaf is built by the guest's own
+ * page tables.  The VA-keyed pin/learned tables are shared across VASes
+ * and survive a channel re-creation, so a release can be written to the
+ * previous generation's page while the client polls the new one (the
+ * r5x/x-release-va split-brain class).  Resolve the tracker page through
+ * the channel's own VAS first, prove the exact word reads through it, and
+ * prefer that answer over the generic resolver.  Default 1; 0 restores the
+ * r7x resolver order for A/B.
+ */
+static bool gsp_sema_ddx_pageid = true;
+module_param_named(sema_ddx_pageid, gsp_sema_ddx_pageid, bool, 0644);
+MODULE_PARM_DESC(sema_ddx_pageid,
+	"Prove the DDX progress-tracker page through the channel's own VAS and prefer that translation (default 1)");
+
+/*
+ * r1780 round-8 (X/DDX post-reset latch).  After the re-created channel's
+ * first kick the tracker word reads 0 (the client's own reset) and the
+ * follower correctly accepts only slot 0.  It used to keep that latch until
+ * the ring head decoder saw a later slot; on a fresh ring whose head scan
+ * only finds holes that never happens, so every later kick (GP_GET 1..) was
+ * rejected and the client's IdleChannel equality timed out.  Clear the latch
+ * once the follower has applied the generation's slot-0 value from a page
+ * that the channel's own VAS proved.  Default 1; 0 restores the r7x stall.
+ */
+static bool gsp_sema_ddx_reset_clear = true;
+module_param_named(sema_ddx_reset_clear, gsp_sema_ddx_reset_clear, bool,
+		   0644);
+MODULE_PARM_DESC(sema_ddx_reset_clear,
+	"Clear the DDX post-reset latch after the follower applies the new generation's slot-0 value (default 1)");
+
+/*
  * r1780 round-4 (declared-latch lifetime).  The declared FBMEM USERD is the
  * driver's allocation site, not necessarily the page it writes: CONT.405
  * measured the live GP_PUT/GP_GET at the RM's BAR1 alias while the declared
@@ -29623,6 +29679,8 @@ static void svc_ddx_state_store(struct nv_vgpu_device *vgpu,
 			svc.chan[i].ddx_follow_pay = ch->ddx_follow_pay;
 			svc.chan[i].ddx_follow_n = ch->ddx_follow_n;
 			svc.chan[i].ddx_follow_log = ch->ddx_follow_log;
+			svc.chan[i].ddx_tracker_pa = ch->ddx_tracker_pa;
+			svc.chan[i].ddx_seg_pa = ch->ddx_seg_pa;
 			svc.chan[i].ddx_reset = ch->ddx_reset;
 			break;
 		}
@@ -30052,6 +30110,113 @@ static bool svc_ddx_c36f_release(const u8 *buf, u64 *rel, u32 *pay)
 }
 
 /*
+ * r1780 round-8 (X/DDX page identity): resolve an exact word through the
+ * channel's own page tables.
+ *
+ * The tracker/segment VAs are mapped by the guest's own VAS (0x10005 for
+ * the DDX).  The global pin/learned tables are VA-keyed and shared across
+ * VASes, and they survive a channel re-creation, so a generic resolve can
+ * answer the previous generation's page after the client freed/re-mapped
+ * its 4 KB progressSemaphore (or pushbuffer) allocation.  A walk through
+ * ch->h_vaspace is the client's own authority; accept it only when the
+ * exact dword is readable, the same read-back proof every other source
+ * must pass.  Returns true on a proven hit; never blocks a fallback.
+ */
+static bool svc_ddx_walk_page(struct nv_vgpu_device *vgpu,
+			      struct svc_channel *ch, u64 va,
+			      u64 *pa_out, int *ap_out)
+{
+	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
+	u64 wpa = 0;
+	int wap = SVC_APERTURE_SYS;
+	u32 probe;
+
+	if (!gsp_sema_ddx_pageid || !ch->h_vaspace)
+		return false;
+	if (!svc_walk_vas_by_handle(vgpu, ch->h_vaspace, page, &wpa, &wap) ||
+	    !wpa)
+		return false;
+	if (svc_read_ap(vgpu, wpa + (va & (SEMA_PAGE_SIZE - 1)),
+			wap, &probe, sizeof(probe)))
+		return false;
+	*pa_out = wpa + (va & (SEMA_PAGE_SIZE - 1));
+	*ap_out = wap;
+	return true;
+}
+
+/*
+ * Bounded page-identity receipt (the r7x logs had no provenance for a
+ * non-pool release write: `src=fallback` was printed even when a walk
+ * answered).  `match=1` means the walk page and the generic resolver's
+ * page are the same; a 0 names the split-brain candidate.  At most 48
+ * lines per boot because only generation boundaries are interesting.
+ */
+#define SVC_DDX_PAGEID_LOG_MAX	48
+static u32 svc_ddx_pageid_log;
+
+static void svc_ddx_pageid_note(struct svc_channel *ch, const char *kind,
+				u64 va, u64 wpa, int wap,
+				bool gok, u64 gpa,
+				bool pinok, u64 ppa,
+				bool latok, u64 lpa)
+{
+	u32 match;
+
+	if (svc_ddx_pageid_log >= SVC_DDX_PAGEID_LOG_MAX)
+		return;
+	svc_ddx_pageid_log++;
+	match = gok && ((gpa & ~(u64)(SEMA_PAGE_SIZE - 1)) ==
+			(wpa & ~(u64)(SEMA_PAGE_SIZE - 1)));
+	pr_info("sema-ddx: pageid h=0x%x %s va=0x%llx pa=0x%llx ap=%d generic=0x%llx gok=%d match=%u pin=0x%llx pinok=%d lat=0x%llx latok=%d vas=0x%x\n",
+		ch->h_object, kind, va, wpa, wap, gok ? gpa : 0ull, gok,
+		match, pinok ? ppa : 0ull, pinok, latok ? lpa : 0ull, latok,
+		ch->h_vaspace);
+}
+
+/*
+ * Read one DDX tracker/segment slot.  When pageid is on and the slot fits
+ * inside a single 4 KB page, the channel-VAS translation is used and
+ * `proven` reports that the bytes came from the client's own page tables.
+ * A slot that straddles a page boundary keeps the chunked push reader
+ * (the two pages can have different leaves) and is not marked proven.
+ * With pageid off this is exactly the r7x svc_read_va_push call.
+ */
+static bool svc_ddx_read_slot(struct nv_vgpu_device *vgpu,
+			      struct svc_channel *ch, u64 va,
+			      void *buf, size_t len, bool *proven)
+{
+	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
+	u64 spa = 0, gpa = 0, ppa = 0, lpa = 0;
+	int sap = SVC_APERTURE_SYS, pap = SVC_APERTURE_SYS;
+	int lap = SVC_APERTURE_SYS;
+	u32 gap = SVC_APERTURE_SYS;
+	bool gok = false, pinok = false, latok = false;
+
+	*proven = false;
+	if (gsp_sema_ddx_pageid && ch->h_vaspace &&
+	    (va & (SEMA_PAGE_SIZE - 1)) + len <= SEMA_PAGE_SIZE &&
+	    svc_ddx_walk_page(vgpu, ch, va, &spa, &sap)) {
+		if (svc_read_ap(vgpu, spa, sap, buf, len))
+			return false;
+		*proven = true;
+		if (!ch->ddx_seg_pa || ch->ddx_seg_pa != page) {
+			/* Sample the pre-heal VA-keyed answers first. */
+			pinok = !svc_pin_lookup_any(va, &ppa, &pap);
+			latok = !svc_lat_lookup(va, &lpa, &lap);
+			gok = !svc_resolve_va(vgpu, va, &gpa, &gap);
+			svc_ddx_pageid_note(ch, "segment", va, spa, sap,
+					    gok, gpa, pinok, ppa,
+					    latok, lpa);
+			ch->ddx_seg_pa = page;
+		}
+		svc_pin_store(page, spa & ~(u64)(SEMA_PAGE_SIZE - 1), sap);
+		svc_lat_store(va, spa, sap);
+		return true;
+	}
+	return !svc_read_va_push(vgpu, ch, va, buf, len);
+}
+
+/*
  * Derive the tracker segment from the channel geometry and adopt it once a
  * slot proves the C36F shape with a self-consistent slot index.  The first
  * generation's reset first kick lands in slot 0; later generations keep the
@@ -30083,9 +30248,10 @@ static bool svc_ddx_seg_anchor(struct nv_vgpu_device *vgpu,
 		u8 buf[24];
 		u64 rel = 0;
 		u32 pay = 0, gidx;
+		bool proven = false;
 
-		if (svc_read_va_push(vgpu, ch, base + (u64)i * 24u, buf,
-				     sizeof(buf)))
+		if (!svc_ddx_read_slot(vgpu, ch, base + (u64)i * 24u, buf,
+				       sizeof(buf), &proven))
 			continue;
 		if (!svc_ddx_c36f_release(buf, &rel, &pay))
 			continue;
@@ -30100,8 +30266,14 @@ static bool svc_ddx_seg_anchor(struct nv_vgpu_device *vgpu,
 		ch->ddx_seg_va = base;
 		ch->ddx_seg_span = span;
 		ch->ddx_seg_off = 0;	/* the follower re-aims from the word */
-		pr_info_ratelimited("sema-ddx: layout-anchor h=0x%x seg=0x%llx span=0x%x slot=%u rel=0x%llx pay=0x%x\n",
-			ch->h_object, base, span, i, rel, pay);
+		pr_info_ratelimited("sema-ddx: layout-anchor h=0x%x seg=0x%llx span=0x%x slot=%u rel=0x%llx pay=0x%x segpa=0x%llx proven=%d\n",
+			ch->h_object, base, span, i, rel, pay,
+			ch->ddx_seg_pa, proven);
+		/*
+		 * The follower may return early on this pass (target read
+		 * miss); persist the adoption and the proven pages now.
+		 */
+		svc_ddx_state_store(vgpu, ch);
 		return true;
 	}
 	return false;
@@ -30146,6 +30318,16 @@ static bool svc_ddx_seg_anchor(struct nv_vgpu_device *vgpu,
  * X DDX channel family only ((h_object & 0xff000000) == 0x01000000),
  * which is the nvPush user; the 0xbfef kick family keeps its own path.
  */
+/*
+ * r1780 round-8: count tracker releases the follower applied.  The service
+ * loop uses the per-iteration delta to keep its tight (msleep(1)) path while
+ * the DDX is idling: the client writes exactly one kick and then waits for
+ * the equality, so the next kick arrives only after this apply.  A full
+ * 10 s discovery rebuild in the middle of that handshake is what stretches
+ * the client's 3 s short-timeout to a WAIT/Failed-to-idle in the r7x log.
+ */
+static u64 svc_ddx_applied;
+
 static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 				   struct svc_channel *ch, u64 ring_pa,
 				   int ring_ap)
@@ -30154,6 +30336,11 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 	u64 tva;
 	u32 cur = 0, expect;
 	bool have_cur;
+	u64 gpa = 0, tpa = 0;
+	u32 gap = SVC_APERTURE_SYS;
+	int tap = SVC_APERTURE_SYS;
+	bool gok = false, pid = false;
+	int read_rc;
 
 	(void)ring_pa;
 	(void)ring_ap;
@@ -30192,8 +30379,60 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 	 * new generation at slot 0.  If the target cannot be read, wait for
 	 * the head decoder/pending path to resolve it rather than applying a
 	 * value we cannot compare.
+	 *
+	 * r1780 round-8 (page identity): the client freed and re-mapped the
+	 * 4 KB progressSemaphore during the channel re-creation, so the same
+	 * VA now names a new leaf PA.  Resolve through the channel's own VAS
+	 * first, prove the exact word there, and use that answer for the
+	 * sequence.  The generic resolve is sampled only for the match
+	 * receipt; the walk page is then pinned/learned so the release write
+	 * below cannot land on the previous generation's page either.
 	 */
-	if (svc_sem_read(vgpu, tva, &cur)) {
+	if (gsp_sema_ddx_pageid) {
+		pid = svc_ddx_walk_page(vgpu, ch, tva, &tpa, &tap);
+		if (pid) {
+			u64 page = tva & ~(u64)(SEMA_PAGE_SIZE - 1);
+			bool changed = !ch->ddx_tracker_pa ||
+				       (ch->ddx_tracker_pa &
+					~(u64)(SEMA_PAGE_SIZE - 1)) !=
+				       (tpa & ~(u64)(SEMA_PAGE_SIZE - 1));
+
+			if (changed) {
+				u64 ppa = 0, lpa = 0;
+				int pap = SVC_APERTURE_SYS;
+				int lap = SVC_APERTURE_SYS;
+				bool pinok, latok;
+
+				/* Sample the pre-heal VA-keyed answers first. */
+				pinok = !svc_pin_lookup_any(tva, &ppa, &pap);
+				latok = !svc_lat_lookup(tva, &lpa, &lap);
+				gok = !svc_resolve_va(vgpu, tva, &gpa, &gap);
+				svc_ddx_pageid_note(ch, "tracker", tva, tpa,
+						    tap, gok, gpa, pinok, ppa,
+						    latok, lpa);
+			}
+			ch->ddx_tracker_pa = tpa;
+			svc_pin_store(page,
+				      tpa & ~(u64)(SEMA_PAGE_SIZE - 1), tap);
+			svc_lat_store(tva, tpa, tap);
+		}
+	}
+	read_rc = svc_sem_read(vgpu, tva, &cur);
+	if (pid) {
+		u32 wv = 0;
+
+		if (!svc_read_ap(vgpu, ch->ddx_tracker_pa, tap, &wv,
+				 sizeof(wv))) {
+			if (read_rc || wv != cur)
+				pr_info_ratelimited("sema-ddx: tracker-walk h=0x%x va=0x%llx pa=0x%llx val=0x%x (generic rc=%d val=0x%x)\n",
+						    ch->h_object, tva,
+						    ch->ddx_tracker_pa, wv,
+						    read_rc, cur);
+			cur = wv;
+			read_rc = 0;
+		}
+	}
+	if (read_rc) {
 		/*
 		 * r1780 round-7: a target carried across the re-creation
 		 * that no longer maps must not block the layout anchor from
@@ -30227,12 +30466,14 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 		u64 rel, pva;
 		u32 off, gidx, slot;
 		u32 mark;
+		bool proven = false;
 
 		off = ch->ddx_seg_off;
 		if (off + 24u > span)
 			off = 0;
 		pva = ch->ddx_seg_va + off;
-		if (svc_read_va_push(vgpu, ch, pva, buf, sizeof(buf)))
+		if (!svc_ddx_read_slot(vgpu, ch, pva, buf, sizeof(buf),
+				       &proven))
 			goto next;
 		memcpy(&w0, buf + 0, 4);
 		memcpy(&w1, buf + 4, 4);
@@ -30269,26 +30510,56 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 					  ~(u64)(SEMA_PAGE_SIZE - 1),
 				  false, ch, slot, pva, true, false, NULL);
 		if (svc_rel_count != mark && ch->ddx_cache_valid) {
+			u64 pa = 0;
+			u32 ap = SVC_APERTURE_SYS;
+			u32 back = 0;
+			int prc;
+
 			ch->ddx_follow_n++;
+			svc_ddx_applied++;
 			ch->ddx_follow_va = ch->ddx_cache_va;
 			ch->ddx_follow_pay = ch->ddx_cache_payload;
 			expect = (((ch->ddx_cache_payload >> 18) & 0x3fffu) +
 				  1) & 0x3fffu;
+			/*
+			 * Read the target back through the same channel-VAS
+			 * path: the release decoder counts a decoded release
+			 * even when the forward-only rule refuses the write,
+			 * so only a word equal to the client's payload proves
+			 * the apply.
+			 */
+			prc = svc_resolve_va(vgpu, rel, &pa, &ap);
+			if (!prc)
+				(void)svc_read_ap(vgpu, pa, ap, &back,
+						  sizeof(back));
+			/*
+			 * r1780 round-8 (post-reset latch): the applied slot
+			 * is the client's own next value (the C36F payload's
+			 * GET is putOffset/4, so the applied word equals the
+			 * main.putOffset the DDX compares against).  When the
+			 * word read 0 that value is the new generation's
+			 * first slot (GP_GET 0); the generation is now
+			 * anchored and the latch must clear, otherwise every
+			 * later kick (GP_GET 1, 2, ...) stays rejected and
+			 * IdleChannel's equality times out -- the r7x gen-2
+			 * slot-0-only stall.  Only a channel-VAS-proven slot
+			 * whose read-back equals the payload may clear it, so
+			 * neither a stale fallback page nor a refused
+			 * forward-only write can unlock an old-generation
+			 * tail.
+			 */
+			if (gsp_sema_ddx_reset_clear &&
+			    (!gsp_sema_ddx_pageid || proven) &&
+			    ch->ddx_reset && gidx == 0 &&
+			    !prc && back == ch->ddx_cache_payload)
+				ch->ddx_reset = false;
 			if (ch->ddx_follow_log < 32) {
-				u64 pa = 0;
-				u32 ap = SVC_APERTURE_SYS;
-				u32 back = 0;
-				int rc = svc_resolve_va(vgpu, rel, &pa, &ap);
-
-				if (!rc)
-					(void)svc_read_ap(vgpu, pa, ap,
-							  &back,
-							  sizeof(back));
 				ch->ddx_follow_log++;
-				pr_info("sema-ddx: follow h=0x%x slot=%u va=0x%llx pay=0x%x get=%u gp=%u back=0x%x pa=0x%llx ap=%u rc=%d\n",
+				pr_info("sema-ddx: follow h=0x%x slot=%u va=0x%llx pay=0x%x get=%u gp=%u back=0x%x pa=0x%llx ap=%u rc=%d reset=%d proven=%d\n",
 					ch->h_object, slot, pva, pay,
 					(pay & 0x3ffffu) * 4u,
-					(pay >> 18) * 2u, back, pa, ap, rc);
+					(pay >> 18) * 2u, back, pa, ap, prc,
+					ch->ddx_reset, proven);
 			}
 		}
 next:
@@ -52512,6 +52783,8 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 				svc.chan[k].ddx_follow_pay = ch->ddx_follow_pay;
 				svc.chan[k].ddx_follow_n = ch->ddx_follow_n;
 				svc.chan[k].ddx_follow_log = ch->ddx_follow_log;
+				svc.chan[k].ddx_tracker_pa = ch->ddx_tracker_pa;
+				svc.chan[k].ddx_seg_pa = ch->ddx_seg_pa;
 				svc.chan[k].ddx_reset = ch->ddx_reset;
 				svc.chan[k].zero_held = ch->zero_held;
 				svc.chan[k].userd_reg = ch->userd_reg;
@@ -54764,7 +55037,7 @@ static int svc_thread(void *arg)
 
 		for (g = 0; g < n_vgpus; g++) {
 			struct svc_guest_sess *sess;
-			u64 done_before;
+			u64 done_before, ddx_before;
 
 			vgpu = vgpus[g];
 			svc_shared_hold(vgpu);	/* CONT.36: GL slot-word keeper */
@@ -54812,9 +55085,11 @@ static int svc_thread(void *arg)
 			 * was just scheduled; run everything now.
 			 */
 			done_before = svc.gpfifo_entries_done;
+			ddx_before = svc_ddx_applied;
 			svc.doorbell_pending = false;
 			svc_pump_channels(vgpu);
-			if (svc.gpfifo_entries_done != done_before)
+			if (svc.gpfifo_entries_done != done_before ||
+			    svc_ddx_applied != ddx_before)
 				pumped = true;
 
 			/*
