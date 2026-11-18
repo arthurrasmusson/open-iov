@@ -21200,6 +21200,44 @@ module_param_named(sema_gl_viewport, gsp_phys_rmcall_gr_viewport, uint, 0644);
 MODULE_PARM_DESC(sema_gl_viewport,
 	"Emit a full-RT viewport (0xa00..0xa14, W/H from the RT0 shadow, fallback 1920x1080) before replayed beef 3D windows; 0=off, 1=on (default 0; A/B)");
 
+/*
+ * r13b viewport control: the scale/offset block (0xa00..0xa14) only takes
+ * effect when SET_VIEWPORT_SCALE_OFFSET (0x192c) ENABLE is set; the
+ * driver's programmable path always writes ENABLE=TRUE ("enable W divide
+ * and viewport scale") while the fixed-function passthrough path leaves it
+ * FALSE and transforms in the shader instead. The replay context starts
+ * with 0x192c unset, and the captured per-frame window carries neither
+ * 0x192c nor the viewport clip rect (0xc00) nor the pixel-centre/clip
+ * controls, so a programmable VS's clip coordinates are never mapped to
+ * the render target. Emit them on request (bit mask, default 0 = strict
+ * no-op so the existing viewport lane is byte-identical):
+ *   bit0 0x192c <- 1   SCALE_OFFSET ENABLE (W divide + 0xa00 transform)
+ *   bit1 0x1924 <- 0   VIEWPORT_PIXEL centre at half integers
+ *   bit2 0x193c <- 1   CLIP_CONTROL min_z_zero_max_z_one
+ *   bit3 0xc00 (x0=0,w=W,y0=0,h=H) + min_z=0.0/max_z=1.0 clip rect
+ */
+static u32 gsp_phys_rmcall_gr_viewport_ctl;
+module_param_named(sema_gl_viewport_ctl, gsp_phys_rmcall_gr_viewport_ctl,
+		   uint, 0644);
+MODULE_PARM_DESC(sema_gl_viewport_ctl,
+	"Extra viewport controls for replayed 3D windows: bit0 0x192c SCALE_OFFSET ENABLE=1, bit1 0x1924 pixel centre, bit2 0x193c clip control, bit3 0xc00 clip rect from RT W/H (default 0 = no-op)");
+
+/*
+ * r13b RT-path discriminator: emit the client's own colour-clear shape
+ * (SET_COLOR_CLEAR_VALUE 0xd80..0xd8c + CLEAR_SURFACE 0x19d0 <- 0x3c,
+ * the pair the captured EGL clear push carries) inside the synthetic
+ * block, after the RT0 bind. A clear needs no vertex/VS/PS work: if it
+ * lands, the RT0 bind + engine write + bounce copy-out path is proven
+ * and the remaining coverage wall is the draw pipeline; if it does not,
+ * the wall is the RT/engine write path itself. Diagnostic only (fixed
+ * red); the acceptance lane replays the client's captured values.
+ */
+static bool gsp_phys_rmcall_gr_clear_synth;
+module_param_named(sema_gl_clear_synth, gsp_phys_rmcall_gr_clear_synth,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_clear_synth,
+	"Emit a diagnostic colour clear (0xd80..0xd8c red + 0x19d0 <- 0x3c) inside the synthetic DRAW_IAB block after the RT0 bind (default 0)");
+
 bool gsp_phys_rmcall_gr_raster_pre_value(void)
 {
 	return READ_ONCE(gsp_phys_rmcall_gr_raster_pre);
@@ -30090,6 +30128,15 @@ struct gsp_phys_gr_surf_keep {
 	u64 va;		/* guest surface base VA (page aligned) */
 	u64 alias;	/* engine-visible contiguous shadow alias base */
 	u64 npages;	/* pages aliased (declared + slack tail) */
+	/*
+	 * r13b: the alias PTEs are per-DMa; a renderbuffer/FBO allocation
+	 * recreated at the same VA gets new backing pages. Cache the first
+	 * page's HPA so a re-scan can prove the backing moved and rebuild
+	 * the run instead of writing to the previous allocation (r13b5:
+	 * the clear hit the gen-1 FBO pages while the live selftest FBO
+	 * was the same VA with new HPAs - guest readback stayed 0).
+	 */
+	u64 hpa0;
 };
 static struct gsp_phys_gr_surf_keep gsp_phys_gr_surf[4];
 static u32 gsp_phys_gr_surf_n;
@@ -30986,11 +31033,30 @@ static bool gsp_phys_rmcall_gr_3d_reloc(u32 *up_w, u32 *lo_w,
 	 * partial run impossible to point at. Runs before the alias so the
 	 * identity alias (direct guest writes, invisible to the witness)
 	 * cannot win for a tracked target.
+	 *
+	 * r13b: sema_gl_surf_alias_pref turns this preference OFF for a VA
+	 * that has a registered contiguous surface alias - the alias lives
+	 * in the guest-PT scratch run the GPC/ROP engines are proven to
+	 * walk, while the data-bounce region is in the main PD. With the
+	 * synthetic RT0 block rebinding the colour target, the bounce won
+	 * and a pure CLEAR_SURFACE wrote no byte into the tracked bounce
+	 * pages (r13b3: 0/300 even with the client's own clear shape), so
+	 * the alias target is the discriminator for the ROP write path.
 	 */
 	{
 		u64 sva = 0;
 		u32 sn = 0;
+		bool alias_pref = READ_ONCE(gsp_phys_gr_surf_alias_pref);
+		u32 ai;
 
+		if (alias_pref) {
+			for (ai = 0; ai < gsp_phys_gr_surf_n; ai++) {
+				if (va >= gsp_phys_gr_surf[ai].va &&
+				    va < gsp_phys_gr_surf[ai].va +
+					   (gsp_phys_gr_surf[ai].npages << 12))
+					goto alias_path;
+			}
+		}
 		if (gsp_sema_gr_surf_recs(&sva, &sn) &&
 		    va >= sva && va < sva + ((u64)sn << 12)) {
 			for (i = 0; i < req->n_data; i++) {
@@ -31014,6 +31080,7 @@ static bool gsp_phys_rmcall_gr_3d_reloc(u32 *up_w, u32 *lo_w,
 	 * break the raster walk at the first page crossing (r992), and the
 	 * raw VA has no PTE chain the GPC engines can see (r993).
 	 */
+alias_path:
 	for (i = 0; i < gsp_phys_gr_surf_n; i++) {
 		if (va >= gsp_phys_gr_surf[i].va &&
 		    va < gsp_phys_gr_surf[i].va +
@@ -32466,6 +32533,26 @@ static bool gsp_phys_gr_rt_bind_read(const u32 *win, u32 n, u32 off,
 	return true;
 }
 
+static u64 gsp_phys_gr_surface_page_hpa(const struct gsp_phys_gr_submit *req,
+					u64 va)
+{
+	u32 i;
+
+	for (i = 0; i < req->n_pages; i++) {
+		if ((req->pages[i].guest_va &
+		     ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) == va &&
+		    req->pages[i].hpa)
+			return req->pages[i].hpa;
+	}
+	{
+		struct gsp_sema_gr_reloc r;
+
+		if (!gsp_sema_gr_reloc_resolve(va, &r) && r.hpa)
+			return r.hpa;
+	}
+	return 0;
+}
+
 static void gsp_phys_gr_surface_alias_scan_locked(
 	const u32 *win, u32 n, const struct gsp_phys_gr_submit *req)
 {
@@ -32528,15 +32615,47 @@ static void gsp_phys_gr_surface_alias_scan_locked(
 			npages = (bytes + GSP_PHYS_PAGE_SIZE - 1) >> 12;
 			if (npages < 2u || npages > 4096u)
 				goto next;
-			for (sdi = 0; sdi < gsp_phys_gr_surf_n; sdi++)
-				if (gsp_phys_gr_surf[sdi].va == va) {
-					/* r1510: content-gated screen
-					 * code-heap quarantine (no-op when
-					 * the surface is clean). */
-					(void)gsp_sema_surf_clean_restore(
-						va, npages);
-					goto next;	/* already aliased */
+			for (sdi = 0; sdi < gsp_phys_gr_surf_n; sdi++) {
+				if (gsp_phys_gr_surf[sdi].va != va)
+					continue;
+				/* r1510: content-gated screen code-heap
+				 * quarantine (no-op on a clean surface). */
+				(void)gsp_sema_surf_clean_restore(va, npages);
+				/*
+				 * r13b: same VA, new backing (a recreated
+				 * FBO/renderbuffer) -> the cached alias maps
+				 * the previous allocation. Rebuild the run so
+				 * engine stores reach the LIVE pages.
+				 */
+				{
+					u64 nh = gsp_phys_gr_surface_page_hpa(
+						req, va);
+
+					if (nh &&
+					    (nh != gsp_phys_gr_surf[sdi].hpa0 ||
+					     npages !=
+					     gsp_phys_gr_surf[sdi].npages)) {
+						u64 nalias = 0;
+
+						if (gsp_phys_gr_surface_alias_locked(
+							    req, va, npages,
+							    &nalias)) {
+							pr_info("vgsp-gr: SURFACE alias REBUILD va=0x%llx pages=%llu -> 0x%llx (backing 0x%llx -> 0x%llx)\n",
+								va, npages,
+								nalias,
+								gsp_phys_gr_surf[sdi].hpa0,
+								nh);
+							gsp_phys_gr_surf[sdi].alias =
+								nalias;
+							gsp_phys_gr_surf[sdi].npages =
+								npages;
+							gsp_phys_gr_surf[sdi].hpa0 =
+								nh;
+						}
+					}
 				}
+				goto next;	/* already aliased/updated */
+			}
 			if (gsp_phys_gr_surface_alias_locked(req, va, npages,
 							     &alias)) {
 				if (gsp_phys_gr_surf_n <
@@ -32547,6 +32666,10 @@ static void gsp_phys_gr_surface_alias_scan_locked(
 						.alias = alias;
 					gsp_phys_gr_surf[gsp_phys_gr_surf_n]
 						.npages = npages;
+					gsp_phys_gr_surf[gsp_phys_gr_surf_n]
+						.hpa0 =
+						gsp_phys_gr_surface_page_hpa(
+							req, va);
 					gsp_phys_gr_surf_n++;
 				}
 				pr_info("vgsp-gr: SURFACE alias va=0x%llx pages=%llu (%ux%u fmt=0x%x) -> 0x%llx (contiguous shadow run; operands rewritten)\n",
@@ -34643,6 +34766,20 @@ gr_page_unmapped:
 				  ~(u64)(GSP_PHYS_PAGE_SIZE - 1);
 			u64 vtg_va;
 			bool vtg_auth = false;
+			/*
+			 * r13b: the VTG stage (j=1) must point at the
+			 * authored image on EVERY launch whose family page
+			 * carries it, even when the captured bind list is
+			 * empty/zero. The saved-window release carrier and
+			 * the sliced draw section both hand us a zero
+			 * prog_bind_va[] while the ATTR-PRELUDE still
+			 * writes j=1 to the client's family+0x300 (an
+			 * empty or SASS-overwritten page at draw time).
+			 * The empty VTG program then covers nothing and
+			 * the draw retires with 0 stores (r13a: j1 =
+			 * 0x16f0300, all-zero page, 0/300 pages changed).
+			 */
+			bool j1_bound = false;
 			u32 in[128], out[128];
 			u32 nfin = 0, nrun = 0, on = 0, odrop = 0, orel;
 			u32 bi;
@@ -35549,6 +35686,58 @@ gr_page_unmapped:
 				pr_info_ratelimited("vgsp-gr: VIEWPORT emitted %ux%u scale_bits=%08x,%08x offset_bits=%08x,%08x h=0x%x push=0x%llx\n",
 					rtw, rth, fx, fy, fx, fy_off,
 					req->h_object, req->push_va);
+				/*
+				 * r13b: the transform/clip controls that make
+				 * the 0xa00 block actually take effect for a
+				 * programmable vertex stage (see the
+				 * sema_gl_viewport_ctl comment).
+				 */
+				{
+					u32 ctl = READ_ONCE(
+						gsp_phys_rmcall_gr_viewport_ctl);
+
+					if (ctl & 0x1u) {
+						in[nfin++] = 0x20000000u |
+							     (1u << 16) |
+							     (0x192cu >> 2);
+						in[nfin++] = 1u;
+					}
+					if (ctl & 0x2u) {
+						in[nfin++] = 0x20000000u |
+							     (1u << 16) |
+							     (0x1924u >> 2);
+						in[nfin++] = 0u;
+					}
+					if (ctl & 0x4u) {
+						/*
+						 * C597 default (Turing,
+						 * frustum XY/Z guardband):
+						 * Z_CLIP_RANGE=MIN_Z_MAX_Z
+						 * (bits 17:16), GEOMETRY_CLIP=
+						 * FRUSTUM_XYZ_CLIP (13:11),
+						 * guardband SCALE_256 (bit 7 =
+						 * 0), pixel min/max z CLIP.
+						 */
+						in[nfin++] = 0x20000000u |
+							     (1u << 16) |
+							     (0x193cu >> 2);
+						in[nfin++] = 0x00011800u;
+					}
+					if (ctl & 0x8u) {
+						in[nfin++] = 0x20000000u |
+							     (4u << 16) |
+							     (0x0c00u >> 2);
+						in[nfin++] = (rtw << 16) & 0xffff0000u;
+						in[nfin++] = (rth << 16) & 0xffff0000u;
+						in[nfin++] = 0u;
+						in[nfin++] = 0x3f800000u;
+					}
+					if (ctl)
+						pr_info_ratelimited("vgsp-gr: VIEWPORT-CTL ctl=0x%x 192c=1 1924=0 193c=1 clip=%ux%u h=0x%x push=0x%llx\n",
+							ctl, rtw, rth,
+							req->h_object,
+							req->push_va);
+				}
 			}
 			/*
 			 * SESSION 155 CONT 22: neutral blend/alpha/cull/
@@ -35607,8 +35796,18 @@ gr_page_unmapped:
 			     bi < req->n_prog_binds && bi < 8u; bi++) {
 				u64 va = req->prog_bind_va[bi];
 				u32 sl = req->prog_bind_slot[bi] & 0x1fu;
+				bool vtg_slot = sl == 1u &&
+					(READ_ONCE(
+					 gsp_phys_rmcall_gr_sph_vtg_j1) ||
+					 vtg_auth);
 
-				if (!va || nfin + 3u > 128u)
+				/*
+				 * r13b: a zero captured VA on the VTG slot
+				 * still needs the authored bind (see
+				 * j1_bound above); only a non-VTG zero
+				 * operand is skipped.
+				 */
+				if ((!va && !vtg_slot) || nfin + 3u > 128u)
 					continue;
 				/*
 				 * eng51: the window's own slot-1 bind can be
@@ -35620,15 +35819,33 @@ gr_page_unmapped:
 				 * always the better operand, so the override
 				 * activates whenever the authoring succeeded.
 				 */
-				if (sl == 1u &&
-				    (READ_ONCE(gsp_phys_rmcall_gr_sph_vtg_j1) ||
-				     vtg_auth))
+				if (vtg_slot) {
 					va = vtg_va;
+					j1_bound = true;
+				}
 				in[nfin++] = 0x20000000u | (2u << 16) |
 					     ((0x2014u + sl * 0x40u) >> 2);
 				in[nfin++] = (u32)(va >> 32) & 0xffu;
 				in[nfin++] = (u32)va & 0xfffffffcu;
 				nrun++;
+			}
+			/*
+			 * r13b: the captured bind list can be empty (the
+			 * saved-window release carrier) while the ATTR-PRELUDE
+			 * writes j=1 to the client's +0x300 page. Bind the
+			 * authored VTG image last so it is the final j=1
+			 * value before the draw.
+			 */
+			if (vtg_auth && !j1_bound && nfin + 3u <= 128u) {
+				in[nfin++] = 0x20000000u | (2u << 16) |
+					     ((0x2054u >> 2) & 0xfffu);
+				in[nfin++] = (u32)(vtg_va >> 32) & 0xffu;
+				in[nfin++] = (u32)vtg_va & 0xfffffffcu;
+				nrun++;
+				j1_bound = true;
+				pr_info_ratelimited("vgsp-gr: SPH-SLOT1-BIND va=0x%llx (no captured j1 bind; authored VTG image) h=0x%x push=0x%llx\n",
+					(unsigned long long)vtg_va,
+					req->h_object, req->push_va);
 			}
 			/*
 			 * Then the client's missing stage binds (see the
@@ -35945,9 +36162,12 @@ gr_page_unmapped:
 				win3d_n += nfin;
 				if (sph_bind_log < 64u) {
 					sph_bind_log++;
-					pr_info("vgsp-gr: SPH-BIND emitted fam=0x%llx win-binds=%u j0=0x%llx j2=0x%llx j4=0x%llx j5=0x%llx j1-type=0x11 rc=0x1a initblk=17 win=%u (pre=%u) h=0x%x push=0x%llx\n",
+					pr_info("vgsp-gr: SPH-BIND emitted fam=0x%llx win-binds=%u j0=0x%llx j1=%s0x%llx j2=0x%llx j4=0x%llx j5=0x%llx j1-type=0x11 rc=0x1a initblk=17 win=%u (pre=%u) h=0x%x push=0x%llx\n",
 						fam, req->n_prog_binds,
-						vtg_va, fam + 0x200u,
+						vtg_va,
+						j1_bound ? "" : "none/",
+						j1_bound ? vtg_va : 0ull,
+						fam + 0x200u,
 						vtg_va, fam,
 						win3d_n, nfin,
 						req->h_object,
@@ -36375,6 +36595,22 @@ gr_page_unmapped:
 				}
 				drel_exp++;
 				drt0 = 1u;
+			}
+			/*
+			 * r13b RT-path discriminator (see the
+			 * sema_gl_clear_synth comment): the client's own
+			 * colour-clear shape right after the RT0 bind.
+			 */
+			if (READ_ONCE(gsp_phys_rmcall_gr_clear_synth)) {
+				din[dn++] = 0x20040360u;	/* INC 4 @ 0xd80 */
+				din[dn++] = 0x3f800000u;	/* R 1.0 */
+				din[dn++] = 0x00000000u;	/* G 0.0 */
+				din[dn++] = 0x00000000u;	/* B 0.0 */
+				din[dn++] = 0x3f800000u;	/* A 1.0 */
+				din[dn++] = 0x20010674u;	/* INC 1 @ 0x19d0 */
+				din[dn++] = 0x0000003cu;	/* R|G|B|A */
+				pr_info("vgsp-gr: MME-DRAW-IAB-CLEAR synth r=1.0 rgba_en=0x3c rt0=%u h=0x%x push=0x%llx\n",
+					drt0, req->h_object, req->push_va);
 			}
 			/*
 			 * GL-LAUNCH: re-program the engine-visible CB

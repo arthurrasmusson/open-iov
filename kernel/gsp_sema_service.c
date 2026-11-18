@@ -21171,14 +21171,28 @@ cb_ready:
 			if (!svc_write_ap(vgpu, d, svc_ap_of(dap), buf,
 					  sizeof(buf)) &&
 			    svc_gl_cb_seed_log < 12u) {
-				u32 m[4];
+				u32 m[4], vp[2], mv[4];
 
 				memcpy(m, buf + 0x80, sizeof(m));
+				/*
+				 * r13b: the fixed-function VTG program reads the
+				 * clip->window transform from VPC_VIEWPORT_SCALE/
+				 * BIAS (dwords 0x60/0x64) and the modelview-
+				 * projection rows at 0x20..; if those are zero in
+				 * the captured image the shader collapses every
+				 * vertex to (0,0) and the draw covers nothing.
+				 * Print them beside the 0x80 row so the coverage
+				 * question is answerable from the log.
+				 */
+				memcpy(vp, buf + 0x60, sizeof(vp));
+				memcpy(mv, buf + 0x20, sizeof(mv));
 				svc_gl_cb_seed_log++;
-				pr_info("vgsp-sema: sema-gl: CB-SEED h=0x%x seed=0x%llx dpa=0x%llx ap=%u ssrc=%d m80=%08x %08x %08x %08x (image written to the engine-visible seed page)\n",
+				pr_info("vgsp-sema: sema-gl: CB-SEED h=0x%x seed=0x%llx dpa=0x%llx ap=%u ssrc=%d m80=%08x %08x %08x %08x w20=%08x %08x %08x %08x w60=%08x %08x (image written to the engine-visible seed page)\n",
 					h_object, sema_gl_cb_copy_to, d,
 					svc_ap_of(dap), ssrc,
-					m[0], m[1], m[2], m[3]);
+					m[0], m[1], m[2], m[3],
+					mv[0], mv[1], mv[2], mv[3],
+					vp[0], vp[1]);
 			}
 		}
 	}
