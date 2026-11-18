@@ -552,6 +552,17 @@ struct gsp_sema_gr_reloc {
 
 int gsp_sema_gr_reloc_resolve(u64 va, struct gsp_sema_gr_reloc *out);
 /*
+ * r14: surface-scoped resolver. The captured colour target's pages are
+ * named by a bind that arrived on one owning VAS; when that client
+ * re-creates the FBO/renderbuffer at the SAME VA with new backing pages
+ * (gen-1 and gen-3 of a GL context share the VA), the VA-keyed pin/landing
+ * layers can still answer the previous allocation. This walks the owner
+ * VAS's page tables first (the same authority the render-target fill uses)
+ * and only then falls back to the general resolver chain. Returns 0 with
+ * out filled on a translation, -ENOENT otherwise.
+ */
+int gsp_sema_gr_surf_resolve(u64 va, struct gsp_sema_gr_reloc *out);
+/*
  * r1497: when a fetch VA resolves to an FB page whose emulated shadow is
  * empty, copy the same VA's sysmem backing (found by walking every
  * registered VAS) into that page. gsp_sema_gr_fetch_sys_into() takes the

@@ -43567,6 +43567,47 @@ int gsp_sema_gr_reloc_resolve(u64 va, struct gsp_sema_gr_reloc *out)
 }
 
 /*
+ * r14: surface-scoped resolver (see gsp_sema_service.h). The bind that
+ * named the surface arrived on a specific VAS (svc_surf_pre_hvas); its page
+ * tables are the only authority for the surface's current backing. A GL
+ * client that destroys and re-creates a renderbuffer reuses the same GPU VA
+ * with new pages, while the VA-keyed pin/landing layers can keep answering
+ * the previous allocation - the r13b6 wall (the clear was written to the
+ * gen-1 FBO pages and the live FBO read back black). Resolve through the
+ * owner VAS first, then fall back to the general chain.
+ */
+int gsp_sema_gr_surf_resolve(u64 va, struct gsp_sema_gr_reloc *out)
+{
+	struct nv_vgpu_device *vgpu = svc_fwd_req.vgpu;
+	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
+	u64 pa = 0, hpa = 0;
+	int ap = SVC_APERTURE_SYS, ret;
+	u32 off = 0;
+	u32 h_vas;
+
+	if (!vgpu || !out)
+		return -EINVAL;
+	out->stage[0] = '\0';
+	out->stage_rc = 0;
+	h_vas = READ_ONCE(svc_surf_pre_hvas);
+	if (h_vas && !svc_vas_lookup_h(vgpu, h_vas, page, &pa, &ap)) {
+		ret = svc_fwd_operand_hpa(vgpu,
+					  svc_ap_of(ap) == SVC_APERTURE_FB ?
+					  SVC_APERTURE_FB : SVC_APERTURE_SYS,
+					  pa & ~(u64)(SEMA_PAGE_SIZE - 1),
+					  0, SEMA_PAGE_SIZE, &hpa, &off);
+		if (!ret && !off && hpa) {
+			out->pa = pa & ~(u64)(SEMA_PAGE_SIZE - 1);
+			out->ap = svc_ap_of(ap);
+			out->hpa = hpa;
+			scnprintf(out->stage, sizeof(out->stage), "surfvas:0,");
+			return 0;
+		}
+	}
+	return gsp_sema_gr_reloc_resolve(va, out);
+}
+
+/*
  * r378 write guard, GR backend half (see gsp_sema_service.h). The GR submit
  * resolves every operand page once and the copy-out/release writes run
  * seconds later (the bounded poll, the retire wait, the outcome retries); a

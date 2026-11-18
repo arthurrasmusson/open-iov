@@ -21238,6 +21238,22 @@ module_param_named(sema_gl_clear_synth, gsp_phys_rmcall_gr_clear_synth,
 MODULE_PARM_DESC(sema_gl_clear_synth,
 	"Emit a diagnostic colour clear (0xd80..0xd8c red + 0x19d0 <- 0x3c) inside the synthetic DRAW_IAB block after the RT0 bind (default 0)");
 
+/*
+ * r14 CLEAR-PIN: the saved-window release / LOAD-ONLY carrier drops the
+ * client's window (its SPH state can trip the DS validation and interrupt
+ * the IRAM load), but that window also carries the client's own colour
+ * clear (SET_COLOR_CLEAR_VALUE 0xd80..0xd8c + CLEAR_SURFACE 0x19d0),
+ * which needs no vertex/VS/PS state. Keep exactly those runs in the
+ * emitted block after the pack so the RT stores still happen on a
+ * windowless carrier (r13b6: the clear was dropped with the window and
+ * the readback stayed black). Off = legacy windowless carrier.
+ */
+static bool gsp_phys_rmcall_gr_clear_pin = true;
+module_param_named(sema_gl_clear_pin, gsp_phys_rmcall_gr_clear_pin,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_clear_pin,
+	"Pin the client's colour-clear runs (0xd80..0xd8c + 0x19d0) into a window-dropped release/LOAD-ONLY carrier so the RT stores still happen (default 1; 0 = legacy windowless carrier)");
+
 bool gsp_phys_rmcall_gr_raster_pre_value(void)
 {
 	return READ_ONCE(gsp_phys_rmcall_gr_raster_pre);
@@ -24077,6 +24093,8 @@ static bool gsp_phys_gr_hdr_plausible(const u32 *w, u32 n)
 	return (op == 1u || op == 3u || op == 5u) && cnt && cnt <= 0x400u &&
 	       m <= 0x3ffcu;
 }
+
+static bool gsp_phys_gr_surf_alias_ready(void);
 
 static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 					   const struct gsp_phys_gr_submit *req,
@@ -26969,6 +26987,57 @@ pack_rearm_done:
 		 */
 		win_emit_off = (u32)(p - pb);
 		if (mme_load_only || mme_hold_window) {
+			/*
+			 * r14 CLEAR-PIN: the window is dropped, but its
+			 * colour-clear runs need no vertex/VS/PS state and
+			 * are exactly what makes the guest's FBO readback
+			 * non-black. Keep those runs (the client's own
+			 * values) in the emitted block so the RT stores
+			 * still happen on a windowless carrier (r13b6: the
+			 * clear left with the window and the readback
+			 * stayed black). Only the two clear methods are
+			 * copied; nothing else of the window is replayed.
+			 */
+			if (READ_ONCE(gsp_phys_rmcall_gr_clear_pin) && win3d &&
+			    win3d_n &&
+			    (req->h_object & 0xfffff000u) == 0xbeef0000u &&
+			    READ_ONCE(gsp_phys_gr_surf_alias_pref) &&
+			    gsp_phys_gr_surf_alias_ready()) {
+				u32 r = 0, w = 0, lim;
+				u32 used = (u32)(p - pb);
+
+				lim = block_cap > used + 8u ?
+				      block_cap - used : 0u;
+				while (r < win3d_n && lim) {
+					u32 h = win3d[r];
+					u32 op = (h >> 29) & 7u;
+					u32 cnt = (h >> 16) & 0xfffu;
+					u32 span = 1u, m0, mend;
+
+					if ((op == 1u || op == 3u || op == 5u) &&
+					    cnt && r + 1u + cnt <= win3d_n)
+						span = 1u + cnt;
+					m0 = (h & 0xfffu) << 2;
+					mend = m0 + 4u * (span - 1u);
+					if ((op == 1u || op == 3u) &&
+					    ((m0 >= 0xd80u && mend <= 0xd8cu) ||
+					     (m0 == 0x19d0u && mend == 0x19d0u)) &&
+					    w + span <= lim) {
+						memcpy(&p[w], &win3d[r],
+						       (size_t)span * 4u);
+						w += span;
+					}
+					r += span;
+				}
+				if (w) {
+					p += w;
+					pr_info("vgsp-gr: CLEAR-PIN emitted %u word(s) from window=%u (%s) h=0x%x push=0x%llx\n",
+						w, win3d_n,
+						mme_hold_window ?
+						"window-hold" : "load-only",
+						req->h_object, req->push_va);
+				}
+			}
 			/*
 			 * r1487 STREAM-DAMAGE: this window slice never reaches
 			 * the engine. Record the push/offset so the remaining
@@ -30137,9 +30206,25 @@ struct gsp_phys_gr_surf_keep {
 	 * was the same VA with new HPAs - guest readback stayed 0).
 	 */
 	u64 hpa0;
+	/*
+	 * r14: capture generation the alias was built from. The same VA
+	 * re-created across contexts (gen-1/gen-3 share 0x120217000) gets
+	 * new backing pages while the bind run - and therefore the sema
+	 * surface signature - can be byte-identical; the generation is the
+	 * one signal that a re-bind happened even when the resolver cannot
+	 * see the new page in this launch's set.
+	 */
+	u32 gen;
 };
 static struct gsp_phys_gr_surf_keep gsp_phys_gr_surf[4];
 static u32 gsp_phys_gr_surf_n;
+static u32 gsp_phys_gr_surf_rebuild_n;	/* r14: bounded alias rebuilds/boot */
+
+/* r14: the CLEAR-PIN needs a live contiguous surface alias to target. */
+static bool gsp_phys_gr_surf_alias_ready(void)
+{
+	return READ_ONCE(gsp_phys_gr_surf_n) != 0u;
+}
 
 /*
  * r1490: the effective engine target of the captured surface ON THIS LAUNCH.
@@ -32270,7 +32355,8 @@ static u32 gsp_phys_rmcall_gr_3d_patch_window(const u32 *in, u32 n, u32 *out,
  * gsp_phys_rm_lock held.
  */
 static bool gsp_phys_gr_surface_alias_locked(const struct gsp_phys_gr_submit *req,
-					     u64 va, u64 npages, u64 *alias_out)
+					     u64 va, u64 npages, u64 *alias_out,
+					     bool trusted)
 {
 	u64 map_pages = npages + GSP_PHYS_GR_SURF_SLACK_PAGES;
 	u32 nlines;
@@ -32325,7 +32411,22 @@ static bool gsp_phys_gr_surface_alias_locked(const struct gsp_phys_gr_submit *re
 			if (k >= map_pages)
 				break;
 			pv = va + (k << 12);
-			for (pi = 0; pi < req->n_pages; pi++) {
+			/*
+			 * r14: a rebuild after a capture-generation change
+			 * must use the trusted surface resolver (the owner
+			 * VAS's page tables), not the launch page set: the
+			 * re-created FBO's new HPAs are not in this launch's
+			 * req->pages and the VA-keyed layers can still answer
+			 * the previous allocation.
+			 */
+			if (trusted) {
+				struct gsp_sema_gr_reloc r;
+
+				if (!gsp_sema_gr_surf_resolve(pv, &r) &&
+				    r.hpa)
+					hpa = r.hpa;
+			}
+			for (pi = 0; !hpa && pi < req->n_pages; pi++) {
 				if ((req->pages[pi].guest_va &
 				     ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) == pv &&
 				    req->pages[pi].hpa) {
@@ -32553,12 +32654,38 @@ static u64 gsp_phys_gr_surface_page_hpa(const struct gsp_phys_gr_submit *req,
 	return 0;
 }
 
+/*
+ * r14: trusted surface HPA - the captured surface's owner VAS first (the
+ * page tables are the mapping truth when a client re-creates an FBO at the
+ * same VA), then the general resolver chain. Used by the alias scan to
+ * decide whether the cached run still maps the live allocation.
+ */
+static u64 gsp_phys_gr_surface_hpa_trusted(const struct gsp_phys_gr_submit *req,
+					   u64 va)
+{
+	struct gsp_sema_gr_reloc r;
+
+	if (!gsp_sema_gr_surf_resolve(va, &r) && r.hpa)
+		return r.hpa;
+	return gsp_phys_gr_surface_page_hpa(req, va);
+}
+
 static void gsp_phys_gr_surface_alias_scan_locked(
 	const u32 *win, u32 n, const struct gsp_phys_gr_submit *req)
 {
 	u32 off = 0;
 	bool split = gsp_sema_gl_rt0_fix(2u);
 	bool d5 = gsp_sema_gl_rt0_fix(2u);
+	u64 cap_va = 0;
+	u32 cap_gen = 0;
+
+	(void)gsp_sema_surf_va_get(&cap_va, NULL);
+	{
+		u32 gn = 0;
+
+		(void)gsp_sema_surf_prelude_get(NULL, &gn);
+		cap_gen = gn;
+	}
 
 	while (off < n) {
 		u32 hdr = win[off];
@@ -32622,42 +32749,69 @@ static void gsp_phys_gr_surface_alias_scan_locked(
 				 * quarantine (no-op on a clean surface). */
 				(void)gsp_sema_surf_clean_restore(va, npages);
 				/*
-				 * r13b: same VA, new backing (a recreated
-				 * FBO/renderbuffer) -> the cached alias maps
-				 * the previous allocation. Rebuild the run so
-				 * engine stores reach the LIVE pages.
+				 * r13b/r14: same VA, new backing (a
+				 * recreated FBO/renderbuffer) -> the cached
+				 * alias maps the previous allocation. Two
+				 * triggers, both required in the r13b6
+				 * evidence:
+				 *  - the capture generation moved for the
+				 *    captured surface VA (a re-bind was
+				 *    seen even though this launch's page set
+				 *    cannot resolve the new HPAs), and
+				 *  - the trusted surface resolver answers a
+				 *    different first-page HPA / page count.
+				 * Rebuild from the owner VAS's page tables
+				 * so the engine stores reach the LIVE pages.
 				 */
 				{
-					u64 nh = gsp_phys_gr_surface_page_hpa(
-						req, va);
+					u64 nh =
+					    gsp_phys_gr_surface_hpa_trusted(
+									req, va);
+					bool gen_move =
+						cap_gen && va == cap_va &&
+						gsp_phys_gr_surf[sdi].gen !=
+						cap_gen;
+					bool backing_move =
+						nh &&
+						(nh != gsp_phys_gr_surf[sdi].hpa0 ||
+						 npages !=
+						 gsp_phys_gr_surf[sdi].npages);
 
-					if (nh &&
-					    (nh != gsp_phys_gr_surf[sdi].hpa0 ||
-					     npages !=
-					     gsp_phys_gr_surf[sdi].npages)) {
+					if ((gen_move || backing_move) &&
+					    gsp_phys_gr_surf_rebuild_n < 32u) {
 						u64 nalias = 0;
 
 						if (gsp_phys_gr_surface_alias_locked(
 							    req, va, npages,
-							    &nalias)) {
-							pr_info("vgsp-gr: SURFACE alias REBUILD va=0x%llx pages=%llu -> 0x%llx (backing 0x%llx -> 0x%llx)\n",
+							    &nalias, true)) {
+							gsp_phys_gr_surf_rebuild_n++;
+							pr_info("vgsp-gr: SURFACE alias REBUILD va=0x%llx pages=%llu -> 0x%llx (backing 0x%llx -> 0x%llx gen %u -> %u trusted)\n",
 								va, npages,
 								nalias,
 								gsp_phys_gr_surf[sdi].hpa0,
-								nh);
+								nh,
+								gsp_phys_gr_surf[sdi].gen,
+								cap_gen);
 							gsp_phys_gr_surf[sdi].alias =
 								nalias;
 							gsp_phys_gr_surf[sdi].npages =
 								npages;
 							gsp_phys_gr_surf[sdi].hpa0 =
 								nh;
+							if (va == cap_va)
+								gsp_phys_gr_surf[sdi].gen =
+									cap_gen;
+						} else {
+							pr_info("vgsp-gr: SURFACE alias REBUILD-FAILED va=0x%llx pages=%llu (no scratch lines; keep 0x%llx)\n",
+								va, npages,
+								gsp_phys_gr_surf[sdi].alias);
 						}
 					}
 				}
 				goto next;	/* already aliased/updated */
 			}
 			if (gsp_phys_gr_surface_alias_locked(req, va, npages,
-							     &alias)) {
+							     &alias, false)) {
 				if (gsp_phys_gr_surf_n <
 				    ARRAY_SIZE(gsp_phys_gr_surf)) {
 					gsp_phys_gr_surf[gsp_phys_gr_surf_n].va =
@@ -32668,8 +32822,11 @@ static void gsp_phys_gr_surface_alias_scan_locked(
 						.npages = npages;
 					gsp_phys_gr_surf[gsp_phys_gr_surf_n]
 						.hpa0 =
-						gsp_phys_gr_surface_page_hpa(
+						gsp_phys_gr_surface_hpa_trusted(
 							req, va);
+					gsp_phys_gr_surf[gsp_phys_gr_surf_n]
+						.gen = va == cap_va ?
+							cap_gen : 0u;
 					gsp_phys_gr_surf_n++;
 				}
 				pr_info("vgsp-gr: SURFACE alias va=0x%llx pages=%llu (%ux%u fmt=0x%x) -> 0x%llx (contiguous shadow run; operands rewritten)\n",
