@@ -48461,7 +48461,39 @@ static u32 svc_gr_inline_retarget_log;
  * split real-upload) follows its head's new target so the split delivery
  * stays contiguous. A record already on a build-bind page is left alone;
  * the pass is idempotent and a no-op whenever the families already agree.
+ *
+ * r54: a record whose page this launch already NAMES (the parameter page,
+ * the QMD buffer, the release word or a QMD operand pointer page) is
+ * already targeted at the client's own memory and must never be re-rooted
+ * onto the program family. On the CUDA compute lane the parameter page's
+ * 2048 B zero-fill upload (param+0x20, covering param+0x820) was re-rooted
+ * to program+0x20 and therefore overwrote program+0x800..+0x81f - the first
+ * 32 B of the SASS entry - so the SM fetched zeros and latched "Illegal
+ * Instruction Encoding" (FAULT-CAP code64: 32 zero bytes then SASS from
+ * +0x20). Only records keyed to other families (the GL sticky-family case
+ * this pass exists for) are re-rooted.
  */
+static bool svc_gr_inline_page_named(u64 page)
+{
+	u32 i;
+
+	if (svc_gr_cand.param_va &&
+	    (svc_gr_cand.param_va & ~(u64)(SEMA_PAGE_SIZE - 1)) == page)
+		return true;
+	if (svc_gr_cand.qmd_dev_va &&
+	    (svc_gr_cand.qmd_dev_va & ~(u64)(SEMA_PAGE_SIZE - 1)) == page)
+		return true;
+	if (svc_gr_cand.rel_va &&
+	    (svc_gr_cand.rel_va & ~(u64)(SEMA_PAGE_SIZE - 1)) == page)
+		return true;
+	for (i = 0; i < svc_gr_cand.n_pointer && i < SVC_GR_POINTER_MAX; i++)
+		if (svc_gr_cand.pointer_va[i] &&
+		    (svc_gr_cand.pointer_va[i] &
+		     ~(u64)(SEMA_PAGE_SIZE - 1)) == page)
+			return true;
+	return false;
+}
+
 static void svc_gr_inline_retarget(u64 prog_va, const u64 *binds, u32 n_binds)
 {
 	u64 lfam = prog_va & ~(u64)(SEMA_PAGE_SIZE - 1);
@@ -48479,6 +48511,15 @@ static void svc_gr_inline_retarget(u64 prog_va, const u64 *binds, u32 n_binds)
 
 		if (!page)
 			continue;
+		/* A page this launch names keeps its client VA verbatim (see
+		 * the named-page note above). Keep the crossing chain
+		 * anchored on this (unchanged) record so a split tail that
+		 * continues it is kept as well. */
+		if (svc_gr_inline_page_named(page)) {
+			prev_page = page;
+			prev_new = inl->dst_va;
+			continue;
+		}
 		/* Page-crossing tail: follow the head's new location. */
 		if (prev_page && page == prev_page + SEMA_PAGE_SIZE && !off) {
 			u64 nv = (prev_new & ~(u64)(SEMA_PAGE_SIZE - 1)) +
