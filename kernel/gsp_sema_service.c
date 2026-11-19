@@ -20084,6 +20084,180 @@ static void svc_counter_release_apply(struct nv_vgpu_device *vgpu, u32 h,
 	(void)dbg;
 }
 
+/* Log budget for the r42 GR ctx-init semaphore author (one-shot traces). */
+static u32 svc_grinit_dbg;
+
+/*
+ * r42 (CONT.612): author the eight GR ctx-init semaphores.
+ *
+ * The CUDA client's cudaMalloc wait polls eight u32 slots at
+ * 0x20400fff0 - 0x10*k (k = 0..7) in its own VAS page (r41c pagemap:
+ * guest PAs 0x11a8cdf80..0x11a8cdff0). The GR channel-init push releases
+ * exactly those VAs with payload 1, but when the ring page does not
+ * resolve (boot lottery / claim conflict) the push is never decoded and
+ * the client waits forever (r41b/r41d).
+ *
+ * This author is independent of ring/USERD resolution: once per second it
+ * resolves the counter page for every CUDA-pool GR channel
+ * (engine_type == 0, gpfifo in the 0x200000000..0x300000000 pool window),
+ * reads the actual word and writes 1 only when it is still 0. The page
+ * comes from guest pagemap truth first (injected pin, then the registered
+ * counter_pa page learned from the client's pagemap); the channel's own
+ * VAS walk is only the fallback, and a walk answer that disagrees with a
+ * registered page is logged and never written. Forward-only, so the
+ * 0x2 -> 0x100000001 UVM wrap class cannot recur. Called from
+ * svc_pump_channels() (service thread, outside any spinlock; the walks
+ * and reads may sleep).
+ */
+static void svc_gr_init_sem_author(struct nv_vgpu_device *vgpu)
+{
+	static unsigned long last;
+	u32 hs[SVC_MAX_CHANNELS];
+	u32 vass[SVC_MAX_CHANNELS];
+	u64 cnts[SVC_MAX_CHANNELS];
+	const u64 page = 0x20400fff0ULL & ~(u64)(SEMA_PAGE_SIZE - 1);
+	unsigned long flags;
+	int n = 0, i, k;
+
+	if (!gsp_sema_dbg && !gsp_sema_counter_derive)
+		return;
+	if (time_before(jiffies, last + HZ))
+		return;
+	last = jiffies;
+
+	spin_lock_irqsave(&svc.chan_lock, flags);
+	for (i = 0; i < SVC_MAX_CHANNELS && n < SVC_MAX_CHANNELS; i++) {
+		struct svc_channel *c = &svc.chan[i];
+
+		if (!c->valid || c->vgpu != vgpu || c->engine_type)
+			continue;
+		if (c->gpfifo_va < SVC_CEPOOL_VA_LO ||
+		    c->gpfifo_va >= SVC_CEPOOL_VA_HI)
+			continue;
+		hs[n] = c->h_object;
+		vass[n] = c->h_vaspace;
+		cnts[n] = c->counter_pa;
+		n++;
+	}
+	spin_unlock_irqrestore(&svc.chan_lock, flags);
+
+	for (i = 0; i < n; i++) {
+		u64 ppa = 0, wpa = 0;
+		int ap = SVC_APERTURE_SYS;
+		int wap = SVC_APERTURE_SYS;
+		int src = 0;
+		bool have = false;
+
+		/*
+		 * Guest pagemap truth first: the injected pin stream (the
+		 * client's own /proc/<pid>/pagemap) is authoritative; the
+		 * registered counter slot was learned from the same source
+		 * (sema_counter / structural derive). Only then the walk.
+		 */
+		if (!svc_ipin_lookup(page, &ppa, &ap) &&
+		    (ppa & ~(u64)(SEMA_PAGE_SIZE - 1))) {
+			have = true;
+			src = 1;
+		}
+		if (!have && cnts[i]) {
+			ppa = cnts[i] & ~(u64)(SEMA_PAGE_SIZE - 1);
+			ap = SVC_APERTURE_SYS;
+			have = true;
+			src = 2;
+		}
+		if (vass[i]) {
+			u64 w = 0;
+			int wa = SVC_APERTURE_SYS;
+
+			if (!svc_walk_vas_by_handle(vgpu, vass[i], page, &w,
+						    &wa) && w) {
+				wpa = w;
+				wap = wa;
+			}
+		}
+		if (!have && wpa) {
+			ppa = wpa;
+			ap = wap;
+			have = true;
+			src = 3;
+		}
+		if (!have) {
+			u64 tpa = 0;
+			int tap = SVC_APERTURE_SYS;
+
+			if (!svc_lookup_trusted(vgpu, page, &tpa, &tap) &&
+			    tpa) {
+				ppa = tpa;
+				ap = tap;
+				have = true;
+				src = 4;
+			}
+		}
+		if (!have) {
+			if (svc_grinit_dbg < 32) {
+				svc_grinit_dbg++;
+				pr_info("sema-grinit: h=0x%x page=0x%llx -> no translation (own-VAS miss, no pin, no counter page)\n",
+					hs[i], page);
+			}
+			continue;
+		}
+		if (wpa && src != 3 &&
+		    (wpa & ~(u64)(SEMA_PAGE_SIZE - 1)) !=
+		    (ppa & ~(u64)(SEMA_PAGE_SIZE - 1)) &&
+		    svc_grinit_dbg < 32) {
+			svc_grinit_dbg++;
+			pr_info("sema-grinit: h=0x%x walk page 0x%llx != registered page 0x%llx (using registered, src=%d)\n",
+				hs[i], wpa, ppa, src);
+		}
+		for (k = 0; k < 8; k++) {
+			u64 va = 0x20400fff0ULL - 0x10ULL * (u64)k;
+			u64 pa = (ppa & ~(u64)(SEMA_PAGE_SIZE - 1)) |
+				 (va & (SEMA_PAGE_SIZE - 1));
+			u32 cur = 0, back = 0;
+			u32 pay = 1;
+
+			if (svc_read_ap(vgpu, pa, ap, &cur, sizeof(cur))) {
+				if (svc_grinit_dbg < 32) {
+					svc_grinit_dbg++;
+					pr_info("sema-grinit: h=0x%x k=%d va=0x%llx pa=0x%llx src=%d -> read failed\n",
+						hs[i], k, va, pa, src);
+				}
+				continue;
+			}
+			if (cur) {
+				if (svc_grinit_dbg < 32) {
+					svc_grinit_dbg++;
+					pr_info("sema-grinit: h=0x%x k=%d va=0x%llx pa=0x%llx cur=%u -> ahead (skip)\n",
+						hs[i], k, va, pa, cur);
+				}
+				continue;
+			}
+			if (svc_write_ap(vgpu, pa, ap, &pay, sizeof(pay))) {
+				if (svc_grinit_dbg < 32) {
+					svc_grinit_dbg++;
+					pr_info("sema-grinit: h=0x%x k=%d va=0x%llx pa=0x%llx src=%d -> write failed\n",
+						hs[i], k, va, pa, src);
+				}
+				continue;
+			}
+			if (svc_read_ap(vgpu, pa, ap, &back, sizeof(back)) ||
+			    back != pay) {
+				if (svc_grinit_dbg < 32) {
+					svc_grinit_dbg++;
+					pr_info("sema-grinit: h=0x%x k=%d va=0x%llx pa=0x%llx src=%d -> readback failed (back=0x%x)\n",
+						hs[i], k, va, pa, src, back);
+				}
+				continue;
+			}
+			if (svc_grinit_dbg < 64) {
+				svc_grinit_dbg++;
+				pr_info("sema-grinit: h=0x%x k=%d va=0x%llx pa=0x%llx src=%d cur=%u -> written rb=0x%x\n",
+					hs[i], k, va, pa, src, cur, back);
+			}
+		}
+	}
+}
+
 /*
  * Clear a channel's queued release in the authoritative array. The caller of
  * svc_counter_flush_pending() usually works on a pass snapshot, so clearing
@@ -39575,6 +39749,11 @@ static void svc_gr_ring_autopin(struct nv_vgpu_device *vgpu,
 				return;
 			}
 			/* pass 2: ring-entry-shaped pages (below) */
+			{
+			u64 q_roff[32], q_upa[32], q_delta[32], q_pva[32];
+			u32 q_plen[32], q_put[32], q_get[32];
+			u32 nq = 0;
+
 			for (off = 0; off + 8 <= lim; off += 0x100) {
 				u32 h0, h1;
 				u64 hva;
@@ -39597,6 +39776,26 @@ static void svc_gr_ring_autopin(struct nv_vgpu_device *vgpu,
 					continue;
 				if (svc_ring_entry_dead(vgpu, h0, h1))
 					continue;
+				/*
+				 * r42 (CONT.612 step 3): pass 2 had no class
+				 * gate. When pass 1's collection was empty
+				 * (the GR ring content had not landed yet)
+				 * every CUDA-pool GR channel latched a CE
+				 * pool page here - r42b: 0x5c000019 rank=1
+				 * -> fb 0x9dd000 entry0 push 0x203200000
+				 * len=32 (a CE 32-byte set) - which both
+				 * consumed the wrong ring and stole the eight
+				 * CE pages (sema-cepool then refused
+				 * 0x9e3000 "claimed by another gpfifo VA").
+				 * Pool channels must pair exactly like pass 1:
+				 * class match by entry0's first method and
+				 * ascending-gpfifo ordinal selection.
+				 */
+				if (pool &&
+				    svc_ring_class_of(vgpu, ch, off,
+						      SVC_APERTURE_FB) !=
+				    want_cls)
+					continue;
 				for (ui = 0; ui < ARRAY_SIZE(udeltas); ui++) {
 					u64 upa = off + udeltas[ui];
 					u32 p3 = 0, g3 = 0;
@@ -39612,6 +39811,20 @@ static void svc_gr_ring_autopin(struct nv_vgpu_device *vgpu,
 							    ch->gpfifo_entries,
 							    &p3, &g3))
 						continue;
+					if (pool) {
+						if (nq < ARRAY_SIZE(q_roff)) {
+							q_roff[nq] = off;
+							q_upa[nq] = upa;
+							q_delta[nq] =
+								udeltas[ui];
+							q_pva[nq] = hva;
+							q_plen[nq] = hlen;
+							q_put[nq] = p3;
+							q_get[nq] = g3;
+							nq++;
+						}
+						break;	/* one delta per block */
+					}
 					svc_pin_store(ch->gpfifo_va, off,
 						      SVC_APERTURE_FB);
 					svc_lat_store(ch->gpfifo_va, off,
@@ -39634,6 +39847,44 @@ static void svc_gr_ring_autopin(struct nv_vgpu_device *vgpu,
 						g3);
 					return;
 				}
+				if (pool && nq > want)
+					break;
+			}
+			if (pool) {
+				if (want < nq) {
+					svc_pin_store(ch->gpfifo_va,
+						      q_roff[want],
+						      SVC_APERTURE_FB);
+					svc_lat_store(ch->gpfifo_va,
+						      q_roff[want],
+						      SVC_APERTURE_FB);
+					svc_cepool_pin_store(
+						ch->gpfifo_va &
+						~(u64)(SEMA_PAGE_SIZE - 1),
+						q_roff[want],
+						SVC_APERTURE_FB);
+					ch->userd_pa = q_upa[want];
+					ch->userd_as = SVC_APERTURE_FB;
+					ch->userd_ok = true;
+					svc_gr_ring_base = q_roff[want];
+					svc_fb_claim_add(ch->h_object,
+							 q_roff[want],
+							 q_upa[want]);
+					set_bit(ch->gr_index,
+						&svc_gr_ring_done);
+					set_bit(ch->gr_index,
+						&svc_gr_ring_scan_done);
+					svc_ring_n++;
+					pr_info("sema-chan: auto-pinned GR ring h=0x%x rank=%u va=0x%llx -> fb 0x%llx (shadow-pass2 ord=%u d=0x%llx; entry0 va=0x%llx len=%u put=%u get=%u)\n",
+						ch->h_object, ch->gr_index,
+						ch->gpfifo_va, q_roff[want],
+						want, q_delta[want],
+						q_pva[want], q_plen[want],
+						q_put[want], q_get[want]);
+					return;
+				}
+				/* this rank's page has not appeared yet */
+			}
 			}
 		}
 	}
@@ -52566,6 +52817,13 @@ next_chunk:
 
 static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 {
+	/*
+	 * r42 (CONT.612): complete the CUDA GR ctx-init wait independently of
+	 * ring resolution (see svc_gr_init_sem_author). Runs once per second
+	 * on the service thread; the function does its own locking and all
+	 * reads/writes happen outside the channel lock.
+	 */
+	svc_gr_init_sem_author(vgpu);
 	if (svc_pdb_disc_pending) {
 		svc_pdb_disc_pending = false;
 		pr_info("sema-pdb-disc: requested va=0x%llx pa=0x%llx\n",
