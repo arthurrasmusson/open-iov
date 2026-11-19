@@ -33712,8 +33712,18 @@ static int svc_chan_userd(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 			 * Derive the producer position from the ring and
 			 * publish it into the control page the pump reads
 			 * (the declared FBMEM block when there is one).
+			 *
+			 * r44 (CONT.615): run this on EVERY pass, not only
+			 * while the layout probe reads 0. The published
+			 * value is written into a page the layout probe
+			 * does not read, so `p` stays 0 here, but a second
+			 * work push appears later (h=0x5c000059 entry1 =
+			 * 0x203400020 len 76) and the old single-shot
+			 * inference left put=1 forever. Forward-only: the
+			 * ring-derived count may only raise put, never
+			 * rewind a consumed slot.
 			 */
-			if (p == 0 && svc_ce_pool_va(ch->gpfifo_va) &&
+			if (svc_ce_pool_va(ch->gpfifo_va) &&
 			    svc_cepool_pin_lookup(ch->gpfifo_va &
 						  ~(u64)(SEMA_PAGE_SIZE - 1),
 						  NULL, NULL)) {
@@ -33722,7 +33732,7 @@ static int svc_chan_userd(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 							      ring_pa,
 							      ring_ap);
 
-				if (inferred) {
+				if (inferred > p) {
 					p = inferred;
 					g = 0;
 					rc = 0;
@@ -34876,8 +34886,19 @@ static bool svc_ce_win_ok(const struct svc_channel *ch, u64 va)
  * declared FBMEM block reads 0/0 and the layout probe at ring+0x10000 may be
  * another allocation) while entry0 is live. Count the leading pool entries:
  * exact for the first submission (the UVM channel-init sequence publishes
- * put=1), bounded to one 4 KB page, and only used before the channel has
- * decoded any release.
+ * put=1), bounded to 512 entries.
+ *
+ * r44 (CONT.615): two fixes proven by the r44a ring dump. (1) The inference
+ * must keep running after the first consume: the client follows the CE init
+ * push with a real work push (h=0x5c000059 entry1 = 0x203400020 len 76, a
+ * fill + release payload 2) whose GP_PUT is never visible (the declared
+ * control page reads idle), so the old `submissions/last_rel_va` guard left
+ * put=1 forever and the client waited for payload 2 that sat in the ring.
+ * (2) Only ENTRY 0 is 1 MB aligned; continuation pushes live at the next
+ * 4-byte-aligned offset in the same 1 MB pool window (0x203400020), so the
+ * alignment gate is entry0-only. The caller applies the result
+ * forward-only (max with the current put), so a rewritten consumed slot can
+ * never rewind the producer position.
  */
 static u32 svc_ce_pool_put_infer(struct nv_vgpu_device *vgpu,
 				 struct svc_channel *ch, u64 ring_pa,
@@ -34885,7 +34906,7 @@ static u32 svc_ce_pool_put_infer(struct nv_vgpu_device *vgpu,
 {
 	u32 i, n = 0, cap;
 
-	if (!ring_pa || ch->submissions || ch->last_rel_va)
+	if (!ring_pa)
 		return 0;
 	cap = ch->gpfifo_entries ? ch->gpfifo_entries : 1;
 	if (cap > 512)
@@ -34905,8 +34926,13 @@ static u32 svc_ce_pool_put_infer(struct nv_vgpu_device *vgpu,
 			break;
 		va = ((u64)(e1 & 0xff) << 32) | (u64)(e0 & 0xfffffffcULL);
 		len = ((e1 >> 10) & 0x1fffff) << 2;
-		if ((va & 0xfffffULL) || !svc_ce_win_ok(ch, va) ||
-		    len < 4 || len > 0x10000)
+		if (i == 0) {
+			if (va & 0xfffffULL)
+				break;
+		} else if (va & 3ULL) {
+			break;
+		}
+		if (!svc_ce_win_ok(ch, va) || len < 4 || len > 0x10000)
 			break;
 		n = i + 1;
 	}
@@ -53597,6 +53623,39 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 						    rrc ? 0 : ring_pa,
 						    rrc ? -1 : ring_ap,
 						    &put, &get);
+			/*
+			 * r44 (CONT.615): a content-pinned CUDA CE pool
+			 * ring's control page is not its producer
+			 * position. The declared block reads idle, and
+			 * the inferred value this pump publishes into it
+			 * then reads back on every later pass - so the
+			 * single-shot inference in svc_chan_userd left
+			 * put=1 while the client's next work push sat
+			 * in the ring (r44a: h=0x5c000059 entry1 =
+			 * 0x203400020 len 76, release payload 2). The
+			 * ring content is the authority: re-derive the
+			 * leading-entry count every pass and advance
+			 * forward-only (never below the current put).
+			 */
+			if (ch->engine_type && ring_pa && !rrc &&
+			    svc_ce_pool_va(ch->gpfifo_va) &&
+			    svc_cepool_pin_lookup(ch->gpfifo_va &
+						  ~(u64)(SEMA_PAGE_SIZE - 1),
+						  NULL, NULL)) {
+				u32 inf = svc_ce_pool_put_infer(vgpu, ch,
+								ring_pa,
+								ring_ap);
+
+				if (inf > put) {
+					put = inf;
+					ch->userd_wait_fresh = 1;
+					(void)svc_write_ap(vgpu,
+						ch->userd_pa +
+						SVC_USERD_GP_PUT,
+						ch->userd_as, &put,
+						sizeof(put));
+				}
+			}
 			/*
 			 * X-DMA tracker fix: a GP_PUT reset to 0 on a
 			 * channel that had consumed entries means the DDX
