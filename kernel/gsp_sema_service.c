@@ -46797,6 +46797,29 @@ u8 *gsp_sema_gr_shadow_base(void)
  * so the in-page offset of an inline record does not matter) so pointer
  * discovery is independent of guest-page reuse timing.
  */
+/*
+ * r56: the SESSION 139 f32-scalar guard may only classify ZERO-EXTENDED
+ * 32-bit words. The param page carries f32 scalars in 64-bit slots (r789:
+ * 0.2f/640.0f/480.0f = 0x3e4ccccd/0x44200000/0x43f00000; high half zero),
+ * but testing bits 23..30 of a full 64-bit DEVICE VA reads the LOW half of
+ * the VA instead of an f32 exponent. r55c's argument pointer
+ * 0x778d3ac00000 has low half 0x3ac00000 -> fexp 0x75, was silently
+ * dropped from the candidate set, its page was never filled/relocated and
+ * the SM faulted FAULT_PDE on the raw VA; r55b's pointer 0x7d4bcac00000
+ * has low half 0xcac00000 -> fexp 0x95 and survived. Same pointer kind,
+ * opposite verdict: the "boot lottery" was this filter, not the client.
+ * A word with a nonzero high half can never be a zero-extended f32.
+ */
+static bool svc_gr_word_is_f32_scalar(u64 v)
+{
+	u32 fexp;
+
+	if (v >> 32)
+		return false;
+	fexp = (u32)(v >> 23) & 0xffu;
+	return fexp >= 0x6cu && fexp <= 0x8fu;
+}
+
 static void svc_gr_scan_cand(u64 *wins, u32 *n_cand, const u8 *data, u32 bytes)
 {
 	u32 k;
@@ -46809,13 +46832,9 @@ static void svc_gr_scan_cand(u64 *wins, u32 *n_cand, const u8 *data, u32 bytes)
 		if (v < 0x10000000ULL || v >= (1ULL << 47) || (v & 3))
 			continue;
 		/* SESSION 139: float-shaped words are scalars, not device VAs
-		 * (see the scan-site note; r789's 480.0f = 0x43f00000). */
-		{
-			u32 fexp = (u32)(v >> 23) & 0xffu;
-
-			if (fexp >= 0x6cu && fexp <= 0x8fu)
-				continue;
-		}
+		 * (see svc_gr_word_is_f32_scalar; r789's 480.0f). */
+		if (svc_gr_word_is_f32_scalar(v))
+			continue;
 		wv = v & ~(u64)(SEMA_PAGE_SIZE - 1);
 		for (w = 0; w < *n_cand; w++)
 			if (wins[w] == wv)
@@ -47353,7 +47372,21 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 		u8 pbuf[SEMA_PAGE_SIZE];
 		u32 k;
 
-		if (pp->qmd_word != 32u || !pp->pa)
+		if (pp->qmd_word != 32u)
+			continue;
+		/*
+		 * m144 (r56): the inline-captured parameter block comes from the
+		 * launch push itself and needs no guest-page PA. Scan it BEFORE
+		 * the PA gate. On the r55c/r55e/r56a class page[0] arrives with
+		 * pa=0 (the channel VAS cannot answer the param page at capture
+		 * time); the old gate below skipped BOTH scans of this branch,
+		 * so the kernel's own w0x160/w0x168 argument words never became
+		 * candidates, the fill left them as raw guest VAs and the SM
+		 * faulted FAULT_PDE. r55b's page[0] had a PA and worked - the
+		 * "boot lottery" was this gate, not the client.
+		 */
+		svc_gr_scan_inline(wins, &n_cand, pp->va);
+		if (!pp->pa)
 			continue;
 		/*
 		 * SESSION 140: read the page through the pin-aware reader
@@ -47385,22 +47418,12 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			    (v & 3))
 				continue;
 			/*
-			 * SESSION 139: reject float-shaped words. The launch
-			 * param page carries f32 scalars (r789: 0.2f, 640.0f,
-			 * 480.0f at +0x630) whose bit patterns pass the
-			 * VA-shape filter (0x43f00000 = 480.0f) and were the
-			 * fill's only candidate - an unresolvable "arg base".
-			 * A plausible f32 magnitude has an exponent byte in
-			 * ~[0x6c..0x8f] (2^-19..2^16); device VAs (2^28..2^47)
-			 * as f32 land in subnormal/tiny exponents, so this
-			 * does not reject pointers.
+			 * SESSION 139: reject float-shaped words - only
+			 * zero-extended 32-bit scalars (r789: 0.2f, 640.0f,
+			 * 480.0f); see svc_gr_word_is_f32_scalar (r56).
 			 */
-			{
-				u32 fexp = (u32)(v >> 23) & 0xffu;
-
-				if (fexp >= 0x6cu && fexp <= 0x8fu)
-					continue;
-			}
+			if (svc_gr_word_is_f32_scalar(v))
+				continue;
 			wv = v & ~(u64)(SEMA_PAGE_SIZE - 1);
 			for (w = 0; w < n_cand; w++)
 				if (wins[w] == wv)
@@ -47408,10 +47431,6 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			if (w == n_cand && n_cand < ARRAY_SIZE(wins))
 				wins[n_cand++] = wv;
 		}
-		/* m144: also scan the fresh inline-captured parameter block,
-		 * so a reused/stale guest page cannot hide the kernel's device
-		 * pointers. */
-		svc_gr_scan_inline(wins, &n_cand, pp->va);
 	}
 	/* m150: everything collected so far came from the c[0x0] argument
 	 * page (or its inline bytes) - these are the pointers the kernel
@@ -47472,22 +47491,12 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			    (v & 3))
 				continue;
 			/*
-			 * SESSION 139: reject float-shaped words. The launch
-			 * param page carries f32 scalars (r789: 0.2f, 640.0f,
-			 * 480.0f at +0x630) whose bit patterns pass the
-			 * VA-shape filter (0x43f00000 = 480.0f) and were the
-			 * fill's only candidate - an unresolvable "arg base".
-			 * A plausible f32 magnitude has an exponent byte in
-			 * ~[0x6c..0x8f] (2^-19..2^16); device VAs (2^28..2^47)
-			 * as f32 land in subnormal/tiny exponents, so this
-			 * does not reject pointers.
+			 * SESSION 139: reject float-shaped words - only
+			 * zero-extended 32-bit scalars (r789: 0.2f, 640.0f,
+			 * 480.0f); see svc_gr_word_is_f32_scalar (r56).
 			 */
-			{
-				u32 fexp = (u32)(v >> 23) & 0xffu;
-
-				if (fexp >= 0x6cu && fexp <= 0x8fu)
-					continue;
-			}
+			if (svc_gr_word_is_f32_scalar(v))
+				continue;
 			wv = v & ~(u64)(SEMA_PAGE_SIZE - 1);
 			for (w = 0; w < n_cand; w++)
 				if (wins[w] == wv)
@@ -47545,22 +47554,12 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			    (v & 3))
 				continue;
 			/*
-			 * SESSION 139: reject float-shaped words. The launch
-			 * param page carries f32 scalars (r789: 0.2f, 640.0f,
-			 * 480.0f at +0x630) whose bit patterns pass the
-			 * VA-shape filter (0x43f00000 = 480.0f) and were the
-			 * fill's only candidate - an unresolvable "arg base".
-			 * A plausible f32 magnitude has an exponent byte in
-			 * ~[0x6c..0x8f] (2^-19..2^16); device VAs (2^28..2^47)
-			 * as f32 land in subnormal/tiny exponents, so this
-			 * does not reject pointers.
+			 * SESSION 139: reject float-shaped words - only
+			 * zero-extended 32-bit scalars (r789: 0.2f, 640.0f,
+			 * 480.0f); see svc_gr_word_is_f32_scalar (r56).
 			 */
-			{
-				u32 fexp = (u32)(v >> 23) & 0xffu;
-
-				if (fexp >= 0x6cu && fexp <= 0x8fu)
-					continue;
-			}
+			if (svc_gr_word_is_f32_scalar(v))
+				continue;
 			wv = v & ~(u64)(SEMA_PAGE_SIZE - 1);
 			for (w = 0; w < n_cand; w++)
 				if (wins[w] == wv)
@@ -47591,13 +47590,11 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 				 ((u64)(svc_fwd_req.gr_qmd[35 + w2] &
 					0x1ffffu) << 32);
 			u64 pw;
-			u32 fexp;
 
 			if (pv < 0x10000000ULL || pv >= (1ULL << 47) ||
 			    (pv & 3))
 				continue;
-			fexp = (u32)(pv >> 23) & 0xffu;
-			if (fexp >= 0x6cu && fexp <= 0x8fu)
+			if (svc_gr_word_is_f32_scalar(pv))
 				continue;
 			pw = pv & ~(u64)(SEMA_PAGE_SIZE - 1);
 			for (w = 0; w < n_cand; w++)

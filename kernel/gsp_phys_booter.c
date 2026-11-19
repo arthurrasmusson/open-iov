@@ -34593,7 +34593,18 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 			 * +0x150 dump held 0x110000). Idempotent: already
 			 * relocated values no longer match a guest data VA.
 			 */
-			if (pg->hpa && pg->qmd_word >= 32 && pg->qmd_word <= 47 &&
+			/*
+			 * r57: run the final relocation on the SHADOW copy
+			 * even when the guest page has no HPA. On the r57d
+			 * pa=0 class the fill's inline scan now supplies the
+			 * argument candidates (fill cand n=24) but this was
+			 * gated on pg->hpa, so the shadow page kept the raw
+			 * guest VAs (win0 param w0x160=0x715226c00000) and
+			 * the SM faulted. The mirror write is only possible
+			 * with a PA, so pass NULL there; the shadow rewrite
+			 * is what the engine-visible win0 copy carries.
+			 */
+			if (pg->qmd_word >= 32 && pg->qmd_word <= 47 &&
 			    !(pg->qmd_word & 1)) {
 				u64 gf = 0;
 				u32 gg;
@@ -34610,7 +34621,8 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 					(u32 *)sh_page,
 					GSP_PHYS_PAGE_SIZE / 4, req,
 					(pg->qmd_word - 32) / 2,
-					(u32 *)__va(pg->hpa), &gf, true);
+					pg->hpa ? (u32 *)__va(pg->hpa) : NULL,
+					&gf, true);
 				if (gg) {
 					reloc_gap += gg;
 					if (!reloc_gap_first)
