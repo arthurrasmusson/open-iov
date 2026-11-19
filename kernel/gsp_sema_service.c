@@ -52454,8 +52454,13 @@ static void svc_ce_pool_ring_attach(struct nv_vgpu_device *vgpu,
 			if (!svc_ce_pool_page_maybe(vgpu, ch, fb + off,
 						    &hva, &hlen))
 				continue;
-			if (svc_ce_pool_page_claimed(off, page_va))
-				continue;
+			/*
+			 * CONT.611/r40: index the ABSOLUTE layout. Filtering
+			 * already-pinned pages here shifted every ordinal
+			 * (r38: 0x3d->c0, 0x40->c2, ... and six channels
+			 * starved), which faked a 0x6000 page stride.
+			 * Ownership is checked AFTER selection below.
+			 */
 			if (!svc_ce_pool_ring_page_ok(vgpu, ch, off,
 						      SVC_APERTURE_FB,
 						      &push_va, &push_len))
@@ -52470,6 +52475,21 @@ static void svc_ce_pool_ring_attach(struct nv_vgpu_device *vgpu,
 				break;
 		}
 		if (want < nc) {
+			/*
+			 * Never steal: a page already owned by another gpfifo
+			 * VA is refused outright instead of shifting the
+			 * selection onto the next candidate.
+			 */
+			if (svc_ce_pool_page_claimed(cand_off[want],
+						     page_va)) {
+				if (svc_cepool_log_n < 64) {
+					svc_cepool_log_n++;
+					pr_info("sema-cepool: h=0x%x gpfifo=0x%llx ord=%u refuse pa=0x%llx (claimed by another gpfifo VA)\n",
+						ch->h_object, ch->gpfifo_va,
+						want, cand_off[want]);
+				}
+				return;
+			}
 			svc_ce_pool_ring_install(vgpu, ch, page_va,
 						 cand_off[want],
 						 SVC_APERTURE_FB,
