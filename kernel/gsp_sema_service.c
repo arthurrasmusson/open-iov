@@ -31565,6 +31565,130 @@ static bool svc_gr_ram_userd_scan(struct nv_vgpu_device *vgpu,
 				  u32 *put_out, u32 *get_out);
 
 /*
+ * CONT.608/r38: the CUDA/UVM channel pool (class 0xc46f under the class
+ * 0xa06c COPY TSG) registers every channel's GPFIFO in
+ * 0x200200000..0x300000000 at a 0x3000 stride. The client's ring pages live
+ * in the emulated FB shadow, one 0x3000 chunk per channel in the SAME
+ * ascending order as the gpfifo VAs (ring page = base + 0x3000*n, USERD at
+ * ring + 0x2000, ring VA = 0x200200000 + 0x3000*n). Two different ring
+ * classes share that region: the GR context-init rings (entry0 push begins
+ * SET_OBJECT 0xc5c0/0xc597, 676-byte streams) and the channel-pool CE rings
+ * (entry0 push begins SET_OBJECT 0xc5b5 + SEM group, short sets).
+ *
+ * r37b proved the cost of ignoring both facts: the pristine USERD scan takes
+ * the first ascending pristine block while the pump serves GR channels in
+ * DESCENDING handle order, so every GR channel read another channel's ring
+ * (`0x5c000019` -> the rank-7 page), and the CE-pool resolver claimed the
+ * same GR-class pages for its CE channels. The helpers below let every
+ * pinning path (a) classify a ring page by the first method of its entry0
+ * push and never cross-claim the other class, and (b) rank a pool channel
+ * within its class group by the driver's declared userd_wire (which ascends
+ * with the gpfifo VAs) so pages pair in ascending gpfifo-VA order instead of
+ * service order.
+ */
+#define SVC_POOL_RING_VA_LO	0x200000000ULL
+#define SVC_POOL_RING_VA_HI	0x300000000ULL
+#define SVC_POOL_USERD_OFF	0x2000ULL	/* USERD page inside a pool chunk */
+#define SVC_GR_INIT_CLASS_A	0xc5c0u
+#define SVC_GR_INIT_CLASS_B	0xc597u
+#define SVC_CE_INIT_CLASS	0xc5b5u
+
+enum svc_ring_class {
+	SVC_RING_CLASS_NONE = 0,
+	SVC_RING_CLASS_GR,
+	SVC_RING_CLASS_CE,
+};
+
+static bool svc_pool_ring_va(u64 va)
+{
+	return va >= SVC_POOL_RING_VA_LO && va < SVC_POOL_RING_VA_HI;
+}
+
+static int svc_ring_class_of(struct nv_vgpu_device *vgpu,
+			     struct svc_channel *ch, u64 ring_pa, int ring_ap)
+{
+	u8 e[SVC_GPFIFO_ENTRY_SIZE], head[16];
+	u32 e0, e1, hdr, cls;
+	u64 push_va;
+	u32 len;
+
+	if (!ring_pa || svc_read_ap(vgpu, ring_pa, ring_ap, e, sizeof(e)))
+		return SVC_RING_CLASS_NONE;
+	memcpy(&e0, e, 4);
+	memcpy(&e1, e + 4, 4);
+	push_va = ((u64)(e1 & 0xff) << 32) | (u64)(e0 & 0xfffffffcULL);
+	len = ((e1 >> 10) & 0x1fffff) << 2;
+	if (!push_va || (push_va & 0xfffULL) || len < 8 || len > 0x10000)
+		return SVC_RING_CLASS_NONE;
+	if (svc_read_va_push(vgpu, ch, push_va, head, sizeof(head)))
+		return SVC_RING_CLASS_NONE;
+	memcpy(&hdr, head, 4);
+	memcpy(&cls, head + 4, 4);
+	if (((hdr >> 29) & 7) != 1 || ((hdr >> 16) & 0xfff) != 1 ||
+	    ((hdr & 0x1fff) << 2) != 0)
+		return SVC_RING_CLASS_NONE;
+	cls &= 0xffff;
+	if (cls == SVC_GR_INIT_CLASS_A || cls == SVC_GR_INIT_CLASS_B)
+		return SVC_RING_CLASS_GR;
+	if (cls == SVC_CE_INIT_CLASS)
+		return SVC_RING_CLASS_CE;
+	return SVC_RING_CLASS_NONE;
+}
+
+/*
+ * Order two channels of the same pool class group. The driver's declared
+ * userd_wire is the primary key (it ascends with the gpfifo VAs across the
+ * whole pool allocation); the gpfifo VA is the fallback when a registration
+ * did not carry an FB userd block, and it is the truth the ring layout
+ * follows. Returns <0 when a precedes b.
+ */
+static int svc_pool_rank_cmp(u64 wa, u64 ga, u64 wb, u64 gb)
+{
+	if (wa && wb && wa != wb)
+		return wa < wb ? -1 : 1;
+	if (ga != gb)
+		return ga < gb ? -1 : 1;
+	return 0;
+}
+
+/*
+ * Ascending rank of `ch` among the registered pool channels of its own class
+ * (GR vs CE) - 0 is the lowest gpfifo/userd_wire. The pump serves GR channels
+ * in descending handle order, so this rank, not the service order, is what
+ * pairs a channel with its ring/USERD page.
+ */
+static u32 svc_pool_ordinal(struct nv_vgpu_device *vgpu,
+			    const struct svc_channel *ch)
+{
+	unsigned long flags;
+	u32 ord = 0;
+	int i;
+
+	if (!svc_pool_ring_va(ch->gpfifo_va))
+		return 0;
+	spin_lock_irqsave(&svc.chan_lock, flags);
+	for (i = 0; i < SVC_MAX_CHANNELS; i++) {
+		struct svc_channel *c = &svc.chan[i];
+
+		if (!c->valid || c->vgpu != vgpu)
+			continue;
+		if ((u32)c->h_object == (u32)ch->h_object)
+			continue;
+		if (!!c->engine_type != !!ch->engine_type)
+			continue;
+		if (!svc_pool_ring_va(c->gpfifo_va))
+			continue;
+		if (svc_pool_rank_cmp(c->userd_wire ? c->userd_wire :
+				      c->gpfifo_va, c->gpfifo_va,
+				      ch->userd_wire ? ch->userd_wire :
+				      ch->gpfifo_va, ch->gpfifo_va) < 0)
+			ord++;
+	}
+	spin_unlock_irqrestore(&svc.chan_lock, flags);
+	return ord;
+}
+
+/*
  * SESSION 153-CONTINUED-37: pristine-block USERD fallback for a GR channel
  * whose ring does not translate yet.
  *
@@ -31590,13 +31714,29 @@ static bool svc_fb_userd_pristine_scan(struct nv_vgpu_device *vgpu,
 {
 	u8 *base = vgpu->bars[1].vaddr;
 	u64 lim, off;
+	bool pool = svc_pool_ring_va(ch->gpfifo_va);
+	int want_cls = ch->engine_type ? SVC_RING_CLASS_CE :
+					SVC_RING_CLASS_GR;
+	/*
+	 * Pool channels pair by ascending gpfifo-VA rank (the layout order),
+	 * never by service order: the pump walks GR channels in descending
+	 * handle order, so first-hit assignment handed the highest channel
+	 * the lowest page and reversed the whole pool (r37b).
+	 */
+	u64 cand_off[SVC_MAX_CHANNELS];
+	u32 cand_put[SVC_MAX_CHANNELS];
+	u32 cand_get[SVC_MAX_CHANNELS];
+	u32 nc = 0, want;
 
 	if (!base || !ch->gpfifo_entries)
 		return false;
 	lim = min_t(u64, svc_fb_shadow_size(vgpu), 0x20000000ULL);
 	for (off = 0; off + 0x100 <= lim; off += 0x1000) {
+		u64 ring_off = off;
 		u32 hp, hg;
 
+		if (pool && off >= SVC_POOL_USERD_OFF)
+			ring_off = off - SVC_POOL_USERD_OFF;
 		memcpy(&hp, base + off + SVC_USERD_GP_PUT, 4);
 		if (!hp || hp > ch->gpfifo_entries)
 			continue;
@@ -31620,14 +31760,43 @@ static bool svc_fb_userd_pristine_scan(struct nv_vgpu_device *vgpu,
 		 * reservation and the one-owner-per-block rule while allowing
 		 * a second GR channel its own block.
 		 */
-		if (svc_fb_claim_foreign(vgpu, ch->h_object, off, off))
+		if (svc_fb_claim_foreign(vgpu, ch->h_object, ring_off, off))
 			continue;
+		/*
+		 * CONT.608/r38: a pool candidate is this channel's block only
+		 * when its ring page carries this channel's class. The GR and
+		 * CE rings share 0x200000000..0x300000000 and differ only in
+		 * the entry0 push's first SET_OBJECT class (0xc5c0/0xc597 vs
+		 * 0xc5b5); without the gate the CE resolver claimed the GR
+		 * pages and vice versa.
+		 */
+		if (pool &&
+		    svc_ring_class_of(vgpu, ch, ring_off, SVC_APERTURE_FB) !=
+		    want_cls)
+			continue;
+		if (pool) {
+			if (nc < ARRAY_SIZE(cand_off)) {
+				cand_off[nc] = off;
+				cand_put[nc] = hp;
+				cand_get[nc] = hg;
+				nc++;
+			}
+			continue;
+		}
 		*off_out = off;
 		*put_out = hp;
 		*get_out = hg;
 		return true;
 	}
-	return false;
+	if (!pool || !nc)
+		return false;
+	want = svc_pool_ordinal(vgpu, ch);
+	if (want >= nc)
+		return false;	/* this rank's page has not appeared yet */
+	*off_out = cand_off[want];
+	*put_out = cand_put[want];
+	*get_out = cand_get[want];
+	return true;
 }
 
 /*
@@ -34294,7 +34463,10 @@ ce_fb_scan:
 			ch->userd_pa = off;
 			ch->userd_as = SVC_APERTURE_FB;
 			ch->userd_ok = true;
-			svc_fb_claim_add(ch->h_object, 0, off);
+			svc_fb_claim_add(ch->h_object,
+					 svc_pool_ring_va(ch->gpfifo_va) &&
+					 off >= SVC_POOL_USERD_OFF ?
+					 off - SVC_POOL_USERD_OFF : 0, off);
 			*put = p;
 			*get = g;
 			pr_info("sema-chan: GR USERD h=0x%x rank=%u found by pristine-FB scan at fb 0x%llx (put=%u get=%u; ring va 0x%llx pa 0x%llx %s)\n",
@@ -38722,6 +38894,11 @@ static void svc_chan_vas_candidate_promote(struct nv_vgpu_device *vgpu,
 				continue;
 			svc_pin_store(ch->gpfifo_va, wpa, wap);
 			svc_lat_store(ch->gpfifo_va, wpa, wap);
+			if (svc_pool_ring_va(ch->gpfifo_va))
+				svc_cepool_pin_store(
+					ch->gpfifo_va &
+					~(u64)(SEMA_PAGE_SIZE - 1),
+					wpa, wap);
 			svc_cur_vas = svc_vas_cand[i].h_vaspace;
 			svc_vaspromote_backoff_at = 0;	/* r1773 */
 			svc_vaspromote_backoff_h = 0;	/* r1774 (V9) */
@@ -38853,6 +39030,39 @@ static void svc_chan_vas_candidate_promote(struct nv_vgpu_device *vgpu,
 				last_rc, last_wpa, last_e0, last_e1);
 		}
 	}
+}
+
+static void svc_gr_pin_userd_scan(struct nv_vgpu_device *vgpu,
+				  struct svc_channel *ch, u64 roff, u64 upa,
+				  u64 delta, u64 push_va, u32 push_len,
+				  u32 p3, u32 g3)
+{
+	svc_pin_store(ch->gpfifo_va, roff, SVC_APERTURE_FB);
+	svc_lat_store(ch->gpfifo_va, roff, SVC_APERTURE_FB);
+	/*
+	 * CONT.608/r38: the channel VAS answers a pool ring VA with an empty
+	 * vidmem page and svc_lookup_trusted consults it BEFORE the pin
+	 * tables; install the content-verified page in the pool pin table,
+	 * which answers first (svc_trust_src=9), exactly like the CE pool
+	 * rings. Without this the pump read the VAS page (r38a:
+	 * `ring ... pa=0x1400000`), consumed an empty entry and never
+	 * decoded the GR ctx-init push.
+	 */
+	if (svc_pool_ring_va(ch->gpfifo_va))
+		svc_cepool_pin_store(ch->gpfifo_va &
+					     ~(u64)(SEMA_PAGE_SIZE - 1),
+				     roff, SVC_APERTURE_FB);
+	ch->userd_pa = upa;
+	ch->userd_as = SVC_APERTURE_FB;
+	ch->userd_ok = true;
+	svc_gr_ring_base = roff;
+	svc_fb_claim_add(ch->h_object, roff, upa);
+	set_bit(ch->gr_index, &svc_gr_ring_done);
+	set_bit(ch->gr_index, &svc_gr_ring_scan_done);
+	svc_ring_n++;
+	pr_info("sema-chan: auto-pinned GR ring h=0x%x rank=%u va=0x%llx -> fb 0x%llx (userd-shape scan d=0x%llx; entry0 va=0x%llx len=%u put=%u get=%u)\n",
+		ch->h_object, ch->gr_index, ch->gpfifo_va, roff, delta,
+		push_va, push_len, p3, g3);
 }
 
 static void svc_gr_ring_autopin(struct nv_vgpu_device *vgpu,
@@ -38989,6 +39199,11 @@ static void svc_gr_ring_autopin(struct nv_vgpu_device *vgpu,
 					continue;
 				svc_pin_store(ch->gpfifo_va, cand, cap);
 				svc_lat_store(ch->gpfifo_va, cand, cap);
+				if (svc_pool_ring_va(ch->gpfifo_va))
+					svc_cepool_pin_store(
+						ch->gpfifo_va &
+						~(u64)(SEMA_PAGE_SIZE - 1),
+						cand, cap);
 				ch->userd_as = cap;
 				ch->userd_ok = true;
 				svc_gr_ring_base = cand;
@@ -39196,6 +39411,21 @@ static void svc_gr_ring_autopin(struct nv_vgpu_device *vgpu,
 		if (sbase && lim > 0x1000) {
 			static const u64 udeltas[] = { 0x10000, SVC_GR_USERD_OFF,
 						       0x1000 };
+			/*
+			 * CONT.608/r38: pool rings are paired by ascending
+			 * gpfifo-VA rank, never by service order (the pump
+			 * walks GR channels in descending handle order). The
+			 * class gate keeps the eight GR chunks and the CE
+			 * chunks from claiming each other's pages.
+			 */
+			bool pool = svc_pool_ring_va(ch->gpfifo_va);
+			int want_cls = ch->engine_type ? SVC_RING_CLASS_CE :
+							SVC_RING_CLASS_GR;
+			u64 c_roff[32], c_off[32], c_delta[32];
+			u64 c_pva[32];
+			u32 c_plen[32], c_put[32], c_get[32];
+			u32 nc = 0, want = pool ?
+					   svc_pool_ordinal(vgpu, ch) : 0;
 
 			/*
 			 * SESSION 133c pass 1: find the USERD by its OWN
@@ -39293,6 +39523,25 @@ static void svc_gr_ring_autopin(struct nv_vgpu_device *vgpu,
 							    ch->gpfifo_entries,
 							    &p3, &g3))
 						continue;
+					if (pool &&
+					    svc_ring_class_of(vgpu, ch, roff,
+							      SVC_APERTURE_FB) !=
+					    want_cls)
+						continue;
+					if (pool) {
+						if (nc < ARRAY_SIZE(c_roff)) {
+							c_roff[nc] = roff;
+							c_off[nc] = off;
+							c_delta[nc] =
+								udeltas[ui];
+							c_pva[nc] = hva;
+							c_plen[nc] = hlen;
+							c_put[nc] = p3;
+							c_get[nc] = g3;
+							nc++;
+						}
+						break;	/* one delta per block */
+					}
 					svc_pin_store(ch->gpfifo_va, roff,
 						      SVC_APERTURE_FB);
 					svc_lat_store(ch->gpfifo_va, roff,
@@ -39314,6 +39563,16 @@ static void svc_gr_ring_autopin(struct nv_vgpu_device *vgpu,
 						g3);
 					return;
 				}
+				if (pool && nc > want)
+					break;
+			}
+			if (pool && want < nc) {
+				svc_gr_pin_userd_scan(vgpu, ch, c_roff[want],
+						      c_off[want],
+						      c_delta[want],
+						      c_pva[want], c_plen[want],
+						      c_put[want], c_get[want]);
+				return;
 			}
 			/* pass 2: ring-entry-shaped pages (below) */
 			for (off = 0; off + 8 <= lim; off += 0x100) {
@@ -52070,6 +52329,28 @@ static bool svc_ce_pool_page_maybe(struct nv_vgpu_device *vgpu,
 		    tlen < 4 || tlen > 0x10000)
 			return false;
 	}
+	/*
+	 * CONT.608/r38: class-match gate. The GR context-init rings live in
+	 * the same 0x200000000..0x300000000 window and their entry0 pushes
+	 * name 1 MB-aligned pool VAs with a sane length, so every gate above
+	 * accepted them (r37b: the CE resolver claimed the eight GR pages
+	 * 0x9b0000..0x9c5000). A channel-pool CE ring's entry0 push begins
+	 * SET_OBJECT 0xc5b5; a GR ring begins 0xc5c0/0xc597. Never claim
+	 * across the classes.
+	 */
+	{
+		u8 head[16];
+		u32 hdr, cls;
+
+		if (svc_read_va_push(vgpu, ch, va, head, sizeof(head)))
+			return false;
+		memcpy(&hdr, head, 4);
+		memcpy(&cls, head + 4, 4);
+		if (((hdr >> 29) & 7) != 1 || ((hdr >> 16) & 0xfff) != 1 ||
+		    ((hdr & 0x1fff) << 2) != 0 ||
+		    (cls & 0xffff) != SVC_CE_INIT_CLASS)
+			return false;
+	}
 	*push_va = va;
 	*push_len = len;
 	return true;
@@ -52148,12 +52429,19 @@ static void svc_ce_pool_ring_attach(struct nv_vgpu_device *vgpu,
 	 * 2. the emulated FB shadow: a direct host read over the whole
 	 * aperture in page strides. The ring may sit at a BAR1 alias bias
 	 * (the userd alias class), so every page is a candidate; only a
-	 * page whose entry0 names a pool push (and whose push parses) wins.
+	 * page whose entry0 names a CE-class pool push (and whose push
+	 * parses) wins. CONT.608/r38: pair by ascending gpfifo-VA rank,
+	 * not by first hit - the client lays the CE rings out in gpfifo
+	 * order after the eight GR chunks, so candidate[ordinal] is the
+	 * channel's own page whatever order the pump serves channels in.
 	 */
 	if (vgpu->bars[1].vaddr && svc_fb_shadow_size(vgpu)) {
 		const u8 *fb = (const u8 *)vgpu->bars[1].vaddr;
 		u64 lim = min_t(u64, svc_fb_shadow_size(vgpu),
 				SVC_CEPOOL_FB_LIMIT);
+		u64 cand_off[32], cand_push[32];
+		u32 cand_len[32];
+		u32 nc = 0, want = svc_pool_ordinal(vgpu, ch);
 		u64 off;
 
 		for (off = 0; off + SVC_CEPOOL_TAIL_BYTES <= lim;
@@ -52172,9 +52460,21 @@ static void svc_ce_pool_ring_attach(struct nv_vgpu_device *vgpu,
 						      SVC_APERTURE_FB,
 						      &push_va, &push_len))
 				continue;
-			svc_ce_pool_ring_install(vgpu, ch, page_va, off,
-						 SVC_APERTURE_FB, push_va,
-						 push_len, "fb shadow");
+			if (nc < ARRAY_SIZE(cand_off)) {
+				cand_off[nc] = off;
+				cand_push[nc] = push_va;
+				cand_len[nc] = push_len;
+				nc++;
+			}
+			if (nc > want)
+				break;
+		}
+		if (want < nc) {
+			svc_ce_pool_ring_install(vgpu, ch, page_va,
+						 cand_off[want],
+						 SVC_APERTURE_FB,
+						 cand_push[want],
+						 cand_len[want], "fb shadow");
 			return;
 		}
 	}
