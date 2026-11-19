@@ -1,5 +1,75 @@
 # Open-IOV Current State
 
+> **Snapshot: 2026-11-18 ~22:30 (SESSION 157 continued; HEAD `5b23a983` ==
+> `vgpu/master`; the working tree is clean; the round-31 launch is pending and
+> an orphaned r31b QEMU is still running; supersedes the 2026-11-18 ~12:40
+> entry below).**
+> The graphics gate held; the CUDA wall moved twice and is now inside the
+> guest's UVM registration path.
+>
+> - **GL pixel gate held.** Re-verified on clean boots with the new modules:
+>   `GL_FRAME nonblack=291840` and `t/04` green (r27e, r28d, r29c, r31b;
+>   `# gl: 5 assertions, 0 failed`, gl.5 XFAIL on the open X DDX gate). No
+>   regression from the CUDA-side changes.
+> - **CUDA device enumeration held** (`DEVICE NVIDIA GeForce RTX 2080 SUPER
+>   cc=7.5 sm=48`; t/03 4/4 with cuda.3 XFAIL).
+> - **CE push page fixed (`e5507958`, 11-18 14:00).** The 124 B UVM CE push
+>   class was a learned identity pair (`svc.map` answered
+>   `va=0x120021d30 -> pa=0x120021d30`, a zero page); `svc_lookup_trusted()`
+>   now skips learned identity pairs, and short CE/UVM pool pushes are
+>   resolved through the content-discovered directory under a full stream +
+>   this-channel-release proof. r27d/e/f: 53 pushes/releases consumed (was
+>   138 `plausible=0 unreadable=1`); the discovered walk agrees with the boot
+>   cache.
+> - **Fresh-CE ring-walk seed proven (`d992c23b`, 11-18 14:33).** The pump
+>   started a fresh CE channel at idx 38/expected 39, so entries 0..37 never
+>   decoded. The seed sets `last_get = put - min(put, entries-1)` and
+>   `expected_sem_payload = 1`; r28b: `channel 0xcaf00012
+>   gpfifo=0x121010000 entries=1024 eng=11`, `fresh CE walk seed ... put=1
+>   last=0 -> 0 exp=1`, entry 0 decodes (`want=1 exp=1`), backlog through
+>   idx 37, tracker release lands (`pool-wr cur=37 -> val=38`).
+> - **Current CUDA wall (named, guest-side): the UVM page-tree-init push.**
+>   `UVM_REGISTER_GPU` (`ioctl(0x25)`) takes `g_uvm_global.parents_lock` and
+>   spins in `uvm_push_end_and_wait` inside `uvm_page_tree_init`, waiting for
+>   a channel tracking-semaphore value the emulation never completes; the
+>   lock is self-held by the client's own thread, every later CUDA attempt
+>   queues on it, and teardown trips `0x100000001`. r29 proved there is no
+>   boot-time leak (`owner=0` before CUDA). r29b's host log shows no CUDA RM
+>   ALLOC at all (only the X/DDX CE channels `0xcaf00012..0xcaf00049` and
+>   three TSGs): the page-tree-init push's channel was never registered with
+>   us, and r29a got past it on the same code, so this is a boot-dependent
+>   race, not a fixed absence. The 124 B page class is fixed; the battery
+>   still ends `rc=137` and `EXPECT_CUDA_BATTERY=open`.
+> - **Checkpoint `5b23a983` (11-18 22:21) - unverified for CUDA.** It carries
+>   round 30's TSG engine-inheritance change (a class-`0xc46f` channel with
+>   engineType 0 inherits a copy-engine type >= 9 from its `0xa06c` TSG; the
+>   TSG note now requires `params_size >= 16` and records `params+12`
+>   engineType), so the CUDA/UVM channel-pool pushes are no longer classified
+>   as GR. It was not booted for CUDA before commit; r31b (GL only) ran on
+>   the same dirty tree and passed `t/04` (`nonblack=291840`). Round 31 must
+>   build it, find the page-tree-init push's channel and author its release
+>   forward-only, and require two consecutive boots past `cudaMalloc` before
+>   flipping the gate.
+> - **Acceptance state:** `t/03` green as designed (DEVICE + 4/4, cuda.3
+>   XFAIL); `t/04` green with the gate closed (5/5, gl.5 XFAIL). The live lane
+>   still SKIPs when a campaign holds the lock.
+> - **Release plan (owner decision):** close all gates first, then tag v1.0.0
+>   and package source + binary tarballs; the only video in the tree is the
+>   0.9.9 preview, so it is not the 1.0.0 deliverable.
+> - Commits since the last snapshot: `e5507958`, `d992c23b`, `5b23a983`;
+>   HEAD `5b23a983` == `vgpu/master`, tree clean.
+>
+> Live at check (read-only): host uptime 1 d 9 h 36 m (boot 2026-11-17 ~12:46);
+> an **orphaned r31b QEMU** (PID 341707, started 2026-11-18 16:46) is still
+> running although its mdev is gone (`/sys/bus/mdev/devices/` empty) and no
+> cycle script is active; `vgsp` is loaded (refcount 0) and `/dev/shm` still
+> holds the 12 GiB guest RAM plus the kvmfr/kvmsr files; `nvidia` loaded for
+> the host's own GPU; pstore empty; no Xid/Oops; no module action, no guest
+> command, no reboot initiated during the check. The orphan is a cleanup item
+> for the acting session, not an active campaign.
+> The open-iov.org wiki was refreshed alongside this snapshot (11 pages plus
+> the Main Page; `check_site.py` 68 pages, 0 problems).
+>
 > **Snapshot: 2026-11-18 ~12:40 (SESSION 157 continued; HEAD `78a63e3c` ==
 > `vgpu/master`; the working tree carries only this docs refresh; a round-26
 > campaign (r26a) was starting at check; supersedes the 2026-11-17 ~01:20

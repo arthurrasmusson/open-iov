@@ -8,7 +8,7 @@
 > when the two disagree, the docs tree wins. Front door:
 > [`../docs/README.md`](../docs/README.md).
 
-Status: 2026-11-18, tree `master @ 78a63e3c`. Tags: `[live]` proven with the
+Status: 2026-11-18, tree `master @ 5b23a983`. Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented, default-off or parameter-gated;
 `[wip]` partial; `[wall]` current blocker; `[target]` named success latch;
 `[planned]` designed, not built.
@@ -130,14 +130,21 @@ guest: push + QMD + GPFIFO entry + doorbell (BAR0 0x88704)
 
 ## 5. Challenges, honestly
 
+* **The UVM page-tree-init push (current).** The device enumerates
+  (`DEVICE NVIDIA GeForce RTX 2080 SUPER`, `78a63e3c`, context-share VAS) and
+  the CE-channel work landed (the short UVM CE push is read from the
+  content-discovered directory, `e5507958`, and a fresh CE channel's ring
+  walk is seeded at slot 0, `d992c23b`). The client then blocks in
+  `UVM_REGISTER_GPU` inside `uvm_page_tree_init -> uvm_push_end_and_wait`,
+  holding the UVM parents mutex while waiting for a tracking value the
+  emulation never completes; the page-tree push's channel was never
+  registered with us (`r29b` saw no CUDA RM ALLOC) and the stall is a
+  boot-dependent race. Checkpoint `5b23a983` (TSG engine inheritance) is
+  committed but not yet CUDA-validated.
 * **The staged-transfer class (compute).** Some large multi-chunk CUDA clients
   still mis-verify; the failure modes are proven (a release applied before
   the op it owes, a ledger-vs-writer page divergence, a readback racing a
-  writeback) and the fixes are in flight. On the 11-18 battery the device
-  enumerates again (`DEVICE NVIDIA GeForce RTX 2080 SUPER`, `78a63e3c`,
-  context-share VAS); the narrower current wall is that the CUDA client
-  creates no CE channel under its CE TSG (`0x5c00003b`), so `cudaMalloc`
-  cannot submit.
+  writeback) and the fixes are in flight.
 * **Every-boot reproducibility.** The boot-poisoning defect (wrong
   status-queue consumption cursor under the driver's swap mode) and the
   post-reboot ring-block ownership defect were root-caused and fixed; green

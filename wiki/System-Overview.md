@@ -7,7 +7,7 @@
 > and [`../docs/03-architecture/10-interaction-and-scheduling.md`](../docs/03-architecture/10-interaction-and-scheduling.md)
 > for the full picture); the docs tree wins on disagreement.
 
-Status: 2026-11-18, tree `master @ 78a63e3c`. Tags: `[live]` proven with the
+Status: 2026-11-18, tree `master @ 5b23a983`. Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented default-off; `[wip]` partial;
 `[wall]` current blocker; `[target]` designed end state.
 
@@ -138,8 +138,10 @@ RPC from the guest to "firmware":
    client's GR and CE channels submit and retire, and graphics method streams
    execute in three shapes ([`Graphics-Execution.md`](Graphics-Execution.md));
    guest-readable non-black frames are proven (2026-11-18); the window/screen
-   present is the graphics frontier
-   ([`Execution-Frontier.md`](Execution-Frontier.md)).
+   present is the graphics frontier. On the compute side the current
+   fresh-boot wall is guest-side: `UVM_REGISTER_GPU` holds the UVM parents
+   mutex while waiting for a page-tree-init push the emulation does not
+   complete ([`Execution-Frontier.md`](Execution-Frontier.md)).
 6. On the graphics side, the emulated display engine serves the modeset push
    buffers and the display notifier/completion (class-aware arm), so
    nvidia-modeset/NvKms registers (`/dev/dri`), X settles and the stock NVIDIA

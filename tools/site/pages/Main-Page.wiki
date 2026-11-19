@@ -32,11 +32,11 @@ The only new component is one host kernel module (<code>vgsp.ko</code>), which i
 |-
 | CUDA userspace init and the driver-API smoke (ALL OK, 64-byte payload round-trips) || Working
 |-
-| Guest CUDA kernel execution on real hardware || Working — vector-add, matrix-multiply and transformer kernels run green on fresh boots. On the 2026-11-18 battery the device enumerates again (the CUDA GR channels inherit the context-share VAS); the current narrower wall is that the client creates no CE channel under its CE TSG, so cudaMalloc stalls. The staged-transfer class and per-guest isolation remain in progress
+| Guest CUDA kernel execution on real hardware || Working — vector-add, matrix-multiply and transformer kernels run green on fresh boots. On the 2026-11-18 battery the device enumerates (the CUDA GR channels inherit the context-share VAS), the 124 B UVM CE push page and the fresh-CE ring-walk seed are fixed, and cudaMalloc now stalls in the guest's UVM_REGISTER_GPU page-tree-init push (a boot-dependent race). The staged-transfer class and per-guest isolation remain in progress
 |-
 | Display and KMS (nvidia-modeset/NvKms, /dev/dri, X) || Working — the emulated display engine serves the modeset push buffers and notifier completion; NvKms registers, X settles and glxinfo reports OpenGL 4.6.0 with direct rendering
 |-
-| 3D graphics: Xorg + OpenGL, Vulkan || In progress — the display/KMS and GL stacks run, X and the stock GLX path are green, the DDX 3D replay executes, and the GL pixel gate closed on 2026-11-18: a stock guest glReadPixels reads a non-black engine-rendered frame (GL_FRAME nonblack=291840), enforced by the live acceptance lane. The remaining frontier is the window/screen present, X start speed and the boot lottery — see [[Graphics Execution]], [[OpenGL]], [[Vulkan]]
+| 3D graphics: Xorg + OpenGL, Vulkan || In progress — the display/KMS and GL stacks run, X and the stock GLX path are green, the DDX 3D replay executes, and the GL pixel gate closed on 2026-11-18: a stock guest glReadPixels reads a non-black engine-rendered frame (GL_FRAME nonblack=291840), enforced by the live acceptance lane. The gate was re-verified on the later CUDA-side rounds. The remaining frontier is the window/screen present, X start speed and the boot lottery — see [[Graphics Execution]], [[OpenGL]], [[Vulkan]]
 |-
 | Windows guests, multi-tenancy, migration, performance || Not yet — multiple mediated devices (different emulated VRAM sizes) and multiple guests already coexist; per-guest execution isolation is in progress
 |}

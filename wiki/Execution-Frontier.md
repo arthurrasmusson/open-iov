@@ -14,7 +14,7 @@
 > [`../docs/04-implementation/03-execution-frontier.md`](../docs/04-implementation/03-execution-frontier.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-18, tree `master @ 78a63e3c`.
+Status: 2026-11-18, tree `master @ 5b23a983`.
 Tags: `[live]` observed; `[wip]` partial; `[wall]` current blocker; theories
 are labelled as such.
 
@@ -73,16 +73,31 @@ under the module's own real GSP-RM session; the host CUDA bridge is not part
 of this path. Engine-authored completions relay to the guest and its
 synchronisation waits resolve.
 
-On the current fresh-boot battery the **device enumerates** again: after the
-CUDA kernel-RM GR channels inherit the context-share VAS (`78a63e3c`; five
+On the current fresh-boot battery the **device enumerates**: after the CUDA
+kernel-RM GR channels inherit the context-share VAS (`78a63e3c`; five
 channels register `vas=0x5c000007 vas_known=1`), the t/03 run prints
 `CUDA_TEST victory_mail rc=137 ms=60093 DEVICE NVIDIA GeForce RTX 2080 SUPER
 cc=7.5 sm=48 mem=1971585024` with `# cuda: 4 assertions, 0 failed`
-(`artifacts/acceptance/20261118T172545Z`); before this round there was no
-DEVICE line. The new wall is narrower: the client creates only the 20 GR
-channels, and the CE TSG `0x5c00003b` (engineType 11) has no CE channel, so
-`cudaMalloc`/the UVM PTE-clear path has nowhere to submit and the battery
-still ends `rc=137` (`EXPECT_CUDA_BATTERY=open`).
+(`artifacts/acceptance/20261118T172545Z`). The CE-channel work then landed:
+the 124 B UVM CE push page is read from the content-discovered directory
+(`e5507958`; 53 pushes/releases consumed, was 138 unreadable), and a fresh CE
+channel's GPFIFO walk is seeded at slot 0 with `expected_sem_payload = 1`
+(`d992c23b`; `channel 0xcaf00012 gpfifo=0x121010000 entries=1024 eng=11`,
+entry 0 decodes, backlog through idx 37, tracker release lands).
+**The current wall is guest-side and named:** `UVM_REGISTER_GPU`
+(`ioctl(0x25)`) takes `g_uvm_global.parents_lock` and spins in
+`uvm_push_end_and_wait` inside `uvm_page_tree_init`, waiting for a channel
+tracking-semaphore value the emulation never completes. The lock is
+self-held by the client's own thread, later CUDA attempts queue on it, and
+teardown trips `0x100000001`; r29 proved there is no boot-time leak
+(`owner=0` before CUDA). r29b's host log shows no CUDA RM ALLOC at all (only
+the X/DDX CE channels `0xcaf00012..0xcaf00049` and three TSGs), and r29a got
+past the same code, so the page-tree-init push's completion is a
+boot-dependent race. The battery still ends `rc=137`
+(`EXPECT_CUDA_BATTERY=open`). Checkpoint `5b23a983` (TSG engine
+inheritance: a class-`0xc46f` channel with engineType 0 inherits a
+copy-engine type >= 9 from its `0xa06c` TSG) is committed; r31b (GL only)
+passed on the same build, but the change is not yet CUDA-validated.
 
 The leading edge has moved from the launch chain itself — it fires — to
 breadth and hardening around it:
@@ -223,6 +238,14 @@ boots.
 
 ## 5. The clear issues (ranked)
 
+**Current wall (2026-11-18) — the UVM page-tree-init push.** The client
+blocks in `uvm_page_tree_init -> uvm_push_end_and_wait` while holding the
+UVM parents mutex; the push runs on a channel that was never registered
+with the emulation (no CUDA RM ALLOC in r29b), and the completion is a
+boot-dependent race (r29a got past it). The next work unit is to find that
+channel and author its tracking release forward-only, never ahead of the
+client's own payload.
+
 **Issue A — the staged-transfer class.** Multi-megabyte transfers between
 guest memory and device memory are under repair: some large multi-chunk
 clients still mis-verify, with the failure modes proven and named.
@@ -272,6 +295,13 @@ llvmpipe) as a guaranteed-quality deliverable; it is not a vGPU rendering
 claim.
 
 ## 6. Lines of investigation (live)
+
+**Current work unit (2026-11-18):** complete the UVM page-tree-init push.
+Log every `GSP_RM_ALLOC class=0xc46f/0xa06c` from the CUDA client and every
+channel registration in a boot that hangs in `uvm_page_tree_init`; author
+the page-tree push's tracking release forward-only; require two consecutive
+boots past `cudaMalloc` before flipping `EXPECT_CUDA_BATTERY` and running
+`t/03` + `t/04` (the GL gate must stay green).
 
 1. **Repair the staged-transfer class** — the green clients
    stay the regression battery and must remain green throughout.

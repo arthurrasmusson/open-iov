@@ -12,7 +12,7 @@
 > [`../docs/04-implementation/04-real-render-walls.md`](../docs/04-implementation/04-real-render-walls.md)
 > (the measured walls); the docs tree wins on disagreement.
 
-Status: 2026-11-18, tree `master @ 78a63e3c`. Tags: `[live]` observed end to
+Status: 2026-11-18, tree `master @ 5b23a983`. Tags: `[live]` observed end to
 end; `[wip]` partially built; `[wall]` current blocker; `[target]` defined
 success state; `[planned]` designed, not built.
 
@@ -294,7 +294,7 @@ X-screen guess (`b5a68b9a`, `RB-SURF adopt`), with a generation-pinned
 snapshot (`439c52c9`) and the low-aperture fence delivered with the copy
 (`7fa7528e`, `439c52c9`; the driver's measured ~11 s wait fell to 2.3-7.2 ms
 in the winning boots). Two consecutive boots read `GL_FRAME nonblack=291840
-px0=(255,0,0)`; the live acceptance lane is green (`t/04`, `EXPECT_GL_PIXELS=closed`); the proof frame is `r23j-artifact/{frame.raw,ppm,png,mp4}`. The
+px0=(255,0,0)`; the live acceptance lane is green (`t/04`, `EXPECT_GL_PIXELS=closed`); the gate was re-verified in r27e/r28d/r29c/r31b; the proof frame is `r23j-artifact/{frame.raw,ppm,png,mp4}`. The
 per-draw macro body remains a research path (`[wip]`), not a pixel blocker.
 The boot lottery (an engine store after the guest's read, or no store at all)
 survives as a hardening item.
@@ -372,7 +372,7 @@ survives as a hardening item.
 | Guest GL submission crossed (late 11-16): offscreen SDL EGL/GBM shim (`GZ_EGL`) gives GZDoom a real NVIDIA GL context without Xorg/DDX (`GL_RENDERER: NVIDIA GeForce RTX 2080 SUPER/PCIe/SSE2`, `GL_VERSION: 4.6.0 NVIDIA 570.144`; no llvmpipe) | `[live]` |
 | Real GZDoom draw decoded and admitted: 12068 B window at push `0x402f9d8`, op=4 IMMD CALL to method `0x3800` (`imm=0xd48`) plus slots 44/57/58 (`0x3960/0x39c8/0x39d0`), no `0x3910/0x3914`; marker recognition, bind-free admission, draw-chunk-first, verbatim chunk replay (`3D chunk launch ... draw=1`) | `[live]` |
 | `CALL(0)` executes without trapping: immediate resolved as an IR address through client SA[0] then golden (`MME-CALL-RESOLVE`), not-resident calls elided (`MME-CALL-UNMAPPED ... reason=not-resident`); c1026/c1027 entered the captured macro (`macro-status=00000004`, mpc 0->4), first DS with real stage data (`DS-FAST2 ds_after=83044206 stage=015e0900,015e0a00,015c0400`); trap `0x80001528` decoded as a sticky TRAPPED_ADDR latch, not a cause/PC | `[live]` |
-| The GL pixel gate, closed 2026-11-18 (`b5a68b9a`): the first clear/CALL(0)-bearing window is archived and replayed, the engine clear stores red on the guest surface, the readback fence is delivered with the copy (11.03-11.05 s -> 2.3-7.2 ms), and the CE D2H copy's source VA is adopted as the readback surface; two consecutive boots read `GL_FRAME nonblack=291840 px0=(255,0,0)`, live `t/04` green | `[live]` |
+| The GL pixel gate, closed 2026-11-18 (`b5a68b9a`): the first clear/CALL(0)-bearing window is archived and replayed, the engine clear stores red on the guest surface, the readback fence is delivered with the copy (11.03-11.05 s -> 2.3-7.2 ms), and the CE D2H copy's source VA is adopted as the readback surface; two consecutive boots read `GL_FRAME nonblack=291840 px0=(255,0,0)`, live `t/04` green; re-verified in r27e/r28d/r29c/r31b | `[live]` |
 | Per-draw MME macro body capture (research path, not on the pixel critical path): never captured; the synthetic golden body (`badf1201`) remains the wedge on a non-CALL(0) launch | `[wip]` |
 | GZDoom video via the guest **software GL** path (Mesa llvmpipe): four byte-verified files (22 s flight + 18 s orbit, 640x480/1280x960, 30 fps) — a guaranteed-quality deliverable, **not** a vGPU rendering claim | `[live]` (software path) |
 | Pack-completion and shallow-boot lotteries gate the deterministic release (throughput limiters) | `[wip]` |

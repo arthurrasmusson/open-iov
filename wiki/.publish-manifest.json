@@ -64,11 +64,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24239,
-  "old_revid": 24223,
-  "source_sha": "f37f11477b110c85",
-  "summary": "2026-11-18 status refresh: GL pixel gate closed (guest GL readback non-black, live t/04); CUDA device enumerates (context-share VAS); acceptance suite gate flags",
-  "timestamp": "2026-11-18T17:38:30Z",
+  "new_revid": 24251,
+  "old_revid": 24239,
+  "source_sha": "f34db60d948959a0",
+  "summary": "2026-11-18 late status refresh: CUDA CE push page + fresh-CE walk seed fixed; the wall is now the guest-side UVM page-tree-init push; GL pixel gate held; checkpoint 5b23a983 noted",
+  "timestamp": "2026-11-19T03:25:19Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24236,
-  "old_revid": 24224,
-  "source_sha": "76d051979471ef95",
-  "summary": "2026-11-18 status refresh: GL pixel gate closed (guest GL readback non-black, live t/04); CUDA device enumerates (context-share VAS); acceptance suite gate flags",
-  "timestamp": "2026-11-18T17:38:23Z",
+  "new_revid": 24248,
+  "old_revid": 24236,
+  "source_sha": "4dfff1008efcfcbd",
+  "summary": "2026-11-18 late status refresh: CUDA CE push page + fresh-CE walk seed fixed; the wall is now the guest-side UVM page-tree-init push; GL pixel gate held; checkpoint 5b23a983 noted",
+  "timestamp": "2026-11-19T03:25:14Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -190,11 +190,11 @@
  },
  "Main Page": {
   "file": "Main-Page.wiki",
-  "new_revid": 24243,
-  "old_revid": 24106,
-  "source_sha": "1306dfcbed8f3408",
-  "summary": "2026-11-18 status refresh: GL pixel gate closed (guest GL readback non-black, live t/04); CUDA device enumerates (context-share VAS); acceptance suite gate flags",
-  "timestamp": "2026-11-18T17:38:39Z",
+  "new_revid": 24255,
+  "old_revid": 24243,
+  "source_sha": "bcb97fcb0e5e39f5",
+  "summary": "2026-11-18 late status refresh: CUDA CE push page + fresh-CE walk seed fixed; the wall is now the guest-side UVM page-tree-init push; GL pixel gate held; checkpoint 5b23a983 noted",
+  "timestamp": "2026-11-19T03:25:28Z",
   "title": "Main Page"
  },
  "MediaWiki:Sidebar": {
@@ -226,11 +226,11 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24235,
-  "old_revid": 24226,
-  "source_sha": "71436d2b34d2ea4b",
-  "summary": "2026-11-18 status refresh: GL pixel gate closed (guest GL readback non-black, live t/04); CUDA device enumerates (context-share VAS); acceptance suite gate flags",
-  "timestamp": "2026-11-18T17:38:21Z",
+  "new_revid": 24247,
+  "old_revid": 24235,
+  "source_sha": "66cb04211e96cff1",
+  "summary": "2026-11-18 late status refresh: CUDA CE push page + fresh-CE walk seed fixed; the wall is now the guest-side UVM page-tree-init push; GL pixel gate held; checkpoint 5b23a983 noted",
+  "timestamp": "2026-11-19T03:25:09Z",
   "title": "OpenGL"
  },
  "Performance": {
@@ -244,38 +244,38 @@
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 24242,
-  "old_revid": 24227,
-  "source_sha": "bd9ea903d610f3fe",
-  "summary": "2026-11-18 status refresh: GL pixel gate closed (guest GL readback non-black, live t/04); CUDA device enumerates (context-share VAS); acceptance suite gate flags",
-  "timestamp": "2026-11-18T17:38:38Z",
+  "new_revid": 24254,
+  "old_revid": 24242,
+  "source_sha": "fd397180f7186727",
+  "summary": "2026-11-18 late status refresh: CUDA CE push page + fresh-CE walk seed fixed; the wall is now the guest-side UVM page-tree-init push; GL pixel gate held; checkpoint 5b23a983 noted",
+  "timestamp": "2026-11-19T03:25:27Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24233,
-  "old_revid": 24228,
-  "source_sha": "4328d05cb1b4e1e8",
-  "summary": "2026-11-18 status refresh: GL pixel gate closed (guest GL readback non-black, live t/04); CUDA device enumerates (context-share VAS); acceptance suite gate flags",
-  "timestamp": "2026-11-18T17:38:15Z",
+  "new_revid": 24245,
+  "old_revid": 24233,
+  "source_sha": "10f0617e0c9ed54d",
+  "summary": "2026-11-18 late status refresh: CUDA CE push page + fresh-CE walk seed fixed; the wall is now the guest-side UVM page-tree-init push; GL pixel gate held; checkpoint 5b23a983 noted",
+  "timestamp": "2026-11-19T03:25:06Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24234,
-  "old_revid": 24229,
-  "source_sha": "451764c3b64ecb98",
-  "summary": "2026-11-18 status refresh: GL pixel gate closed (guest GL readback non-black, live t/04); CUDA device enumerates (context-share VAS); acceptance suite gate flags",
-  "timestamp": "2026-11-18T17:38:17Z",
+  "new_revid": 24246,
+  "old_revid": 24234,
+  "source_sha": "41c80a27d5f17901",
+  "summary": "2026-11-18 late status refresh: CUDA CE push page + fresh-CE walk seed fixed; the wall is now the guest-side UVM page-tree-init push; GL pixel gate held; checkpoint 5b23a983 noted",
+  "timestamp": "2026-11-19T03:25:08Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24232,
-  "old_revid": 24230,
-  "source_sha": "6232ec7af0fa5603",
-  "summary": "2026-11-18 status refresh: GL pixel gate closed (guest GL readback non-black, live t/04); CUDA device enumerates (context-share VAS); acceptance suite gate flags",
-  "timestamp": "2026-11-18T17:38:13Z",
+  "new_revid": 24244,
+  "old_revid": 24232,
+  "source_sha": "a719e924f6566fe4",
+  "summary": "2026-11-18 late status refresh: CUDA CE push page + fresh-CE walk seed fixed; the wall is now the guest-side UVM page-tree-init push; GL pixel gate held; checkpoint 5b23a983 noted",
+  "timestamp": "2026-11-19T03:25:04Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -289,11 +289,11 @@
  },
  "System Overview": {
   "file": "System-Overview.wiki",
-  "new_revid": 24240,
-  "old_revid": 24231,
-  "source_sha": "ea043c4e6b962b24",
-  "summary": "2026-11-18 status refresh: GL pixel gate closed (guest GL readback non-black, live t/04); CUDA device enumerates (context-share VAS); acceptance suite gate flags",
-  "timestamp": "2026-11-18T17:38:32Z",
+  "new_revid": 24252,
+  "old_revid": 24240,
+  "source_sha": "cc16e22bcc1d2ea7",
+  "summary": "2026-11-18 late status refresh: CUDA CE push page + fresh-CE walk seed fixed; the wall is now the guest-side UVM page-tree-init push; GL pixel gate held; checkpoint 5b23a983 noted",
+  "timestamp": "2026-11-19T03:25:24Z",
   "title": "System Overview"
  },
  "Template:About message": {
@@ -325,11 +325,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24237,
-  "old_revid": 24221,
-  "source_sha": "4f0b4bbd96226551",
-  "summary": "2026-11-18 status refresh: GL pixel gate closed (guest GL readback non-black, live t/04); CUDA device enumerates (context-share VAS); acceptance suite gate flags",
-  "timestamp": "2026-11-18T17:38:24Z",
+  "new_revid": 24249,
+  "old_revid": 24237,
+  "source_sha": "a1264daccb463bad",
+  "summary": "2026-11-18 late status refresh: CUDA CE push page + fresh-CE walk seed fixed; the wall is now the guest-side UVM page-tree-init push; GL pixel gate held; checkpoint 5b23a983 noted",
+  "timestamp": "2026-11-19T03:25:15Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
@@ -343,20 +343,20 @@
  },
  "The Host Module (vgsp.ko)": {
   "file": "Host-Module.wiki",
-  "new_revid": 24241,
-  "old_revid": 24225,
-  "source_sha": "b284a3c599f0f361",
-  "summary": "2026-11-18 status refresh: GL pixel gate closed (guest GL readback non-black, live t/04); CUDA device enumerates (context-share VAS); acceptance suite gate flags",
-  "timestamp": "2026-11-18T17:38:36Z",
+  "new_revid": 24253,
+  "old_revid": 24241,
+  "source_sha": "fac288da381163e7",
+  "summary": "2026-11-18 late status refresh: CUDA CE push page + fresh-CE walk seed fixed; the wall is now the guest-side UVM page-tree-init push; GL pixel gate held; checkpoint 5b23a983 noted",
+  "timestamp": "2026-11-19T03:25:25Z",
   "title": "The Host Module (vgsp.ko)"
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 24238,
-  "old_revid": 24222,
-  "source_sha": "a6dc550c879bb81c",
-  "summary": "2026-11-18 status refresh: GL pixel gate closed (guest GL readback non-black, live t/04); CUDA device enumerates (context-share VAS); acceptance suite gate flags",
-  "timestamp": "2026-11-18T17:38:28Z",
+  "new_revid": 24250,
+  "old_revid": 24238,
+  "source_sha": "0ada301e3c5d2e5a",
+  "summary": "2026-11-18 late status refresh: CUDA CE push page + fresh-CE walk seed fixed; the wall is now the guest-side UVM page-tree-init push; GL pixel gate held; checkpoint 5b23a983 noted",
+  "timestamp": "2026-11-19T03:25:17Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {

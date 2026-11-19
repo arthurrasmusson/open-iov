@@ -15,7 +15,7 @@
 > [`../docs/06-portability/03-device-validation-and-porting-sequence.md`](../docs/06-portability/03-device-validation-and-porting-sequence.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-18, tree `master @ 78a63e3c`. Tags: `[done]`, `[active]`,
+Status: 2026-11-18, tree `master @ 5b23a983`. Tags: `[done]`, `[active]`,
 `[ahead]` — the plan's own state vocabulary, distinct from the goal tags.
 
 ## 1. How the plan works
@@ -40,7 +40,7 @@ itself:
 
 ## 2. The phases
 
-| Phase | What it delivers | Exit gate | State (2026-11-18) |
+| Phase | What it delivers | Exit gate | State (2026-11-18, late) |
 |---|---|---|---|
 | **P0 — Platform** | Emulated vGPU device, GSP boot and GSP-RM emulation, stock guest driver initialisation | Driver-API smoke green (`ALL OK`) = evaluation rung 2 | `[done]` |
 | **P1 — First execution (compute)** | Guest CUDA kernels executing on the physical GPU, with engine-authored completions; then hardening | Verified clients + engine-authored completion = rung 3 core; hardening: staged-transfer class, every-boot acceptance, per-guest isolation | `[active]` — execution green; hardening in progress |
@@ -105,13 +105,18 @@ lottery. A GZDoom video was separately delivered through the guest's
 is not a vGPU rendering claim.
    Full detail:
    [`Graphics-Execution.md`](Graphics-Execution.md) §6.
-2. **Compute hardening (P1).** The staged-transfer class (failure modes proven,
-   fixes in flight); the every-boot acceptance campaign; per-guest execution
-   isolation. Detail:
+2. **Compute hardening (P1).** The current work unit is the guest-side UVM
+   page-tree-init push: `UVM_REGISTER_GPU` holds the UVM parents mutex while
+   waiting for a tracking value the emulation never completes, and the
+   push's channel is not registered with us (a boot-dependent race;
+   checkpoint `5b23a983` adds TSG engine inheritance but is not yet
+   CUDA-validated). After that: the staged-transfer class, the every-boot
+   acceptance campaign, per-guest execution isolation. Detail:
    [`Execution-Frontier.md`](Execution-Frontier.md).
-3. **The visible sequence after these**: first non-black frame → 60 fps in one
-   VM with no forcing → two VMs on two mdevs → the CUDA battery 15/15 plus a
-   soak → video → Windows.
+3. **The visible sequence after these**: first non-black window/screen frame
+   (the guest GL readback gate is already closed) → 60 fps in one VM with no
+   forcing → two VMs on two mdevs → the CUDA battery 15/15 plus a soak →
+   video → Windows, then tag v1.0.0 and package source + binary tarballs.
 4. **Then P4/P5 row by row**: each item ships with its own gate, profile and
    evidence, and only then moves in the matrix.
 
@@ -131,9 +136,10 @@ resolution); the full green X/GLX path (`glxinfo -B` rc 0, ~520 FPS
 kernel-cmdline override) and its fix; the emulated FB/GART sizing traps (FB
 info in KB, GART 256 MiB) that removed the 4 GiB guest-allocation class; and
 the guest Vulkan pipeline running end to end; the acceptance suite with
-explicit gate flags (`1615f3cd`); and the GL pixel gate (a stock guest
+explicit gate flags (`1615f3cd`); the GL pixel gate (a stock guest
 `glReadPixels` reads a non-black engine-rendered frame, live `t/04`,
-2026-11-18).
+2026-11-18, re-verified on the later rounds); the 124 B UVM CE push-page
+class (`e5507958`); and the fresh-CE ring-walk seed (`d992c23b`).
 
 ## 4. The gates
 

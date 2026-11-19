@@ -5,7 +5,7 @@
 > [`../docs/09-reference/glossary-and-faq.md`](../docs/09-reference/glossary-and-faq.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-18, tree `master @ 78a63e3c`.
+Status: 2026-11-18, tree `master @ 5b23a983`.
 
 ## Project and positioning
 
@@ -33,9 +33,12 @@ fresh boots. If a specific workload fails, the known classes are: multi-megabyte
 staged transfers between guest and device memory (under repair, failure modes
 proven), and simultaneous CUDA guests (per-guest execution isolation is in
 progress). On the 11-18 fresh-boot battery the device enumerates (`DEVICE
-NVIDIA GeForce RTX 2080 SUPER`, `78a63e3c`) but `cudaMalloc` stalls because
-the CUDA client creates no CE channel under its CE TSG (`0x5c00003b`); that
-is the tracked current wall. This is the project's known status, not a misconfiguration — see
+NVIDIA GeForce RTX 2080 SUPER`, `78a63e3c`), the CE-channel push page and
+ring-walk seed are fixed (`e5507958`, `d992c23b`), and `cudaMalloc` now
+stalls in the guest's own `UVM_REGISTER_GPU`: it holds the UVM parents
+mutex while waiting for the page-tree-init push's tracking value, which the
+emulation does not complete (a boot-dependent race; the push's channel is
+not registered with us). That is the tracked current wall. This is the project's known status, not a misconfiguration — see
 [`Project-Status.md`](Project-Status.md) and
 [`Execution-Frontier.md`](Execution-Frontier.md).
 
@@ -79,8 +82,9 @@ stores red on the guest surface, and the client's CE readback follows the
 copy's source VA with a generation-pinned snapshot and a with-the-copy fence
 (the measured ~11 s readback wait fell to 2.3-7.2 ms). Two consecutive boots
 read `GL_FRAME nonblack=291840 px0=(255,0,0)` and the live acceptance lane is
-green (`EXPECT_GL_PIXELS=closed`). Window and screen present pixels, X start
-speed and the boot lottery remain. A GZDoom video was separately delivered
+green (`EXPECT_GL_PIXELS=closed`), re-verified on the later CUDA-side
+rounds. Window and screen present pixels, X start speed and the boot lottery
+remain. A GZDoom video was separately delivered
 through the guest's **software GL** path (Mesa llvmpipe) as a
 guaranteed-quality deliverable — it is not a vGPU rendering claim. The
 guest Vulkan pipeline runs end to end (device

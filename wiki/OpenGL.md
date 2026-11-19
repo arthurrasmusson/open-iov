@@ -12,7 +12,7 @@
 > [`../docs/03-architecture/02-guest-stack-and-cudasw.md`](../docs/03-architecture/02-guest-stack-and-cudasw.md)
 > (the guest stack). The docs tree wins on disagreement.
 
-Status: 2026-11-18, tree `master @ 78a63e3c`. Tags: `[live]` observed with the
+Status: 2026-11-18, tree `master @ 5b23a983`. Tags: `[live]` observed with the
 stock guest driver; `[wip]` partial; `[wall]` current blocker; `[target]`
 defined success state.
 
@@ -112,7 +112,7 @@ Rated honestly, against the milestone ladder in the plan:
 | Guest GL submission crossed (late 11-16): offscreen SDL EGL/GBM shim (`GZ_EGL`) gives GZDoom a real NVIDIA GL context without Xorg/DDX (`GL_RENDERER: NVIDIA GeForce RTX 2080 SUPER/PCIe/SSE2`, `GL_VERSION: 4.6.0 NVIDIA 570.144`; no llvmpipe) | `[live]` |
 | Real GZDoom draw decoded and admitted: 12068 B window at push `0x402f9d8`, op=4 IMMD CALL to method `0x3800` (`imm=0xd48`) plus slots 44/57/58 (`0x3960/0x39c8/0x39d0`), no `0x3910/0x3914`; marker recognition, bind-free admission, draw-chunk-first, verbatim chunk replay (`3D chunk launch ... draw=1`) | `[live]` |
 | `CALL(0)` executes without trapping: immediate resolved as an IR address through client SA[0] then golden (`MME-CALL-RESOLVE`), not-resident calls elided (`MME-CALL-UNMAPPED ... reason=not-resident`); c1026/c1027 entered the captured macro (`macro-status=00000004`, mpc 0->4), first DS with real stage data (`DS-FAST2 ds_after=83044206 stage=015e0900,015e0a00,015c0400`); trap `0x80001528` decoded as a sticky TRAPPED_ADDR latch, not a cause/PC | `[live]` |
-| The GL pixel gate, closed 2026-11-18 (`b5a68b9a`): the first clear/CALL(0)-bearing window is archived and replayed (`GL-WIN-SELECT keep ... clear=0 call0=1 win=369 alias_gen=1`), the engine clear stores red on the guest surface (`OUT-UNCH ... guest=ff0000ff`), the readback fence is delivered with the copy (measured wait 11.03-11.05 s -> 2.3-7.2 ms), and the CE D2H copy's source VA is adopted as the readback surface (`RB-SURF adopt`, `RB-SNAP armed ... first0=ff0000ff`); two consecutive boots read `GL_FRAME nonblack=291840 px0=(255,0,0)` and live `t/04` is green (`EXPECT_GL_PIXELS=closed`) | `[live]` |
+| The GL pixel gate, closed 2026-11-18 (`b5a68b9a`): the first clear/CALL(0)-bearing window is archived and replayed (`GL-WIN-SELECT keep ... clear=0 call0=1 win=369 alias_gen=1`), the engine clear stores red on the guest surface (`OUT-UNCH ... guest=ff0000ff`), the readback fence is delivered with the copy (measured wait 11.03-11.05 s -> 2.3-7.2 ms), and the CE D2H copy's source VA is adopted as the readback surface (`RB-SURF adopt`, `RB-SNAP armed ... first0=ff0000ff`); two consecutive boots read `GL_FRAME nonblack=291840 px0=(255,0,0)` and live `t/04` is green (`EXPECT_GL_PIXELS=closed`); re-verified in r27e/r28d/r29c/r31b | `[live]` |
 | Per-draw MME macro body capture (research path, no longer on the pixel critical path): never captured (the prelude carries only the 12 setup macros; `0xd48` is a length/argument); the synthetic golden body (`badf1201`) remains the wedge on a non-CALL(0) launch | `[wip]` |
 | GZDoom video via the guest **software GL** path (Mesa llvmpipe): four byte-verified files (22 s flight + 18 s orbit, 640x480/1280x960, 30 fps) — a guaranteed-quality deliverable, **not** a vGPU rendering claim | `[live]` (software path) |
 | Pack-completion and shallow-boot lotteries gate the deterministic release (throughput limiters) | `[wip]` |
@@ -203,7 +203,8 @@ but adopts the CE D2H copy's source VA as the readback surface, with a
 generation-pinned snapshot and a fence delivered with the copy (the driver's
 ~11 s wait fell to 2.3-7.2 ms in the measured boots). Two consecutive boots
 read `GL_FRAME nonblack=291840 px0=(255,0,0)`, live `t/04` is green, and
-`EXPECT_GL_PIXELS=closed`. What remains is the **window/screen present**
+`EXPECT_GL_PIXELS=closed`; the gate was re-verified on the later CUDA-side
+rounds. What remains is the **window/screen present**
 (glxgears' window is black and a window draw can wedge X), X start speed
 (the per-boot X first-generation lottery), and the boot lottery where the
 engine stores after the guest's read. A GZDoom video was separately delivered
