@@ -6070,6 +6070,107 @@ static u8 svc_trust_src;
 
 /* CUDA/UVM CE pool predicate (defined with the CE pool code below). */
 static bool svc_ce_uvm_pool_channel(const struct svc_channel *ch);
+/* r33: channel-pool CE push windows and ring-content producer position. */
+static bool svc_ce_win_ok(const struct svc_channel *ch, u64 va);
+static u32 svc_ce_pool_put_infer(struct nv_vgpu_device *vgpu,
+				 struct svc_channel *ch, u64 ring_pa,
+				 int ring_ap);
+
+/*
+ * r33 (CONT.602): the CUDA/UVM client's kernel-RM CE channels live in their
+ * own GPU-VA window. Live r32b: channel 0x5c00003d declares gpfifo VA
+ * 0x200218000 (1024 entries) and submitted entry0 = push 0x202400000,
+ * len 32 (SET_OBJECT 0xc5b5 + the CE semaphore group); the push page is
+ * CPU-backed guest RAM. The channel's published VAS answers the RING VA
+ * with a 2 MB vidmem page (PD0 big=0x0600000000140001 -> pa 0x1418000)
+ * that reads all zero in the emulated FB shadow, so the pump read an empty
+ * ring and no CE gate (all of which accepted only the
+ * [0x120000000,0x121000000) window) would have decoded the push anyway.
+ *
+ * The ring page is therefore resolved from CONTENT and remembered here.
+ * The table is consulted before the channel-VAS walk in
+ * svc_lookup_trusted(), because the walk's vidmem answer for exactly this
+ * VA is the wrong one; every other VA keeps the historical order. Keyed by
+ * the page base of the channel's registered GPFIFO VA, so the pump's
+ * per-slot reads (svc_read_va) and the USERD layout probe both land on the
+ * page the client actually populates.
+ */
+#define SVC_CEPOOL_VA_LO	0x200000000ULL
+#define SVC_CEPOOL_VA_HI	0x300000000ULL
+#define SVC_CEPOOL_PIN_MAX	32
+
+struct svc_cepool_pin {
+	u64	va;	/* page base of the channel's GPFIFO VA */
+	u64	pa;	/* content-verified ring page */
+	u8	ap;	/* SVC_APERTURE_* the page lives in */
+	u8	valid;
+};
+
+static struct svc_cepool_pin svc_cepool_pin_tab[SVC_CEPOOL_PIN_MAX];
+static u32 svc_cepool_pin_n;
+static unsigned long svc_cepool_scan_at;
+static u64 svc_cepool_scan_cursor;
+static u32 svc_cepool_scan_n;
+static u32 svc_cepool_log_n;
+
+static inline bool svc_ce_pool_va(u64 va)
+{
+	return va >= SVC_CEPOOL_VA_LO && va < SVC_CEPOOL_VA_HI;
+}
+
+static bool svc_cepool_pin_lookup(u64 page_va, u64 *pa, u32 *ap)
+{
+	u32 i;
+
+	for (i = 0; i < SVC_CEPOOL_PIN_MAX; i++) {
+		if (svc_cepool_pin_tab[i].valid &&
+		    svc_cepool_pin_tab[i].va == page_va) {
+			if (pa)
+				*pa = svc_cepool_pin_tab[i].pa;
+			if (ap)
+				*ap = svc_cepool_pin_tab[i].ap;
+			return true;
+		}
+	}
+	return false;
+}
+
+static void svc_cepool_pin_store(u64 page_va, u64 pa, u32 ap)
+{
+	u32 i;
+
+	for (i = 0; i < SVC_CEPOOL_PIN_MAX; i++) {
+		if (svc_cepool_pin_tab[i].valid &&
+		    svc_cepool_pin_tab[i].va == page_va) {
+			svc_cepool_pin_tab[i].pa = pa;
+			svc_cepool_pin_tab[i].ap = (u8)ap;
+			return;
+		}
+	}
+	for (i = 0; i < SVC_CEPOOL_PIN_MAX; i++) {
+		if (!svc_cepool_pin_tab[i].valid) {
+			svc_cepool_pin_tab[i].va = page_va;
+			svc_cepool_pin_tab[i].pa = pa;
+			svc_cepool_pin_tab[i].ap = (u8)ap;
+			svc_cepool_pin_tab[i].valid = 1;
+			return;
+		}
+	}
+	svc_cepool_pin_n = (svc_cepool_pin_n + 1) % SVC_CEPOOL_PIN_MAX;
+	svc_cepool_pin_tab[svc_cepool_pin_n].va = page_va;
+	svc_cepool_pin_tab[svc_cepool_pin_n].pa = pa;
+	svc_cepool_pin_tab[svc_cepool_pin_n].ap = (u8)ap;
+	svc_cepool_pin_tab[svc_cepool_pin_n].valid = 1;
+}
+
+static void svc_cepool_pin_clear(u64 page_va)
+{
+	u32 i;
+
+	for (i = 0; i < SVC_CEPOOL_PIN_MAX; i++)
+		if (svc_cepool_pin_tab[i].va == page_va)
+			svc_cepool_pin_tab[i].valid = 0;
+}
 
 /*
  * r27 (CUDA open problem 2): a LEARNED (lat/map) pair that maps a device VA
@@ -6095,6 +6196,25 @@ static int svc_lookup_trusted(struct nv_vgpu_device *vgpu, u64 va, u64 *addr,
 	u64 pa = 0;
 
 	svc_trust_src = 0;
+	/*
+	 * r33 (CONT.602): a content-verified channel-pool CE ring page is
+	 * the client's own submission buffer; the channel VAS answers the
+	 * SAME VA with an empty vidmem page on this driver, so this pin must
+	 * answer before the walk. Only VAs installed by the pool resolver
+	 * are affected.
+	 */
+	{
+		u64 cpa = 0;
+		u32 cap = 0;
+
+		if (svc_cepool_pin_lookup(va & ~(u64)(SEMA_PAGE_SIZE - 1),
+					  &cpa, &cap) && cpa) {
+			*addr = cpa + (va & (SEMA_PAGE_SIZE - 1));
+			*ap = (int)cap;
+			svc_trust_src = 9;
+			return 0;
+		}
+	}
 	/*
 	 * r835: the decoded channel's own page tables answer first. When a
 	 * channel is being serviced (svc_cur_vas set) its VAS is the only
@@ -19595,6 +19715,7 @@ static void svc_counter_release_apply(struct nv_vgpu_device *vgpu, u32 h,
 	u32 dbg = 0;
 	u64 rel_pa = 0;
 	u64 cnt_pa = 0;
+	bool ce_pool = false;
 
 	if (!h || !payload) {
 		/*
@@ -19635,6 +19756,9 @@ static void svc_counter_release_apply(struct nv_vgpu_device *vgpu, u32 h,
 			rel_pa = svc.chan[i].release_pa;
 			cnt_pa = svc.chan[i].counter_pa;
 			pa = rel_pa ? rel_pa : cnt_pa;
+			ce_pool = svc.chan[i].engine_type &&
+				  svc.chan[i].gpfifo_va >= SVC_CEPOOL_VA_LO &&
+				  svc.chan[i].gpfifo_va < SVC_CEPOOL_VA_HI;
 			break;
 		}
 	}
@@ -19784,6 +19908,38 @@ static void svc_counter_release_apply(struct nv_vgpu_device *vgpu, u32 h,
 		svc.counter_rel_dbg++;
 		pr_info("sema-chan: rel-apply h=0x%x pa=0x%llx pay=%u cur=%u -> written\n",
 			h, pa, payload, cur);
+	}
+	/*
+	 * r33 (CONT.602/603): the channel-pool CUDA/UVM CE channels release a
+	 * GR counter slot (0x20400fff0 - 0x10*local_rank) from their
+	 * channel-init push; the UVM channel tracker the client's
+	 * channel_init() waits on is the client pool slot
+	 * 0x121000000 + 4*local_rank. The old rank author is gated on the
+	 * 0x121* GPFIFO window, which this family does not use, so the pool
+	 * value never moved and the UVM tracker starved. Author the pool
+	 * slot forward-only here, deriving the client-local rank from the
+	 * counter VA the push itself named (same rank order: descending 0x10
+	 * per channel). Forward-only against the actual page, one write per
+	 * release; the sweep/consume path calls this once per entry.
+	 */
+	if (ce_pool && sem_va >= 0x20400fe00ULL && sem_va <= 0x20400fff0ULL &&
+	    !(sem_va & 0xfULL)) {
+		u32 lrank = (u32)((0x20400fff0ULL - sem_va) / 0x10ULL);
+
+		if (lrank < 32) {
+			u64 pva = SVC_UVM_POOL_MAP_BASE + 4ULL * (u64)lrank;
+			u32 pcur = 0;
+
+			if (!svc_sem_read(vgpu, pva, &pcur) &&
+			    pcur < payload) {
+				int wrc = svc_sem_write(vgpu, h, pva, payload);
+
+				pr_info("sema-chan: ce-pool tracker h=0x%x rank=%u va=0x%llx pay=%u cur=%u -> %s\n",
+					h, lrank, pva, payload, pcur,
+					wrc == 0 ? "written" :
+					(wrc == -ENOENT ? "queued" : "failed"));
+			}
+		}
 	}
 	(void)dbg;
 }
@@ -28564,6 +28720,13 @@ static void svc_gr_defer_reset(void);
 
 static void svc_session_flush(void)
 {
+	/* r33: per-client channel-pool CE ring pins and scan cursor. */
+	memset(svc_cepool_pin_tab, 0, sizeof(svc_cepool_pin_tab));
+	svc_cepool_pin_n = 0;
+	svc_cepool_scan_cursor = 0;
+	svc_cepool_scan_n = 0;
+	svc_cepool_scan_at = 0;
+	svc_cepool_log_n = 0;
 	/* r707x: per-client witness budgets. */
 	svc_pushfail_log = 0;
 	svc_pinrej_log = 0;
@@ -33007,7 +33170,7 @@ static int svc_chan_userd(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 		u8 e[SVC_GPFIFO_ENTRY_SIZE];
 		u32 e0 = 0, e1 = 0, len = 0, p = 0, g = 0;
 		u64 va = 0;
-		bool ring_ok = false;
+		bool ring_ok = false, pool_ctrl = false;
 		int irc = -1, rc = -1;
 
 		if (!svc_read_ap(vgpu, ring_pa, ring_ap, e, sizeof(e))) {
@@ -33018,7 +33181,7 @@ static int svc_chan_userd(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 			     (u64)(e0 & 0xfffffffc);
 			len = ((e1 >> 10) & 0x1fffff) << 2;
 			ring_ok = !(va & 0xfffff) &&
-				  va >= 0x120000000ULL && va < 0x121000000ULL &&
+				  svc_ce_win_ok(ch, va) &&
 				  len >= 4 && len <= 0x10000;
 		}
 		/*
@@ -33059,8 +33222,58 @@ static int svc_chan_userd(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 				rc, p, g);
 		}
 		if (ring_ok && (rc == 0 || rc == -EAGAIN)) {
-			ch->userd_pa = ring_pa + 0x10000;
-			ch->userd_as = ring_ap;
+			/*
+			 * r33: a content-pinned pool channel has submitted
+			 * even when the layout block reads idle - the
+			 * client's USERD page is outside the emulation.
+			 * Derive the producer position from the ring and
+			 * publish it into the control page the pump reads
+			 * (the declared FBMEM block when there is one).
+			 */
+			if (p == 0 && svc_ce_pool_va(ch->gpfifo_va) &&
+			    svc_cepool_pin_lookup(ch->gpfifo_va &
+						  ~(u64)(SEMA_PAGE_SIZE - 1),
+						  NULL, NULL)) {
+				u32 inferred =
+					svc_ce_pool_put_infer(vgpu, ch,
+							      ring_pa,
+							      ring_ap);
+
+				if (inferred) {
+					p = inferred;
+					g = 0;
+					rc = 0;
+					if (ch->userd_reg) {
+						ch->userd_pa =
+							ch->userd_wire ?
+							ch->userd_wire :
+							ch->userd_pa;
+						ch->userd_as =
+							SVC_APERTURE_FB;
+					} else {
+						ch->userd_pa = ring_pa + 0x10000;
+						ch->userd_as = ring_ap;
+					}
+					(void)svc_write_ap(vgpu,
+						ch->userd_pa + SVC_USERD_GP_PUT,
+						ch->userd_as, &p, sizeof(p));
+					(void)svc_write_ap(vgpu,
+						ch->userd_pa + SVC_USERD_GP_GET,
+						ch->userd_as, &g, sizeof(g));
+					pool_ctrl = true;
+					if (svc_cepool_log_n < 64) {
+						svc_cepool_log_n++;
+						pr_info("sema-cepool: h=0x%x ring put inferred=%u (layout idle; control page 0x%llx/%u)\n",
+							ch->h_object, p,
+							ch->userd_pa,
+							ch->userd_as);
+					}
+				}
+			}
+			if (!pool_ctrl) {
+				ch->userd_pa = ring_pa + 0x10000;
+				ch->userd_as = ring_ap;
+			}
 			ch->userd_ok = true;
 			/*
 			 * ISSUE-0002 (r55): a PUT >= 2 at discovery is NOT
@@ -34062,8 +34275,8 @@ static bool svc_ce_firstsub_try_off(struct nv_vgpu_device *vgpu,
 	memcpy(&h1, sbase + off + 4, 4);
 	hva = ((u64)(h1 & 0xff) << 32) | (u64)(h0 & 0xfffffffc);
 	hlen = ((h1 >> 10) & 0x1fffff) << 2;
-	if ((hva & 0xfffff) || hva < 0x120000000ULL ||
-	    hva >= 0x121000000ULL || hlen < 4 || hlen > 0x10000)
+	if ((hva & 0xfffff) || !svc_ce_win_ok(ch, hva) ||
+	    hlen < 4 || hlen > 0x10000)
 		return false;
 	(*scan_hits)++;
 	for (ui = 0; ui < ARRAY_SIZE(udeltas); ui++) {
@@ -34155,8 +34368,68 @@ static bool svc_ce_uvm_pool_channel(const struct svc_channel *ch)
 	       ch->gpfifo_va < 0x121800000ULL;
 }
 
+/*
+ * r33: a CE push VA window. The X/DDX/UVM family keeps the historical
+ * [0x120000000,0x121000000) window; a channel-pool CE channel (the CUDA/UVM
+ * class-0xc46f family under a COPY TSG) also accepts its own
+ * 0x200000000..0x300000000 window (r32b/r33a: entry0 pushes at 0x200400000
+ * and 0x202400000).
+ */
+static bool svc_ce_win_ok(const struct svc_channel *ch, u64 va)
+{
+	if (va >= 0x120000000ULL && va < 0x121000000ULL)
+		return true;
+	if (ch && svc_ce_pool_va(ch->gpfifo_va) && svc_ce_pool_va(va))
+		return true;
+	return false;
+}
+
+/*
+ * r33: derive a content-pinned pool ring's producer position from the ring
+ * itself. The client's USERD page is not reachable through the emulation (the
+ * declared FBMEM block reads 0/0 and the layout probe at ring+0x10000 may be
+ * another allocation) while entry0 is live. Count the leading pool entries:
+ * exact for the first submission (the UVM channel-init sequence publishes
+ * put=1), bounded to one 4 KB page, and only used before the channel has
+ * decoded any release.
+ */
+static u32 svc_ce_pool_put_infer(struct nv_vgpu_device *vgpu,
+				 struct svc_channel *ch, u64 ring_pa,
+				 int ring_ap)
+{
+	u32 i, n = 0, cap;
+
+	if (!ring_pa || ch->submissions || ch->last_rel_va)
+		return 0;
+	cap = ch->gpfifo_entries ? ch->gpfifo_entries : 1;
+	if (cap > 512)
+		cap = 512;
+	for (i = 0; i < cap; i++) {
+		u8 e[8];
+		u32 e0, e1;
+		u64 va;
+		u32 len;
+
+		if (svc_read_ap(vgpu, ring_pa + (u64)i * 8, ring_ap, e,
+				sizeof(e)))
+			break;
+		memcpy(&e0, e, 4);
+		memcpy(&e1, e + 4, 4);
+		if (!e0 && !e1)
+			break;
+		va = ((u64)(e1 & 0xff) << 32) | (u64)(e0 & 0xfffffffcULL);
+		len = ((e1 >> 10) & 0x1fffff) << 2;
+		if ((va & 0xfffffULL) || !svc_ce_win_ok(ch, va) ||
+		    len < 4 || len > 0x10000)
+			break;
+		n = i + 1;
+	}
+	return n;
+}
+
 /* Decode one GPFIFO entry as a CE push: 1 MB-aligned VA in the CE window. */
-static bool svc_ce_push_entry(const u8 *e, u64 *va, u32 *len)
+static bool svc_ce_push_entry(const struct svc_channel *ch, const u8 *e,
+			      u64 *va, u32 *len)
 {
 	u32 e0, e1;
 
@@ -34164,8 +34437,8 @@ static bool svc_ce_push_entry(const u8 *e, u64 *va, u32 *len)
 	memcpy(&e1, e + 4, 4);
 	*va = ((u64)(e1 & 0xff) << 32) | (u64)(e0 & 0xfffffffc);
 	*len = ((e1 >> 10) & 0x1fffff) << 2;
-	return !(*va & 0xfffff) && *va >= 0x120000000ULL &&
-	       *va < 0x121000000ULL && *len >= 4 && *len <= 0x10000;
+	return !(*va & 0xfffff) && svc_ce_win_ok(ch, *va) &&
+	       *len >= 4 && *len <= 0x10000;
 }
 
 /*
@@ -34243,7 +34516,7 @@ static bool svc_ce_init_entry(struct nv_vgpu_device *vgpu,
 					(u64)idxs[k] * SVC_GPFIFO_ENTRY_SIZE,
 					as[i], e, sizeof(e)))
 				continue;
-			if (!svc_ce_push_entry(e, &va, &len))
+			if (!svc_ce_push_entry(ch, e, &va, &len))
 				continue;
 			*ring_pa = cand[i];
 			*ring_ap = (int)as[i];
@@ -34382,6 +34655,14 @@ static void svc_ce_firstsub_capture(struct nv_vgpu_device *vgpu,
 	int rrc = -1, wrc = -1;
 
 	if (ch->engine_type == 0 || ch->ce_index >= 32)
+		return;
+	/*
+	 * r33: a content-pinned pool channel's ring/userd are already known;
+	 * the FB heuristic scan must not latch a foreign block over them.
+	 */
+	if (svc_ce_pool_va(ch->gpfifo_va) &&
+	    svc_cepool_pin_lookup(ch->gpfifo_va & ~(u64)(SEMA_PAGE_SIZE - 1),
+				  NULL, NULL))
 		return;
 	if (svc_ce_firstsub_n[ch->ce_index] >= 4)
 		return;
@@ -51573,6 +51854,248 @@ static bool svc_userd_ddx_reprobe(struct nv_vgpu_device *vgpu,
 	return true;
 }
 
+/*
+ * r33 (CONT.602, CUDA open problem 2): resolve a channel-pool CE channel's
+ * GPFIFO ring page from its CONTENT.
+ *
+ * Live r32b/r33a: the CUDA/UVM kernel-RM CE channels (class 0xc46f under the
+ * class-0xa06c COPY TSG) register gpfifo VAs 0x200200000 + 0x3000*rank and
+ * submit entry0 through the client's own /dev/nvidia0 window (r33a:
+ * channel 0x5c000019 RING[0] = push 0x200400000 len 664; 0x5c00003d RING[0]
+ * = push 0x202400000 len 32). The channel's published VAS answers that ring
+ * VA with a 2 MB vidmem page whose emulated-FB image reads all zero, and the
+ * page is not in guest RAM either (a full /dev/shm/vgpu-guest-ram scan for
+ * the entry bytes found nothing), so the pump read an empty ring. Every CE
+ * gate additionally accepted push VAs only in [0x120000000,0x121000000).
+ *
+ * The resolver below finds the page by content: entry0 must decode to a
+ * 1 MB aligned push in the pool window with a sane length, the rest of the
+ * first entries must be empty or further pool pushes, the push must parse as
+ * a method stream through this channel, and the page must not already be
+ * pinned for another pool channel. Sources: the emulated FB shadow (a direct
+ * host read, fast, full aperture in SEMA_PAGE_SIZE strides), then guest RAM
+ * (bounded rolling scan, descending like the GR content discovery because
+ * the client's allocations sit high). A hit is installed in the pool pin
+ * table, which svc_lookup_trusted() consults before the channel-VAS walk.
+ * A miss costs reads only and the scan retries on later passes while the
+ * channel has no valid pin (bounded per session).
+ */
+#define SVC_CEPOOL_FB_LIMIT	0x20000000ULL	/* 512 MB: whole 2g shadow */
+#define SVC_CEPOOL_RAM_CHUNKS	4096u		/* 256 MB per attempt */
+#define SVC_CEPOOL_SCAN_ATTEMPTS 160u		/* ~10 GB across the session */
+#define SVC_CEPOOL_TAIL_BYTES	0x40u
+
+static bool gsp_sema_ce_pool_scan = true;
+module_param_named(sema_ce_pool_scan, gsp_sema_ce_pool_scan, bool, 0644);
+MODULE_PARM_DESC(sema_ce_pool_scan,
+	"Scan guest RAM for a channel-pool CE ring page when it is not in the emulated FB shadow (default 1)");
+
+static bool svc_ce_pool_page_maybe(struct nv_vgpu_device *vgpu,
+				   struct svc_channel *ch,
+				   const u8 *p, u64 *push_va, u32 *push_len)
+{
+	u32 e0, e1, i;
+	u64 va;
+	u32 len;
+
+	memcpy(&e0, p, 4);
+	memcpy(&e1, p + 4, 4);
+	va = ((u64)(e1 & 0xff) << 32) | (u64)(e0 & 0xfffffffcULL);
+	len = ((e1 >> 10) & 0x1fffff) << 2;
+	if ((va & 0xfffffULL) || !svc_ce_pool_va(va))
+		return false;
+	if (len < 4 || len > 0x10000)
+		return false;
+	/* Entries 1..N: empty (fresh ring) or further pool pushes. */
+	for (i = 8; i + 8 <= SVC_CEPOOL_TAIL_BYTES; i += 8) {
+		u32 t0, t1;
+		u64 tva;
+		u32 tlen;
+
+		memcpy(&t0, p + i, 4);
+		memcpy(&t1, p + i + 4, 4);
+		if (!t0 && !t1)
+			break;
+		tva = ((u64)(t1 & 0xff) << 32) | (u64)(t0 & 0xfffffffcULL);
+		tlen = ((t1 >> 10) & 0x1fffff) << 2;
+		if ((tva & 0xfffffULL) || !svc_ce_pool_va(tva) ||
+		    tlen < 4 || tlen > 0x10000)
+			return false;
+	}
+	*push_va = va;
+	*push_len = len;
+	return true;
+}
+
+/* Is the ring page at (pa, ap) this channel's live GPFIFO start? */
+static bool svc_ce_pool_ring_page_ok(struct nv_vgpu_device *vgpu,
+				     struct svc_channel *ch, u64 pa, int ap,
+				     u64 *push_va, u32 *push_len)
+{
+	u8 head[SVC_CEPOOL_TAIL_BYTES];
+	u8 *pb;
+	u64 lva = 0;
+	u32 llen = 0;
+	bool ok = false;
+
+	if (svc_read_ap(vgpu, pa, ap, head, sizeof(head)))
+		return false;
+	if (!svc_ce_pool_page_maybe(vgpu, ch, head, &lva, &llen))
+		return false;
+	pb = kmalloc(llen, GFP_KERNEL);
+	if (!pb)
+		return false;
+	if (!svc_read_va_push(vgpu, ch, lva, pb, llen) &&
+	    svc_stream_parse(pb, llen)) {
+		*push_va = lva;
+		*push_len = llen;
+		ok = true;
+	}
+	kfree(pb);
+	return ok;
+}
+
+static bool svc_ce_pool_page_claimed(u64 pa, u64 page_va)
+{
+	u32 i;
+
+	for (i = 0; i < SVC_CEPOOL_PIN_MAX; i++)
+		if (svc_cepool_pin_tab[i].valid &&
+		    svc_cepool_pin_tab[i].va != page_va &&
+		    svc_cepool_pin_tab[i].pa == pa)
+			return true;
+	return false;
+}
+
+static void svc_ce_pool_ring_install(struct nv_vgpu_device *vgpu,
+				     struct svc_channel *ch, u64 page_va,
+				     u64 pa, u32 ap, u64 push_va,
+				     u32 push_len, const char *why)
+{
+	svc_cepool_pin_store(page_va, pa, ap);
+	if (svc_cepool_log_n < 64) {
+		svc_cepool_log_n++;
+		pr_info("sema-cepool: h=0x%x gpfifo=0x%llx -> pa=0x%llx ap=%u (entry0 push=0x%llx len=%u; %s)\n",
+			ch->h_object, ch->gpfifo_va, pa, ap, push_va,
+			push_len, why);
+	}
+}
+
+static void svc_ce_pool_ring_attach(struct nv_vgpu_device *vgpu,
+				    struct svc_channel *ch)
+{
+	u64 page_va = ch->gpfifo_va & ~(u64)(SEMA_PAGE_SIZE - 1);
+	u64 pa = 0, push_va = 0;
+	u32 ap = 0, push_len = 0;
+
+	/* 1. an existing pin, re-validated in place. */
+	if (svc_cepool_pin_lookup(page_va, &pa, &ap)) {
+		if (pa && svc_ce_pool_ring_page_ok(vgpu, ch, pa, (int)ap,
+						   &push_va, &push_len))
+			return;
+		svc_cepool_pin_clear(page_va);
+	}
+
+	/*
+	 * 2. the emulated FB shadow: a direct host read over the whole
+	 * aperture in page strides. The ring may sit at a BAR1 alias bias
+	 * (the userd alias class), so every page is a candidate; only a
+	 * page whose entry0 names a pool push (and whose push parses) wins.
+	 */
+	if (vgpu->bars[1].vaddr && svc_fb_shadow_size(vgpu)) {
+		const u8 *fb = (const u8 *)vgpu->bars[1].vaddr;
+		u64 lim = min_t(u64, svc_fb_shadow_size(vgpu),
+				SVC_CEPOOL_FB_LIMIT);
+		u64 off;
+
+		for (off = 0; off + SVC_CEPOOL_TAIL_BYTES <= lim;
+		     off += SEMA_PAGE_SIZE) {
+			u64 hva = 0;
+			u32 hlen = 0;
+
+			if ((fb[off] | fb[off + 4]) == 0)
+				continue;
+			if (!svc_ce_pool_page_maybe(vgpu, ch, fb + off,
+						    &hva, &hlen))
+				continue;
+			if (svc_ce_pool_page_claimed(off, page_va))
+				continue;
+			if (!svc_ce_pool_ring_page_ok(vgpu, ch, off,
+						      SVC_APERTURE_FB,
+						      &push_va, &push_len))
+				continue;
+			svc_ce_pool_ring_install(vgpu, ch, page_va, off,
+						 SVC_APERTURE_FB, push_va,
+						 push_len, "fb shadow");
+			return;
+		}
+	}
+
+	/*
+	 * 3. guest RAM: bounded descending rolling scan (rate-limited; the
+	 * client's allocations sit high in the 4-8 GiB band).
+	 */
+	if (!gsp_sema_ce_pool_scan)
+		return;
+	if (svc_cepool_scan_n >= SVC_CEPOOL_SCAN_ATTEMPTS)
+		return;
+	if (time_before(jiffies, svc_cepool_scan_at +
+			msecs_to_jiffies(250)))
+		return;
+	svc_cepool_scan_at = jiffies;
+	svc_cepool_scan_n++;
+	{
+		u8 *buf = kmalloc(SVC_SCAN_CHUNK, GFP_KERNEL);
+		u32 n;
+
+		if (!buf)
+			return;
+		if (!svc_cepool_scan_cursor ||
+		    svc_cepool_scan_cursor > svc_pa_max())
+			svc_cepool_scan_cursor = svc_pa_max();
+		for (n = 0; n < SVC_CEPOOL_RAM_CHUNKS; n++) {
+			u64 gpa = svc_cepool_scan_cursor;
+			u32 o;
+
+			if (gpa < SVC_SCAN_CHUNK)
+				gpa = 0;
+			else
+				gpa -= SVC_SCAN_CHUNK;
+			svc_cepool_scan_cursor = gpa;
+			if (svc_read(vgpu, gpa, buf, SVC_SCAN_CHUNK))
+				goto next_chunk;
+			for (o = 0; o + SVC_CEPOOL_TAIL_BYTES <=
+				    SVC_SCAN_CHUNK; o += SEMA_PAGE_SIZE) {
+				u64 hva = 0;
+				u32 hlen = 0;
+
+				if (!svc_ce_pool_page_maybe(vgpu, ch,
+							    buf + o, &hva,
+							    &hlen))
+					continue;
+				if (svc_ce_pool_page_claimed(gpa + o,
+							     page_va))
+					continue;
+				if (!svc_ce_pool_ring_page_ok(
+					    vgpu, ch, gpa + o,
+					    SVC_APERTURE_SYS, &push_va,
+					    &push_len))
+					continue;
+				svc_ce_pool_ring_install(
+					vgpu, ch, page_va, gpa + o,
+					SVC_APERTURE_SYS, push_va,
+					push_len, "guest ram");
+				kfree(buf);
+				return;
+			}
+next_chunk:
+			if (!gpa)
+				break;
+		}
+		kfree(buf);
+	}
+}
+
 static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 {
 	if (svc_pdb_disc_pending) {
@@ -51981,6 +52504,14 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 		}
 		svc_chan_vas_candidate_promote(vgpu, ch);
 		svc_ring_autopin(vgpu, ch);
+		/*
+		 * r33 (CONT.602): the CUDA/UVM channel-pool CE channels submit
+		 * into 0x200000000..0x300000000; resolve their GPFIFO ring page
+		 * from content (the channel VAS answers this VA with an empty
+		 * vidmem page). No-op for every other channel family.
+		 */
+		if (ch->engine_type && svc_ce_pool_va(ch->gpfifo_va))
+			svc_ce_pool_ring_attach(vgpu, ch);
 		/*
 		 * SESSION 153-CONTINUED-75: heal a GR ring whose translation
 		 * has gone stale (the client's churn frees the ring page and
