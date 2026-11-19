@@ -20109,12 +20109,26 @@ static u32 svc_grinit_dbg;
  * svc_pump_channels() (service thread, outside any spinlock; the walks
  * and reads may sleep).
  */
+static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
+			      u32 len, u64 page_pa, bool allow_ops,
+			      struct svc_channel *ch, u32 entry_idx,
+			      u64 push_va, bool trusted, bool replay,
+			      u64 *ops_done);
+static int svc_read_va_push(struct nv_vgpu_device *vgpu,
+			    struct svc_channel *ch, u64 va, void *buf,
+			    size_t len);
+static void svc_fwd_rel_apply_all(struct nv_vgpu_device *vgpu,
+				  const struct svc_channel *ch,
+				  const struct svc_fwd_rel *rel, u8 n);
+
 static void svc_gr_init_sem_author(struct nv_vgpu_device *vgpu)
 {
 	static unsigned long last;
+	static u32 svc_grinit_push_log;
 	u32 hs[SVC_MAX_CHANNELS];
 	u32 vass[SVC_MAX_CHANNELS];
 	u64 cnts[SVC_MAX_CHANNELS];
+	struct svc_channel *chs[SVC_MAX_CHANNELS];
 	const u64 page = 0x20400fff0ULL & ~(u64)(SEMA_PAGE_SIZE - 1);
 	unsigned long flags;
 	int n = 0, i, k;
@@ -20137,6 +20151,7 @@ static void svc_gr_init_sem_author(struct nv_vgpu_device *vgpu)
 		hs[n] = c->h_object;
 		vass[n] = c->h_vaspace;
 		cnts[n] = c->counter_pa;
+		chs[n] = c;
 		n++;
 	}
 	spin_unlock_irqrestore(&svc.chan_lock, flags);
@@ -20147,6 +20162,7 @@ static void svc_gr_init_sem_author(struct nv_vgpu_device *vgpu)
 		int wap = SVC_APERTURE_SYS;
 		int src = 0;
 		bool have = false;
+		u32 sem0_cur = 0;
 
 		/*
 		 * Guest pagemap truth first: the injected pin stream (the
@@ -20224,6 +20240,8 @@ static void svc_gr_init_sem_author(struct nv_vgpu_device *vgpu)
 				}
 				continue;
 			}
+			if (k == 0)
+				sem0_cur = cur;
 			if (cur) {
 				if (svc_grinit_dbg < 32) {
 					svc_grinit_dbg++;
@@ -20253,6 +20271,60 @@ static void svc_gr_init_sem_author(struct nv_vgpu_device *vgpu)
 				svc_grinit_dbg++;
 				pr_info("sema-grinit: h=0x%x k=%d va=0x%llx pa=0x%llx src=%d cur=%u -> written rb=0x%x\n",
 					hs[i], k, va, pa, src, cur, back);
+			}
+		}
+		/*
+		 * r46b: the GR ctx-init push itself carries this channel's
+		 * SET_SEMAPHORE releases. Its tail releases 0x20400fff0
+		 * with payload 1 and then payload 2 (observed r46b1: the
+		 * client queue waits tgt=2 cur=1 while the pinned entry0
+		 * push 0x200400000/704 B holds both). When the pump
+		 * consumed that entry from a stale/empty VAS page before
+		 * the correct FB page was pinned, no release was decoded
+		 * and the client never advances. Decode the pinned ring's
+		 * entry0 push here and apply its releases forward-only;
+		 * svc_fwd_rel_apply_all drops values the slot already
+		 * holds, so re-running is harmless.
+		 */
+		if (chs[i] && chs[i]->gpfifo_va && sem0_cur < 2) {
+			struct svc_channel *ch = chs[i];
+			u64 rpa = 0, sva = 0;
+			int rap = SVC_APERTURE_SYS;
+			u8 re[8];
+			u32 e0, e1, plen;
+
+			if (!svc_lookup_trusted(vgpu, ch->gpfifo_va, &rpa,
+						&rap) && rpa &&
+			    !svc_read_ap(vgpu, rpa, rap, re, sizeof(re))) {
+				memcpy(&e0, re, 4);
+				memcpy(&e1, re + 4, 4);
+				sva = ((u64)(e1 & 0xff) << 32) |
+				      (u64)(e0 & 0xfffffffc);
+				plen = ((e1 >> 10) & 0x1fffff) << 2;
+				if (sva && plen >= 4 && plen <= 0x10000) {
+					u8 *pb = kmalloc(plen, GFP_KERNEL);
+
+					if (pb &&
+					    !svc_read_va_push(vgpu, ch, sva, pb,
+							      plen)) {
+						svc_decode_stream(vgpu, pb, plen,
+								  0, false, ch,
+								  0, sva, true,
+								  true, NULL);
+						if (svc_fwd_rel_n)
+							svc_fwd_rel_apply_all(
+								vgpu, ch,
+								svc_fwd_rel,
+								svc_fwd_rel_n);
+						if (svc_grinit_push_log < 32) {
+							svc_grinit_push_log++;
+							pr_info("sema-grinit-push: h=0x%x va=0x%llx len=%u defer=%u\n",
+								hs[i], sva, plen,
+								svc_fwd_rel_n);
+						}
+					}
+					kfree(pb);
+				}
 			}
 		}
 	}
