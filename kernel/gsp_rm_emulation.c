@@ -3684,22 +3684,28 @@ struct gsp_rm_tsg_vas {
 	u32 h_client;
 	u32 h_tsg;
 	u32 h_vaspace;
+	/* r31: NV2080_ENGINE_TYPE_* the channel group runs on (@12). */
+	u32 engine_type;
 };
 static struct gsp_rm_tsg_vas gsp_rm_tsg_vas_tab[GSPRM_TSG_VAS_MAX];
 static u32 gsp_rm_tsg_vas_next;
 
 static void gsp_rm_tsg_vas_note(struct nv_vgpu_device *vgpu, u32 h_client,
-				u32 h_tsg, u32 h_vaspace)
+				u32 h_tsg, u32 h_vaspace, u32 engine_type)
 {
 	u32 i;
 
-	if (!h_tsg || !h_vaspace)
+	if (!h_tsg || (!h_vaspace && !engine_type))
 		return;
 	for (i = 0; i < GSPRM_TSG_VAS_MAX; i++) {
 		if (gsp_rm_tsg_vas_tab[i].vgpu == vgpu &&
 		    gsp_rm_tsg_vas_tab[i].h_client == h_client &&
 		    gsp_rm_tsg_vas_tab[i].h_tsg == h_tsg) {
-			gsp_rm_tsg_vas_tab[i].h_vaspace = h_vaspace;
+			if (h_vaspace)
+				gsp_rm_tsg_vas_tab[i].h_vaspace = h_vaspace;
+			if (engine_type)
+				gsp_rm_tsg_vas_tab[i].engine_type =
+					engine_type;
 			return;
 		}
 	}
@@ -3708,6 +3714,7 @@ static void gsp_rm_tsg_vas_note(struct nv_vgpu_device *vgpu, u32 h_client,
 	gsp_rm_tsg_vas_tab[i].h_client = h_client;
 	gsp_rm_tsg_vas_tab[i].h_tsg = h_tsg;
 	gsp_rm_tsg_vas_tab[i].h_vaspace = h_vaspace;
+	gsp_rm_tsg_vas_tab[i].engine_type = engine_type;
 }
 
 static u32 gsp_rm_tsg_vas_lookup(struct nv_vgpu_device *vgpu, u32 h_client,
@@ -3720,6 +3727,32 @@ static u32 gsp_rm_tsg_vas_lookup(struct nv_vgpu_device *vgpu, u32 h_client,
 		    gsp_rm_tsg_vas_tab[i].h_client == h_client &&
 		    gsp_rm_tsg_vas_tab[i].h_tsg == h_tsg)
 			return gsp_rm_tsg_vas_tab[i].h_vaspace;
+	}
+	return 0;
+}
+
+/*
+ * r31: the engine type a channel group runs on. A TSG-parented channel
+ * passes engineType == NV2080_ENGINE_TYPE_NULL (0) and inherits the engine
+ * from its channel group, exactly like hVASpace above. The CUDA/UVM client's
+ * four channel-pool channels (class 0xc46f, hParent = the class-0xa06c CE
+ * TSG) all carry engineType 0 while their TSG carries COPY0..COPY3; without
+ * this lookup the progress service classified them as GR channels, so UVM's
+ * channel-pool and page-table pushes were never decoded and their
+ * tracking-semaphore releases never authored - every UVM ioctl spun in
+ * uvm_tracker_wait_for_entry (r30a: channel_pool_add,
+ * uvm_page_table_range_vec_init).
+ */
+static u32 gsp_rm_tsg_engine_lookup(struct nv_vgpu_device *vgpu, u32 h_client,
+				    u32 h_tsg)
+{
+	u32 i;
+
+	for (i = 0; i < GSPRM_TSG_VAS_MAX; i++) {
+		if (gsp_rm_tsg_vas_tab[i].vgpu == vgpu &&
+		    gsp_rm_tsg_vas_tab[i].h_client == h_client &&
+		    gsp_rm_tsg_vas_tab[i].h_tsg == h_tsg)
+			return gsp_rm_tsg_vas_tab[i].engine_type;
 	}
 	return 0;
 }
@@ -3877,6 +3910,31 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 	 */
 	if (desc.engine_type >= 1 && desc.engine_type <= 8)
 		desc.engine_type = 0;
+	/*
+	 * r31: a TSG-parented channel passes engineType == NULL (0) and
+	 * inherits the engine from its channel group. The CUDA/UVM channel
+	 * pool is allocated as class-0xc46f channels under a class-0xa06c
+	 * COPY-engine TSG with engineType 0 on the channel, so every UVM push
+	 * (channel-pool add, page-table range init) was driven as a GR channel
+	 * and its tracking-semaphore release was never authored. Inherit only
+	 * a real copy-engine id (>= NV2080_ENGINE_TYPE_COPY0 == 9); a GR group
+	 * (0, or 1..8 already normalized above) keeps the GR convention.
+	 */
+	if (!desc.engine_type && h_parent) {
+		u32 tsg_engine = gsp_rm_tsg_engine_lookup(ctx->vgpu, h_client,
+							  h_parent);
+
+		if (tsg_engine >= 9) {
+			static u32 eng_inherit_log;
+
+			desc.engine_type = tsg_engine;
+			if (eng_inherit_log < 32) {
+				eng_inherit_log++;
+				pr_info("vgsp-rm: chan engine inherit hObject=0x%x tsg=0x%x engine=%u\n",
+					h_object, h_parent, tsg_engine);
+			}
+		}
+	}
 	/*
 	 * r835: the channel's own address space (NV_CHANNEL_ALLOC_PARAMS:
 	 * hContextShare @24, hVASpace @28 - confirmed by this struct's own
@@ -4293,12 +4351,28 @@ static void gsp_rm_handle_rm_alloc(struct gsp_emu_context *ctx,
 	 * engineType @12 (verified live: params 0,0,0xcaf00005,11,0). Record
 	 * it for the hVASpace==0 channel inheritance below.
 	 */
-	if (class_id == 0xa06c && params_size >= 12) {
-		u32 h_vaspace = 0;
+	if (class_id == 0xa06c && params_size >= 16) {
+		u32 h_vaspace = 0, tsg_engine = 0;
 
 		memcpy(&h_vaspace, params + 8, 4);
-		if (h_vaspace)
-			gsp_rm_tsg_vas_note(ctx->vgpu, hc, ho, h_vaspace);
+		memcpy(&tsg_engine, params + 12, 4);
+		if (h_vaspace || tsg_engine)
+			gsp_rm_tsg_vas_note(ctx->vgpu, hc, ho, h_vaspace,
+					    tsg_engine);
+		/*
+		 * r31: name the channel group's engine so the hVASpace==0 /
+		 * engineType==0 channel inheritance below is proven by a
+		 * log line, not inferred.
+		 */
+		if (tsg_engine) {
+			static u32 tsg_eng_log;
+
+			if (tsg_eng_log < 32) {
+				tsg_eng_log++;
+				pr_info("vgsp-rm: TSG hObject=0x%x hClient=0x%x vas=0x%x engine=%u\n",
+					ho, hc, h_vaspace, tsg_engine);
+			}
+		}
 	}
 	/*
 	 * r25: class 0x9067 is FERMI_CONTEXT_SHARE_A. Its
