@@ -52647,6 +52647,37 @@ static bool svc_ce_pool_page_claimed(u64 pa, u64 page_va)
 	return false;
 }
 
+/*
+ * r43 (CONT.613): the pool's entry0 push VAs ascend with the channel's
+ * layout ordinal - rank 0 = 0x202400000, +0x200000 per rank (r40e, r41b
+ * and r42b/c: all twelve CE channels, same base every boot). Deriving the
+ * ordinal from the entry's own push VA keeps the candidate mapping per-rank
+ * identical even after a ring's head stops matching the pristine shape
+ * (the pump consumes entry0 and the client rewrites it), which the
+ * scan-order index could not: r42c h=0x5c000059 (ord 8) selected the
+ * rank-9 page 0x9e3000 and refused it, because the rank-8 page had dropped
+ * out of the accepted list and every later ordinal shifted by one.
+ */
+#define SVC_CEPOOL_PUSH_BASE	0x202400000ULL
+#define SVC_CEPOOL_PUSH_STRIDE	0x200000ULL
+#define SVC_CEPOOL_PUSH_RANKS	32u
+
+static bool svc_ce_pool_push_ord(u64 push_va, u32 *ord)
+{
+	u64 d;
+
+	if (push_va < SVC_CEPOOL_PUSH_BASE)
+		return false;
+	d = push_va - SVC_CEPOOL_PUSH_BASE;
+	if (d % SVC_CEPOOL_PUSH_STRIDE)
+		return false;
+	d /= SVC_CEPOOL_PUSH_STRIDE;
+	if (d >= SVC_CEPOOL_PUSH_RANKS)
+		return false;
+	*ord = (u32)d;
+	return true;
+}
+
 static void svc_ce_pool_ring_install(struct nv_vgpu_device *vgpu,
 				     struct svc_channel *ch, u64 page_va,
 				     u64 pa, u32 ap, u64 push_va,
@@ -52668,10 +52699,18 @@ static void svc_ce_pool_ring_attach(struct nv_vgpu_device *vgpu,
 	u64 pa = 0, push_va = 0;
 	u32 ap = 0, push_len = 0;
 
-	/* 1. an existing pin, re-validated in place. */
+	/*
+	 * 1. an existing pin is permanent for the life of the channel: it is
+	 * keyed by the channel's registered gpfifo VA, and the page is that
+	 * channel's live ring allocation. Content validation is a DISCOVERY
+	 * step only - once the pump consumes entry0 the client advances the
+	 * ring and rewrites the head, so re-running the pristine-shape gate
+	 * here rejected a correct pin and cleared it (r42b/r42c:
+	 * h=0x5c000059 lost 0x9e0000 two seconds after a correct install and
+	 * then refused the rank-9 page every pass).
+	 */
 	if (svc_cepool_pin_lookup(page_va, &pa, &ap)) {
-		if (pa && svc_ce_pool_ring_page_ok(vgpu, ch, pa, (int)ap,
-						   &push_va, &push_len))
+		if (pa)
 			return;
 		svc_cepool_pin_clear(page_va);
 	}
@@ -52692,18 +52731,20 @@ static void svc_ce_pool_ring_attach(struct nv_vgpu_device *vgpu,
 				SVC_CEPOOL_FB_LIMIT);
 		u64 cand_off[32], cand_push[32];
 		u32 cand_len[32];
+		u64 sel_off = 0, sel_push = 0;
+		u32 sel_len = 0;
+		bool sel = false;
 		u32 nc = 0, want = svc_pool_ordinal(vgpu, ch);
 		u64 off;
 
 		for (off = 0; off + SVC_CEPOOL_TAIL_BYTES <= lim;
 		     off += SEMA_PAGE_SIZE) {
-			u64 hva = 0;
-			u32 hlen = 0;
+			u32 po;
 
 			if ((fb[off] | fb[off + 4]) == 0)
 				continue;
 			if (!svc_ce_pool_page_maybe(vgpu, ch, fb + off,
-						    &hva, &hlen))
+						    &push_va, &push_len))
 				continue;
 			/*
 			 * CONT.611/r40: index the ABSOLUTE layout. Filtering
@@ -52716,6 +52757,25 @@ static void svc_ce_pool_ring_attach(struct nv_vgpu_device *vgpu,
 						      SVC_APERTURE_FB,
 						      &push_va, &push_len))
 				continue;
+			/*
+			 * r43 (CONT.613): select by the ENTRY0 push-VA
+			 * ordinal, not by accepted-scan order. The push VAs
+			 * are fixed per rank, so this mapping cannot shift
+			 * when one page's head is rewritten; a page whose
+			 * ordinal is already past the wanted one proves the
+			 * wanted page is not present this pass.
+			 */
+			if (svc_ce_pool_push_ord(push_va, &po)) {
+				if (po == want) {
+					sel_off = off;
+					sel_push = push_va;
+					sel_len = push_len;
+					sel = true;
+					break;
+				}
+				if (po > want)
+					break;
+			}
 			if (nc < ARRAY_SIZE(cand_off)) {
 				cand_off[nc] = off;
 				cand_push[nc] = push_va;
@@ -52725,27 +52785,32 @@ static void svc_ce_pool_ring_attach(struct nv_vgpu_device *vgpu,
 			if (nc > want)
 				break;
 		}
-		if (want < nc) {
+		if (!sel && want < nc) {
+			sel_off = cand_off[want];
+			sel_push = cand_push[want];
+			sel_len = cand_len[want];
+			sel = true;
+		}
+		if (sel) {
 			/*
 			 * Never steal: a page already owned by another gpfifo
 			 * VA is refused outright instead of shifting the
 			 * selection onto the next candidate.
 			 */
-			if (svc_ce_pool_page_claimed(cand_off[want],
-						     page_va)) {
+			if (svc_ce_pool_page_claimed(sel_off, page_va)) {
 				if (svc_cepool_log_n < 64) {
 					svc_cepool_log_n++;
 					pr_info("sema-cepool: h=0x%x gpfifo=0x%llx ord=%u refuse pa=0x%llx (claimed by another gpfifo VA)\n",
 						ch->h_object, ch->gpfifo_va,
-						want, cand_off[want]);
+						want, sel_off);
 				}
 				return;
 			}
 			svc_ce_pool_ring_install(vgpu, ch, page_va,
-						 cand_off[want],
+						 sel_off,
 						 SVC_APERTURE_FB,
-						 cand_push[want],
-						 cand_len[want], "fb shadow");
+						 sel_push,
+						 sel_len, "fb shadow");
 			return;
 		}
 	}
