@@ -34603,8 +34603,16 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 			 * the SM faulted. The mirror write is only possible
 			 * with a PA, so pass NULL there; the shadow rewrite
 			 * is what the engine-visible win0 copy carries.
+			 *
+			 * r60: the pa=0 class is a compute/QMD launch. Keep
+			 * the historical hpa gate on the stream3d/GL lane,
+			 * whose readback copy owns this window and whose
+			 * no-HPA path is load-bearing (the lane gate here
+			 * restores the GL pixel gate without touching the
+			 * compute fix).
 			 */
-			if (pg->qmd_word >= 32 && pg->qmd_word <= 47 &&
+			if ((pg->hpa || !stream3d) &&
+			    pg->qmd_word >= 32 && pg->qmd_word <= 47 &&
 			    !(pg->qmd_word & 1)) {
 				u64 gf = 0;
 				u32 gg;

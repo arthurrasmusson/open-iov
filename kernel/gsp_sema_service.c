@@ -46820,7 +46820,26 @@ static bool svc_gr_word_is_f32_scalar(u64 v)
 	return fexp >= 0x6cu && fexp <= 0x8fu;
 }
 
-static void svc_gr_scan_cand(u64 *wins, u32 *n_cand, const u8 *data, u32 bytes)
+/*
+ * r60: the r57 64-bit-VA-safe f32 guard and the inline-before-PA scan are
+ * compute-lane fixes (the pa=0 QMD parameter page). The stream3d/GL lane's
+ * candidate set, ordering and hpa=0 behaviour are load-bearing for the
+ * readback copy, so keep the historical full-word guard and the old scan
+ * placement there. This preserves the proven GL path while the compute lane
+ * keeps the pa=0 relocation fix.
+ */
+static bool svc_gr_word_is_f32_scalar_lane(u64 v, bool stream3d)
+{
+	u32 fexp;
+
+	if (!stream3d && (v >> 32))
+		return false;
+	fexp = (u32)(v >> 23) & 0xffu;
+	return fexp >= 0x6cu && fexp <= 0x8fu;
+}
+
+static void svc_gr_scan_cand(u64 *wins, u32 *n_cand, const u8 *data, u32 bytes,
+			     bool stream3d)
 {
 	u32 k;
 
@@ -46832,8 +46851,8 @@ static void svc_gr_scan_cand(u64 *wins, u32 *n_cand, const u8 *data, u32 bytes)
 		if (v < 0x10000000ULL || v >= (1ULL << 47) || (v & 3))
 			continue;
 		/* SESSION 139: float-shaped words are scalars, not device VAs
-		 * (see svc_gr_word_is_f32_scalar; r789's 480.0f). */
-		if (svc_gr_word_is_f32_scalar(v))
+		 * (see svc_gr_word_is_f32_scalar_lane; r789's 480.0f). */
+		if (svc_gr_word_is_f32_scalar_lane(v, stream3d))
 			continue;
 		wv = v & ~(u64)(SEMA_PAGE_SIZE - 1);
 		for (w = 0; w < *n_cand; w++)
@@ -46844,7 +46863,8 @@ static void svc_gr_scan_cand(u64 *wins, u32 *n_cand, const u8 *data, u32 bytes)
 	}
 }
 
-static void svc_gr_scan_inline(u64 *wins, u32 *n_cand, u64 page_va)
+static void svc_gr_scan_inline(u64 *wins, u32 *n_cand, u64 page_va,
+			       bool stream3d)
 {
 	u32 j;
 
@@ -46853,7 +46873,7 @@ static void svc_gr_scan_inline(u64 *wins, u32 *n_cand, u64 page_va)
 
 		if ((inl->dst_va & ~(u64)(SEMA_PAGE_SIZE - 1)) != page_va)
 			continue;
-		svc_gr_scan_cand(wins, n_cand, inl->data, inl->len);
+		svc_gr_scan_cand(wins, n_cand, inl->data, inl->len, stream3d);
 	}
 }
 
@@ -47238,6 +47258,7 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 	 * by the cross-mint for answerless argument candidates.
 	 */
 	bool launch_arg_content = false;
+	bool stream3d_lane = svc_fwd_req.gr_stream_3d;
 	u32 n_cand;
 	u32 off = 0, i, w;
 	u8 kind;
@@ -47384,10 +47405,19 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 		 * candidates, the fill left them as raw guest VAs and the SM
 		 * faulted FAULT_PDE. r55b's page[0] had a PA and worked - the
 		 * "boot lottery" was this gate, not the client.
+		 *
+		 * r60: this (and the 64-bit-VA f32 guard) is the compute/QMD
+		 * lane's pa=0 fix. The stream3d/GL lane keeps the historical
+		 * order - PA gate, page scan, THEN the inline scan - because its
+		 * readback copy depends on that candidate order.
 		 */
-		svc_gr_scan_inline(wins, &n_cand, pp->va);
-		if (!pp->pa)
+		if (!stream3d_lane) {
+			svc_gr_scan_inline(wins, &n_cand, pp->va, false);
+			if (!pp->pa)
+				continue;
+		} else if (!pp->pa) {
 			continue;
+		}
 		/*
 		 * SESSION 140: read the page through the pin-aware reader
 		 * first. The r791 evidence: the QMD page (va 0x4b85000)
@@ -47420,9 +47450,9 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			/*
 			 * SESSION 139: reject float-shaped words - only
 			 * zero-extended 32-bit scalars (r789: 0.2f, 640.0f,
-			 * 480.0f); see svc_gr_word_is_f32_scalar (r56).
+			 * 480.0f); see svc_gr_word_is_f32_scalar_lane (r56/r60).
 			 */
-			if (svc_gr_word_is_f32_scalar(v))
+			if (svc_gr_word_is_f32_scalar_lane(v, stream3d_lane))
 				continue;
 			wv = v & ~(u64)(SEMA_PAGE_SIZE - 1);
 			for (w = 0; w < n_cand; w++)
@@ -47431,6 +47461,8 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			if (w == n_cand && n_cand < ARRAY_SIZE(wins))
 				wins[n_cand++] = wv;
 		}
+		if (stream3d_lane)
+			svc_gr_scan_inline(wins, &n_cand, pp->va, true);
 	}
 	/* m150: everything collected so far came from the c[0x0] argument
 	 * page (or its inline bytes) - these are the pointers the kernel
@@ -47493,9 +47525,9 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			/*
 			 * SESSION 139: reject float-shaped words - only
 			 * zero-extended 32-bit scalars (r789: 0.2f, 640.0f,
-			 * 480.0f); see svc_gr_word_is_f32_scalar (r56).
+			 * 480.0f); see svc_gr_word_is_f32_scalar_lane (r56/r60).
 			 */
-			if (svc_gr_word_is_f32_scalar(v))
+			if (svc_gr_word_is_f32_scalar_lane(v, stream3d_lane))
 				continue;
 			wv = v & ~(u64)(SEMA_PAGE_SIZE - 1);
 			for (w = 0; w < n_cand; w++)
@@ -47556,9 +47588,9 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			/*
 			 * SESSION 139: reject float-shaped words - only
 			 * zero-extended 32-bit scalars (r789: 0.2f, 640.0f,
-			 * 480.0f); see svc_gr_word_is_f32_scalar (r56).
+			 * 480.0f); see svc_gr_word_is_f32_scalar_lane (r56/r60).
 			 */
-			if (svc_gr_word_is_f32_scalar(v))
+			if (svc_gr_word_is_f32_scalar_lane(v, stream3d_lane))
 				continue;
 			wv = v & ~(u64)(SEMA_PAGE_SIZE - 1);
 			for (w = 0; w < n_cand; w++)
@@ -47569,7 +47601,7 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 		}
 		/* m144: bank pages carry their own pointers too; scan the fresh
 		 * inline-captured bytes as well (see svc_gr_scan_inline). */
-		svc_gr_scan_inline(wins, &n_cand, pp->va);
+		svc_gr_scan_inline(wins, &n_cand, pp->va, stream3d_lane);
 	}
 	/*
 	 * SESSION 140 (the n_data wiring): seed the candidate set with the
@@ -47594,7 +47626,7 @@ static void svc_gr_data_fill(struct nv_vgpu_device *vgpu,
 			if (pv < 0x10000000ULL || pv >= (1ULL << 47) ||
 			    (pv & 3))
 				continue;
-			if (svc_gr_word_is_f32_scalar(pv))
+			if (svc_gr_word_is_f32_scalar_lane(pv, stream3d_lane))
 				continue;
 			pw = pv & ~(u64)(SEMA_PAGE_SIZE - 1);
 			for (w = 0; w < n_cand; w++)
