@@ -5533,6 +5533,93 @@ static void gsp_phys_draw_state_log(void __iomem *bar0, u32 h_object,
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x1174u));
 }
 
+/*
+ * r51/r54: FECS/exception tight sampler for the forwarded-launch dispatch
+ * window.
+ *
+ * The r50c sked recorder (5 ms cadence) time-resolved the CUDA launch wall to
+ * a FECS halt: at +75..125 ms NV_PGRAPH_PRI_FECS_FALCON_IRQSTAT (0x409008)
+ * reads 0x10 (HALT) and every graph PRI register reads the ringstation error
+ * word 0xbadf1201 = NV_PPRIV_SYS_PRI_ERROR_CODE_FECS_PRI_RESET (0xBADF12)
+ * with EXTRA=0x01 (ASYNC_IDLE). The MME "pc=513/mac=0xf1" in that snapshot
+ * are the low bits of that sentinel, not an MME fault. This sampler runs at
+ * MMIO rate from the doorbell so the FECS's own exception record (FALCON_EXCI:
+ * EXPC + EXCAUSE), its run state (RSTAT0/RSTAT3), the graph FECS interrupt
+ * latch (NV_PGRAPH_FECS_INTR: ILLEGAL_METHOD/FIRMWARE_METHOD) and the class
+ * error registers are captured at the transition, before the GSP-RM resets
+ * the FECS ~5 ms later. Read-only; gated by sema_mme_forensic and bounded.
+ */
+static void gsp_phys_fecs_fast_sample(void __iomem *bar0, const char *tag,
+				      u32 h_object, u32 ms_override)
+{
+	static const u32 regs[] = {
+		0x00400100u,	/* PGRAPH_INTR */
+		0x00400108u,	/* PGRAPH_EXCEPTION */
+		0x00400110u,	/* PGRAPH_CLASS_ERROR */
+		0x00400144u,	/* PGRAPH_FECS_INTR */
+		0x00400148u,	/* PGRAPH_FECS_INTR_EN */
+		0x00409008u,	/* FECS FALCON_IRQSTAT (bit4 HALT) */
+		0x004090d0u,	/* FECS FALCON_EXCI (EXPC/EXCAUSE) */
+		0x004090bcu,	/* FECS FALCON_EXCI2 */
+		0x004090d8u,	/* FECS FALCON_RSTAT0 (HALTED/EXC_FLUSH) */
+		0x004090dcu,	/* FECS FALCON_RSTAT3 (CTXSW_STATE) */
+		0x0040905cu,	/* FECS FALCON_FHSTATE */
+		0x00409060u,	/* FECS FALCON_PRIVSTATE */
+		0x00409040u,	/* FECS FALCON_MAILBOX0 */
+		0x00409044u,	/* FECS FALCON_MAILBOX1 */
+		0x00409100u,	/* FECS FALCON_CPUCTL */
+		0x00409068u,	/* FECS FALCON_MTHDID */
+		0x0040906cu,	/* FECS FALCON_MTHDWDAT */
+		0x00400704u,	/* PGRAPH_TRAPPED_ADDR */
+		0x00404490u,	/* MME HWW ESR */
+	};
+	static u32 boot_n;
+	u32 ms = ms_override ? ms_override : 250u;
+	u32 prev[ARRAY_SIZE(regs)], cur[ARRAY_SIZE(regs)];
+	u32 i, lines = 0, samples = 0;
+	ktime_t t_start, t_end;
+	bool first = true;
+
+	if (!READ_ONCE(gsp_phys_mme_forensic) || !bar0)
+		return;
+	if (boot_n >= 8u)
+		return;
+	boot_n++;
+	t_start = ktime_get();
+	t_end = t_start + (s64)ms * 1000000ll;
+	for (;;) {
+		for (i = 0; i < ARRAY_SIZE(regs); i++)
+			cur[i] = ioread32(bar0 + regs[i]);
+		samples++;
+		if (first || memcmp(cur, prev, sizeof(cur))) {
+			if (lines < 48u) {
+				lines++;
+				pr_warn("vgsp-gr: FECS-FAST %s h=0x%x +%ums intr=%08x exc=%08x cls=%08x fecsintr=%08x(en=%08x) irqstat=%08x(halt=%u) exci=%08x(expc=0x%x cause=0x%x) exci2=%08x rstat0=%08x(halted=%u excflush=%u) rstat3=%08x(ctxsw=%u) fhstate=%08x privstate=%08x mb=%08x/%08x cpuctl=%08x mthd=%08x/%08x trap=%08x mme_esr=%08x\n",
+					tag, h_object,
+					(u32)ktime_ms_delta(ktime_get(),
+							    t_start),
+					cur[0], cur[1], cur[2], cur[3],
+					cur[4], cur[5], (cur[5] >> 4) & 1u,
+					cur[6], cur[6] & 0xfffffu,
+					(cur[6] >> 20) & 0x1fu,
+					cur[7], cur[8],
+					(cur[8] >> 30) & 1u,
+					(cur[8] >> 22) & 1u,
+					cur[9], (cur[9] >> 12) & 7u,
+					cur[10], cur[11], cur[12], cur[13],
+					cur[14], cur[15], cur[16],
+					cur[17], cur[18]);
+			}
+			memcpy(prev, cur, sizeof(cur));
+			first = false;
+		}
+		if (ktime_after(ktime_get(), t_end))
+			break;
+	}
+	pr_info("vgsp-gr: FECS-FAST end %s h=0x%x samples=%u lines=%u\n",
+		tag, h_object, samples, lines);
+}
+
 static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 				     u32 h_object, u32 ms_override)
 {
@@ -18261,19 +18348,28 @@ static u32 *gsp_phys_rmcall_build_gr_init(u32 *p)
 				GSP_PHYS_RMCALL_GR_INIT_CWD_REF_COUNTER,
 				(i & 0x3fu) |
 				(GSP_PHYS_RMCALL_GR_CWD_REFCOUNT << 8));
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_INIT_SKEDCHECK,
-				    1u);
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_INIT_CUT_COLLECTOR,
-				    1u);
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_INIT_VSPAN_A, 0u);
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_INIT_VSPAN_B,
-				    (u32)GSP_PHYS_RMCALL_VA_DST);
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_INIT_VSPAN_C,
-				    GSP_PHYS_PAGE_SIZE);
+	/*
+	 * r53/r54: the engine validates this GPFIFO-replayed init preamble
+	 * method-by-method and rejects the three NVC5C0 SW-reserved methods --
+	 * SET_RESERVED_SW_METHOD07 (0x23c, emitted as SET_SKEDCHECK),
+	 * SET_RESERVED_SW_METHOD09 (0x250, SET_SM_DISP_CTRL) and
+	 * SET_RESERVED_SW_METHOD10 (0x254, SET_SHADER_CUT_COLLECTOR) -- with a
+	 * Graphics Exception naming the offset (r51a5: 0x250, r52d: 0x254,
+	 * r52f: 0x23c), and with all three omitted the exception is gone
+	 * entirely (r53c). They belong on the host/PRI channel-creation path,
+	 * not in a GPFIFO launch, and the stock client never emits them on the
+	 * compute channel (0 occurrences in its pushes).
+	 *
+	 * The SET_VALID_SPAN_OVERFLOW_AREA_A/B/C trio (0x200/0x204/0x208) is
+	 * the only other host-path write: it names VA_DST, a host-lane
+	 * pushbuffer VA that is not mapped in the guest channel's VAS. r54b
+	 * proved it is the FECS pri-reset trigger at QMD dispatch: with the
+	 * trio omitted the FECS halts no more (zero 0xbadf1201, IRQSTAT 0)
+	 * and the QMD dispatches into the SM. Dropped for good as well; only
+	 * state-bearing methods remain in this block.
+	 */
 	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_INIT_NON_THROTTLED_C,
 				    GSP_PHYS_RMCALL_GR_MAX_SM_COUNT);
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_INIT_SM_DISP_CTRL,
-				    0u);
 	/*
 	 * r434 CWD-slot-count path (gsp_phys_rmcall_gr_cwd_slot >= 0): masked
 	 * PRI write of SKED_DEBUG_1.ENABLE_CWD_SLOT_COUNT (bit 11) through the
@@ -38239,6 +38335,16 @@ draw_iab_done:
 	if (stream3d && bar0)
 		fast_poison = gsp_phys_mme_fast_sample(bar0, "launch",
 						       req->h_object, 0);
+	/*
+	 * r54: the CUDA compute launch is not a stream3d window, so the
+	 * MME-FAST spin above never ran for it and the r50c FECS halt was
+	 * only seen by the 5 ms sked recorder (post-clear snapshots). Sample
+	 * the FECS exception/run-state registers at MMIO rate from the
+	 * doorbell for the compute lane too, so the halt cause is captured
+	 * before the GSP-RM resets the FECS.
+	 */
+	if (!stream3d && bar0)
+		gsp_phys_fecs_fast_sample(bar0, "launch", req->h_object, 0);
 
 	poll_start_us = (u32)ktime_to_us(ktime_get());
 	deadline = jiffies + msecs_to_jiffies(poll_ms);
