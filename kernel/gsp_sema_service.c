@@ -7811,8 +7811,25 @@ static int svc_sem_write(struct nv_vgpu_device *vgpu, u32 h, u64 va, u32 val)
 	if (wap == SVC_APERTURE_FB)
 		svc.vidmem_writes++;
 	old_addr = addr;
-	if (is_pool)
-		(void)svc_read_ap(vgpu, addr, wap, &cur, sizeof(cur));
+	if (is_pool) {
+		u32 cur0 = 0;
+
+		/*
+		 * r34: never rewind a UVM tracker word. The client folds the
+		 * 32-bit payload into a 64-bit monotonic value; a regression
+		 * reads as a 2^32 wrap and asserts (uvm_gpu_semaphore.c:776,
+		 * live r33c: a one-shot init release wrote 1 over a slot the
+		 * client had already observed at 2). Forward-only is also
+		 * what every pool caller already assumes.
+		 */
+		if (!svc_read_ap(vgpu, addr, wap, &cur0, sizeof(cur0)) &&
+		    cur0 >= val) {
+			svc_pool_wr_note(h, va, addr, src, cur0, val,
+					 "ahead");
+			return 0;
+		}
+		cur = cur0;
+	}
 	rc = svc_write_ap(vgpu, addr, wap, &val, sizeof(val));
 	rb_ok = !rc && !svc_read_ap(vgpu, addr, wap, &back, sizeof(back));
 	/*
@@ -7937,6 +7954,84 @@ static int svc_sem_write(struct nv_vgpu_device *vgpu, u32 h, u64 va, u32 val)
 /* ------------------------------------------------------------------ */
 /* discovery                                                          */
 /* ------------------------------------------------------------------ */
+
+/* r34: defined with the push-buffer reader (later in the file). */
+static bool svc_walk_vas_by_handle(struct nv_vgpu_device *vgpu, u32 h_vas,
+				   u64 va, u64 *pa, int *ap);
+
+/*
+ * r34 (CONT.603): author a CUDA/UVM CE channel's tracker slot through the
+ * channel's OWN VAS and only forward on the page the client actually polls.
+ *
+ * The global pool resolver at 0x121000000 can answer a different page for
+ * the same VA (the boot cache, another client's pool, or a stale pin). A
+ * payload written there is lost at best; at worst it rewinds a slot the
+ * client's tracker has already observed. UVM reads the slot as a 32-bit
+ * payload folded into a 64-bit monotonic value, so re-writing payload 1
+ * over a word the client saw at 2 reads as a 2^32 wrap and trips
+ * uvm_gpu_semaphore.c:776 ("jump from 0x2 to 0x100000001", live r33c).
+ *
+ * Resolve the slot page through the channel's declared VAS
+ * (svc_walk_vas_by_handle; the CUDA client is h_vaspace 0x5c000007), read
+ * the actual word, and write only when it is strictly behind the payload.
+ * Returns 0 written, 1 already ahead (or equal), -ENOENT when the channel
+ * has no own-VAS translation yet - the caller retries in its re-fan window.
+ */
+static int svc_ce_pool_slot_write(struct nv_vgpu_device *vgpu, u32 h,
+				  u32 h_vas, u32 rank, u32 payload,
+				  const char *why)
+{
+	u64 pva = SVC_UVM_POOL_MAP_BASE + 4ULL * (u64)rank;
+	u64 page = pva & ~(u64)(SEMA_PAGE_SIZE - 1);
+	u64 ppa = 0, exact;
+	int ap = SVC_APERTURE_SYS;
+	u32 cur = 0, back = 0;
+
+	if (!h_vas || rank >= 32)
+		return -ENOENT;
+	if (svc_walk_vas_by_handle(vgpu, h_vas, page, &ppa, &ap) || !ppa) {
+		/*
+		 * r34a live: the CUDA client can publish two VAS handles
+		 * (0x5c000008 and 0xcaf00005) and the channel names the
+		 * one whose page tables do not map the semaphore pool;
+		 * the pool is in the other. Fall back to the published
+		 * VAS walk (still a page-table translation, never the
+		 * pool pin/boot-cache resolver), and keep the same
+		 * forward-only read on the page it names.
+		 */
+		ppa = 0;
+		ap = SVC_APERTURE_SYS;
+		if (svc_walk_vaspaces(vgpu, page, &ppa, &ap) || !ppa)
+			return -ENOENT;
+	}
+	if (svc_pool_pa_identity(pva, ppa))
+		return -ENOENT;
+	exact = (ppa & ~(u64)(SEMA_PAGE_SIZE - 1)) |
+		(pva & (SEMA_PAGE_SIZE - 1));
+	if (svc_read_ap(vgpu, exact, svc_ap_of(ap), &cur, sizeof(cur)))
+		return -EIO;
+	if (cur >= payload) {
+		if (svc.pool_tracker_log < 64) {
+			svc.pool_tracker_log++;
+			pr_info("sema-cepool: h=0x%x vash=0x%x rank=%u va=0x%llx pa=0x%llx cur=%u >= %u -> ahead (%s)\n",
+				h, h_vas, rank, pva, exact, cur, payload,
+				why);
+		}
+		return 1;
+	}
+	if (svc_write_ap(vgpu, exact, svc_ap_of(ap), &payload,
+			 sizeof(payload)))
+		return -EIO;
+	if (svc_read_ap(vgpu, exact, svc_ap_of(ap), &back, sizeof(back)) ||
+	    back != payload)
+		return -EIO;
+	if (svc.pool_tracker_log < 64) {
+		svc.pool_tracker_log++;
+		pr_info("sema-cepool: h=0x%x vash=0x%x rank=%u va=0x%llx pa=0x%llx cur=%u -> %u written (own-VAS; %s)\n",
+			h, h_vas, rank, pva, exact, cur, payload, why);
+	}
+	return 0;
+}
 
 struct base_candidate {
 	u64 base;
@@ -19716,6 +19811,7 @@ static void svc_counter_release_apply(struct nv_vgpu_device *vgpu, u32 h,
 	u64 rel_pa = 0;
 	u64 cnt_pa = 0;
 	bool ce_pool = false;
+	u32 h_vas = 0;
 
 	if (!h || !payload) {
 		/*
@@ -19756,6 +19852,7 @@ static void svc_counter_release_apply(struct nv_vgpu_device *vgpu, u32 h,
 			rel_pa = svc.chan[i].release_pa;
 			cnt_pa = svc.chan[i].counter_pa;
 			pa = rel_pa ? rel_pa : cnt_pa;
+			h_vas = svc.chan[i].h_vaspace;
 			ce_pool = svc.chan[i].engine_type &&
 				  svc.chan[i].gpfifo_va >= SVC_CEPOOL_VA_LO &&
 				  svc.chan[i].gpfifo_va < SVC_CEPOOL_VA_HI;
@@ -19790,6 +19887,39 @@ static void svc_counter_release_apply(struct nv_vgpu_device *vgpu, u32 h,
 			u32 pcur = 0;
 			int wrc;
 
+			/*
+			 * r34 (CONT.603): a release into the rank-slot range
+			 * (0x121000000 + 4*rank) is authored through the
+			 * channel's own VAS. The global pool resolver can
+			 * answer another client's page for the same VA; the
+			 * own-VAS walk is the page the client polls, and the
+			 * helper only moves it forward (never payload 1 over
+			 * a word already seen at 2).
+			 */
+			if (h_vas && sem_va >= SVC_UVM_POOL_MAP_BASE &&
+			    sem_va < SVC_UVM_POOL_MAP_BASE + 0x80 &&
+			    !(sem_va & 3)) {
+				u32 rank = (u32)((sem_va -
+						  SVC_UVM_POOL_MAP_BASE) / 4);
+				int orc = svc_ce_pool_slot_write(vgpu, h,
+								 h_vas, rank,
+								 payload,
+								 "pool release");
+
+				if (orc == 0 || orc == 1) {
+					svc.releases_applied++;
+					svc.post_hint_until =
+						jiffies +
+						msecs_to_jiffies(SVC_POST_HINT_MS);
+					if (gsp_sema_dbg &&
+					    svc.counter_rel_dbg < 256) {
+						svc.counter_rel_dbg++;
+						pr_info("sema-chan: rel-apply h=0x%x va=0x%llx pay=%u -> own-VAS slot\n",
+							h, sem_va, payload);
+					}
+					return;
+				}
+			}
 			if (svc_sem_read(vgpu, sem_va, &pcur))
 				return;
 			/*
@@ -19919,8 +20049,14 @@ static void svc_counter_release_apply(struct nv_vgpu_device *vgpu, u32 h,
 	 * value never moved and the UVM tracker starved. Author the pool
 	 * slot forward-only here, deriving the client-local rank from the
 	 * counter VA the push itself named (same rank order: descending 0x10
-	 * per channel). Forward-only against the actual page, one write per
-	 * release; the sweep/consume path calls this once per entry.
+	 * per channel). r34 (CONT.603): resolve it through the channel's OWN
+	 * VAS (h_vaspace), never the global pool base - the global resolver
+	 * answers another client's page for this VA (live r33c: the one-shot
+	 * wrote 1 over a slot the client had already observed at 2 and UVM
+	 * asserted 0x2 -> 0x100000001). The helper reads the actual page and
+	 * is forward-only; the re-fan window retries if the VAS is not
+	 * published yet. One write per release; the sweep/consume path calls
+	 * this once per entry.
 	 */
 	if (ce_pool && sem_va >= 0x20400fe00ULL && sem_va <= 0x20400fff0ULL &&
 	    !(sem_va & 0xfULL)) {
@@ -19928,16 +20064,20 @@ static void svc_counter_release_apply(struct nv_vgpu_device *vgpu, u32 h,
 
 		if (lrank < 32) {
 			u64 pva = SVC_UVM_POOL_MAP_BASE + 4ULL * (u64)lrank;
-			u32 pcur = 0;
+			int wrc = svc_ce_pool_slot_write(vgpu, h, h_vas, lrank,
+							 payload,
+							 "decoded release");
 
-			if (!svc_sem_read(vgpu, pva, &pcur) &&
-			    pcur < payload) {
-				int wrc = svc_sem_write(vgpu, h, pva, payload);
-
-				pr_info("sema-chan: ce-pool tracker h=0x%x rank=%u va=0x%llx pay=%u cur=%u -> %s\n",
-					h, lrank, pva, payload, pcur,
-					wrc == 0 ? "written" :
-					(wrc == -ENOENT ? "queued" : "failed"));
+			if (wrc == 0 || wrc == 1) {
+				svc.releases_applied++;
+				svc.post_hint_until =
+					jiffies + msecs_to_jiffies(SVC_POST_HINT_MS);
+				if (gsp_sema_dbg && svc.counter_rel_dbg < 256) {
+					svc.counter_rel_dbg++;
+					pr_info("sema-chan: ce-pool tracker h=0x%x rank=%u va=0x%llx pay=%u -> %s\n",
+						h, lrank, pva, payload,
+						wrc == 0 ? "written" : "ahead");
+				}
 			}
 		}
 	}
@@ -34629,16 +34769,24 @@ static void svc_ce_init_rel_author(struct nv_vgpu_device *vgpu,
 
 	/*
 	 * UVM's per-channel tracking semaphore is pool slot rank (allocation
-	 * order); the init push's value is 1. Forward-only and idempotent: a
-	 * slot that already reads >= 1 is left alone by the applier.
+	 * order); the init push's value is 1. r34 (CONT.603): author it
+	 * through the channel's OWN VAS and forward-only against the actual
+	 * page. The global pool resolver can name another client's page (the
+	 * write is lost) and the old unconditional write could rewind a slot
+	 * the client had already observed at 2 - which UVM reads as a 2^32
+	 * wrap and asserts. When the own-VAS translation is not published
+	 * yet the re-fan window below retries.
 	 */
 	tva = SVC_UVM_POOL_MAP_BASE + 4ULL * (u64)ch->ce_index;
 	svc.cur_ch = ch->h_object;
-	wrc = svc_sem_write(vgpu, ch->h_object, tva, 1);
-	svc_ce_initrel_val[ch->ce_index] = 1;
-	pr_info("sema-ceinit: h=0x%x rank=%u tracker=0x%llx val=1 %s (%s; init push release)\n",
-		ch->h_object, ch->ce_index, tva,
-		wrc == 0 ? "ok" : (wrc == -ENOENT ? "queued" : "failed"), why);
+	wrc = svc_ce_pool_slot_write(vgpu, ch->h_object, ch->h_vaspace,
+				     ch->ce_index, 1, "init push release");
+	svc_ce_initrel_val[ch->ce_index] =
+		(wrc == 0 || wrc == 1) ? 1 : 0;
+	pr_info("sema-ceinit: h=0x%x vash=0x%x rank=%u tracker=0x%llx val=1 %s (%s; init push release)\n",
+		ch->h_object, ch->h_vaspace, ch->ce_index, tva,
+		wrc == 0 ? "ok" : (wrc == 1 ? "ahead" :
+				   (wrc == -ENOENT ? "queued" : "failed")), why);
 }
 
 static void svc_ce_firstsub_capture(struct nv_vgpu_device *vgpu,
@@ -53031,16 +53179,26 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 		    time_before(jiffies, svc_ce_initrel_until[ch->ce_index]) &&
 		    time_after_eq(jiffies,
 				  svc_ce_initrel_next[ch->ce_index])) {
-			u64 tva2 = SVC_UVM_POOL_MAP_BASE +
-				   4ULL * (u64)ch->ce_index;
+			u32 nv = svc_ce_initrel_val[ch->ce_index] + 1;
 
 			svc_ce_initrel_next[ch->ce_index] =
 				jiffies + msecs_to_jiffies(250);
 			if (svc_ce_initrel_val[ch->ce_index] < 4) {
-				svc_ce_initrel_val[ch->ce_index]++;
-				svc_pool_write_all_vas(vgpu, ch->h_object,
-						       tva2,
-						       svc_ce_initrel_val[ch->ce_index]);
+				/*
+				 * r34 (CONT.603): own-VAS + forward-only,
+				 * exactly like the one-shot above. The old
+				 * all-VAS fan-out also wrote foreign
+				 * clients' pages for the same VA; the
+				 * own-VAS walk reaches the page this
+				 * client polls and the helper never moves
+				 * it backwards.
+				 */
+				int wrc2 = svc_ce_pool_slot_write(
+					vgpu, ch->h_object, ch->h_vaspace,
+					ch->ce_index, nv, "re-fan");
+
+				if (wrc2 == 0 || wrc2 == 1)
+					svc_ce_initrel_val[ch->ce_index] = nv;
 			}
 		}
 
