@@ -48499,6 +48499,27 @@ static void svc_gr_inline_retarget(u64 prog_va, const u64 *binds, u32 n_binds)
 
 	if (!lfam || !svc_gr_cand.n_inline)
 		return;
+	/*
+	 * r58: this pass exists for the stream3d/GL lane, where a captured
+	 * section's records are keyed to a sticky program family that the
+	 * launch's own binds no longer name. The compute lane has no sticky
+	 * family: the client's push buffer is recycled, so a fresh launch's
+	 * capture can still see the PREVIOUS launch's records (same buffer,
+	 * not cleared). Those stale records are keyed to the previous
+	 * launch's param/program pages; re-rooting them by in-page offset
+	 * lands them on this kernel's program page. Measured (r57e, VADD as
+	 * the second launch): the previous MAIL launch's 20 B parameter
+	 * record (+0x160, first=0x7fc9c0c00000) was moved to program+0x160,
+	 * overwriting the kernel's instructions at code offset 0x60 while
+	 * the entry SASS at +0x100 stayed intact - the SM latched "Illegal
+	 * Instruction Encoding" (ESR 0x504730=0x9|SM id bits) on every SM.
+	 * Keep the compute lane's records exactly on the pages the push
+	 * names: their own pages are already noted into the launch page set
+	 * below, so genuine deliveries still land and stale records write
+	 * only the client's dead pages.
+	 */
+	if (!svc_gr_cand.stream_3d)
+		return;
 	for (i = 0; i < svc_gr_cand.n_inline && i < SVC_GR_INLINE_MAX; i++) {
 		struct svc_gr_inline *inl = &svc_gr_cand.inline_recs[i];
 		u64 page = inl->dst_va & ~(u64)(SEMA_PAGE_SIZE - 1);
