@@ -42336,6 +42336,8 @@ static u64 svc_gr_missre_arm_n, svc_gr_missre_ok_n, svc_gr_missre_exp_n;
 
 static bool svc_gr_request(struct nv_vgpu_device *vgpu,
 			   const struct svc_channel *ch);
+/* r67: fairness clock written on the GR submit completion edge. */
+static void svc_gr_fair_served(u32 h_object);
 
 /*
  * Episode complete: the re-armed launch ran for real. Clears the retry
@@ -45367,6 +45369,12 @@ static void svc_fwd_gr_work(void)
 
 	svc_fwd_req.fault = cp.fault;
 	svc_fwd_req.hw_rc = hw_rc;
+	/*
+	 * r67: stamp the fairness clock at the completion edge (not at queue
+	 * time): the monopolization this gate arbitrates is "this channel's
+	 * blocking submit just ended while another channel was waiting".
+	 */
+	svc_gr_fair_served(svc_fwd_req.gr_h_object);
 	/*
 	 * done before INFLIGHT: a reuser that acquires the bit can never
 	 * overwrite the slot before this outcome is visible.
@@ -49577,6 +49585,142 @@ static void svc_gr_dec_dump(const struct svc_channel *ch)
 	}
 }
 
+/*
+ * r67 (CONT.639): cross-channel FIFO fairness for the single blocking GR
+ * submit slot.
+ *
+ * The forwarding request slot is a single-inflight bit: the ordered work
+ * item runs gsp_phys_backend_guest_gr_submit(), which polls the engine for
+ * seconds and owns static method/QMD/bounce scratch, so two channels can
+ * never submit concurrently. The pump walks GR channels in descending
+ * h_object order, which made the X/modeset channel (0xbfef0002) always
+ * reach the slot before the GL ring (0xbeef0100) and then spend the
+ * inline busy-defer retry on itself - the GL ring's captured draw window
+ * starved for the whole client run (r64a: 3 of 926 requests submitted).
+ *
+ * The gate keeps the single slot but makes its ownership FIFO across
+ * channels: when the candidate this call is about to forward was captured
+ * AFTER a still-unoffered candidate on a different channel, and this
+ * channel has already been served since that older capture, this channel
+ * yields - the candidate survives, the entry is parked, and (the r67 pump
+ * change) the pass continues immediately to the next channel, which then
+ * gets the slot in the SAME pass. The other candidate only counts while it
+ * is recent (SVC_GR_FAIR_WINDOW_MS), so a candidate that can never be
+ * forwarded cannot hold the lane: after the window the younger channel
+ * proceeds exactly as before.
+ */
+#define SVC_GR_FAIR_SLOTS	64
+#define SVC_GR_FAIR_WINDOW_MS	2000u
+static bool gsp_phys_gr_fair = 1;
+module_param_named(phys_gr_fair, gsp_phys_gr_fair, bool, 0644);
+MODULE_PARM_DESC(phys_gr_fair,
+	"Give an older unoffered GR candidate on another channel the single forwarding slot before re-serving a channel that was already served since that capture (cross-channel FIFO fairness; default 1)");
+static u64 svc_gr_fair_h[SVC_GR_FAIR_SLOTS];
+static unsigned long svc_gr_fair_j[SVC_GR_FAIR_SLOTS];
+static u32 svc_gr_fair_pos;
+static bool svc_gr_fair_yield;
+static u64 svc_gr_fair_n;
+
+static void svc_gr_fair_served(u32 h_object)
+{
+	u32 i;
+
+	for (i = 0; i < SVC_GR_FAIR_SLOTS; i++) {
+		if (svc_gr_fair_h[i] == h_object) {
+			svc_gr_fair_j[i] = jiffies;
+			return;
+		}
+	}
+	i = svc_gr_fair_pos++ % SVC_GR_FAIR_SLOTS;
+	svc_gr_fair_h[i] = h_object;
+	svc_gr_fair_j[i] = jiffies;
+}
+
+static unsigned long svc_gr_fair_last(u32 h_object)
+{
+	u32 i;
+
+	for (i = 0; i < SVC_GR_FAIR_SLOTS; i++)
+		if (svc_gr_fair_h[i] == h_object)
+			return svc_gr_fair_j[i];
+	return 0;
+}
+
+/*
+ * True when another channel has GR work waiting and should own the slot
+ * this pass. Runs on the service thread only (svc_pass_local is this
+ * pass's channel snapshot), so no locking is needed for the candidate
+ * ring; the fairness clock is written by the work item and read here.
+ */
+static void svc_gr_fair_consume(u32 h_object)
+{
+	u32 i;
+
+	for (i = 0; i < SVC_GR_FAIR_SLOTS; i++)
+		if (svc_gr_fair_h[i] == h_object) {
+			svc_gr_fair_j[i] = 0;
+			return;
+		}
+}
+
+static bool svc_gr_fair_yield_wanted(u32 h_object)
+{
+	unsigned long served = svc_gr_fair_last(h_object);
+	unsigned long now = jiffies;
+	u32 i;
+	bool want = false;
+
+	if (!gsp_phys_gr_fair || !served)
+		return false;
+	/*
+	 * Only just after this channel's own submit completed: that is the
+	 * monopolization window the single slot creates (r64a: the DDX's
+	 * 20 s blocking submit starved the GL ring's captured draw window
+	 * for the whole client run). A completion older than the window
+	 * means the lane is quiet again and the historical order stands.
+	 */
+	if (!time_before(now, served + msecs_to_jiffies(SVC_GR_FAIR_WINDOW_MS)))
+		return false;
+	/* Another GR channel with unread ring entries in this pass. */
+	for (i = 0; i < svc_pass_local_n; i++) {
+		const struct svc_channel *c = &svc_pass_local[i];
+
+		if (!c->valid || c->engine_type)
+			continue;
+		if (c->h_object == h_object)
+			continue;
+		if (c->put_prev != c->last_get) {
+			want = true;
+			break;
+		}
+	}
+	/* Or an older, still-unoffered captured candidate on another channel. */
+	for (i = 0; i < SVC_GR_CAND_RING; i++) {
+		struct svc_gr_cand_rec *c = &svc_gr_cand_ring[i];
+
+		if (c == &svc_gr_cand || !c->valid || c->offered)
+			continue;
+		if (c->h_object == h_object)
+			continue;
+		if (!time_before(c->captured_jiffies,
+				now - msecs_to_jiffies(SVC_GR_FAIR_WINDOW_MS))) {
+			want = true;
+			break;
+		}
+	}
+	if (!want)
+		return false;
+	/*
+	 * One courtesy yield per completed submit: consume this channel's
+	 * stamp so a waiting channel that does not actually take the slot
+	 * cannot make every later request of this channel yield until the
+	 * window expires (r67b: 23 yields in 2 s after one 523 ms DDX
+	 * completion). The next completion re-arms the window.
+	 */
+	svc_gr_fair_consume(h_object);
+	return true;
+}
+
 static bool svc_gr_request(struct nv_vgpu_device *vgpu,
 			   const struct svc_channel *ch)
 {
@@ -49586,6 +49730,8 @@ static bool svc_gr_request(struct nv_vgpu_device *vgpu,
 	/* m156: never let a previous call's busy verdict leak into an early
 	 * (candidate-mismatch) return; only the busy paths below set it. */
 	svc_gr_busy_defer = false;
+	/* r67: same for the cross-channel fairness verdict. */
+	svc_gr_fair_yield = false;
 	/*
 	 * The candidate is per-channel: a capture left unconsumed by an
 	 * earlier pass (e.g. the entry was held before its request) must never
@@ -49652,6 +49798,23 @@ static bool svc_gr_request(struct nv_vgpu_device *vgpu,
 		svc.fwd_gr_refused++;
 		svc.fwd_gr_fallback++;
 		svc_gr_bridge_fallback(vgpu);
+		return false;
+	}
+	/*
+	 * r67: cross-channel FIFO fairness (see svc_gr_fair_yield_wanted).
+	 * The candidate survives untouched (nothing is consumed, no release
+	 * is authored); the pump parks the entry for a short bound and moves
+	 * on to the older channel's own pass in this same pump iteration.
+	 */
+	if (svc_gr_fair_yield_wanted(ch->h_object)) {
+		svc_gr_busy_defer = true;
+		svc_gr_fair_yield = true;
+		svc_gr_fair_n++;
+		if (svc_gr_fair_n <= 32 || (svc_gr_fair_n & 0x3F) == 1)
+			pr_info("vgsp-work: GR fair yield h=0x%x push=0x%llx (older unoffered candidate on another channel takes the slot) n=%llu\n",
+				ch->h_object, svc_gr_cand.push_va,
+				svc_gr_fair_n);
+		svc.fwd_gr_refused++;
 		return false;
 	}
 	/*
@@ -50283,6 +50446,8 @@ static bool svc_gr_request(struct nv_vgpu_device *vgpu,
 	}
 	/* eng89n: the chunk was forwarded - name its slice and draw payload. */
 	svc_gl_chunk_launch_note(&svc_gr_cand);
+	/* r67: stamp the fairness clock only when the slot was really won. */
+	svc_gr_fair_served(ch->h_object);
 	mutex_unlock(&svc_fwd_lock);
 	return true;
 }
@@ -55969,8 +56134,16 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 								if (!fwd_guest_queued &&
 								    !ch->engine_type &&
 								    svc_gr_busy_defer) {
+									/*
+									 * r67: a fairness yield skips the
+									 * inline wait (the slot belongs to
+									 * an older candidate on another
+									 * channel; the pass must reach
+									 * that channel now, not spin here).
+									 */
 									unsigned long wend = jiffies +
-										msecs_to_jiffies(4000);
+										msecs_to_jiffies(svc_gr_fair_yield ?
+												 0u : 4000u);
 
 									while (time_before(jiffies,
 											   wend)) {
@@ -55997,7 +56170,8 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 											break;
 										msleep(5);
 									}
-									if (!svc_fwd_hold.active &&
+									if (!svc_gr_fair_yield &&
+									    !svc_fwd_hold.active &&
 									    !test_bit(SVC_FWD_INFLIGHT,
 										      &svc_fwd_state))
 										fwd_guest_queued =
@@ -56005,6 +56179,30 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 													 ch);
 									if (fwd_guest_queued) {
 										svc.fwd_gr_defer++;
+									} else if (svc_gr_fair_yield) {
+										/*
+										 * r67: park this entry for one
+										 * short bound and continue the
+										 * pass so the older channel is
+										 * reached in this same pump
+										 * iteration. The candidate is
+										 * untouched and no release is
+										 * authored.
+										 */
+										ch->gr_rehold_idx = (u32)idx;
+										ch->gr_hold_idx = (u32)idx;
+										ch->gr_hold_until = jiffies +
+											msecs_to_jiffies(50);
+										if (svc_fwd_defer_armed &&
+										    svc_fwd_rel_n > 0)
+											svc_grpark_put(vgpu,
+												ch->h_object,
+												svc_gr_cand.push_va,
+												svc_fwd_rel,
+												svc_fwd_rel_n);
+										svc.fwd_gr_defer++;
+										kfree(pb);
+										break;
 									} else if (!svc_hold_bypass() &&
 										   !svc_gr_hold_bound_expired(ch,
 										    svc_gr_launch_va(ch)) &&
@@ -56318,6 +56516,29 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 										 * consume tail cannot author
 										 * the same release twice. */
 										svc_gr_cand.rel_done = true;
+										/*
+										 * r65/r66 (CONT.636-637): a
+										 * GR launch completion is an
+										 * RM event edge, not only a
+										 * memory word. The hold and
+										 * the backend-failure edge
+										 * already post it; this
+										 * consume edge did not, so
+										 * the X/DDX client kept
+										 * polling its software event
+										 * queue at the ~1 s retry
+										 * cadence (the observed
+										 * 0.255 FPS floor). Post it
+										 * AFTER the release is
+										 * visible, exactly like
+										 * svc_fwd_hold_gr_release.
+										 */
+										gsp_rm_post_channel_event_force(
+											vgpu, ch->h_object);
+										svc.post_hint_until =
+											jiffies +
+											msecs_to_jiffies(
+												SVC_POST_HINT_MS);
 									}
 								}
 							}

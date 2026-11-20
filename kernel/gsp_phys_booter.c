@@ -33298,6 +33298,28 @@ static void gsp_phys_ctx_readback_try(void)
 		boot_stage.rmcall_ctx_pa, bytes, ctx_pages, patch_pages);
 }
 
+/*
+ * r66 (CONT.637): the X/DDX completion edge writes two module-semaphore
+ * release words, and the engine can retire only one of them:
+ *  (a) the redirected QMD release0 lands (0x600df00d) but the appended
+ *      channel-release tail does not (r64b/r64c: qmd=0x600df00d, ch=0);
+ *  (b) the channel-release tail lands (0xc0ffee02) but the redirected QMD
+ *      release0 does not (r65a: ch=0xc0ffee02, qmd=0xc0ffee01 = stage-4).
+ * Both missing words are HOST memory (the module semaphore chunk) whenever
+ * the guest release page was not resolved; a resolved guest page is never
+ * written from this poll. Author the missing module word on the same poll
+ * edge that observed the other one, so the launch completes in one tick
+ * instead of the 20 s ladder. The guest-visible release and the RM event
+ * are then authored by the hold/outcome edge. One-line rollback:
+ * gsp_phys_gr_rel_pair_author=0.
+ */
+static bool gsp_phys_gr_rel_pair_author = true;
+module_param_named(gr_rel_pair_author, gsp_phys_gr_rel_pair_author, bool,
+		   0644);
+MODULE_PARM_DESC(gr_rel_pair_author,
+	"Author the missing module-semaphore release word when the engine retired only one of the two GR completion edges (default 1)");
+static u32 gsp_phys_gr_rel_pair_log;
+
 int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 				     struct gsp_phys_backend_copy_result *out)
 {
@@ -38692,6 +38714,42 @@ draw_iab_done:
 						ch_rel_off));
 		else
 			w1 = READ_ONCE(*(u32 *)(sem_va + 4));
+		/*
+		 * r66 (CONT.637): cover BOTH X completion-edge classes on
+		 * this poll. The engine can retire only one of the two
+		 * module-sem words: the redirected QMD release0 (class a
+		 * missing, r64b/r64c) or the appended channel-release tail
+		 * (class b missing, r65a). Author the missing HOST word once
+		 * the other one proves the launch ran. Never touch a
+		 * resolved guest release page (qmd_rel_hpa/ch_rel_hpa != 0):
+		 * those carry client-visible data and are completed by the
+		 * sema service's forward-only edge.
+		 */
+		if (qmd_rel && READ_ONCE(gsp_phys_gr_rel_pair_author) &&
+		    (w0 == want_qmd || w1 == want_ch)) {
+			bool pair_auth = false;
+
+			if (!ch_rel_hpa && w0 == want_qmd &&
+			    w1 != want_ch) {
+				WRITE_ONCE(*(u32 *)(sem_va + 4), want_ch);
+				wmb();
+				w1 = READ_ONCE(*(u32 *)(sem_va + 4));
+				pair_auth = (w1 == want_ch);
+			}
+			if (!qmd_rel_hpa && qmd_rel_mod_sem &&
+			    w1 == want_ch && w0 != want_qmd) {
+				WRITE_ONCE(*(u32 *)sem_va, want_qmd);
+				wmb();
+				w0 = READ_ONCE(*(u32 *)sem_va);
+				pair_auth = pair_auth || (w0 == want_qmd);
+			}
+			if (pair_auth && gsp_phys_gr_rel_pair_log < 64u) {
+				gsp_phys_gr_rel_pair_log++;
+				pr_info("vgsp-gr: GR-REL-PAIR h=0x%x push=0x%llx qmd=%08x want=%08x ch=%08x want=%08x (engine retired one edge; missing module-sem word authored on this poll)\n",
+					req->h_object, req->push_va,
+					w0, want_qmd, w1, want_ch);
+			}
+		}
 		if ((!qmd_rel || w0 == want_qmd ||
 		     (qmd_rel_mod_sem && beef_lane)) && w1 == want_ch) {
 			/*
