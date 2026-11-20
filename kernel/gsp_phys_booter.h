@@ -296,6 +296,15 @@ struct gsp_phys_backend_copy_result {
 	 * f0 cur=5 stall).
 	 */
 	bool qmd_rel_redirected;
+	/*
+	 * DDX no-write fence: the launch was a DDX-family no-write replay
+	 * whose QMD the engine proved it fetched and whose release took the
+	 * rel_mod module redirection, so the client's armed NvNotification
+	 * (the fence its IdleChannel polls) was never written by the real
+	 * method stream. The sema service completes only the client-armed
+	 * notification slots; see gsp_phys_gr_ddx_notif_auth.
+	 */
+	bool ddx_notify_owe;
 };
 
 int gsp_phys_backend_guest_ce_copy_ex(u64 src_hpa, u32 src_off, u64 dst_hpa,

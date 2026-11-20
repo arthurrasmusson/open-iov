@@ -371,6 +371,25 @@ MODULE_PARM_DESC(gsp_phys_gr_ddx_rearm_ms,
 	"Run the proven extended re-arm (lane-enable + GPFIFO/TSG schedules + doorbell) once this many ms after an X/DDX launch is published if the kick did not complete it (default 40; 0 = off)");
 
 /*
+ * DDX no-write completion witness. A DDX-family launch whose synthesized
+ * window is read-only by construction (the draw-synth replay carries no
+ * client stores) can still be fetched and consumed by the engine while the
+ * client's armed NvNotification - the fence its IdleChannel polls - is never
+ * written: the real method stream that carried the NOTIFY was replaced by
+ * the replay. No retry can fix that (re-executing a window that writes
+ * nothing cannot author the fence), so the service completes the armed
+ * client notification once the hardware fetch is proven. Gated on the DDX
+ * family, the module QMD release value the rel_mod redirect uses
+ * (0x600df00d) and the engine-fetch witness; default off (0) because the
+ * wake is only correct for a launch the engine demonstrably fetched.
+ */
+static bool gsp_phys_gr_ddx_notif_auth;
+module_param_named(gsp_phys_gr_ddx_notif_auth, gsp_phys_gr_ddx_notif_auth,
+		   bool, 0644);
+MODULE_PARM_DESC(gsp_phys_gr_ddx_notif_auth,
+	"Author the DDX client's armed NvNotification after an engine-fetched no-write DDX launch with the rel_mod QMD release value (default 0 = off)");
+
+/*
  * COPYWIT fail4 r224 follow-up: the r224 OUT-PAGE-WIT dumps proved the
  * engine's outputs are structurally corrupted (row bands >= 16 replicate a
  * single tile per buffer) while the copy-out write/read pairs agree
@@ -19705,6 +19724,51 @@ module_param_named(sema_gl_mme_draw_iab, gsp_phys_rmcall_gr_mme_draw_iab,
 		   uint, 0644);
 MODULE_PARM_DESC(sema_gl_mme_draw_iab,
 	"Emit the c788 DRAW_IAB CALL(34) (ONE_INCR 0x3910, args 4/8/3/6/9/12/15/18/21/24) at an admitted beef 3D window's CALL(0) site after prepending the stream-0 bind; value = max synthetic draws per boot (0 = off; needs sema_gl_mme_golden_force/sa_golden_fill for slot 34)");
+
+/*
+ * r79 DRAW-EXEC: the synthetic DRAW_IAB slot-34 call (0x3910) is a real
+ * call run, so the generic MME-CALL-HOLD drops it with the client's calls
+ * while the split pack is not resident.  By the time the pack completes the
+ * held window is replayed, but the synthetic slot-34 call was never in the
+ * saved window and MME-EXEC-CALL only ever names slot 0 (the client's
+ * setup body).  This knob keeps the synthetic slot-34 call in the emitted
+ * window once the pack is complete (pack_done_gen <= this launch's gen),
+ * and selects it in the final-window MME-CALL-RESOLVE/EXEC-CALL pass.
+ * Default 1; 0 restores the pre-r79 hold-only behaviour.
+ */
+static bool gsp_phys_rmcall_gr_mme_draw_exec = true;
+module_param_named(sema_gl_mme_draw_exec, gsp_phys_rmcall_gr_mme_draw_exec,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_draw_exec,
+	"Keep the synthetic DRAW_IAB slot-34 call in the emitted window and select it in the EXEC-CALL pass once the pack is complete (default 1; 0 = legacy hold-only)");
+
+/*
+ * r79 REARM-LATER: the packed MME program is engine-global; a later client
+ * generation whose pack cursor is already at maxa cannot re-emit it, but
+ * the resident image is unchanged.  The strict pack_gen == pl_gen check
+ * (r9f4 safety for a generation whose prelude never loaded) then leaves
+ * every later draw window's calls held forever (r78: pack_done_gen=2, draw
+ * windows gen=4 -> MME-PACK-REARM-SKIP).  Accept a completed EARLIER pack
+ * generation for a later launch (pack_gen < pl_gen); the r9f4 same-launch
+ * prelude guard is unchanged.  Default 1; 0 = strict equality.
+ */
+static bool gsp_phys_rmcall_gr_mme_rearm_later = true;
+module_param_named(sema_gl_mme_rearm_later, gsp_phys_rmcall_gr_mme_rearm_later,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_rearm_later,
+	"MME-PACK-REARM accepts an earlier completed pack generation for a later client generation (default 1; 0 = strict gen match)");
+
+/*
+ * r79 DRAW-RES diagnostic: log the slot-34 DRAW_IAB resolution decision
+ * once per launch with a PASS/FAIL line naming the SA entry, the pack
+ * generation, the IRAM gate (live_gen) and the hold state, so a missing
+ * mac=0x22 can be attributed without a live MME probe.
+ */
+static bool gsp_phys_rmcall_gr_mme_draw_res = true;
+module_param_named(sema_gl_mme_draw_res, gsp_phys_rmcall_gr_mme_draw_res,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_draw_res,
+	"Log the slot-34 DRAW_IAB resolution decision (selected/resident and why) with a PASS/FAIL line (default 1)");
 static bool gsp_phys_rmcall_gr_mme_draw_iab_vb;
 module_param_named(sema_gl_mme_draw_iab_vb, gsp_phys_rmcall_gr_mme_draw_iab_vb,
 		   bool, 0644);
@@ -26686,6 +26750,9 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		     READ_ONCE(gsp_phys_gr_mme_pack_done_gen) != 0u)) {
 			u32 pack_gen = READ_ONCE(gsp_phys_gr_mme_pack_done_gen);
 			bool pack_gen_match = (pack_gen == pl_gen);
+			bool pack_gen_later =
+				READ_ONCE(gsp_phys_rmcall_gr_mme_rearm_later) &&
+				pack_gen && pl_gen && pack_gen < pl_gen;
 			static u32 pack_rearm_log;
 
 			/*
@@ -26695,7 +26762,7 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 			 * (r9f4 gen=4: MME-PRELUDE part 0/649, then REARM,
 			 * then the FE park). Calls stay held (fail closed).
 			 */
-			if (!pack_gen_match) {
+			if (!pack_gen_match && !pack_gen_later) {
 				if (pack_rearm_log < 8u) {
 					pack_rearm_log++;
 					pr_info("vgsp-gr: MME-PACK-REARM-SKIP reason=gen-mismatch gen=%u done=%u h=0x%x push=0x%llx (calls stay held)\n",
@@ -26716,8 +26783,9 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				gsp_phys_gr_mme_release_cancel("released");
 			if (pack_rearm_log < 8u) {
 				pack_rearm_log++;
-				pr_info("vgsp-gr: MME-PACK-REARM h=0x%x gen=%u (pack complete%s; calls released) push=0x%llx\n",
-					req->h_object, pl_gen,
+				pr_info("vgsp-gr: MME-PACK-REARM h=0x%x gen=%u pack_gen=%u later=%u (pack complete%s; calls released) push=0x%llx\n",
+					req->h_object, pl_gen, pack_gen,
+					pack_gen_later ? 1u : 0u,
 					READ_ONCE(gsp_phys_gr_mme_pack_done_h) ==
 						req->h_object ?
 						" + contiguous load" :
@@ -27408,6 +27476,10 @@ pack_rearm_done:
 			 * opt-in, so the default held shape is unchanged.
 			 */
 			u32 r = 0, w = 0, held = 0, pelided = 0;
+			static u32 held_log;
+			u32 pack_done = READ_ONCE(gsp_phys_gr_mme_pack_done_gen);
+			bool draw_keep_ok = READ_ONCE(gsp_phys_rmcall_gr_mme_draw_exec) &&
+				pack_done && pl_gen && pack_done <= pl_gen;
 			bool pair_installed =
 				READ_ONCE(gsp_phys_rmcall_gr_mme_nop_pair) &&
 				READ_ONCE(gsp_phys_rmcall_gr_pair_chain) &&
@@ -27442,6 +27514,30 @@ pack_rearm_done:
 						iscall = true;
 						break;
 					}
+				}
+				/*
+				 * r79 DRAW-EXEC: the E4 synthetic DRAW_IAB is
+				 * a call run too (op=5, m0=0x3910, 11 words).
+				 * Once the pack is complete for this or an
+				 * earlier generation the synthetic draw is
+				 * safe to execute; keep it in the emitted
+				 * window so MME-EXEC-CALL can select slot 34
+				 * and the FE can run DRAW_IAB (mac=0x22).
+				 */
+				if (iscall && draw_keep_ok && m0 == 0x3910u &&
+				    READ_ONCE(gsp_phys_gr_mme_draw_owed) &&
+				    READ_ONCE(gsp_phys_gr_mme_draw_last_h) ==
+						req->h_object &&
+				    READ_ONCE(gsp_phys_gr_mme_draw_last_push) ==
+						req->push_va) {
+					if (held_log < 8u) {
+						held_log++;
+						pr_info("vgsp-gr: MME-CALL-HOLD-DRAW-KEEP h=0x%x push=0x%llx slot=34 method=0x3910 (pack gen=%u <= pl_gen=%u; synthetic DRAW_IAB kept for execution)\n",
+							req->h_object,
+							(unsigned long long)req->push_va,
+							pack_done, pl_gen);
+					}
+					iscall = false;
 				}
 				if (iscall || ispair) {
 					if (iscall)
@@ -27680,6 +27776,7 @@ clear_first_done:
 		    (req->h_object & 0xfffff000u) == 0xbeef0000u) {
 			static u32 mme_exec_log;
 			static u32 mme_unmap_log;
+			static u32 mme_draw_res_log;
 			u32 ew = win_emit_off, en = (u32)(p - pb);
 
 			while (ew < en && mme_exec_log < 32u) {
@@ -27793,6 +27890,69 @@ clear_first_done:
 						addr, req->h_object,
 						req->push_va, req->stream_rel,
 						op, imm);
+				}
+				/*
+				 * r79 DRAW-EXEC: select the synthetic DRAW_IAB
+				 * slot-34 call (ONE_INCR 0x3910) in the FINAL
+				 * emitted window.  This is the call the FE
+				 * resolves through START-ADDRESS RAM slot 34
+				 * (golden IR 0x265, macro 0x22).  A resident
+				 * pack + a non-zero SA[34] is a PASS; a
+				 * missing entry or an unpromoted generation
+				 * elides the call and logs the reason so a
+				 * missing mac=0x22 is never ambiguous.
+				 */
+				if (m0 == 0x3910u &&
+				    (op == 4u || op == 0u || op == 1u ||
+				     op == 3u || op == 5u) &&
+				    READ_ONCE(gsp_phys_rmcall_gr_mme_draw_exec)) {
+					u32 sa_ent[64];
+					u64 sa_mask = gsp_sema_mme_sa_get(sa_ent, 64);
+					u32 addr = (sa_mask & (1ull << 34)) ?
+						   sa_ent[34] : 0u;
+					u32 pack_gen = READ_ONCE(gsp_phys_gr_mme_pack_done_gen);
+					u32 live_gen = READ_ONCE(gsp_phys_gr_mme_live_gen);
+					u32 held = READ_ONCE(gsp_phys_gr_mme_release.held);
+					bool resident = pre_words_out == 0u &&
+							pl_gen && live_gen == pl_gen;
+					const char *why = !addr ?
+						"no-sa34" :
+						(!resident ? "not-resident" :
+						 "ok");
+
+					if (READ_ONCE(gsp_phys_rmcall_gr_mme_draw_res) &&
+					    mme_draw_res_log < 16u) {
+						mme_draw_res_log++;
+						pr_info("vgsp-gr: MME-DRAW-IAB-RES h=0x%x push=0x%llx slot=34 method=0x%x addr=0x%x mac=0x22 selected=1 resident=%u pack_gen=%u pl_gen=%u live_gen=%u held=%u decision=%s reason=%s\n",
+							req->h_object,
+							(unsigned long long)req->push_va,
+							m0, addr,
+							resident ? 1u : 0u,
+							pack_gen, pl_gen,
+							live_gen, held,
+							(addr && resident) ?
+								"PASS" : "FAIL",
+							why);
+					}
+					if (addr && resident) {
+						mme_exec_log++;
+						pr_info("vgsp-gr: MME-EXEC-CALL slot=34 addr=0x%x mac=0x22 h=0x%x push=0x%llx rel=%u op=%u\n",
+							addr, req->h_object,
+							req->push_va,
+							req->stream_rel, op);
+					} else {
+						if (mme_unmap_log < 32u) {
+							mme_unmap_log++;
+							pr_info("vgsp-gr: MME-CALL-UNMAPPED slot=34 addr=0x%x reason=%s (run elided; ladder continues) h=0x%x push=0x%llx rel=%u\n",
+								addr, why,
+								req->h_object,
+								req->push_va,
+								req->stream_rel);
+						}
+						pb[ew] = 0u;
+						ew += span;
+						continue;
+					}
 				}
 				ew += span;
 			}
@@ -33687,6 +33847,7 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	char qmdwin_note[32] = "";
 	bool rearmed = false;
 	bool ddx_kicked = false, ddx_rearmed = false;
+	bool ddx_notify_owe = false;
 	u32 attempts = 0;
 	/*
 	 * SESSION 153-CONTINUED-48: one bounded priv-error recovery attempt
@@ -40226,6 +40387,30 @@ draw_iab_done:
 			bool fetched = gsp_phys_gr_qmd_fetched(qmd_dst_mem);
 
 			/*
+			 * DDX no-write fence: the replay window stores nothing
+			 * by construction, so a page retry cannot author the
+			 * client's fence. Only when the engine proves it fetched
+			 * this QMD (sentinel overwritten) and the launch took
+			 * the rel_mod module-release redirect (the magic
+			 * 0x600df00d payload) is the client's armed
+			 * NvNotification completed in the sema service. The
+			 * family check keeps the GL/compute lanes out.
+			 */
+			if (READ_ONCE(gsp_phys_gr_ddx_notif_auth) &&
+			    gsp_phys_gr_ro_family(req->h_object) &&
+			    req->rel_va && req->rel_payload &&
+			    qmd_rel_mod_sem && fetched &&
+			    want_qmd ==
+				    GSP_PHYS_RMCALL_GR_QMD_REL_MOD_PAYLOAD) {
+				ddx_notify_owe = true;
+				pr_warn("vgsp-gr: DDX-REL-GATE h=0x%x push=0x%llx rel_va=0x%llx pay=0x%x qmd_rel=0x%08x fetched=1 wrote=0 tracked=%u fe_esr=0x%08x (engine-fetch witness + magic QMD release + DDX family; fence owed)\n",
+					req->h_object, req->push_va,
+					req->rel_va, req->rel_payload,
+					want_qmd, n_tracked,
+					bar0 ? readl(bar0 + 0x00404000u) : 0);
+			}
+
+			/*
 			 * m179: the no-write accept is the last resort after
 			 * the dedicated re-execution budget
 			 * (gsp_phys_gr_nowrite_retries). It stays
@@ -40972,6 +41157,7 @@ out:
 		out->rc = ret;
 		out->fault = fault;
 		out->qmd_rel_redirected = qmd_rel_redirected;
+		out->ddx_notify_owe = ddx_notify_owe;
 	}
 	return ret;
 }

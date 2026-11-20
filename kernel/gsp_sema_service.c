@@ -33763,6 +33763,66 @@ static void svc_ddx_notif_retire(struct nv_vgpu_device *vgpu,
 	}
 }
 
+/*
+ * DDX kick-family no-write fence (gsp_phys_gr_ddx_notif_auth).
+ *
+ * A DDX-family no-write replay replaces the client's method stream, so the
+ * class-2d NOTIFY that would have completed the client's armed NvNotification
+ * at push retirement is never executed by the engine. Complete only the
+ * client-armed slots (status == 0x8000); slot 0 is the channel ERROR
+ * notifier and the internal work-submit slots 1..10 are never touched, so
+ * this cannot fabricate a fault or release unrelated submissions. Returns
+ * the number of slots completed.
+ */
+static u64 svc_ddx_kick_notif_n;
+static u32 svc_ddx_rel_auth_n;
+
+static int svc_ddx_notif_complete_armed(struct nv_vgpu_device *vgpu, u32 h,
+					u64 notifier_pa, u32 notifier_as,
+					u64 push_va)
+{
+	u8 slots[16u * 32u];
+	u64 ts = ktime_get_real_ns();
+	int slot, done = 0;
+
+	if (!notifier_pa)
+		return 0;
+	if (svc_read_ap(vgpu, notifier_pa, notifier_as, slots, sizeof(slots))) {
+		pr_info_ratelimited("vgsp-gr: DDX-NOTIF-NONE h=0x%x push=0x%llx (notifier page 0x%llx unreadable)\n",
+				    h, push_va, notifier_pa);
+		return 0;
+	}
+	for (slot = 11; slot < 32; slot++) {
+		u8 nw[SVC_DDX_NOTIFY_SIZE];
+		u16 st = 0, rb = 0;
+		u64 pa = notifier_pa + slot * SVC_DDX_NOTIFY_SIZE;
+
+		memcpy(&st, slots + slot * SVC_DDX_NOTIFY_SIZE +
+			   SVC_DDX_NOTIFY_STATUS, sizeof(st));
+		if (st != SVC_DDX_NOTIFY_INPROGRESS)
+			continue;
+		memset(nw, 0, sizeof(nw));
+		memcpy(nw, &ts, sizeof(ts));
+		if (svc_write_ap(vgpu, pa, notifier_as, nw, sizeof(nw)))
+			continue;
+		if (svc_read_ap(vgpu, pa + SVC_DDX_NOTIFY_STATUS,
+				notifier_as, &rb, sizeof(rb)) || rb)
+			continue;
+		done++;
+		svc_ddx_kick_notif_n++;
+		if (svc_ddx_kick_notif_n <= 64 ||
+		    !(svc_ddx_kick_notif_n & 1023))
+			pr_warn("vgsp-gr: DDX-NOTIF-AUTH h=0x%x push=0x%llx slot=%d pa=0x%llx (armed 0x8000 -> 0; engine-fetch witness)\n",
+				h, push_va, slot, pa);
+	}
+	if (!done)
+		pr_info_ratelimited("vgsp-gr: DDX-NOTIF-NONE h=0x%x push=0x%llx (no client-armed slot 11..31; page 0x%llx)\n",
+				    h, push_va, notifier_pa);
+	else
+		gsp_rm_post_channel_event(vgpu, h);
+	return done;
+}
+
 static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 				   struct svc_channel *ch, u64 ring_pa,
 				   int ring_ap)
@@ -42740,6 +42800,18 @@ struct svc_fwd_req {
 	 * performs), so the client always completes.
 	 */
 	bool gr_rel_unobserved;
+	/*
+	 * DDX no-write fence: the backend proved this launch was an
+	 * engine-fetched DDX-family replay whose QMD took the rel_mod
+	 * release redirect, so the client's armed NvNotification (the fence
+	 * its IdleChannel polls) has no engine writer. The notifier page is
+	 * snapshotted at fill time because the completion may run after the
+	 * channel has re-registered.
+	 */
+	bool gr_ddx_notify;
+	u64 gr_notifier_pa;
+	u32 gr_notifier_as;
+	u64 gr_notify2d_va;
 	unsigned long gr_fill_jiffies;
 	u32 gr_h_object;
 	u32 gr_dropped;		/* GRFIX: pages the fill's last pass could not
@@ -44643,7 +44715,8 @@ static void svc_fwd_outcome_check(struct nv_vgpu_device *vgpu)
 	}
 	if (svc_fwd_req.hw_rc == 0) {
 		svc_gr_missre_done();
-		if (!svc_fwd_req.gr_rel_unobserved) {
+		if (!svc_fwd_req.gr_rel_unobserved &&
+		    !svc_fwd_req.gr_ddx_notify) {
 			svc_fwd_req.gr_swrel_done = true;
 			return;
 		}
@@ -44671,6 +44744,44 @@ static void svc_fwd_outcome_check(struct nv_vgpu_device *vgpu)
 			  svc_fwd_req.gr_rel_va,
 			  svc_fwd_req.gr_rel_payload);
 	svc.fwd_gr_stall_swrel++;
+	/*
+	 * DDX no-write fence: the release above is the client's progress
+	 * tracker; the fence its IdleChannel actually polls is the armed
+	 * NvNotification at the notifier block, which the replayed window
+	 * never executes. Complete it only on the backend's proven
+	 * (engine-fetch + magic rel_mod QMD + DDX family) witness.
+	 */
+	if (svc_fwd_req.hw_rc == 0 && svc_fwd_req.gr_ddx_notify) {
+		u32 rel_now = 0;
+		int nslots = 0;
+
+		svc_fwd_req.gr_ddx_notify = false;
+		/*
+		 * A DDX lane always captured its class-2d NOTIFY target; a
+		 * channel without one is not the lane this wake is for
+		 * (compute channels carry no class-2d notify at all).
+		 */
+		if (svc_fwd_req.gr_notify2d_va)
+			nslots = svc_ddx_notif_complete_armed(
+				vgpu, svc_fwd_req.gr_h_object,
+				svc_fwd_req.gr_notifier_pa,
+				svc_fwd_req.gr_notifier_as,
+				svc_fwd_req.gr_push_va);
+		else
+			pr_info_ratelimited("vgsp-gr: DDX-NOTIF-NONE h=0x%x push=0x%llx (no class-2d NOTIFY captured; not a DDX lane)\n",
+					    svc_fwd_req.gr_h_object,
+					    svc_fwd_req.gr_push_va);
+		(void)svc_sem_read(vgpu, svc_fwd_req.gr_rel_va, &rel_now);
+		svc_ddx_rel_auth_n++;
+		if (svc_ddx_rel_auth_n <= 64 ||
+		    !(svc_ddx_rel_auth_n & 1023))
+			pr_warn("vgsp-gr: DDX-REL-AUTH h=0x%x push=0x%llx rel=0x%llx pay=0x%x rel_now=0x%x notif=%d (engine-fetch witness + magic QMD release + DDX family; release/fence authored)\n",
+				svc_fwd_req.gr_h_object,
+				svc_fwd_req.gr_push_va,
+				svc_fwd_req.gr_rel_va,
+				svc_fwd_req.gr_rel_payload, rel_now,
+				nslots);
+	}
 	/* CONT.400: wake the RM-event waiter on this failure edge too. */
 	if (svc_fwd_req.gr_h_object) {
 		gsp_rm_post_channel_event_force(vgpu, svc_fwd_req.gr_h_object);
@@ -45805,6 +45916,7 @@ static void svc_fwd_gr_work(void)
 			ga_va, ga_used, ga_led);
 
 	hw_rc = gsp_phys_backend_guest_gr_submit(&gs, &cp);
+	svc_fwd_req.gr_ddx_notify = cp.ddx_notify_owe;
 	/*
 	 * r420b: the backend redirected the launch's QMD release0 to the
 	 * module semaphore (rel_mod=1 or no targetable guest release page), so
@@ -49213,6 +49325,10 @@ static int svc_gr_req_fill(struct nv_vgpu_device *vgpu,
 	 * stamp the fill time for the GR-STALL waited_ms accounting. */
 	svc_fwd_req.gr_swrel_done = false;
 	svc_fwd_req.gr_rel_unobserved = false;
+	svc_fwd_req.gr_ddx_notify = false;
+	svc_fwd_req.gr_notifier_pa = ch->notifier_pa;
+	svc_fwd_req.gr_notifier_as = ch->notifier_as;
+	svc_fwd_req.gr_notify2d_va = ch->notify2d_va;
 	svc_fwd_req.gr_fill_jiffies = jiffies;
 	svc_fwd_req.defer = true;
 	svc_fwd_req.relay = false;
