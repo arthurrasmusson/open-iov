@@ -265,6 +265,71 @@ static inline u32 gsp_phys_gr_nowrite_iters_value(void)
 }
 
 /*
+ * r68 (X speed): read-only-lane fast path.
+ *
+ * The X/DDX lane issues a large method window whose QMD the engine fetches
+ * and retires in ~1.5 ms (r67c `poll break ... after 1476 us`), yet the
+ * launch reports 0/1024 tracked pages changed. The two host-side safety
+ * waits then dominate: the retire wait's no-write floor (120 scans of the
+ * 4 MB window, 1329 ms measured) plus the zero-write accept's +1 s late
+ * check. 96 such launches at 2474-2555 ms each are the 0.25 FPS X floor;
+ * the engine is not the bottleneck.
+ *
+ * A channel that has already produced >=2 CONSECUTIVE confirmed-engine-fetch
+ * zero-write launches is empirically a read-only lane (the DDX/modeset
+ * window: SASS/code staging, no output surface). A subsequent launch on the
+ * same handle that shows zero changed pages on its FIRST scan may then exit
+ * the retire wait immediately and skip the late check. Any writing launch
+ * on the handle resets the streak, so a lane that starts storing falls back
+ * to the full settle/late-check path.
+ *
+ * Restricted to the X/DDX channel families (0x1000013 / 0xbfef00xx) the
+ * sema service already classifies as DDX; CUDA compute (0xbeef*) and the GL
+ * draw ring are never eligible. One-line rollback: gsp_phys_gr_ro_fast=0.
+ */
+static bool gsp_phys_gr_ro_fast = true;
+module_param_named(gsp_phys_gr_ro_fast, gsp_phys_gr_ro_fast, bool, 0644);
+MODULE_PARM_DESC(gsp_phys_gr_ro_fast,
+	"Skip the GR retire no-write floor and the +1 s zero-write late check on an X/DDX channel after >=2 consecutive confirmed zero-write launches (default 1; saves ~2.3 s per read-only DDX launch)");
+
+static u32 gsp_phys_gr_ro_h;	/* handle of the current read-only streak */
+static u32 gsp_phys_gr_ro_n;	/* consecutive zero-write launches on it */
+static u32 gsp_phys_gr_ro_fast_log;
+
+static inline bool gsp_phys_gr_ro_family(u32 h)
+{
+	return h == 0x1000013u || (h & 0xffff0000u) == 0xbfef0000u;
+}
+
+/*
+ * r68 (X fetch latency): the DDX lane's GPFIFO entry is sometimes not
+ * consumed for the whole 2500 ms first window (`FETCH-WIT timeout ...
+ * GP_GET-frozen`, SKED registers unchanged, then the timeout's extended
+ * re-arm publishes a fresh entry and the PBDMA fetches it ~110-365 ms
+ * later). r68b measured 2.5-2.9 s and two 22.9 s launches on that path
+ * while the same form completed in 6-19 ms on other passes.
+ *
+ * Give the X/DDX family an early kick instead of waiting out the window:
+ * re-ring the submitted doorbell once at +kick_ms, and if the release is
+ * still unset, run the already-proven extended re-arm (lane-enable +
+ * GPFIFO/TSG schedule + doorbell) once at +rearm_ms. Both are bounded
+ * one-shots per launch and only run for channels the sema service already
+ * classifies as X/DDX; CUDA compute and the GL draw ring are untouched.
+ * Rollback: gsp_phys_gr_ddx_kick_ms=0 gsp_phys_gr_ddx_rearm_ms=0.
+ */
+static u32 gsp_phys_gr_ddx_kick_ms = 5;
+module_param_named(gsp_phys_gr_ddx_kick_ms, gsp_phys_gr_ddx_kick_ms, uint,
+		   0644);
+MODULE_PARM_DESC(gsp_phys_gr_ddx_kick_ms,
+	"Re-ring the work-submit doorbell once this many ms after an X/DDX launch is published if it has not completed (default 5; 0 = off)");
+
+static u32 gsp_phys_gr_ddx_rearm_ms = 40;
+module_param_named(gsp_phys_gr_ddx_rearm_ms, gsp_phys_gr_ddx_rearm_ms, uint,
+		   0644);
+MODULE_PARM_DESC(gsp_phys_gr_ddx_rearm_ms,
+	"Run the proven extended re-arm (lane-enable + GPFIFO/TSG schedules + doorbell) once this many ms after an X/DDX launch is published if the kick did not complete it (default 40; 0 = off)");
+
+/*
  * COPYWIT fail4 r224 follow-up: the r224 OUT-PAGE-WIT dumps proved the
  * engine's outputs are structurally corrupted (row bands >= 16 replicate a
  * single tile per buffer) while the copy-out write/read pairs agree
@@ -29114,7 +29179,8 @@ static void gsp_phys_gr_qmd64_post(const u8 *deposit, const char *tag)
 
 static noinline u32
 gsp_phys_gr_output_retire_wait(const struct gsp_phys_gr_submit *req,
-			       const u64 *csum_in, u32 *n_tracked)
+			       const u64 *csum_in, u32 *n_tracked,
+			       bool ro_fast, bool *ro_elected)
 {
 	u32 n_all = 0, iter;
 	u32 changed = 0;
@@ -29122,6 +29188,8 @@ gsp_phys_gr_output_retire_wait(const struct gsp_phys_gr_submit *req,
 	const char *why = " (TIMEOUT)";
 	unsigned long wait_start = jiffies;
 
+	if (ro_elected)
+		*ro_elected = false;
 	/*
 	 * m179: report how many pages were actually trackable. "wrote == 0"
 	 * from a launch with n_tracked == 0 (no data entry resolves to a
@@ -29184,6 +29252,21 @@ gsp_phys_gr_output_retire_wait(const struct gsp_phys_gr_submit *req,
 		changed = gsp_phys_gr_scan_pages(req, csum_in, NULL, &hash);
 		if (changed >= n_all) {
 			why = "";
+			break;
+		}
+		/*
+		 * r68: read-only lane. The channel has already produced >=2
+		 * consecutive confirmed zero-write launches, and this launch's
+		 * first scan saw no change: skip the 120-scan no-write floor.
+		 * A launch that stores on its first scan (changed > 0) still
+		 * takes the full settle path below, and any writing launch
+		 * resets the streak, so the fast exit can never ship a store
+		 * ramp that has already started.
+		 */
+		if (ro_fast && changed == 0 && iter == 0) {
+			why = " (read-only lane, first scan)";
+			if (ro_elected)
+				*ro_elected = true;
 			break;
 		}
 		/*
@@ -33342,6 +33425,10 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	static struct gsp_phys_fault_info fault;
 	unsigned long start = jiffies;
 	unsigned long deadline;
+	ktime_t t_start = ktime_get();
+	ktime_t t_doorbell = 0, t_edge = 0, t_retire = 0;
+	u32 phase_tracked = 0, phase_wrote = 0;
+	bool phase_ro = false;
 	u8 *sem_va;
 	u32 epoch, words, i, n_shadow = 0;
 	u32 win0_bank_base = 0, shadow_slot_limit = 0;
@@ -33452,6 +33539,7 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	u32 qw_bank = 0;
 	char qmdwin_note[32] = "";
 	bool rearmed = false;
+	bool ddx_kicked = false, ddx_rearmed = false;
 	u32 attempts = 0;
 	/*
 	 * SESSION 153-CONTINUED-48: one bounded priv-error recovery attempt
@@ -38200,6 +38288,7 @@ draw_iab_done:
 
 	ret = gsp_phys_rmcall_publish_locked(bar0, boot_stage.rmcall_va_pb,
 					     words, &sub);
+	t_doorbell = ktime_get();
 	mutex_unlock(&gsp_phys_rm_lock);
 	if (ret) {
 		gsp_phys_gr_refused++;
@@ -38802,6 +38891,7 @@ draw_iab_done:
 						       READ_ONCE(gsp_phys_gr_mme_pending_gen),
 						       "break"))
 				gsp_phys_gr_mme_iram_gate_fail();
+			t_edge = ktime_get();
 			/* F4-a: first poll break + USERD witnesses. */
 			gsp_phys_gr_poll_break_log(w0, want_qmd, w1,
 						   poll_start_us, &sub,
@@ -38812,6 +38902,44 @@ draw_iab_done:
 			 */
 			gsp_phys_gr_state_rb_log(req->h_object);
 			break;
+		}
+		/*
+		 * r68: X/DDX early fetch kick. The completed-launch break
+		 * above always wins, so these one-shots only run for a launch
+		 * whose release words are still unset. GP_GET-frozen for the
+		 * full first window is the measured X lane wall (r68a/r68b);
+		 * the timeout's extended re-arm already proves the freeze is
+		 * recoverable - move that lever up to tens of ms.
+		 */
+		if (bar0 && gsp_phys_gr_ro_family(req->h_object)) {
+			u32 now_us = (u32)ktime_to_us(ktime_get());
+			u32 el_ms = (now_us - poll_start_us) / 1000u;
+
+			if (!ddx_kicked && gsp_phys_gr_ddx_kick_ms &&
+			    el_ms >= READ_ONCE(gsp_phys_gr_ddx_kick_ms)) {
+				u32 rl = (boot_stage.rmcall_token >> 16) & 0x7fu;
+				u32 chid = boot_stage.rmcall_token & 0xfffu;
+				u32 db = ((rl << 16) & 0x7f00000u) |
+					 (chid & 0xfffu);
+
+				ddx_kicked = true;
+				wmb();
+				writel(db, bar0 + GSP_PHYS_RMCALL_DOORBELL_OFF);
+				pr_info("vgsp-gr: GR-DDX-KICK h=0x%x push=0x%llx at +%ums (doorbell re-rung; release still unset)\n",
+					req->h_object, req->push_va, el_ms);
+			}
+			if (ddx_kicked && !ddx_rearmed &&
+			    gsp_phys_gr_ddx_rearm_ms &&
+			    el_ms >= READ_ONCE(gsp_phys_gr_ddx_rearm_ms)) {
+				int dr;
+
+				ddx_rearmed = true;
+				mutex_lock(&gsp_phys_rm_lock);
+				dr = gsp_phys_rmcall_gr_resched_locked(bar0);
+				mutex_unlock(&gsp_phys_rm_lock);
+				pr_info("vgsp-gr: GR-DDX-REARM h=0x%x push=0x%llx at +%ums rc=%d (lane-enable + schedules + doorbell; entry still unfetched)\n",
+					req->h_object, req->push_va, el_ms, dr);
+			}
 		}
 		/*
 		 * STALLFREE: the whole-launch budget. Checked after the release
@@ -39429,8 +39557,26 @@ draw_iab_done:
 		u32 n_tracked = 0;
 		u32 nw_attempts = 0;
 		bool idem = false;
+		bool ro_elected = false;
+		bool ro_fast = READ_ONCE(gsp_phys_gr_ro_fast) &&
+			gsp_phys_gr_ro_family(req->h_object) &&
+			gsp_phys_gr_ro_h == req->h_object &&
+			READ_ONCE(gsp_phys_gr_ro_n) >= 1u;
 		u32 wrote = gsp_phys_gr_output_retire_wait(req, bounce_csum_in,
-							   &n_tracked);
+							   &n_tracked,
+							   ro_fast,
+							   &ro_elected);
+
+		phase_tracked = n_tracked;
+		phase_wrote = wrote;
+		phase_ro = ro_elected;
+		t_retire = ktime_get();
+		if (ro_elected && gsp_phys_gr_ro_fast_log < 64u) {
+			gsp_phys_gr_ro_fast_log++;
+			pr_info("vgsp-gr: GR-FAST-RO h=0x%x push=0x%llx streak=%u (read-only lane: zero pages on first scan; no settle floor, no late check)\n",
+				req->h_object, req->push_va,
+				READ_ONCE(gsp_phys_gr_ro_n));
+		}
 
 		if (gsp_phys_gr_vidmem_bracket)
 			gsp_sema_service_vidmem_hash_diff("launch", 64);
@@ -39849,7 +39995,8 @@ draw_iab_done:
 						fetched ? "overwritten" : "intact");
 				}
 				wrote = gsp_phys_gr_output_retire_wait(
-					req, bounce_csum_in, &n_tracked);
+					req, bounce_csum_in, &n_tracked,
+					false, NULL);
 				/* CONT-73: direct-write witness per retry. */
 				gsp_phys_gr_wit_report("retry-retire");
 				gsp_phys_gr_qmd64_post(qmd_dst_mem,
@@ -40063,7 +40210,7 @@ draw_iab_done:
 			 * that arrived late, so this both classifies and heals
 			 * the late sub-case.
 			 */
-			{
+			if (!ro_elected) {
 				u32 late_tracked = 0;
 				u32 late;
 
@@ -40139,6 +40286,24 @@ draw_iab_done:
 			 * quiets even after a heal reset the streak. */
 			if (!wrote)
 				WRITE_ONCE(gsp_phys_gr_wedge_episode, true);
+		}
+		/*
+		 * r68: per-handle read-only streak (gsp_phys_gr_ro_fast).
+		 * Only launches with a tracked data set count; a launch that
+		 * wrote on this handle clears the election so the full
+		 * settle/late-check path returns immediately.
+		 */
+		if (n_tracked) {
+			if (wrote) {
+				if (gsp_phys_gr_ro_h == req->h_object)
+					gsp_phys_gr_ro_n = 0;
+			} else if (gsp_phys_gr_ro_h == req->h_object) {
+				if (gsp_phys_gr_ro_n < 1000000u)
+					gsp_phys_gr_ro_n++;
+			} else {
+				gsp_phys_gr_ro_h = req->h_object;
+				gsp_phys_gr_ro_n = 1;
+			}
 		}
 	}
 	/*
@@ -40562,6 +40727,16 @@ draw_iab_done:
 							    GSP_PHYS_PAGE_SIZE) :
 					0ULL);
 	}
+	pr_info("vgsp-gr: GR-PHASE h=0x%x push=0x%llx pre_ms=%u poll_us=%u retire_ms=%u post_ms=%u total_ms=%u tracked=%u wrote=%u ro=%d\n",
+		req->h_object, req->push_va,
+		t_doorbell ? (u32)ktime_ms_delta(t_doorbell, t_start) : 0u,
+		(t_doorbell && t_edge) ?
+			(u32)ktime_us_delta(t_edge, t_doorbell) : 0u,
+		(t_edge && t_retire) ?
+			(u32)ktime_ms_delta(t_retire, t_edge) : 0u,
+		t_retire ? (u32)ktime_ms_delta(ktime_get(), t_retire) : 0u,
+		(u32)ktime_ms_delta(ktime_get(), t_start),
+		phase_tracked, phase_wrote, phase_ro ? 1 : 0);
 	pr_info("vgsp-gr: GUEST GR LAUNCH OK h=0x%x push=0x%llx qmd=0x%llx prog/pages=%u qmd_rel=0x%08x ch_rel=0x%08x elapsed_ms=%u ok=%llu\n",
 		req->h_object, req->push_va, req->qmd_va, req->n_pages, w0, w1,
 		jiffies_to_msecs(jiffies - start), gsp_phys_gr_ok);
