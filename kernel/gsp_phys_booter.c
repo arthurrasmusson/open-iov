@@ -21456,6 +21456,75 @@ module_param_named(sema_gl_clear_pin, gsp_phys_rmcall_gr_clear_pin,
 MODULE_PARM_DESC(sema_gl_clear_pin,
 	"Pin the client's colour-clear runs (0xd80..0xd8c + 0x19d0) into a window-dropped release/LOAD-ONLY carrier so the RT stores still happen (default 1; 0 = legacy windowless carrier)");
 
+/*
+ * r77 CLEAR-FIRST (A/B): the client's clear (SET_COLOR_CLEAR_VALUE
+ * 0xd80..0xd8c + CLEAR_SURFACE 0x19d0) sits after the SPH/attribute binds
+ * in the captured window. A clear needs no vertex/VS/PS state; if the SPH
+ * binds poison the DS first, the only store the window can make never
+ * retires (the r77 admitted clear window: tracked=300, wrote=0). Re-emit
+ * the client's own clear runs immediately after the first 0x800 target
+ * run, before the SPH/attribute block. The runs are the client's own
+ * values; nothing is synthesized. Default 0 = byte-identical to the
+ * legacy window (A/B probe for the engine's clear path).
+ */
+static bool gsp_phys_rmcall_gr_clear_first;
+module_param_named(sema_gl_clear_first, gsp_phys_rmcall_gr_clear_first,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_clear_first,
+	"Re-emit the client's clear runs (0xd80..0xd8c + 0x19d0) immediately after the first 0x800 target run in replayed beef 3D windows (default 0; A/B)");
+
+static u32 gsp_phys_gr_clear_first_emit(u32 *dst, const u32 *win, u32 n,
+					u32 room)
+{
+	u32 r, pre = 0, cfn = 0, cf[64];
+
+	for (r = 0; r < n;) {
+		u32 h = win[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0xfffu;
+		u32 span = 1u, m0, mend;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		m0 = (h & 0xfffu) << 2;
+		mend = m0 + 4u * (span - 1u);
+		if (m0 <= 0x800u && mend >= 0x800u) {
+			pre = r + span;
+			break;
+		}
+		r += span;
+	}
+	if (!pre)
+		return 0;
+	for (r = 0; r < n;) {
+		u32 h = win[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0xfffu;
+		u32 span = 1u, m0, mend;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		m0 = (h & 0xfffu) << 2;
+		mend = m0 + 4u * (span - 1u);
+		if ((op == 1u || op == 3u) &&
+		    ((m0 >= 0xd80u && mend <= 0xd8cu) ||
+		     (m0 == 0x19d0u && mend == 0x19d0u)) &&
+		    cfn + span <= ARRAY_SIZE(cf)) {
+			memcpy(&cf[cfn], &win[r], (size_t)span * 4u);
+			cfn += span;
+		}
+		r += span;
+	}
+	if (!cfn || n + cfn > room)
+		return 0;
+	memcpy(dst, win, (size_t)pre * 4u);
+	memcpy(&dst[pre], cf, (size_t)cfn * 4u);
+	memcpy(&dst[pre + cfn], &win[pre], (size_t)(n - pre) * 4u);
+	return n + cfn;
+}
+
 bool gsp_phys_rmcall_gr_raster_pre_value(void)
 {
 	return READ_ONCE(gsp_phys_rmcall_gr_raster_pre);
@@ -27507,8 +27576,26 @@ pack_rearm_done:
 					mme_draw_src * 4u, mme_draw_dst * 4u,
 					mme_draw_span, win3d_n, req->h_object,
 					req->push_va);
+			if (READ_ONCE(gsp_phys_rmcall_gr_clear_first) &&
+			    win3d_n &&
+			    (req->h_object & 0xfffff000u) == 0xbeef0000u) {
+				u32 room = GSP_PHYS_RMCALL_GR_METHOD_WORDS -
+					   (u32)(p - pb);
+				u32 cf = gsp_phys_gr_clear_first_emit(
+					p, win3d, win3d_n, room);
+
+				if (cf) {
+					pr_info("vgsp-gr: CLEAR-FIRST emitted %u word(s) after the 0x800 target (window=%u->%u) h=0x%x push=0x%llx\n",
+						cf - win3d_n, win3d_n, cf,
+						req->h_object, req->push_va);
+					p += cf;
+					goto clear_first_done;
+				}
+			}
 			memcpy(p, win3d, (size_t)win3d_n * 4);
 			p += win3d_n;
+clear_first_done:
+			;
 		}
 		/*
 		 * r1454 PAIR-CHAIN-ENTRY-ELIDE: a window that ENTERS with a
