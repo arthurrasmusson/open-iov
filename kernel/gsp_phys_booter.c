@@ -390,6 +390,23 @@ MODULE_PARM_DESC(gsp_phys_gr_ddx_notif_auth,
 	"Author the DDX client's armed NvNotification after an engine-fetched no-write DDX launch with the rel_mod QMD release value (default 0 = off)");
 
 /*
+ * DDX release author (r80b). Independent of the notification knob and of
+ * the push's section trust: once the engine has fetched this DDX launch
+ * (QMD sentinel overwritten) and the launch took the rel_mod QMD release
+ * redirect (0x600df00d), the client's own captured tracker release
+ * (rel_va/rel_payload) is authored forward-only through the sema service's
+ * channel-VAS-proven page. The r80 DDX push is classified early-untrusted
+ * for window admission, but the release record itself is still the
+ * client's own data; this knob does not execute the push's writes.
+ * Default 0 = off.
+ */
+static bool gsp_phys_gr_ddx_rel_auth;
+module_param_named(gsp_phys_gr_ddx_rel_auth, gsp_phys_gr_ddx_rel_auth,
+		   bool, 0644);
+MODULE_PARM_DESC(gsp_phys_gr_ddx_rel_auth,
+	"Author the DDX tracker release (rel_va/rel_payload) after an engine-fetched DDX launch with the rel_mod QMD release value, independent of section trust (default 0 = off)");
+
+/*
  * COPYWIT fail4 r224 follow-up: the r224 OUT-PAGE-WIT dumps proved the
  * engine's outputs are structurally corrupted (row bands >= 16 replicate a
  * single tile per buffer) while the copy-out write/read pairs agree
@@ -23633,6 +23650,7 @@ static u32 gsp_phys_gr_mme_drop_calls(u32 *win, u32 n, u64 sa_mask,
 static u32 gsp_phys_gr_mme_prelude_gen;
 static u32 gsp_phys_gr_mme_prelude_h;
 static u32 gsp_phys_gr_mme_pre_full_dump;
+static u32 gsp_phys_gr_mme_pack_emit_log;
 
 /*
  * CONT-118: one-launch-delay release for the real CALL runs. The known
@@ -26442,6 +26460,52 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				pr_info("vgsp-gr: MME-PRELUDE emitted gen=%u words=%u window=%u h=0x%x push=0x%llx sdm_drop=%u cap=%u\n",
 					g0, pl_n, win3d_n, req->h_object,
 					req->push_va, sdrop, block_cap);
+				/*
+				 * r81 PACK-EMIT: the PRE-DUMP below prints the
+				 * 13-word prelude list (`pl`), not the emitted
+				 * pack (`p`).  r80 showed PRE-DUMP words=13,
+				 * ir_end=0, covered=0, code_words=0 while the
+				 * pack reported ir_words=2805: that is the
+				 * prelude list, not proof the 2805 golden words
+				 * reached the launch.  Dump the EMITTED block
+				 * (p - pwords .. p) with the pack size, cursor,
+				 * completion and first/last words, and a
+				 * PASS/FAIL line so a non-resident pack is
+				 * unambiguous.
+				 */
+				if (READ_ONCE(gsp_phys_gr_mme_pre_full_dump) == 0u ||
+				    gsp_phys_gr_mme_pack_emit_log < 32u) {
+					u32 *eb = p - pwords;
+					u32 el = pwords;
+					u64 eh = 0;
+					u32 ek;
+
+					for (ek = 0; ek < el; ek++)
+						eh = (eh ^ eb[ek]) *
+						     0x100000001b3ull;
+					gsp_phys_gr_mme_pack_emit_log++;
+					pr_info("vgsp-gr: MME-PACK-EMIT h=0x%x push=0x%llx pwords=%u pl_n=%u poff=%u doff=%u pack_done_gen=%u pack_done_h=0x%x first=%08x %08x %08x %08x last=%08x %08x %08x %08x hash=0x%016llx decision=%s reason=%s\n",
+						req->h_object,
+						(unsigned long long)req->push_va,
+						pwords, pl_n,
+						READ_ONCE(gsp_phys_gr_mme_pack_off),
+						doff,
+						READ_ONCE(gsp_phys_gr_mme_pack_done_gen),
+						READ_ONCE(gsp_phys_gr_mme_pack_done_h),
+						el >= 4u ? eb[0] : 0u,
+						el >= 4u ? eb[1] : 0u,
+						el >= 4u ? eb[2] : 0u,
+						el >= 4u ? eb[3] : 0u,
+						el >= 4u ? eb[el - 4u] : 0u,
+						el >= 4u ? eb[el - 3u] : 0u,
+						el >= 4u ? eb[el - 2u] : 0u,
+						el >= 4u ? eb[el - 1u] : 0u,
+						(unsigned long long)eh,
+						(pwords > pl_n) ? "PASS" : "FAIL",
+						(pwords > pl_n) ?
+							"pack-in-emitted-block" :
+							"only-prelude-list");
+				}
 				/*
 				 * SESSION 153-CONTINUED-70: one full dump of the
 				 * replayed MME context-setup program per boot
@@ -33865,6 +33929,7 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	bool rearmed = false;
 	bool ddx_kicked = false, ddx_rearmed = false;
 	bool ddx_notify_owe = false;
+	bool ddx_rel_owe = false;
 	u32 attempts = 0;
 	/*
 	 * SESSION 153-CONTINUED-48: one bounded priv-error recovery attempt
@@ -40454,18 +40519,25 @@ draw_iab_done:
 			 * NvNotification completed in the sema service. The
 			 * family check keeps the GL/compute lanes out.
 			 */
-			if (READ_ONCE(gsp_phys_gr_ddx_notif_auth) &&
-			    gsp_phys_gr_ro_family(req->h_object) &&
+			if (gsp_phys_gr_ro_family(req->h_object) &&
 			    req->rel_va && req->rel_payload &&
 			    qmd_rel_mod_sem && fetched &&
 			    want_qmd ==
 				    GSP_PHYS_RMCALL_GR_QMD_REL_MOD_PAYLOAD) {
-				ddx_notify_owe = true;
-				pr_warn("vgsp-gr: DDX-REL-GATE h=0x%x push=0x%llx rel_va=0x%llx pay=0x%x qmd_rel=0x%08x fetched=1 wrote=0 tracked=%u fe_esr=0x%08x (engine-fetch witness + magic QMD release + DDX family; fence owed)\n",
-					req->h_object, req->push_va,
-					req->rel_va, req->rel_payload,
-					want_qmd, n_tracked,
-					bar0 ? readl(bar0 + 0x00404000u) : 0);
+				if (READ_ONCE(gsp_phys_gr_ddx_rel_auth))
+					ddx_rel_owe = true;
+				if (READ_ONCE(gsp_phys_gr_ddx_notif_auth) ||
+				    READ_ONCE(gsp_phys_gr_ddx_rel_auth)) {
+					ddx_notify_owe =
+						READ_ONCE(gsp_phys_gr_ddx_notif_auth);
+					pr_warn("vgsp-gr: DDX-REL-GATE h=0x%x push=0x%llx rel_va=0x%llx pay=0x%x qmd_rel=0x%08x fetched=1 wrote=0 tracked=%u rel_auth=%u notif_auth=%u fe_esr=0x%08x (engine-fetch witness + magic QMD release + DDX family)\n",
+						req->h_object, req->push_va,
+						req->rel_va, req->rel_payload,
+						want_qmd, n_tracked,
+						ddx_rel_owe ? 1u : 0u,
+						ddx_notify_owe ? 1u : 0u,
+						bar0 ? readl(bar0 + 0x00404000u) : 0);
+				}
 			}
 
 			/*
@@ -41216,6 +41288,7 @@ out:
 		out->fault = fault;
 		out->qmd_rel_redirected = qmd_rel_redirected;
 		out->ddx_notify_owe = ddx_notify_owe;
+		out->ddx_rel_owe = ddx_rel_owe;
 	}
 	return ret;
 }

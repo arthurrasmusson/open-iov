@@ -5640,6 +5640,7 @@ static void svc_pin_drop(u64 va)
 static inline bool svc_pool_sem_va(u64 va);
 static bool svc_kick_family(const struct svc_channel *ch);
 static bool svc_userd_ddx_family(const struct svc_channel *ch);
+static void svc_ddx_release_author(struct nv_vgpu_device *vgpu);
 static bool svc_userd_ddx_park_probe(struct nv_vgpu_device *vgpu,
 				     struct svc_channel *ch, u64 *pa_out,
 				     u32 *put_out, u32 *get_out);
@@ -42927,6 +42928,17 @@ struct svc_fwd_req {
 	u64 gr_notifier_pa;
 	u32 gr_notifier_as;
 	u64 gr_notify2d_va;
+	/*
+	 * r80b: backend proved the engine fetched this DDX launch and it
+	 * took the rel_mod QMD redirect. The tracker release is authored
+	 * through the channel-VAS page resolved at fill time, independent
+	 * of the push's section trust; forward-only + read-back.
+	 */
+	bool gr_ddx_rel;
+	bool gr_ddx_rel_done;
+	bool gr_ddx_rel_valid;
+	u64 gr_ddx_rel_pa;
+	u32 gr_ddx_rel_ap;
 	unsigned long gr_fill_jiffies;
 	u32 gr_h_object;
 	u32 gr_dropped;		/* GRFIX: pages the fill's last pass could not
@@ -44644,6 +44656,8 @@ static void svc_fwd_hold_gr_release(struct nv_vgpu_device *vgpu,
 	svc_gr_sw_release(vgpu, ch ? ch->h_object : 0,
 			  svc_fwd_req.gr_rel_va,
 			  svc_fwd_req.gr_rel_payload);
+	if (svc_fwd_req.gr_ddx_rel)
+		svc_ddx_release_author(vgpu);
 	/*
 	 * CONT.400: a GR launch completion is an RM event edge, not only a
 	 * memory word. The guest client waits in the RM software event queue
@@ -44762,6 +44776,66 @@ static void svc_gr_fault_synth(struct nv_vgpu_device *vgpu, u32 h_object)
 		h_object, eng, pa, status, info32);
 	gsp_rm_post_channel_event(vgpu, h_object);
 }
+/*
+ * r80b DDX tracker release author. The r80 DDX push (0xbfef0002, push
+ * 0x1203c0000) is classified early-untrusted for GL window admission, but
+ * its QMD release record is the client's own captured (rel_va, payload) and
+ * the engine fetch is proven. Author it forward-only through the page the
+ * channel's own VAS proved at fill time (the generic resolver can name a
+ * previous generation's page for a rescue-resolved push), with a read-back.
+ * No push method is executed; this only writes the client's own release
+ * word. Gated by gsp_phys_gr_ddx_rel_auth, default off.
+ */
+static u32 svc_ddx_rel_auth_n;
+
+static void svc_ddx_release_author(struct nv_vgpu_device *vgpu)
+{
+	u64 pa;
+	u32 ap, off, cur = 0, back = 0, pay;
+
+	if (!svc_fwd_req.gr_ddx_rel || svc_fwd_req.gr_ddx_rel_done)
+		return;
+	if (!svc_fwd_req.gr_ddx_rel_valid) {
+		svc_fwd_req.gr_ddx_rel_done = true;
+		pr_warn("vgsp-gr: DDX-REL-AUTH h=0x%x push=0x%llx rel=0x%llx pay=0x%x skip reason=no-channel-vas-page\n",
+			svc_fwd_req.gr_h_object, svc_fwd_req.gr_push_va,
+			svc_fwd_req.gr_rel_va, svc_fwd_req.gr_rel_payload);
+		return;
+	}
+	pa = svc_fwd_req.gr_ddx_rel_pa;
+	ap = svc_fwd_req.gr_ddx_rel_ap;
+	off = (u32)(svc_fwd_req.gr_rel_va & (SEMA_PAGE_SIZE - 1));
+	pay = svc_fwd_req.gr_rel_payload;
+	if (svc_read_ap(vgpu, pa + off, ap, &cur, sizeof(cur))) {
+		pr_warn("vgsp-gr: DDX-REL-AUTH h=0x%x push=0x%llx rel=0x%llx pay=0x%x pa=0x%llx read-failed\n",
+			svc_fwd_req.gr_h_object, svc_fwd_req.gr_push_va,
+			svc_fwd_req.gr_rel_va, pay, pa);
+		return;
+	}
+	if (cur >= pay) {
+		svc_fwd_req.gr_ddx_rel_done = true;
+		pr_info("vgsp-gr: DDX-REL-AUTH h=0x%x push=0x%llx rel=0x%llx pay=0x%x pa=0x%llx cur=0x%x already (forward-only; client word at/ahead)\n",
+			svc_fwd_req.gr_h_object, svc_fwd_req.gr_push_va,
+			svc_fwd_req.gr_rel_va, pay, pa, cur);
+		return;
+	}
+	if (svc_write_ap(vgpu, pa + off, ap, &pay, sizeof(pay)) ||
+	    svc_read_ap(vgpu, pa + off, ap, &back, sizeof(back)) ||
+	    back != pay) {
+		pr_warn("vgsp-gr: DDX-REL-AUTH h=0x%x push=0x%llx rel=0x%llx pay=0x%x pa=0x%llx cur=0x%x back=0x%x write/readback-failed\n",
+			svc_fwd_req.gr_h_object, svc_fwd_req.gr_push_va,
+			svc_fwd_req.gr_rel_va, pay, pa, cur, back);
+		return;
+	}
+	svc_fwd_req.gr_ddx_rel_done = true;
+	svc_ddx_rel_auth_n++;
+	pr_warn("vgsp-gr: DDX-REL-AUTH h=0x%x push=0x%llx rel=0x%llx pay=0x%x pa=0x%llx cur=0x%x back=0x%x src=channel-vas n=%u (engine-fetch witness + magic QMD; release authored)\n",
+		svc_fwd_req.gr_h_object, svc_fwd_req.gr_push_va,
+		svc_fwd_req.gr_rel_va, pay, pa, cur, back,
+		svc_ddx_rel_auth_n);
+	gsp_rm_post_channel_event_force(vgpu, svc_fwd_req.gr_h_object);
+}
+
 static void svc_fwd_outcome_check(struct nv_vgpu_device *vgpu)
 {
 	bool done = smp_load_acquire(&svc_fwd_req.done);
@@ -44859,6 +44933,8 @@ static void svc_fwd_outcome_check(struct nv_vgpu_device *vgpu)
 			  svc_fwd_req.gr_rel_va,
 			  svc_fwd_req.gr_rel_payload);
 	svc.fwd_gr_stall_swrel++;
+	if (svc_fwd_req.gr_ddx_rel)
+		svc_ddx_release_author(vgpu);
 	/*
 	 * DDX no-write fence: the release above is the client's progress
 	 * tracker; the fence its IdleChannel actually polls is the armed
@@ -46033,6 +46109,7 @@ static void svc_fwd_gr_work(void)
 
 	hw_rc = gsp_phys_backend_guest_gr_submit(&gs, &cp);
 	svc_fwd_req.gr_ddx_notify = cp.ddx_notify_owe;
+	svc_fwd_req.gr_ddx_rel = cp.ddx_rel_owe;
 	/*
 	 * r420b: the backend redirected the launch's QMD release0 to the
 	 * module semaphore (rel_mod=1 or no targetable guest release page), so
@@ -46046,6 +46123,8 @@ static void svc_fwd_gr_work(void)
 		svc_fwd_req.gr_rel_unobserved = true;
 	if (!hw_rc) {
 		svc.fwd_gr_ok++;
+		if (svc_fwd_req.gr_ddx_rel)
+			svc_ddx_release_author(svc_fwd_req.vgpu);
 	} else {
 		svc.fwd_gr_fallback++;
 		if (hw_rc == -ETIMEDOUT) {
@@ -49442,9 +49521,33 @@ static int svc_gr_req_fill(struct nv_vgpu_device *vgpu,
 	svc_fwd_req.gr_swrel_done = false;
 	svc_fwd_req.gr_rel_unobserved = false;
 	svc_fwd_req.gr_ddx_notify = false;
+	svc_fwd_req.gr_ddx_rel = false;
+	svc_fwd_req.gr_ddx_rel_done = false;
+	svc_fwd_req.gr_ddx_rel_valid = false;
+	svc_fwd_req.gr_ddx_rel_pa = 0;
+	svc_fwd_req.gr_ddx_rel_ap = SVC_APERTURE_SYS;
 	svc_fwd_req.gr_notifier_pa = ch->notifier_pa;
 	svc_fwd_req.gr_notifier_as = ch->notifier_as;
 	svc_fwd_req.gr_notify2d_va = ch->notify2d_va;
+	/*
+	 * r80b: resolve the client's tracker release page through the
+	 * channel's own VAS now. The generic resolver can name a previous
+	 * generation's page for the rescue-resolved DDX push; the
+	 * channel-VAS walk is the same proof the tracker follower uses.
+	 */
+	if (svc_userd_ddx_family(ch) && svc_gr_cand.rel_va) {
+		u64 dpa = 0;
+		int dap = SVC_APERTURE_SYS;
+
+		if (!svc_ddx_walk_page(vgpu, (struct svc_channel *)ch,
+				       svc_gr_cand.rel_va &
+				       ~(u64)(SEMA_PAGE_SIZE - 1),
+				       &dpa, &dap)) {
+			svc_fwd_req.gr_ddx_rel_pa = dpa;
+			svc_fwd_req.gr_ddx_rel_ap = (u32)dap;
+			svc_fwd_req.gr_ddx_rel_valid = true;
+		}
+	}
 	svc_fwd_req.gr_fill_jiffies = jiffies;
 	svc_fwd_req.defer = true;
 	svc_fwd_req.relay = false;

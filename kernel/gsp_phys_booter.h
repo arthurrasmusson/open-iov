@@ -305,6 +305,14 @@ struct gsp_phys_backend_copy_result {
 	 * notification slots; see gsp_phys_gr_ddx_notif_auth.
 	 */
 	bool ddx_notify_owe;
+	/*
+	 * The backend proved the engine fetched this DDX launch and it took
+	 * the rel_mod QMD redirect; the client's captured tracker release
+	 * (rel_va/rel_payload) must be authored even when the push's section
+	 * is early-untrusted for window admission. See
+	 * gsp_phys_gr_ddx_rel_auth.
+	 */
+	bool ddx_rel_owe;
 };
 
 int gsp_phys_backend_guest_ce_copy_ex(u64 src_hpa, u32 src_off, u64 dst_hpa,
