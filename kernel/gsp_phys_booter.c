@@ -283,14 +283,47 @@ static inline u32 gsp_phys_gr_nowrite_iters_value(void)
  * on the handle resets the streak, so a lane that starts storing falls back
  * to the full settle/late-check path.
  *
- * Restricted to the X/DDX channel families (0x1000013 / 0xbfef00xx) the
- * sema service already classifies as DDX; CUDA compute (0xbeef*) and the GL
- * draw ring are never eligible. One-line rollback: gsp_phys_gr_ro_fast=0.
+ * Originally restricted to the X/DDX channel families (0x1000013 /
+ * 0xbfef00xx) the sema service already classifies as DDX; CUDA compute
+ * (0xbeef*) and the GL draw ring were never eligible. One-line rollback:
+ * gsp_phys_gr_ro_fast=0.
+ *
+ * r73 (beef GL lane): the r72b measurement shows the same host-side wait on
+ * the beef draw ring (0xbeef0100): the engine retires a zero-write window in
+ * 15 ms and the host then spends 2.45 s in the 120-scan no-write floor plus
+ * the +1 s late check, while the window's tracked pages never change. The
+ * beef lane is the same read-only-window shape (the draw's render target is
+ * not part of the tracked copy window), so extend the first-scan-zero
+ * election to it. The election stays streak-gated (>=1 prior confirmed
+ * zero-write launch on the handle) and first-scan-only: a launch whose first
+ * scan shows writes always takes the full settle path. Rollback for A/B:
+ * gsp_phys_gr_ro_beef=0. The DDX early kick/re-arm below stays on the X/DDX
+ * family only (gsp_phys_gr_ro_family); this predicate only widens the
+ * retirement-wait election.
  */
 static bool gsp_phys_gr_ro_fast = true;
 module_param_named(gsp_phys_gr_ro_fast, gsp_phys_gr_ro_fast, bool, 0644);
 MODULE_PARM_DESC(gsp_phys_gr_ro_fast,
 	"Skip the GR retire no-write floor and the +1 s zero-write late check on an X/DDX channel after >=2 consecutive confirmed zero-write launches (default 1; saves ~2.3 s per read-only DDX launch)");
+
+static bool gsp_phys_gr_ro_beef = true;
+module_param_named(gsp_phys_gr_ro_beef, gsp_phys_gr_ro_beef, bool, 0644);
+MODULE_PARM_DESC(gsp_phys_gr_ro_beef,
+	"Extend the read-only first-scan-zero retirement-wait election to the beef GL draw ring (0xbeef*) after >=1 confirmed zero-write launch on the handle (default 1; bounds the ~2.45 s zero-write retire wait)");
+
+/*
+ * r75: mirror the known-good VTG image into the win0 program shadow on the
+ * GL draw ring. The +0x900 SPH author runs after the shadow copy and the
+ * QMD entry (+0xb00) lies inside that image's SASS; without the mirror the
+ * SM fetches the PS image/zeros and latches Illegal Instruction Encoding.
+ * Restricted to the GL draw ring (0xbeef0100): the X/DDX lane keeps its
+ * long-standing shadow content (its program is not the VTG image). A/B:
+ * gsp_phys_gr_shadow_vtg=0.
+ */
+static bool gsp_phys_gr_shadow_vtg = true;
+module_param_named(gsp_phys_gr_shadow_vtg, gsp_phys_gr_shadow_vtg, bool, 0644);
+MODULE_PARM_DESC(gsp_phys_gr_shadow_vtg,
+	"Mirror the VTG image into the win0 program shadow on the GL draw ring (0xbeef0100) so the QMD entry inside +0x900 holds SASS (default 1)");
 
 static u32 gsp_phys_gr_ro_h;	/* handle of the current read-only streak */
 static u32 gsp_phys_gr_ro_n;	/* consecutive zero-write launches on it */
@@ -299,6 +332,14 @@ static u32 gsp_phys_gr_ro_fast_log;
 static inline bool gsp_phys_gr_ro_family(u32 h)
 {
 	return h == 0x1000013u || (h & 0xffff0000u) == 0xbfef0000u;
+}
+
+static inline bool gsp_phys_gr_ro_elect_family(u32 h)
+{
+	if (gsp_phys_gr_ro_family(h))
+		return true;
+	return READ_ONCE(gsp_phys_gr_ro_beef) &&
+	       (h & 0xffff0000u) == 0xbeef0000u;
 }
 
 /*
@@ -34797,6 +34838,48 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 					} else {
 						memcpy(dst, sh_page,
 						       GSP_PHYS_PAGE_SIZE);
+						/*
+						 * r75: the SPH author below
+						 * writes the engine's known-
+						 * good VTG image at
+						 * family+0x900, but it runs
+						 * AFTER this shadow copy.
+						 * The QMD program pair is
+						 * rewritten to this shadow and
+						 * the entry (+0xb00 on the
+						 * stream3d family) lies inside
+						 * that image's SASS. Mirror
+						 * the VTG image into the
+						 * shadow here, or the SM
+						 * fetches the PS image/zeros
+						 * at the entry and latches
+						 * Illegal Instruction Encoding
+						 * (r73/r74: code64=82140a00,
+						 * every beef window wrote=0).
+						 */
+						if (pg->qmd_word == 48u &&
+						    READ_ONCE(gsp_phys_gr_shadow_vtg) &&
+						    (req->h_object & 0xffffff00u) == 0xbeef0100u) {
+							u32 spo = qmd[48] &
+								(GSP_PHYS_PAGE_SIZE - 1);
+							u32 svlen = 0;
+							const u8 *svimg =
+								gsp_sema_gl_vs_img(&svlen);
+							u32 vcp = svlen;
+
+							if (vcp > GSP_PHYS_PAGE_SIZE - 0x900u)
+								vcp = GSP_PHYS_PAGE_SIZE - 0x900u;
+							if (svimg && vcp &&
+							    spo >= 0x900u &&
+							    spo < 0x900u + vcp) {
+								memcpy(dst + 0x900u,
+								       svimg, vcp);
+								pr_info("vgsp-gr: SHADOW-VTG page +0x900 <- %u B (QMD entry +0x%x now SASS) h=0x%x push=0x%llx\n",
+									vcp, spo,
+									req->h_object,
+									req->push_va);
+							}
+						}
 						sh_va =
 							GSP_PHYS_RMCALL_VA_GR_SHADOW0_BASE +
 							(u64)boot_stage.rmcall_gr_shadow_win0_used *
@@ -35356,7 +35439,8 @@ gr_page_unmapped:
 					if (voverlap) {
 						if (sph_auth_log < 64u) {
 							sph_auth_log++;
-							pr_info("vgsp-gr: SPH-AUTHOR skip=overlap fam=0x%llx dst=0x%llx len=%u h=0x%x push=0x%llx\n",
+							pr_info("vgsp-gr: SPH-AUTHOR skip=%s fam=0x%llx dst=0x%llx len=%u h=0x%x push=0x%llx\n",
+								"overlap",
 								fam, fam + 0x900u,
 								vlen,
 								req->h_object,
@@ -39559,7 +39643,7 @@ draw_iab_done:
 		bool idem = false;
 		bool ro_elected = false;
 		bool ro_fast = READ_ONCE(gsp_phys_gr_ro_fast) &&
-			gsp_phys_gr_ro_family(req->h_object) &&
+			gsp_phys_gr_ro_elect_family(req->h_object) &&
 			gsp_phys_gr_ro_h == req->h_object &&
 			READ_ONCE(gsp_phys_gr_ro_n) >= 1u;
 		u32 wrote = gsp_phys_gr_output_retire_wait(req, bounce_csum_in,
