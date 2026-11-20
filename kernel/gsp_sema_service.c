@@ -9900,6 +9900,15 @@ struct svc_gr_cand_rec {
 	 * compute QMD. The window is sliced from the section's C597 bind.
 	 */
 	bool stream_3d;
+	/*
+	 * r62b: this candidate carries a kept clear-bearing window replay (set
+	 * by the keep branch and by svc_gl_win_keep_apply). When a captured-
+	 * surface D2H copy is waiting for the surface store, the replay is
+	 * allowed past the prelude/attr-settle gate so the store lands inside
+	 * the client's readback budget instead of waiting for a later matching
+	 * client push (the readback hold delays those pushes).
+	 */
+	bool clear_keep;
 	u32 stream_off;		/* dword offset of the window inside raw[] */
 	u32 stream_n;		/* dwords of the replayable window */
 	u32 stream_rel;		/* stream-relative dword offset of this
@@ -13906,6 +13915,8 @@ static bool svc_gl_win_keep_apply(struct svc_gr_cand_rec *c)
 	c->prog_va = svc_gl_win_keep.prog_va;
 	c->param_va = svc_gl_win_keep.param_va;
 	c->param_size = svc_gl_win_keep.param_size;
+	/* r62b: a replay of the kept window is a clear replay. */
+	c->clear_keep = true;
 	return true;
 }
 
@@ -15254,6 +15265,12 @@ static void svc_gl_flush(struct nv_vgpu_device *vgpu,
 			if ((wclear || wcall0) && sgen &&
 			    svc_gl_win_keep_take(&svc_gr_cand,
 						 ch->h_object, sva, sgen)) {
+				/*
+				 * r62b: mark the archived window's own launch as
+				 * a clear replay so a waiting readback copy can
+				 * let it past the prelude/attr-settle gate.
+				 */
+				svc_gr_cand.clear_keep = wclear;
 				if (svc_gl_win_keep_log < 32u) {
 					svc_gl_win_keep_log++;
 					pr_info("sema-gl: GL-WIN-SELECT keep h=0x%x push=0x%llx clear=%u call0=%u win=%u alias_gen=%u sva=0x%llx (r14 winning window archived)\n",
@@ -16313,6 +16330,32 @@ MODULE_PARM_DESC(sema_gl_readback_pin,
 module_param_named(sema_gl_readback_pin_ms, svc_rb_win_ms, uint, 0644);
 MODULE_PARM_DESC(sema_gl_readback_pin_ms,
 	"r22: lifetime of an armed readback snapshot in ms (default 12000; refreshed while the copy is in flight)");
+
+/*
+ * r62b: replay the kept clear-bearing window at keep/copy time.
+ *
+ * The kept clear window's own launch is normally deferred by the prelude/
+ * attr-settle gate until the setup push matures; the replay then only happens
+ * when a later recycled push arrives (GL-WIN-SELECT take). With the readback
+ * fence held, that later push is delayed by the client, so the surface store
+ * can land outside the client's readback budget. When a captured-surface D2H
+ * copy is already waiting for the store, allow the kept clear replay past the
+ * prelude/attr-settle gate and the immature-MME skip so the store lands on
+ * this launch. The replay window is the already-validated clear-bearing window;
+ * the golden overlay covers its macro program. Default 0 for the A/B.
+ */
+static bool svc_gl_keep_replay_now;
+module_param_named(sema_gl_keep_replay_now, svc_gl_keep_replay_now, bool, 0644);
+MODULE_PARM_DESC(sema_gl_keep_replay_now,
+	"r62b: replay a kept clear-bearing window past the prelude/attr-settle gate when a captured-surface D2H copy is waiting for its store (default 0)");
+static u32 svc_gl_keep_replay_now_log;
+
+/* Is a captured-surface readback copy waiting for its surface store? */
+static bool svc_surf_rb_waiting(void)
+{
+	return READ_ONCE(svc_rb_on) && READ_ONCE(svc_rb.req) &&
+	       !READ_ONCE(svc_rb.valid);
+}
 
 static int svc_read_copy_src_live(struct nv_vgpu_device *vgpu, u64 va,
 				  void *buf, size_t len);
@@ -49525,6 +49568,7 @@ static bool svc_gr_request(struct nv_vgpu_device *vgpu,
 			   const struct svc_channel *ch)
 {
 	int rc;
+	bool keep_replay_now = false;
 
 	/* m156: never let a previous call's busy verdict leak into an early
 	 * (candidate-mismatch) return; only the busy paths below set it. */
@@ -49642,6 +49686,23 @@ static bool svc_gr_request(struct nv_vgpu_device *vgpu,
 		return false;
 	}
 	/*
+	 * r62b: a kept clear-bearing replay with a captured-surface readback
+	 * copy already waiting for its store is forwarded past the prelude/
+	 * attr-settle gate and the immature-MME skip. The copy is blocked on
+	 * this store and the replay window is the already-validated clear
+	 * window; the golden overlay covers its macro program. This breaks
+	 * the circular wait (held readback fence -> no later matching push ->
+	 * no replay) and lands the store inside the client's budget.
+	 */
+	keep_replay_now = READ_ONCE(svc_gl_keep_replay_now) &&
+			  svc_gr_cand.clear_keep && svc_surf_rb_waiting();
+	if (keep_replay_now && svc_gl_keep_replay_now_log < 16u) {
+		svc_gl_keep_replay_now_log++;
+		pr_info("vgsp-work: KEEP-REPLAY-NOW h=0x%x push=0x%llx window=%u (clear replay forwarded past the prelude gate for a waiting readback)\n",
+			ch->h_object, svc_gr_cand.push_va,
+			svc_gr_cand.stream_n);
+	}
+	/*
 	 * SESSION 153-CONTINUED-57: first-launch prelude-maturity gate (see
 	 * svc_gr_prelude_gate_active). Defer the forward while the captured
 	 * MME setup is incomplete: the candidate survives (busy-defer), the
@@ -49650,7 +49711,7 @@ static bool svc_gr_request(struct nv_vgpu_device *vgpu,
 	 * lane. Skipped for every non-beef channel and after the bounded
 	 * fail-open window.
 	 */
-	if (svc_gr_prelude_gate_active(ch)) {
+	if (!keep_replay_now && svc_gr_prelude_gate_active(ch)) {
 		clear_bit_unlock(SVC_FWD_INFLIGHT, &svc_fwd_state);
 		mutex_unlock(&svc_fwd_lock);
 		svc_gr_busy_defer = true;
@@ -49702,7 +49763,7 @@ static bool svc_gr_request(struct nv_vgpu_device *vgpu,
 	 * boot the marked 324-B state push was software-skipped here while
 	 * the golden overlay covered all 55 started slots.
 	 */
-	if (READ_ONCE(gsp_sema_mme_immature_skip) &&
+	if (!keep_replay_now && READ_ONCE(gsp_sema_mme_immature_skip) &&
 	    (ch->h_object & 0xfffff000u) == 0xbeef0000u &&
 	    READ_ONCE(svc_mme_prelude_flag) &&
 	    !gsp_sema_mme_prelude_mature() &&
