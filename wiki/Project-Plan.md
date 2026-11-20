@@ -15,7 +15,7 @@
 > [`../docs/06-portability/03-device-validation-and-porting-sequence.md`](../docs/06-portability/03-device-validation-and-porting-sequence.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-18, tree `master @ 5b23a983`. Tags: `[done]`, `[active]`,
+Status: 2026-11-20, tree `master @ f8942390`. Tags: `[done]`, `[active]`,
 `[ahead]` — the plan's own state vocabulary, distinct from the goal tags.
 
 ## 1. How the plan works
@@ -40,11 +40,11 @@ itself:
 
 ## 2. The phases
 
-| Phase | What it delivers | Exit gate | State (2026-11-18, late) |
+| Phase | What it delivers | Exit gate | State (2026-11-20, late) |
 |---|---|---|---|
 | **P0 — Platform** | Emulated vGPU device, GSP boot and GSP-RM emulation, stock guest driver initialisation | Driver-API smoke green (`ALL OK`) = evaluation rung 2 | `[done]` |
-| **P1 — First execution (compute)** | Guest CUDA kernels executing on the physical GPU, with engine-authored completions; then hardening | Verified clients + engine-authored completion = rung 3 core; hardening: staged-transfer class, every-boot acceptance, per-guest isolation | `[active]` — execution green; hardening in progress |
-| **P2 — Graphics execution** | OpenGL/Vulkan draw commands executed by the physical 3D pipeline and delivered as readable pixels | The graphics ladder: M-GL1 client context-init executes; M-GL2 `glxgears` non-black; M-GL3 GZDoom GL non-black through the mdev | `[active]` — between M-GL1 and M-GL2 with M-GL2's off-screen half proven: the display/KMS and DDX replay machinery work, X + stock GLX are green, the first non-black GPU-rendered frames and videos are captured, the X DDX/ScreenInit stability walls are closed, captured GL sections execute on the engine, the direct-GL submission is fully decoded (macro-driven, no classic draw header), the released replay executes `DRAW_IAB` (`mac=0x22`, c788), and the 11-16 wave proved the host-side chain deterministic end to end (real frame pushes admitted with a persisted colour-target bind, a 40-chunk full-window replay and a 128-slot ring; a clean DS `DS-FAST2 ds_after=80000000` at the live-derived GS map; a golden 2799-word MME pack; CALL hold/carry fire/SA re-arm with the latch kept across the channel recycle). The late-11-16 wave crossed the guest submission gap: an offscreen EGL/GBM shim gives GZDoom a real NVIDIA GL context without Xorg/DDX, and the real op=4 `CALL(0)` `0x3800` draw (12068 B at push `0x402f9d8`) is admitted and replayed; `CALL(0)` executes its captured macro without trapping (eng89t), and c1027 reached the first DS with real stage data. **2026-11-18: the GL pixel gate closed** (`b5a68b9a`): the first clear/CALL(0)-bearing window is archived and replayed, the engine clear stores red on the guest surface, the readback fence is delivered with the copy (11.03-11.05 s measured down to 2.3-7.2 ms), and the CE D2H copy's source VA is adopted as the readback surface; two consecutive boots read `GL_FRAME nonblack=291840 px0=(255,0,0)` and live `t/04` is green (`EXPECT_GL_PIXELS=closed`). The remaining walls are the **window/screen present**, X start speed and the boot lottery; the per-draw MME macro body is a research path, no longer on the pixel critical path. A GZDoom video was separately delivered through the guest's software GL path (Mesa llvmpipe) — not a vGPU rendering claim |
+| **P1 — First execution (compute)** | Guest CUDA kernels executing on the physical GPU, with engine-authored completions; then hardening | Verified clients + engine-authored completion = rung 3 core; hardening: staged-transfer class, every-boot acceptance, per-guest isolation | `[active]` — execution battery green: the CUDA gate is closed (2026-11-19, two consecutive clean-boot accepts + green live `t/03`); hardening in progress (staged-transfer class, every-boot campaign, per-guest isolation) |
+| **P2 — Graphics execution** | OpenGL/Vulkan draw commands executed by the physical 3D pipeline and delivered as readable pixels | The graphics ladder: M-GL1 client context-init executes; M-GL2 `glxgears` non-black; M-GL3 GZDoom GL non-black through the mdev | `[active]` — between M-GL1 and M-GL2 with M-GL2's off-screen half proven: the display/KMS and DDX replay machinery work, X + stock GLX are green, the first non-black GPU-rendered frames and videos are captured, the X DDX/ScreenInit stability walls are closed, captured GL sections execute on the engine, the direct-GL submission is fully decoded (macro-driven, no classic draw header), the released replay executes `DRAW_IAB` (`mac=0x22`, c788), and the 11-16 wave proved the host-side chain deterministic end to end (real frame pushes admitted with a persisted colour-target bind, a 40-chunk full-window replay and a 128-slot ring; a clean DS `DS-FAST2 ds_after=80000000` at the live-derived GS map; a golden 2799-word MME pack; CALL hold/carry fire/SA re-arm with the latch kept across the channel recycle). The late-11-16 wave crossed the guest submission gap: an offscreen EGL/GBM shim gives GZDoom a real NVIDIA GL context without Xorg/DDX, and the real op=4 `CALL(0)` `0x3800` draw (12068 B at push `0x402f9d8`) is admitted and replayed; `CALL(0)` executes its captured macro without trapping (eng89t), and c1027 reached the first DS with real stage data. **2026-11-18: the GL pixel gate closed** (`b5a68b9a`): the first clear/CALL(0)-bearing window is archived and replayed, the engine clear stores red on the guest surface, the readback fence is delivered with the copy (11.03-11.05 s measured down to 2.3-7.2 ms), and the CE D2H copy's source VA is adopted as the readback surface; two consecutive boots read `GL_FRAME nonblack=291840 px0=(255,0,0)` and live `t/04` is green (`EXPECT_GL_PIXELS=closed`, re-confirmed by the r62b two-boot proof). The 11-19/11-20 wave then named the remaining wall: the DDX completion edge was fixed (`8a66919e`, `GR-REL-PAIR` plus a cross-channel fair-share) and the DDX launch retirement cut from ~2.5 s to 10-18 ms (`f8942390`), but `glxgears` stayed at **0.255 FPS**. r69 located the wall in the direct-GL client-ring launch (`h=0xbeef0100`, `push=0x400108c`, 59580 B): it has no QMD module-sem word, and r71 proved the PBDMA never fetches it (`GP_GET` frozen), so its channel release lands seconds late; the r70 fetch-gated author patch was disproven. The X/GLX bring-up is also a lottery (a hung GLX client blocks in `poll()` on an unsignalled dma-fence `sync_file`; a DDX channel-idle timeout kills DMA init and Xorg exits). A GZDoom video was separately delivered through the guest's software GL path (Mesa llvmpipe) — not a vGPU rendering claim |
 | **P3 — Sustained and multi-tenant** | Frame rates without assistance; multiple VMs sharing the GPU with measured fairness; soak-stable operation | Graphics M-GL4 (60 fps, no forcing) and M-GL5 (two VMs, two mdevs); CUDA battery + soak; per-guest execution isolation = rungs 4/5 | `[ahead]` |
 | **P4 — Breadth** | Video (NVENC/NVDEC), Windows/DirectX guests, live migration, non-KVM hypervisor transports | Per-case bring-up gates plus the matrix's evidence expectations | `[ahead]` |
 | **P5 — Scale and portability** | New GPU generations and driver families carried forward; published performance programme | A profile + measured delta per version, validated on hardware; A/B numbers published per the measurement contract | `[ahead]` |
@@ -58,7 +58,8 @@ available (P5 runs across the whole plan).
 Ranked, in dependency order:
 
 1. **Graphics pixels (P2).** The client and display stacks execute, X and the
-   stock GLX path are fully green (`glxinfo -B` rc 0, ~520 FPS `glxgears`),
+   stock GLX path bring up on a good boot (`glxinfo -B` OpenGL 4.6.0 direct;
+   the current direct-GL stack measures 0.255 FPS in `glxgears`, r64-r71),
    the X DDX/ScreenInit stability walls are closed (X green >10 minutes), the
    DDX 3D replay runs, the first non-black GPU-rendered frames and videos are
    captured off-screen, captured GL sections execute on the engine, the
@@ -97,21 +98,26 @@ clear/CALL(0)-bearing window, the engine clear stores red on the guest
 surface, and the readback follows the CE copy's source VA with a
 generation-pinned snapshot and a with-the-copy fence (11.03-11.05 s measured
 down to 2.3-7.2 ms). Two consecutive boots read `GL_FRAME nonblack=291840
-px0=(255,0,0)`, live `t/04` is green, and `EXPECT_GL_PIXELS=closed`. The
-named walls are therefore the **window/screen present path** (glxgears'
-window is black and a window draw can wedge X), X start speed, and the boot
-lottery. A GZDoom video was separately delivered through the guest's
+px0=(255,0,0)`, live `t/04` is green, and `EXPECT_GL_PIXELS=closed`, re-confirmed by the r62b two-boot proof). The named
+wall is now the **window/screen present**: `glxgears` measures 0.255 FPS on
+the direct-GL stack (r64-r71); the DDX completion edge is fixed
+(`8a66919e`) and its launch retirement cut to 10-18 ms (`f8942390`), but the
+frame rate did not move. r69/r71 named the cause: the direct-GL client-ring
+launch (`h=0xbeef0100`) is never fetched by the PBDMA (`GP_GET` frozen), so
+its channel release lands seconds late. The X/GLX bring-up lottery (a GLX
+client blocking in `poll()` on an unsignalled dma-fence `sync_file`; a DDX
+channel-idle timeout killing DMA init) is the other limiter. A GZDoom video
+was separately delivered through the guest's
 **software GL** path (Mesa llvmpipe) as a guaranteed-quality deliverable; it
 is not a vGPU rendering claim.
    Full detail:
    [`Graphics-Execution.md`](Graphics-Execution.md) §6.
-2. **Compute hardening (P1).** The current work unit is the guest-side UVM
-   page-tree-init push: `UVM_REGISTER_GPU` holds the UVM parents mutex while
-   waiting for a tracking value the emulation never completes, and the
-   push's channel is not registered with us (a boot-dependent race;
-   checkpoint `5b23a983` adds TSG engine inheritance but is not yet
-   CUDA-validated). After that: the staged-transfer class, the every-boot
-   acceptance campaign, per-guest execution isolation. Detail:
+2. **Compute hardening (P1).** The CUDA battery gate is closed (2026-11-19):
+   two consecutive clean-boot `guest-accept --cuda` runs and a green live
+   `t/03` (`VADD n=32768 bad=0`, `STATUS OK`, `EXPECT_CUDA_BATTERY=closed`),
+   re-proven in r63 and later rounds. The remaining work is breadth: the
+   staged-transfer class, the every-boot acceptance campaign, per-guest
+   execution isolation. Detail:
    [`Execution-Frontier.md`](Execution-Frontier.md).
 3. **The visible sequence after these**: first non-black window/screen frame
    (the guest GL readback gate is already closed) → 60 fps in one VM with no
@@ -131,15 +137,19 @@ swaps; the X DMA-init fix (`ebf3130f`); the GR backend timeout fix
 first non-black GPU-rendered frames with captured videos (the ring-ledger
 scrub release, `f6184ac3`); the direct-GL ring/VAS and USERD hardening
 (verified page-directory discovery, eager push pins, client-allocated USERD
-resolution); the full green X/GLX path (`glxinfo -B` rc 0, ~520 FPS
-`glxgears`); the guest adapter-init regression (`RMInstLoc` lost to a
+resolution); the full green X/GLX path (`glxinfo -B` rc 0, OpenGL 4.6.0
+direct rendering — note the current direct-GL stack measures 0.255 FPS in
+`glxgears`, not the older ~520 FPS figure); the guest adapter-init regression (`RMInstLoc` lost to a
 kernel-cmdline override) and its fix; the emulated FB/GART sizing traps (FB
 info in KB, GART 256 MiB) that removed the 4 GiB guest-allocation class; and
 the guest Vulkan pipeline running end to end; the acceptance suite with
 explicit gate flags (`1615f3cd`); the GL pixel gate (a stock guest
 `glReadPixels` reads a non-black engine-rendered frame, live `t/04`,
-2026-11-18, re-verified on the later rounds); the 124 B UVM CE push-page
-class (`e5507958`); and the fresh-CE ring-walk seed (`d992c23b`).
+2026-11-18, re-confirmed r62b/r63c); the CUDA battery gate (two consecutive
+clean-boot accepts, live `t/03` with `EXPECT_CUDA_BATTERY=closed`, 2026-11-19);
+the X completion-edge pair (`8a66919e`: `GR-REL-PAIR` plus the cross-channel
+fair-share); and the DDX read-only retirement fast path (`f8942390`, ~2.5 s ->
+10-18 ms).
 
 ## 4. The gates
 

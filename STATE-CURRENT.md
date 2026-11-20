@@ -1,5 +1,72 @@
 # Open-IOV Current State
 
+> **Snapshot: 2026-11-20 ~11:40 (SESSION 157 continued; HEAD `f8942390` ==
+> `vgpu/master`; working tree clean; an orphaned r72b QEMU was still running
+> at check; supersedes the 2026-11-18 ~22:30 entry below).**
+> The CUDA battery gate is closed and the graphics pixel gate held; the X/GLX
+> speed gate is open and its wall is named.
+>
+> - **CUDA battery gate CLOSED (2026-11-19, round 59).** `MAIL` correct,
+>   `VADD n=32768 bad=0` and `STATUS OK` on two consecutive clean-boot
+>   `guest-accept --cuda` runs (r59d/e); live `t/03` green with
+>   `EXPECT_CUDA_BATTERY=closed` (`artifacts/acceptance/20261119T225057Z`,
+>   10 assertions, 0 failed). The gate was re-proven through later rounds
+>   (r63a/b two consecutive t/03 greens; r67d, r68b-t03).
+> - The wall was crossed by a sequence of bounded fixes, not one change:
+>   CE rings resolved from content (`36cbfe66`), the channel-VAS tracker wrap
+>   (`47c849a0`), GR ring pairing (`3be286ac`), the CE pool layout
+>   (`d7d2164e`), GR ctx-init semaphores (`e462ab74`), CE pool ordinal
+>   pairing (`5369dbf8`), the client's payload-2 CE push (`443dc9c8`), the
+>   GR ctx-init payload 2 (`eb386166`), dropping the host-path SW methods
+>   from the init preamble after the `SET_VALID_SPAN_OVERFLOW_AREA` trio was
+>   found to reset FECS (`41c97e61`), the inline re-rooter program-page fix
+>   (`951790a3`), the pa=0 fill/relocate fix (`f384a1dc`), the compute-lane
+>   inline-retarget gate (`335c05b0`), and the launch-lottery retry plus the
+>   CE-init UBSAN fix (`8566a61f`). An earlier TSG engine-inheritance change
+>   (`5b23a983`) was falsified by two clean boots and reverted (`b26452fb`).
+> - **GL pixel gate held.** The r62b kept-clear replay at keep time
+>   (`016e4cb6`) gave two consecutive clean-boot `t/04` greens
+>   (`GL_FRAME nonblack=291840`); r63c and r67f re-confirmed. Later `t/04`
+>   reds are the pre-existing readback pin/copy boot race (zero `RB-SNAP`
+>   lines all boot), not a regression from the CUDA/X work.
+> - **X/DDX gate still open; the FPS wall is now named (r64-r71).** X starts
+>   on some boots, `glxinfo -B` reports the real NVIDIA renderer and direct
+>   rendering, but `glxgears` measures **0.255 FPS** (r64-r71, ~3 frames in
+>   11.7 s). The DDX completion edge was fixed and committed (`8a66919e`: the
+>   `GR-REL-PAIR` authorship plus a bounded cross-channel fair-share), and
+>   the DDX launch retirement was cut from ~2.5 s to a 10-18 ms read-only fast
+>   path (checkpoint `f8942390`; per-launch p50 221 ms), but FPS did not move.
+>   r69 named the real wall: the **direct-GL client-ring launch completion**
+>   (`h=0xbeef0100`, `push=0x400108c`, 59580 B), which has no QMD module-sem
+>   word (`qmd_rel=0`); its channel word `0xc0ffee02` lands only seconds
+>   later. r70's fetch-gated host author was **disproven** by r71: `GP_GET`
+>   stays frozen (`gp_put` advances, `GP_GET` never does), so the PBDMA never
+>   fetches the launch and no release word can legitimately be authored.
+>   The X/GLX bring-up also remains a lottery: a hung GLX client blocks in
+>   `poll()` on an unsignalled dma-fence `sync_file`, and a DDX channel-idle
+>   timeout leads to `Failed to initialize DMA` and Xorg exit. Chrome 158 is
+>   installed in the guest, but its GPU probe is `none` while headless.
+> - **Release plan (owner decision, unchanged):** close all gates first, then
+>   tag v1.0.0 and package source + binary tarballs; the only video in the
+>   tree is the 0.9.9 preview, so it is not the 1.0.0 deliverable.
+> - Commits since the last snapshot: `b26452fb`, `36cbfe66`, `47c849a0`,
+>   `3be286ac`, `d7d2164e`, `e462ab74`, `5369dbf8`, `443dc9c8`, `eb386166`,
+>   `41c97e61`, `951790a3`, `f384a1dc`, `b5b4de81`, `335c05b0`, `016e4cb6`,
+>   `8566a61f`, `8a66919e`, `f8942390`; HEAD `f8942390` == `vgpu/master`,
+>   tree clean.
+>
+> Live at check (read-only): host uptime 2 d 22 h 41 m (boot 2026-11-17
+> ~12:46); `vgsp` loaded (refcount 0); no live mdev (`/sys/bus/mdev/devices/`
+> empty); no cycle script holds `/tmp/opencode/vgpu-live.lock`; an **orphaned
+> r72b QEMU** (PID 838610, started 2026-11-20 09:25) is still running with
+> its guest RAM and kvmfr/kvmsr files in `/dev/shm` (12 GiB), and the r72
+> instrumentation patch is preserved uncommitted in the r72 evidence
+> directory; `nvidia` loaded for the host's own GPU; pstore empty; no
+> Xid/Oops; no module action, no guest command, no reboot initiated during
+> the check.
+> The open-iov.org wiki was refreshed alongside this snapshot (11 pages plus
+> the Main Page; `check_site.py` 68 pages, 0 problems).
+>
 > **Snapshot: 2026-11-18 ~22:30 (SESSION 157 continued; HEAD `5b23a983` ==
 > `vgpu/master`; the working tree is clean; the round-31 launch is pending and
 > an orphaned r31b QEMU is still running; supersedes the 2026-11-18 ~12:40

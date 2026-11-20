@@ -7,7 +7,7 @@
 > and [`../docs/03-architecture/10-interaction-and-scheduling.md`](../docs/03-architecture/10-interaction-and-scheduling.md)
 > for the full picture); the docs tree wins on disagreement.
 
-Status: 2026-11-18, tree `master @ 5b23a983`. Tags: `[live]` proven with the
+Status: 2026-11-20, tree `master @ f8942390`. Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented default-off; `[wip]` partial;
 `[wall]` current blocker; `[target]` designed end state.
 
@@ -138,15 +138,18 @@ RPC from the guest to "firmware":
    client's GR and CE channels submit and retire, and graphics method streams
    execute in three shapes ([`Graphics-Execution.md`](Graphics-Execution.md));
    guest-readable non-black frames are proven (2026-11-18); the window/screen
-   present is the graphics frontier. On the compute side the current
-   fresh-boot wall is guest-side: `UVM_REGISTER_GPU` holds the UVM parents
-   mutex while waiting for a page-tree-init push the emulation does not
-   complete ([`Execution-Frontier.md`](Execution-Frontier.md)).
+   present is the graphics frontier. On the compute side the acceptance
+   battery gate is **closed** (2026-11-19): two consecutive clean-boot
+   `guest-accept --cuda` runs and a green live `t/03`
+   (`VADD n=32768 bad=0`, `STATUS OK`, `EXPECT_CUDA_BATTERY=closed`),
+   re-proven in r63 and later rounds
+   ([`Execution-Frontier.md`](Execution-Frontier.md)).
 6. On the graphics side, the emulated display engine serves the modeset push
    buffers and the display notifier/completion (class-aware arm), so
    nvidia-modeset/NvKms registers (`/dev/dri`), X settles and the stock NVIDIA
-   GLX path is fully green (`glxinfo -B` rc 0, OpenGL 4.6.0 direct, `glxgears`
-   ~520 FPS); the X DDX waits are fixed (the idle-DMA/ScreenInit, USERD-latch,
+   GLX path brings up on a good boot (`glxinfo -B` OpenGL 4.6.0 direct; the
+   current direct-GL stack measures 0.255 FPS in `glxgears`, r64-r71); the X
+   DDX waits are fixed (the idle-DMA/ScreenInit, USERD-latch,
    re-probe, kernel-mode-spin and flip-event walls are closed, and X has stayed
    green >10 minutes), the DDX 3D replay executes, captured GL sections now
    execute on the engine, the 2D path is green, the direct-GL ring/USERD
@@ -177,9 +180,12 @@ RPC from the guest to "firmware":
    copy's source VA with a generation-pinned snapshot and a with-the-copy
    fence (the measured ~11 s wait fell to 2.3-7.2 ms). Two consecutive boots
    read `GL_FRAME nonblack=291840 px0=(255,0,0)`, live `t/04` is green, and
-   `EXPECT_GL_PIXELS=closed`. The remaining gates are the window/screen
-   present, X start speed and the boot lottery; the per-draw MME macro body
-   is a research path. A GZDoom video was separately delivered
+   `EXPECT_GL_PIXELS=closed`, re-confirmed by the r62b two-boot proof). The
+   remaining gates are the **X/GLX frame rate** (`glxgears` 0.255 FPS,
+   r64-r71; the direct-GL client-ring launch is never fetched by the PBDMA —
+   `GP_GET` frozen, r71 — and the X/GLX bring-up is a lottery) and the
+   window/screen present; the per-draw MME macro body is a research path. A
+   GZDoom video was separately delivered
    through the guest's **software GL** path (Mesa llvmpipe) as a
    guaranteed-quality deliverable; it is not a vGPU rendering claim
    ([`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md)).

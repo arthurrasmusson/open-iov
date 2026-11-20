@@ -5,7 +5,7 @@
 > [`../docs/09-reference/glossary-and-faq.md`](../docs/09-reference/glossary-and-faq.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-18, tree `master @ 5b23a983`.
+Status: 2026-11-20, tree `master @ f8942390`.
 
 ## Project and positioning
 
@@ -32,22 +32,24 @@ verify — the vector-add, matrix-multiply and transformer clients are green on
 fresh boots. If a specific workload fails, the known classes are: multi-megabyte
 staged transfers between guest and device memory (under repair, failure modes
 proven), and simultaneous CUDA guests (per-guest execution isolation is in
-progress). On the 11-18 fresh-boot battery the device enumerates (`DEVICE
-NVIDIA GeForce RTX 2080 SUPER`, `78a63e3c`), the CE-channel push page and
-ring-walk seed are fixed (`e5507958`, `d992c23b`), and `cudaMalloc` now
-stalls in the guest's own `UVM_REGISTER_GPU`: it holds the UVM parents
-mutex while waiting for the page-tree-init push's tracking value, which the
-emulation does not complete (a boot-dependent race; the push's channel is
-not registered with us). That is the tracked current wall. This is the project's known status, not a misconfiguration — see
-[`Project-Status.md`](Project-Status.md) and
+progress). The acceptance battery gate is **closed** (2026-11-19): two
+consecutive clean-boot `guest-accept --cuda` runs printed `VADD n=32768 bad=0`
++ `STATUS OK`, and the live `t/03` lane is green (`EXPECT_CUDA_BATTERY=closed`),
+re-proven in r63 and later rounds. The path there fixed the CE/GR ring and
+pool pairing, the GR ctx-init semaphores and payload 2, the init preamble (the
+host-path SW methods and the `SET_VALID_SPAN_OVERFLOW_AREA` trio were resetting
+FECS), the inline re-rooter program page, the pa=0 fill/relocate class and the
+launch lottery. This is the project's known status, not a misconfiguration —
+see [`Project-Status.md`](Project-Status.md) and
 [`Execution-Frontier.md`](Execution-Frontier.md).
 
 **Can I run OpenGL or Vulkan applications in the guest?**
 Partially, and it is an active frontier. The display/KMS stack and the X
 server run on the emulated vGPU with the stock driver: nvidia-modeset/NvKms
-registers (`/dev/dri`), the stock NVIDIA GLX path is fully green
-(`glxinfo -B` returns 0 with OpenGL 4.6.0 direct rendering; `glxgears`
-renders ~520 FPS), the 2D path is green and the DDX 3D replay executes. The
+registers (`/dev/dri`), the stock NVIDIA GLX path brings up on a good boot
+(`glxinfo -B` returns OpenGL 4.6.0 with direct rendering; the current
+direct-GL stack measures 0.255 FPS in `glxgears`, r64-r71, not the older
+~520 FPS figure), the 2D path is green and the DDX 3D replay executes. The
 **first non-black GPU-rendered output** is proven: a pbuffer probe returns
 `pixel=ff0000ff`, the off-screen path produced 500/500 non-black animated
 frames per run, and videos were captured (45.4 s on 2026-11-11, 50 s on
@@ -83,8 +85,15 @@ copy's source VA with a generation-pinned snapshot and a with-the-copy fence
 (the measured ~11 s readback wait fell to 2.3-7.2 ms). Two consecutive boots
 read `GL_FRAME nonblack=291840 px0=(255,0,0)` and the live acceptance lane is
 green (`EXPECT_GL_PIXELS=closed`), re-verified on the later CUDA-side
-rounds. Window and screen present pixels, X start speed and the boot lottery
-remain. A GZDoom video was separately delivered
+rounds. The **X/GLX frame rate is the open wall**: `glxgears` measures
+0.255 FPS, and r69/r71 named the cause — the direct-GL client-ring launch
+(`h=0xbeef0100`, `push=0x400108c`, 59580 B) is never fetched by the PBDMA
+(`GP_GET` frozen), so its channel release lands seconds late; the X/GLX
+bring-up is also a lottery (a hung GLX client blocks in `poll()` on an
+unsignalled dma-fence `sync_file`; a DDX channel-idle timeout kills DMA init).
+The DDX completion edge is fixed (`8a66919e`) and its launch retirement cut to
+10-18 ms (`f8942390`) without moving FPS. A GZDoom video was separately
+delivered
 through the guest's **software GL** path (Mesa llvmpipe) as a
 guaranteed-quality deliverable — it is not a vGPU rendering claim. The
 guest Vulkan pipeline runs end to end (device
@@ -93,10 +102,10 @@ guest Vulkan pipeline runs end to end (device
 [`Graphics-Execution.md`](Graphics-Execution.md).
 
 **How fast is it?**
-No published numbers yet. Kernel launches execute on the physical engine;
-what remains unmeasured is the project's own methodology — nothing ships as a
-performance claim without its measurements. The first scheduled measurement
-is the graphics target (60 fps sustained in one VM, no forcing).
+No published performance claim yet. Kernel launches execute on the physical
+engine; the one measured number is the current X/GLX floor (`glxgears`
+0.255 FPS), which is a wall measurement, not a result. The first scheduled
+measurement is the graphics target (60 fps sustained in one VM, no forcing).
 
 ## Compatibility
 

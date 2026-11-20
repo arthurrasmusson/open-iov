@@ -12,7 +12,7 @@
 > [`../docs/03-architecture/02-guest-stack-and-cudasw.md`](../docs/03-architecture/02-guest-stack-and-cudasw.md)
 > (the guest stack). The docs tree wins on disagreement.
 
-Status: 2026-11-18, tree `master @ 5b23a983`. Tags: `[live]` observed with the
+Status: 2026-11-20, tree `master @ f8942390`. Tags: `[live]` observed with the
 stock guest driver; `[wip]` partial; `[wall]` current blocker; `[target]`
 defined success state.
 
@@ -74,7 +74,7 @@ Rated honestly, against the milestone ladder in the plan:
 | X server initialises on the emulated vGPU (driver push-DMA sanity test, ScreenInit) | `[live]` |
 | nvidia-modeset/NvKms registers (`/dev/dri/card0`, `renderD128`, `fb0`); `nvidia-smi -L` enumerates | `[live]` (campaign configuration) |
 | `glxinfo -B` reports the NVIDIA renderer (OpenGL 4.6.0, driver 570.144, direct rendering) | `[live]` |
-| The stock GLX path is fully green: `glxinfo -B` returns 0, `glxgears` renders ~520 FPS, Xorg WAIT count 0 | `[live]` |
+| The stock GLX path brings up on a good boot: `glxinfo -B` returns OpenGL 4.6.0 with direct rendering; the current direct-GL stack measures **0.255 FPS** in `glxgears` (r64-r71), not the older ~520 FPS figure | `[live]` |
 | The X driver's RC-watchdog channel registers and its notifier is authored | `[live]` |
 | X green on attempt 1 in three consecutive cycles (`ebf3130f`) | `[live]` |
 | GSP event-IRQ fix wakes the guest poll; glxgears completes swaps | `[live]` |
@@ -138,8 +138,9 @@ client leaves its retry loop), M-GL2 (`glxgears` non-black), M-GL3 (GZDoom GL
 non-black through the mdev), M-GL4 (60 fps, no forcing), M-GL5 (two VMs, two
 mdevs), M-GL6 (split-screen video). The project sits **between M-GL1 and
 M-GL2, with M-GL2's off-screen half proven**: the display/KMS stack registers,
-X and the stock GLX path are fully green (`glxinfo -B` rc 0, ~520 FPS
-`glxgears`, Xorg WAIT 0), the DDX/X-stability walls were closed (X green for
+X and the stock GLX path bring up on a good boot (`glxinfo -B` OpenGL 4.6.0
+direct; the current direct-GL stack measures 0.255 FPS in `glxgears`,
+r64-r71), the DDX/X-stability walls were closed (X green for
 more than 10 minutes), the direct-GL ring/USERD machinery is hardened, and the
 GPU-rendered pbuffer path produced non-black animated frames and captured
 videos (45.4 s and 50 s). Captured GL sections now execute on the engine, and
@@ -211,6 +212,21 @@ engine stores after the guest's read. A GZDoom video was separately delivered
 through the guest's **software GL** path (Mesa llvmpipe) as a
 guaranteed-quality deliverable; it is not a vGPU rendering claim.
 
+**Current wall (2026-11-20): the X/GLX frame rate.** `glxgears` measures
+0.255 FPS on the direct-GL stack (r64-r71). The X/DDX completion edge is fixed
+(`8a66919e`: `GR-REL-PAIR` plus a cross-channel fair-share), and the DDX
+launch retirement was cut from ~2.5 s to a 10-18 ms read-only fast path
+(`f8942390`; per-launch p50 221 ms), but FPS did not move. r69 named the real
+wall: the direct-GL client-ring launch (`h=0xbeef0100`, `push=0x400108c`,
+59580 B) has no QMD module-sem word, and r71 showed the PBDMA never fetches it
+(`GP_GET` frozen while `GP_PUT` advances), so the channel release lands
+seconds late and the r70 fetch-gated author patch was disproven. The X/GLX
+bring-up also remains a lottery: a hung GLX client blocks in `poll()` on an
+unsignalled dma-fence `sync_file`, and a DDX channel-idle timeout kills DMA
+init and Xorg exits. Chrome 158 is installed in the guest (158.0.8127.36) but
+reports no GPU while headless; `chrome://gpu` on a healthy X desktop is the
+gate.
+
 ## 6. What is not claimed
 
 * No **window/screen** frame has rendered real pixels through the emulated
@@ -230,7 +246,9 @@ guaranteed-quality deliverable; it is not a vGPU rendering claim.
 * GZDoom reaching `V_Init: allocate screen` is not a rendered-frame claim; it
   proves the client's GL init and the direct-GL GR lane, not the game loop or
   a presented frame.
-* No frame-rate or latency numbers.
+* No frame-rate **claim**: the one measured number is the current X/GLX floor
+  (`glxgears` 0.255 FPS, r64-r71), reported as a wall measurement, not as a
+  performance result. The 60 fps target is not met.
 
 ## 7. Related pages
 

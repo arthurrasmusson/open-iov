@@ -5,7 +5,7 @@
 > guest-facing emulation. Canonical sources: [`../docs/03-architecture/08-physical-gpu-integration.md`](../docs/03-architecture/08-physical-gpu-integration.md)
 > and [`../docs/03-architecture/11-physical-backend-guest-wiring.md`](../docs/03-architecture/11-physical-backend-guest-wiring.md); the docs tree wins on disagreement.
 
-Status: 2026-11-18, tree `master @ 5b23a983`. Tags: `[live]` proven with the
+Status: 2026-11-20, tree `master @ f8942390`. Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented default-off; `[wip]` partially
 built; `[wall]` current blocker; `[target]` planned end state.
 
@@ -125,7 +125,9 @@ captured and synthesized streams execute on the engine, and the direct GL
 client's ring/USERD machinery is hardened. The display/KMS stack registers,
 the X DDX waits are fixed (the idle-DMA/ScreenInit, USERD-latch, re-probe,
 kernel-mode-spin and flip-event walls are closed, X green >10 minutes), X and
-the stock GLX path are fully green (`glxinfo -B` rc 0, ~520 FPS `glxgears`),
+the stock GLX path bring up on a good boot (`glxinfo -B` returns OpenGL 4.6.0
+direct rendering; the current direct-GL stack measures 0.255 FPS in
+`glxgears`, r64-r71, not the older ~520 FPS figure),
 the DDX 3D replay executes, captured GL sections execute on the engine, and
 the first non-black GPU-rendered frames are proven (500/500 off-screen frames
 per run plus captured videos); the direct-GL submission is fully decoded
@@ -145,15 +147,21 @@ recycle). The **late-11-16 wave crossed the guest submission gap**: a real
 NVIDIA EGL context without Xorg/DDX, the real op=4 `CALL(0)` `0x3800` draw
 admitted and replayed, `CALL(0)` executing its captured macro without
 trapping (the immediate resolves through client SA[0]/golden; not-resident
-calls are elided), and the first DS with real stage data. The remaining gate
-is the client's per-draw MME macro body, never captured (the prelude carries
-only the 12 setup macros; the draw push has no `0x114/0x11c`), with the
-synthetic golden body the surviving wedge (`badf1201`); then the vertex/store
-and the window/screen present, and the per-boot X first-generation start
-lottery before non-black window pixels. No surface store exists yet
-(`wrote=0`). A GZDoom video was separately delivered through the guest's
-**software GL** path (Mesa llvmpipe) as a guaranteed-quality deliverable; it
-is not a vGPU rendering claim. The remaining
+calls are elided), and the first DS with real stage data. The **GL pixel gate
+then closed on 2026-11-18** (`b5a68b9a`) without the per-draw MME macro body:
+the first clear/CALL(0)-bearing window is archived and replayed, the engine
+clear stores red on the guest surface, and the CE readback follows the copy's
+source VA with a generation-pinned snapshot (two consecutive boots
+`GL_FRAME nonblack=291840`; live `t/04` green, re-confirmed r62b/r63c). The
+current wall is the **X/GLX frame rate**: `glxgears` measures 0.255 FPS
+(r64-r71), the direct-GL client-ring launch is never fetched by the PBDMA
+(`GP_GET` frozen, r71), and X/GLX bring-up is a lottery; the DDX completion
+edge is fixed (`8a66919e`) and its launch retirement cut to 10-18 ms
+(`f8942390`) without moving FPS. A GZDoom video was separately delivered
+through the guest's **software GL** path (Mesa llvmpipe) as a
+guaranteed-quality deliverable; it is not a vGPU rendering claim. The compute
+battery gate is closed (2026-11-19, two consecutive clean-boot accepts and a
+green live `t/03`); the remaining
 compute work is the staged-transfer class (under repair), the every-boot
 acceptance campaign, and per-guest execution isolation — see
 [`Execution-Frontier.md`](Execution-Frontier.md) and

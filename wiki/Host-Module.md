@@ -6,7 +6,7 @@
 > source: [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md);
 > the docs tree wins on disagreement with this page.
 >
-> Status: 2026-11-18, tree `master @ 5b23a983`. Tags: `[live]` observed with
+> Status: 2026-11-20, tree `master @ f8942390`. Tags: `[live]` observed with
 > the stock guest driver; `[wip]` demonstrated live, being productized;
 > `[gated]` implemented default-off behind supervised gates; `[wall]` known
 > blocking limit; `[target]` designed, not built; `[planned]` roadmap.
@@ -129,9 +129,11 @@ completion. The DDX 3D replay renders and reads back a pbuffer pixel
 (`pixel=ff0000ff`), the off-screen frame path produced 500/500 non-black
 animated frames per run and captured videos (45.4 s and 50 s), the RM
 write-lock holder (Xorg in the DDX vidheap scrub wait) is fixed
-(`df6e71bb`), X and the stock GLX path are fully green (`glxinfo -B` rc 0,
-~520 FPS `glxgears`), the X DDX/ScreenInit stability walls are closed (X
-green >10 minutes), and the direct-GL ring/VAS and USERD machinery is
+(`df6e71bb`), X and the stock GLX path bring up on a good boot (`glxinfo -B`
+returns OpenGL 4.6.0 direct rendering; the current direct-GL stack measures
+0.255 FPS in `glxgears`, r64-r71, not the older ~520 FPS figure), the X
+DDX/ScreenInit stability walls are closed (X green >10 minutes), and the
+direct-GL ring/VAS and USERD machinery is
 hardened (verified page-directory discovery, eager push pins,
 client-allocated USERD resolution, foreign-USERD skip). The direct-GL
 submission is fully decoded (macro-driven; no classic draw header), the
