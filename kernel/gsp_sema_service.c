@@ -10705,6 +10705,8 @@ struct svc_gl_win_keep {
 	u32 h_object;
 	u64 surf_va;
 	u32 alias_gen;	/* gen at archive time (0 = archived pre-rebuild) */
+	bool draw;	/* the archived window carries a draw marker */
+	bool clear;	/* the archived window carries the 0x19D0 clear */
 	u32 stream_off;
 	u32 stream_n;
 	u32 push_n;
@@ -13868,6 +13870,22 @@ static bool svc_gl_win_has_draw(const u8 *buf, u32 len)
 }
 
 /*
+ * r78 (WIN-SCOPE): the admission scan must judge the window that is
+ * actually replayed, not the whole push.  The 59 KB direct-GL push
+ * carries the draw at word 301 and a later state/clear tail at 0xB38;
+ * the whole-push scan found the earlier draw and admitted the tail
+ * (r77-ring: GL-WIN-SELECT take cur=39 kept=76; MME-DRAW-IAB-NOCALL).
+ * This wrapper is the window-slice form for every admission site.
+ */
+static bool svc_gl_win_has_draw_win(const u8 *buf, u32 len, u32 start_off,
+				    u32 at_off)
+{
+	if (!buf || at_off <= start_off || at_off > len)
+		return false;
+	return svc_gl_win_has_draw(buf + start_off, at_off - start_off);
+}
+
+/*
  * eng89s: admission predicate for the real draw.  The real direct-GL draw
  * window carries the CALL(0) IMMD but no colour-target bind of its own
  * (c1022: no 0x800/0x804/0x808/0x80c write in the 2617-word window, and
@@ -13956,8 +13974,9 @@ static bool svc_gl_win_has_clear(const u8 *buf, u32 len, u32 start_off,
  * stream_3d, so stream_off/stream_n are final.
  */
 static bool svc_gl_win_keep_take(const struct svc_gr_cand_rec *c, u32 h,
-				 u64 sva, u32 gen)
+				 u64 sva, u32 gen, bool clear)
 {
+	bool wdraw;
 	u32 n, off;
 
 	if (!c || !c->stream_3d)
@@ -13967,11 +13986,32 @@ static bool svc_gl_win_keep_take(const struct svc_gr_cand_rec *c, u32 h,
 	if (!n || n > SVC_GL_KEEP_WORDS || off + n > c->push_n ||
 	    off + n > SVC_GR_PUSH_WORDS)
 		return false;
+	wdraw = svc_gl_win_has_draw((const u8 *)&c->raw[off],
+				    n * 4u);
+	/*
+	 * r78 (KEEP-DRAW): the r77 keep archived the 76-word clear tail
+	 * after the real 408-word draw window because both carry a
+	 * winning marker and the later candidate overwrote the earlier.
+	 * A clear-only candidate must never displace a draw-bearing keep,
+	 * otherwise the replayed window can never contain the CALL(0) the
+	 * MME draw insertion needs.
+	 */
+	if (svc_gl_win_keep.valid && svc_gl_win_keep.draw && !wdraw) {
+		if (svc_gl_win_keep_log < 32u) {
+			svc_gl_win_keep_log++;
+			pr_info("sema-gl: GL-WIN-SELECT keep-skip h=0x%x push=0x%llx new_draw=0 keep_draw=1 keep=%u (draw-bearing window kept; clear candidate refused)\n",
+				h, (unsigned long long)c->push_va,
+				svc_gl_win_keep.stream_n);
+		}
+		return false;
+	}
 	memset(&svc_gl_win_keep, 0, sizeof(svc_gl_win_keep));
 	svc_gl_win_keep.valid = true;
 	svc_gl_win_keep.h_object = h;
 	svc_gl_win_keep.surf_va = sva;
 	svc_gl_win_keep.alias_gen = gen;
+	svc_gl_win_keep.draw = wdraw;
+	svc_gl_win_keep.clear = clear;
 	svc_gl_win_keep.stream_off = 0;
 	svc_gl_win_keep.stream_n = n;
 	svc_gl_win_keep.push_n = n;
@@ -14034,8 +14074,13 @@ static bool svc_gl_win_keep_apply(struct svc_gr_cand_rec *c)
 	c->prog_va = svc_gl_win_keep.prog_va;
 	c->param_va = svc_gl_win_keep.param_va;
 	c->param_size = svc_gl_win_keep.param_size;
-	/* r62b: a replay of the kept window is a clear replay. */
-	c->clear_keep = true;
+	/*
+	 * r62b/r78: a replay of a kept clear-bearing window is a clear
+	 * replay; a kept draw-bearing window keeps its own clear state
+	 * (the 0xD80/0x19D0 runs are in the window when the client sent
+	 * them) and must not be marked as a clear replay.
+	 */
+	c->clear_keep = svc_gl_win_keep.clear;
 	return true;
 }
 
@@ -14157,6 +14202,23 @@ MODULE_PARM_DESC(sema_gl_rt0_admit,
 static bool svc_gl_window_drawwin_ok(const u8 *buf, u32 len, u32 start_off,
 				     u32 at_off, u64 h)
 {
+	const bool wdraw = svc_gl_win_has_draw_win(buf, len, start_off,
+						   at_off);
+	bool kdraw = false;
+	u64 ksva = 0;
+
+	/*
+	 * r78 (KEEP-DRAW): the current section may be the clear/state tail
+	 * while the draw-bearing window is the one the keep archived from
+	 * the same channel (the r77 0x421ad94 tail after the 0x4218014
+	 * draw).  The replayed window is then the kept draw, so it is the
+	 * kept window's draw marker that must satisfy admission.
+	 */
+	if (svc_gl_win_keep.valid && svc_gl_win_keep.draw &&
+	    svc_gl_win_keep.h_object == (u32)h &&
+	    gsp_sema_surf_va_get(&ksva, NULL) && ksva &&
+	    svc_gl_win_keep.surf_va == ksva)
+		kdraw = true;
 	if (svc_gl_window_state_push(buf, len, start_off))
 		return true;
 	if (svc_gl_window_rt_valid(buf, len, start_off, at_off))
@@ -14202,15 +14264,16 @@ static bool svc_gl_window_drawwin_ok(const u8 *buf, u32 len, u32 start_off,
 	 * sema_gl_rt0_* synth); with neither the replay still retires with
 	 * no enabled target, which is the legacy outcome.
 	 */
-	if (gsp_sema_gl_rt0_fix(4u) && svc_gl_win_has_draw(buf, len)) {
+	if (gsp_sema_gl_rt0_fix(4u) && (wdraw || kdraw)) {
 		static u32 rt_fix_adm_log;
 
 		if (rt_fix_adm_log < 16u) {
 			rt_fix_adm_log++;
-			pr_info("sema-gl: 3D mark admitted (RT0-FIX: draw marker, no local/persisted bind; booter supplies RT0) start=0x%x at=0x%x win=%u words\n",
+			pr_info("sema-gl: 3D mark admitted (RT0-FIX: draw marker in the replayed window; booter supplies RT0) start=0x%x at=0x%x win=%u words wdraw=%d kdraw=%d\n",
 				start_off, at_off,
 				at_off > start_off ?
-					(at_off - start_off) / 4u : 0u);
+					(at_off - start_off) / 4u : 0u,
+				wdraw ? 1 : 0, kdraw ? 1 : 0);
 		}
 		return true;
 	}
@@ -14233,7 +14296,7 @@ static bool svc_gl_window_drawwin_ok(const u8 *buf, u32 len, u32 start_off,
 	 */
 	if (READ_ONCE(svc_gl_rt0_admit) &&
 	    gsp_phys_gr_rt0_synth_ready() &&
-	    (svc_gl_win_has_draw(buf, len) ||
+	    (wdraw || kdraw ||
 	     (READ_ONCE(svc_gl_rtp) && svc_gl_rtp_valid() &&
 	      at_off > start_off &&
 	      (at_off - start_off) / 4u <= 448u))) {
@@ -14241,9 +14304,9 @@ static bool svc_gl_window_drawwin_ok(const u8 *buf, u32 len, u32 start_off,
 
 		if (rt0_sup_adm_log < 16u) {
 			rt0_sup_adm_log++;
-			pr_info("sema-gl: 3D mark admitted (RT0-SUPPLY: booter binds RT0 via sema_gl_rt0_synth; persisted_mask=0x%x has_draw=%d) start=0x%x at=0x%x win=%u words\n",
+			pr_info("sema-gl: 3D mark admitted (RT0-SUPPLY: booter binds RT0 via sema_gl_rt0_synth; persisted_mask=0x%x wdraw=%d kdraw=%d) start=0x%x at=0x%x win=%u words\n",
 				READ_ONCE(svc_gl_rtp_mask),
-				svc_gl_win_has_draw(buf, len),
+				wdraw ? 1 : 0, kdraw ? 1 : 0,
 				start_off, at_off,
 				at_off > start_off ?
 					(at_off - start_off) / 4u : 0u);
@@ -14266,7 +14329,7 @@ static bool svc_gl_window_drawwin_ok(const u8 *buf, u32 len, u32 start_off,
 	 * cleared per session (svc_session_flush).
 	 */
 	if (READ_ONCE(svc_gl_rtp) && svc_gl_rtp_valid() &&
-	    svc_gl_win_has_draw(buf, len)) {
+	    (wdraw || kdraw)) {
 		static u32 rtp_adm_log;
 
 		if (rtp_adm_log < 16u) {
@@ -15338,7 +15401,9 @@ static void svc_gl_flush(struct nv_vgpu_device *vgpu,
 		   at_off > svc_gl.start_off && svc_gr_cand.valid;
 	if (gl_win3d) {
 		gl_marker = svc_gl_win_has_draw_legacy(buf, len);
-		gl_admitted = svc_gl_win_has_draw(buf, len);
+		gl_admitted = svc_gl_win_has_draw_win(buf, len,
+						      svc_gl.start_off,
+						      at_off);
 		if (gl_marker && !gl_admitted &&
 		    svc_gl_mismatch_new_push(push_va))
 			pr_info("sema-gl: DRAW-MISMATCH h=0x%x push=0x%llx interior=1 header=0 words=%u\n",
@@ -15416,15 +15481,19 @@ static void svc_gl_flush(struct nv_vgpu_device *vgpu,
 			bool wcall0 = svc_gl_win_has_draw_call0(buf, len,
 								svc_gl.start_off,
 								at_off);
+			bool wdraw = svc_gl_win_has_draw_win(buf, len,
+							     svc_gl.start_off,
+							     at_off);
 			u64 sva = 0;
 			u32 sgen = 0;
 
 			(void)gsp_sema_surf_va_get(&sva, NULL);
 			if (sva)
 				sgen = gsp_phys_gr_surf_alias_gen(sva);
-			if ((wclear || wcall0) && sgen &&
+			if ((wclear || wcall0 || wdraw) && sgen &&
 			    svc_gl_win_keep_take(&svc_gr_cand,
-						 ch->h_object, sva, sgen)) {
+						 ch->h_object, sva, sgen,
+						 wclear)) {
 				/*
 				 * r62b: mark the archived window's own launch as
 				 * a clear replay so a waiting readback copy can
@@ -15433,15 +15502,16 @@ static void svc_gl_flush(struct nv_vgpu_device *vgpu,
 				svc_gr_cand.clear_keep = wclear;
 				if (svc_gl_win_keep_log < 32u) {
 					svc_gl_win_keep_log++;
-					pr_info("sema-gl: GL-WIN-SELECT keep h=0x%x push=0x%llx clear=%u call0=%u win=%u alias_gen=%u sva=0x%llx (r14 winning window archived)\n",
+					pr_info("sema-gl: GL-WIN-SELECT keep h=0x%x push=0x%llx clear=%u call0=%u draw=%u win=%u alias_gen=%u sva=0x%llx (r14 winning window archived)\n",
 						ch->h_object, push_va,
 						wclear ? 1u : 0u,
 						wcall0 ? 1u : 0u,
+						wdraw ? 1u : 0u,
 						svc_gl_win_keep.stream_n,
 						sgen,
 						(unsigned long long)sva);
 				}
-			} else if (!wclear && !wcall0 && sgen &&
+			} else if (!wclear && !wcall0 && !wdraw && sgen &&
 				   svc_gl_win_keep.valid &&
 				   svc_gl_win_keep.h_object ==
 				   ch->h_object &&
@@ -15450,13 +15520,17 @@ static void svc_gl_flush(struct nv_vgpu_device *vgpu,
 				   svc_gl_win_keep_apply(&svc_gr_cand)) {
 				if (svc_gl_win_keep_log < 32u) {
 					svc_gl_win_keep_log++;
-					pr_info("sema-gl: GL-WIN-SELECT take h=0x%x push=0x%llx cur=%u kept=%u alias_gen=%u sva=0x%llx (clear-bearing window replayed)\n",
+					pr_info("sema-gl: GL-WIN-SELECT take h=0x%x push=0x%llx cur=%u kept=%u draw=%u alias_gen=%u sva=0x%llx (%s window replayed)\n",
 						ch->h_object, push_va,
 						(at_off -
 						 svc_gl.start_off) / 4u,
 						svc_gr_cand.stream_n,
+						svc_gl_win_keep.draw ? 1u : 0u,
 						sgen,
-						(unsigned long long)sva);
+						(unsigned long long)sva,
+						svc_gl_win_keep.draw ?
+						"draw-bearing" :
+						"clear-bearing");
 				}
 			}
 		}
@@ -15503,7 +15577,8 @@ static void svc_gl_flush(struct nv_vgpu_device *vgpu,
 					READ_ONCE(svc_gl_rtp),
 					READ_ONCE(svc_gl_rtp_mask),
 					(unsigned long long)READ_ONCE(svc_gl_rtp_chan),
-					svc_gl_win_has_draw(buf, len));
+					svc_gl_win_has_draw_win(buf, len,
+						svc_gl.start_off, at_off));
 				pr_info("sema-gl: 3D mark rejected (beef draw-synth: no valid last colour-target bind) h=0x%x push=0x%llx win=%u words @off=0x%x\n",
 					ch->h_object, push_va,
 					at_off > svc_gl.start_off ?
