@@ -33867,55 +33867,48 @@ static u32 svc_ddx_rel_auth_n;
 
 static int svc_ddx_notif_complete_armed(struct nv_vgpu_device *vgpu, u32 h,
 					u64 notifier_pa, u32 notifier_as,
-					u64 captured_va, u64 push_va)
+					u64 base_va, u32 get, u32 put,
+					u64 push_va)
 {
-	u8 slots[16u * 32u];
 	u64 ts = ktime_get_real_ns();
-	u32 armed = 0;
+	u32 armed_lo = 0, n_armed = 0;
 	int slot, done = 0;
 
 	if (!notifier_pa)
 		return 0;
-	if (svc_read_ap(vgpu, notifier_pa, notifier_as, slots, sizeof(slots))) {
-		pr_info_ratelimited("vgsp-gr: DDX-NOTIF-NONE h=0x%x push=0x%llx reason=unreadable page=0x%llx captured=0x%llx\n",
-				    h, push_va, notifier_pa, captured_va);
-		return 0;
-	}
-	for (slot = 0; slot < 32; slot++) {
-		u16 st = 0;
-
-		memcpy(&st, slots + slot * SVC_DDX_NOTIFY_SIZE +
-			   SVC_DDX_NOTIFY_STATUS, sizeof(st));
-		if (st == SVC_DDX_NOTIFY_INPROGRESS)
-			armed |= 1u << slot;
-	}
-	{
-		static u32 scan_log;
-		u16 st11 = 0, st17 = 0;
-
-		memcpy(&st11, slots + 11 * SVC_DDX_NOTIFY_SIZE +
-			   SVC_DDX_NOTIFY_STATUS, sizeof(st11));
-		memcpy(&st17, slots + 17 * SVC_DDX_NOTIFY_SIZE +
-			   SVC_DDX_NOTIFY_STATUS, sizeof(st17));
-		if (scan_log < 64) {
-			scan_log++;
-			pr_info("vgsp-gr: DDX-NOTIF-SCAN h=0x%x capture=0x%llx page=0x%llx n_slots=32 slot11[st=0x%04x w0=0x%08x] slot17[st=0x%04x w0=0x%08x] armed=0x%08x\n",
-				h, captured_va, notifier_pa, st11,
-				get_unaligned_le32(slots +
-						   11 * SVC_DDX_NOTIFY_SIZE),
-				st17,
-				get_unaligned_le32(slots +
-						   17 * SVC_DDX_NOTIFY_SIZE),
-				armed);
-		}
-	}
-	for (slot = 11; slot < 32; slot++) {
+	/*
+	 * The nvPush notifier block is one 4 KB page of 16-byte
+	 * NvNotification records (raw 0..255). Scan every client slot
+	 * (raw 11+), not the class-2d slot 11 / the old slot-17 guess:
+	 * the r81 armed wait is logical notifyIndex 8, whose raw slot is
+	 * 8*numSubDevices + sd + 11. Slot 0 is the channel ERROR notifier
+	 * and raw 1..10 are internal work-submit tokens; both are skipped.
+	 */
+	for (slot = 11; slot < 256; slot++) {
 		u8 nw[SVC_DDX_NOTIFY_SIZE];
-		u16 rb = 0;
+		u16 st = 0, rb = 0;
+		u32 w0 = 0;
 		u64 pa = notifier_pa + slot * SVC_DDX_NOTIFY_SIZE;
+		u64 va = base_va ? base_va + slot * SVC_DDX_NOTIFY_SIZE : 0;
 
-		if (!(armed & (1u << slot)))
+		if (svc_read_ap(vgpu, pa, notifier_as, nw, sizeof(nw)))
 			continue;
+		memcpy(&st, nw + SVC_DDX_NOTIFY_STATUS, sizeof(st));
+		memcpy(&w0, nw, sizeof(w0));
+		if (st != SVC_DDX_NOTIFY_INPROGRESS) {
+			if (slot == 11 || slot == 17)
+				pr_info("vgsp-gr: DDX-NOTIF-SCAN h=0x%x slot=%d arm=0x%04x w0=0x%08x va=0x%llx off=0x%x get=0x%x put=0x%x armed=0\n",
+					h, slot, st, w0, va,
+					(u32)(slot * SVC_DDX_NOTIFY_SIZE),
+					get, put);
+			continue;
+		}
+		n_armed++;
+		if (slot < 32)
+			armed_lo |= 1u << slot;
+		pr_info("vgsp-gr: DDX-NOTIF-SCAN h=0x%x slot=%d arm=0x%04x w0=0x%08x va=0x%llx off=0x%x get=0x%x put=0x%x armed=1\n",
+			h, slot, st, w0, va,
+			(u32)(slot * SVC_DDX_NOTIFY_SIZE), get, put);
 		memset(nw, 0, sizeof(nw));
 		memcpy(nw, &ts, sizeof(ts));
 		if (svc_write_ap(vgpu, pa, notifier_as, nw, sizeof(nw)))
@@ -33925,15 +33918,14 @@ static int svc_ddx_notif_complete_armed(struct nv_vgpu_device *vgpu, u32 h,
 			continue;
 		done++;
 		svc_ddx_kick_notif_n++;
-		if (svc_ddx_kick_notif_n <= 64 ||
-		    !(svc_ddx_kick_notif_n & 1023))
-			pr_warn("vgsp-gr: DDX-NOTIF-AUTH h=0x%x push=0x%llx slot=%d pa=0x%llx (armed 0x8000 -> 0; engine-fetch witness)\n",
-				h, push_va, slot, pa);
+		pr_warn("vgsp-gr: DDX-NOTIF-AUTH h=0x%x push=0x%llx chosen slot=%d va=0x%llx off=0x%x get=0x%x put=0x%x (armed 0x8000 -> 0; engine-fetch witness)\n",
+			h, push_va, slot, va,
+			(u32)(slot * SVC_DDX_NOTIFY_SIZE), get, put);
 	}
 	if (!done)
-		pr_info_ratelimited("vgsp-gr: DDX-NOTIF-NONE h=0x%x push=0x%llx reason=no-armed armed=0x%08x capture=0x%llx page=0x%llx\n",
-				    h, push_va, armed, captured_va,
-				    notifier_pa);
+		pr_info_ratelimited("vgsp-gr: DDX-NOTIF-NONE h=0x%x push=0x%llx reason=no-armed n_armed=%u armed_lo=0x%08x base=0x%llx page=0x%llx get=0x%x put=0x%x\n",
+				    h, push_va, n_armed, armed_lo, base_va,
+				    notifier_pa, get, put);
 	else
 		gsp_rm_post_channel_event(vgpu, h);
 	return done;
@@ -42939,6 +42931,10 @@ struct svc_fwd_req {
 	bool gr_ddx_rel_valid;
 	u64 gr_ddx_rel_pa;
 	u32 gr_ddx_rel_ap;
+	u32 gr_ddx_h_vaspace;
+	u64 gr_notify_base_va;
+	u32 gr_ddx_get;
+	u32 gr_ddx_put;
 	unsigned long gr_fill_jiffies;
 	u32 gr_h_object;
 	u32 gr_dropped;		/* GRFIX: pages the fill's last pass could not
@@ -44790,48 +44786,81 @@ static u32 svc_ddx_rel_auth_n;
 
 static void svc_ddx_release_author(struct nv_vgpu_device *vgpu)
 {
-	u64 pa;
-	u32 ap, off, cur = 0, back = 0, pay;
+	u64 pa = 0, addr = 0, page;
+	u32 ap = SVC_APERTURE_SYS, off, cur = 0, back = 0, pay;
+	const char *src = "channel-vas";
 
 	if (!svc_fwd_req.gr_ddx_rel || svc_fwd_req.gr_ddx_rel_done)
 		return;
-	if (!svc_fwd_req.gr_ddx_rel_valid) {
-		svc_fwd_req.gr_ddx_rel_done = true;
-		pr_warn("vgsp-gr: DDX-REL-AUTH h=0x%x push=0x%llx rel=0x%llx pay=0x%x skip reason=no-channel-vas-page\n",
-			svc_fwd_req.gr_h_object, svc_fwd_req.gr_push_va,
-			svc_fwd_req.gr_rel_va, svc_fwd_req.gr_rel_payload);
-		return;
-	}
-	pa = svc_fwd_req.gr_ddx_rel_pa;
-	ap = svc_fwd_req.gr_ddx_rel_ap;
-	off = (u32)(svc_fwd_req.gr_rel_va & (SEMA_PAGE_SIZE - 1));
 	pay = svc_fwd_req.gr_rel_payload;
-	if (svc_read_ap(vgpu, pa + off, ap, &cur, sizeof(cur))) {
-		pr_warn("vgsp-gr: DDX-REL-AUTH h=0x%x push=0x%llx rel=0x%llx pay=0x%x pa=0x%llx read-failed\n",
+	off = (u32)(svc_fwd_req.gr_rel_va & (SEMA_PAGE_SIZE - 1));
+	page = svc_fwd_req.gr_rel_va & ~(u64)(SEMA_PAGE_SIZE - 1);
+	if (svc_fwd_req.gr_ddx_rel_valid) {
+		pa = svc_fwd_req.gr_ddx_rel_pa;
+		ap = svc_fwd_req.gr_ddx_rel_ap;
+		addr = pa + off;
+	} else {
+		/*
+		 * r81: the fill-time channel-VAS walk is often too early
+		 * (the follower latches the tracker page seconds later).
+		 * Re-resolve now, on the engine-fetch edge: the channel VAS
+		 * first, then the generic resolver the fallback uses. Do not
+		 * latch done on a miss so the next caller can retry.
+		 */
+		u64 wpa = 0, gpa = 0;
+		int wap = SVC_APERTURE_SYS, gap = SVC_APERTURE_SYS;
+
+		if (svc_fwd_req.gr_ddx_h_vaspace &&
+		    !svc_walk_vas_by_handle(vgpu,
+					    svc_fwd_req.gr_ddx_h_vaspace,
+					    page, &wpa, &wap) && wpa) {
+			pa = wpa;
+			ap = wap;
+			addr = pa + off;
+		} else if (!svc_resolve_va(vgpu, svc_fwd_req.gr_rel_va,
+					   &gpa, &gap) && gpa) {
+			pa = gpa;
+			ap = gap;
+			addr = gpa;
+			src = "generic";
+		} else {
+			pr_warn("vgsp-gr: DDX-REL-AUTH h=0x%x push=0x%llx rel=0x%llx pay=0x%x skip reason=no-page vas=0x%x\n",
+				svc_fwd_req.gr_h_object,
+				svc_fwd_req.gr_push_va,
+				svc_fwd_req.gr_rel_va, pay,
+				svc_fwd_req.gr_ddx_h_vaspace);
+			return;
+		}
+		svc_fwd_req.gr_ddx_rel_pa = pa;
+		svc_fwd_req.gr_ddx_rel_ap = ap;
+		svc_fwd_req.gr_ddx_rel_valid = true;
+	}
+	if (svc_read_ap(vgpu, addr, ap, &cur, sizeof(cur))) {
+		pr_warn("vgsp-gr: DDX-REL-AUTH h=0x%x push=0x%llx rel=0x%llx pay=0x%x pa=0x%llx addr=0x%llx read-failed\n",
 			svc_fwd_req.gr_h_object, svc_fwd_req.gr_push_va,
-			svc_fwd_req.gr_rel_va, pay, pa);
+			svc_fwd_req.gr_rel_va, pay, pa, addr);
 		return;
 	}
 	if (cur >= pay) {
 		svc_fwd_req.gr_ddx_rel_done = true;
-		pr_info("vgsp-gr: DDX-REL-AUTH h=0x%x push=0x%llx rel=0x%llx pay=0x%x pa=0x%llx cur=0x%x already (forward-only; client word at/ahead)\n",
+		pr_info("vgsp-gr: DDX-REL-AUTH h=0x%x push=0x%llx rel=0x%llx pay=0x%x pa=0x%llx addr=0x%llx cur=0x%x already src=%s (forward-only; client word at/ahead)\n",
 			svc_fwd_req.gr_h_object, svc_fwd_req.gr_push_va,
-			svc_fwd_req.gr_rel_va, pay, pa, cur);
+			svc_fwd_req.gr_rel_va, pay, pa, addr, cur, src);
 		return;
 	}
-	if (svc_write_ap(vgpu, pa + off, ap, &pay, sizeof(pay)) ||
-	    svc_read_ap(vgpu, pa + off, ap, &back, sizeof(back)) ||
+	if (svc_write_ap(vgpu, addr, ap, &pay, sizeof(pay)) ||
+	    svc_read_ap(vgpu, addr, ap, &back, sizeof(back)) ||
 	    back != pay) {
-		pr_warn("vgsp-gr: DDX-REL-AUTH h=0x%x push=0x%llx rel=0x%llx pay=0x%x pa=0x%llx cur=0x%x back=0x%x write/readback-failed\n",
+		pr_warn("vgsp-gr: DDX-REL-AUTH h=0x%x push=0x%llx rel=0x%llx pay=0x%x pa=0x%llx addr=0x%llx cur=0x%x back=0x%x write/readback-failed\n",
 			svc_fwd_req.gr_h_object, svc_fwd_req.gr_push_va,
-			svc_fwd_req.gr_rel_va, pay, pa, cur, back);
+			svc_fwd_req.gr_rel_va, pay, pa, addr, cur, back);
 		return;
 	}
 	svc_fwd_req.gr_ddx_rel_done = true;
 	svc_ddx_rel_auth_n++;
-	pr_warn("vgsp-gr: DDX-REL-AUTH h=0x%x push=0x%llx rel=0x%llx pay=0x%x pa=0x%llx cur=0x%x back=0x%x src=channel-vas n=%u (engine-fetch witness + magic QMD; release authored)\n",
+	pr_warn("vgsp-gr: DDX-REL-AUTH h=0x%x push=0x%llx rel=0x%llx pay=0x%x pa=0x%llx addr=0x%llx cur=0x%x back=0x%x src=%s n=%u (engine-fetch witness + magic QMD; release authored)\n",
 		svc_fwd_req.gr_h_object, svc_fwd_req.gr_push_va,
-		svc_fwd_req.gr_rel_va, pay, pa, cur, back,
+		svc_fwd_req.gr_rel_va, pay, pa, addr, cur, back, src,
 		svc_ddx_rel_auth_n);
 	gsp_rm_post_channel_event_force(vgpu, svc_fwd_req.gr_h_object);
 }
@@ -44957,7 +44986,9 @@ static void svc_fwd_outcome_check(struct nv_vgpu_device *vgpu)
 				vgpu, svc_fwd_req.gr_h_object,
 				svc_fwd_req.gr_notifier_pa,
 				svc_fwd_req.gr_notifier_as,
-				svc_fwd_req.gr_notify2d_va,
+				svc_fwd_req.gr_notify_base_va,
+				svc_fwd_req.gr_ddx_get,
+				svc_fwd_req.gr_ddx_put,
 				svc_fwd_req.gr_push_va);
 		else
 			pr_info_ratelimited("vgsp-gr: DDX-NOTIF-NONE h=0x%x push=0x%llx reason=no-class2d (not a DDX lane)\n",
@@ -49526,6 +49557,11 @@ static int svc_gr_req_fill(struct nv_vgpu_device *vgpu,
 	svc_fwd_req.gr_ddx_rel_valid = false;
 	svc_fwd_req.gr_ddx_rel_pa = 0;
 	svc_fwd_req.gr_ddx_rel_ap = SVC_APERTURE_SYS;
+	svc_fwd_req.gr_ddx_h_vaspace = ch->h_vaspace;
+	svc_fwd_req.gr_notify_base_va = ch->notify2d_va ?
+		(ch->notify2d_va & ~(u64)(SEMA_PAGE_SIZE - 1)) : 0;
+	svc_fwd_req.gr_ddx_get = (u32)ch->last_get;
+	svc_fwd_req.gr_ddx_put = ch->put_prev;
 	svc_fwd_req.gr_notifier_pa = ch->notifier_pa;
 	svc_fwd_req.gr_notifier_as = ch->notifier_as;
 	svc_fwd_req.gr_notify2d_va = ch->notify2d_va;
