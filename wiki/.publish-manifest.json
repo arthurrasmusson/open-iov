@@ -64,11 +64,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24263,
-  "old_revid": 24251,
-  "source_sha": "ce8581fae44e85b6",
-  "summary": "2026-11-20 status refresh: CUDA battery gate closed (two-boot accept + live t/03); X/GLX FPS wall named (direct-GL client-ring launch, GP_GET frozen); DDX pair/fast-path commits; STATE-CURRENT snapshot",
-  "timestamp": "2026-11-20T16:33:13Z",
+  "new_revid": 24275,
+  "old_revid": 24263,
+  "source_sha": "050fb8c68ceca8c5",
+  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
+  "timestamp": "2026-11-20T20:42:39Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24259,
-  "old_revid": 24248,
-  "source_sha": "990d1c27500722a5",
-  "summary": "2026-11-20 status refresh: CUDA battery gate closed (two-boot accept + live t/03); X/GLX FPS wall named (direct-GL client-ring launch, GP_GET frozen); DDX pair/fast-path commits; STATE-CURRENT snapshot",
-  "timestamp": "2026-11-20T16:33:07Z",
+  "new_revid": 24271,
+  "old_revid": 24259,
+  "source_sha": "0e7c4c8e5ac1d280",
+  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
+  "timestamp": "2026-11-20T20:42:31Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -190,11 +190,11 @@
  },
  "Main Page": {
   "file": "Main-Page.wiki",
-  "new_revid": 24267,
-  "old_revid": 24255,
-  "source_sha": "353a72c6ade3ca87",
-  "summary": "2026-11-20 status refresh: CUDA battery gate closed; X/GLX FPS wall named (direct-GL client-ring launch, GP_GET frozen)",
-  "timestamp": "2026-11-20T16:33:22Z",
+  "new_revid": 24279,
+  "old_revid": 24267,
+  "source_sha": "b0144d42e0996683",
+  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
+  "timestamp": "2026-11-20T20:42:45Z",
   "title": "Main Page"
  },
  "MediaWiki:Sidebar": {
@@ -226,11 +226,11 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24260,
-  "old_revid": 24247,
-  "source_sha": "f8d14dfcb97b20d5",
-  "summary": "2026-11-20 status refresh: CUDA battery gate closed (two-boot accept + live t/03); X/GLX FPS wall named (direct-GL client-ring launch, GP_GET frozen); DDX pair/fast-path commits; STATE-CURRENT snapshot",
-  "timestamp": "2026-11-20T16:33:09Z",
+  "new_revid": 24272,
+  "old_revid": 24260,
+  "source_sha": "8cb49b3607985907",
+  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
+  "timestamp": "2026-11-20T20:42:32Z",
   "title": "OpenGL"
  },
  "Performance": {
@@ -244,38 +244,38 @@
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 24266,
-  "old_revid": 24254,
-  "source_sha": "cbb975dcb601e312",
-  "summary": "2026-11-20 status refresh: CUDA battery gate closed (two-boot accept + live t/03); X/GLX FPS wall named (direct-GL client-ring launch, GP_GET frozen); DDX pair/fast-path commits; STATE-CURRENT snapshot",
-  "timestamp": "2026-11-20T16:33:18Z",
+  "new_revid": 24278,
+  "old_revid": 24266,
+  "source_sha": "855efe9959cfed9e",
+  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
+  "timestamp": "2026-11-20T20:42:43Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24257,
-  "old_revid": 24245,
-  "source_sha": "1ac0f77f82f1d49f",
-  "summary": "2026-11-20 status refresh: CUDA battery gate closed (two-boot accept + live t/03); X/GLX FPS wall named (direct-GL client-ring launch, GP_GET frozen); DDX pair/fast-path commits; STATE-CURRENT snapshot",
-  "timestamp": "2026-11-20T16:33:04Z",
+  "new_revid": 24269,
+  "old_revid": 24257,
+  "source_sha": "7880857883d82482",
+  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
+  "timestamp": "2026-11-20T20:42:28Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24258,
-  "old_revid": 24246,
-  "source_sha": "03c6595c657ae517",
-  "summary": "2026-11-20 status refresh: CUDA battery gate closed (two-boot accept + live t/03); X/GLX FPS wall named (direct-GL client-ring launch, GP_GET frozen); DDX pair/fast-path commits; STATE-CURRENT snapshot",
-  "timestamp": "2026-11-20T16:33:06Z",
+  "new_revid": 24270,
+  "old_revid": 24258,
+  "source_sha": "1e5f0117c3efb8f7",
+  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
+  "timestamp": "2026-11-20T20:42:29Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24256,
-  "old_revid": 24244,
-  "source_sha": "dd5836475457ea8b",
-  "summary": "2026-11-20 status refresh: CUDA battery gate closed (two-boot accept + live t/03); X/GLX FPS wall named (direct-GL client-ring launch, GP_GET frozen); DDX pair/fast-path commits; STATE-CURRENT snapshot",
-  "timestamp": "2026-11-20T16:33:02Z",
+  "new_revid": 24268,
+  "old_revid": 24256,
+  "source_sha": "d46c01996308c927",
+  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
+  "timestamp": "2026-11-20T20:42:26Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -289,11 +289,11 @@
  },
  "System Overview": {
   "file": "System-Overview.wiki",
-  "new_revid": 24264,
-  "old_revid": 24252,
-  "source_sha": "618b63dbd144c800",
-  "summary": "2026-11-20 status refresh: CUDA battery gate closed (two-boot accept + live t/03); X/GLX FPS wall named (direct-GL client-ring launch, GP_GET frozen); DDX pair/fast-path commits; STATE-CURRENT snapshot",
-  "timestamp": "2026-11-20T16:33:14Z",
+  "new_revid": 24276,
+  "old_revid": 24264,
+  "source_sha": "c79bba1289ab9c40",
+  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
+  "timestamp": "2026-11-20T20:42:40Z",
   "title": "System Overview"
  },
  "Template:About message": {
@@ -325,11 +325,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24261,
-  "old_revid": 24249,
-  "source_sha": "7db6160f2eeda762",
-  "summary": "2026-11-20 status refresh: CUDA battery gate closed (two-boot accept + live t/03); X/GLX FPS wall named (direct-GL client-ring launch, GP_GET frozen); DDX pair/fast-path commits; STATE-CURRENT snapshot",
-  "timestamp": "2026-11-20T16:33:10Z",
+  "new_revid": 24273,
+  "old_revid": 24261,
+  "source_sha": "fc39f66442faafd1",
+  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
+  "timestamp": "2026-11-20T20:42:34Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
@@ -343,20 +343,20 @@
  },
  "The Host Module (vgsp.ko)": {
   "file": "Host-Module.wiki",
-  "new_revid": 24265,
-  "old_revid": 24253,
-  "source_sha": "ea6ec572b2b948da",
-  "summary": "2026-11-20 status refresh: CUDA battery gate closed (two-boot accept + live t/03); X/GLX FPS wall named (direct-GL client-ring launch, GP_GET frozen); DDX pair/fast-path commits; STATE-CURRENT snapshot",
-  "timestamp": "2026-11-20T16:33:16Z",
+  "new_revid": 24277,
+  "old_revid": 24265,
+  "source_sha": "fb06afd9e9551d44",
+  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
+  "timestamp": "2026-11-20T20:42:42Z",
   "title": "The Host Module (vgsp.ko)"
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 24262,
-  "old_revid": 24250,
-  "source_sha": "fc263811317cb3ec",
-  "summary": "2026-11-20 status refresh: CUDA battery gate closed (two-boot accept + live t/03); X/GLX FPS wall named (direct-GL client-ring launch, GP_GET frozen); DDX pair/fast-path commits; STATE-CURRENT snapshot",
-  "timestamp": "2026-11-20T16:33:12Z",
+  "new_revid": 24274,
+  "old_revid": 24262,
+  "source_sha": "48255a4c74be4fa8",
+  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
+  "timestamp": "2026-11-20T20:42:36Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {

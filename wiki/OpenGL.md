@@ -12,7 +12,7 @@
 > [`../docs/03-architecture/02-guest-stack-and-cudasw.md`](../docs/03-architecture/02-guest-stack-and-cudasw.md)
 > (the guest stack). The docs tree wins on disagreement.
 
-Status: 2026-11-20, tree `master @ f8942390`. Tags: `[live]` observed with the
+Status: 2026-11-20, tree `master @ 3f34d58a`. Tags: `[live]` observed with the
 stock guest driver; `[wip]` partial; `[wall]` current blocker; `[target]`
 defined success state.
 
@@ -74,7 +74,7 @@ Rated honestly, against the milestone ladder in the plan:
 | X server initialises on the emulated vGPU (driver push-DMA sanity test, ScreenInit) | `[live]` |
 | nvidia-modeset/NvKms registers (`/dev/dri/card0`, `renderD128`, `fb0`); `nvidia-smi -L` enumerates | `[live]` (campaign configuration) |
 | `glxinfo -B` reports the NVIDIA renderer (OpenGL 4.6.0, driver 570.144, direct rendering) | `[live]` |
-| The stock GLX path brings up on a good boot: `glxinfo -B` returns OpenGL 4.6.0 with direct rendering; the current direct-GL stack measures **0.255 FPS** in `glxgears` (r64-r71), not the older ~520 FPS figure | `[live]` |
+| The stock GLX path brings up on a good boot: `glxinfo -B` returns OpenGL 4.6.0 with direct rendering; the current direct-GL stack measures **0.255 FPS** in `glxgears` (r64-r72), not the older ~520 FPS figure | `[live]` |
 | The X driver's RC-watchdog channel registers and its notifier is authored | `[live]` |
 | X green on attempt 1 in three consecutive cycles (`ebf3130f`) | `[live]` |
 | GSP event-IRQ fix wakes the guest poll; glxgears completes swaps | `[live]` |
@@ -112,7 +112,7 @@ Rated honestly, against the milestone ladder in the plan:
 | Guest GL submission crossed (late 11-16): offscreen SDL EGL/GBM shim (`GZ_EGL`) gives GZDoom a real NVIDIA GL context without Xorg/DDX (`GL_RENDERER: NVIDIA GeForce RTX 2080 SUPER/PCIe/SSE2`, `GL_VERSION: 4.6.0 NVIDIA 570.144`; no llvmpipe) | `[live]` |
 | Real GZDoom draw decoded and admitted: 12068 B window at push `0x402f9d8`, op=4 IMMD CALL to method `0x3800` (`imm=0xd48`) plus slots 44/57/58 (`0x3960/0x39c8/0x39d0`), no `0x3910/0x3914`; marker recognition, bind-free admission, draw-chunk-first, verbatim chunk replay (`3D chunk launch ... draw=1`) | `[live]` |
 | `CALL(0)` executes without trapping: immediate resolved as an IR address through client SA[0] then golden (`MME-CALL-RESOLVE`), not-resident calls elided (`MME-CALL-UNMAPPED ... reason=not-resident`); c1026/c1027 entered the captured macro (`macro-status=00000004`, mpc 0->4), first DS with real stage data (`DS-FAST2 ds_after=83044206 stage=015e0900,015e0a00,015c0400`); trap `0x80001528` decoded as a sticky TRAPPED_ADDR latch, not a cause/PC | `[live]` |
-| The GL pixel gate, closed 2026-11-18 (`b5a68b9a`): the first clear/CALL(0)-bearing window is archived and replayed (`GL-WIN-SELECT keep ... clear=0 call0=1 win=369 alias_gen=1`), the engine clear stores red on the guest surface (`OUT-UNCH ... guest=ff0000ff`), the readback fence is delivered with the copy (measured wait 11.03-11.05 s -> 2.3-7.2 ms), and the CE D2H copy's source VA is adopted as the readback surface (`RB-SURF adopt`, `RB-SNAP armed ... first0=ff0000ff`); two consecutive boots read `GL_FRAME nonblack=291840 px0=(255,0,0)` and live `t/04` is green (`EXPECT_GL_PIXELS=closed`); re-verified in r27e/r28d/r29c/r31b | `[live]` |
+| The GL pixel gate, closed 2026-11-18 (`b5a68b9a`): the first clear/CALL(0)-bearing window is archived and replayed (`GL-WIN-SELECT keep ... clear=0 call0=1 win=369 alias_gen=1`), the engine clear stores red on the guest surface (`OUT-UNCH ... guest=ff0000ff`), the readback fence is delivered with the copy (measured wait 11.03-11.05 s -> 2.3-7.2 ms), and the CE D2H copy's source VA is adopted as the readback surface (`RB-SURF adopt`, `RB-SNAP armed ... first0=ff0000ff`); two consecutive boots read `GL_FRAME nonblack=291840 px0=(255,0,0)` and live `t/04` was green on that proof (`EXPECT_GL_PIXELS=closed`); the latest full run is red on the readback pin/copy race | `[live]` |
 | Per-draw MME macro body capture (research path, no longer on the pixel critical path): never captured (the prelude carries only the 12 setup macros; `0xd48` is a length/argument); the synthetic golden body (`badf1201`) remains the wedge on a non-CALL(0) launch | `[wip]` |
 | GZDoom video via the guest **software GL** path (Mesa llvmpipe): four byte-verified files (22 s flight + 18 s orbit, 640x480/1280x960, 30 fps) — a guaranteed-quality deliverable, **not** a vGPU rendering claim | `[live]` (software path) |
 | Pack-completion and shallow-boot lotteries gate the deterministic release (throughput limiters) | `[wip]` |
@@ -140,7 +140,7 @@ mdevs), M-GL6 (split-screen video). The project sits **between M-GL1 and
 M-GL2, with M-GL2's off-screen half proven**: the display/KMS stack registers,
 X and the stock GLX path bring up on a good boot (`glxinfo -B` OpenGL 4.6.0
 direct; the current direct-GL stack measures 0.255 FPS in `glxgears`,
-r64-r71), the DDX/X-stability walls were closed (X green for
+r64-r72), the DDX/X-stability walls were closed (X green for
 more than 10 minutes), the direct-GL ring/USERD machinery is hardened, and the
 GPU-rendered pbuffer path produced non-black animated frames and captured
 videos (45.4 s and 50 s). Captured GL sections now execute on the engine, and
@@ -203,29 +203,31 @@ red on the guest surface; the readback no longer guesses the X-screen span
 but adopts the CE D2H copy's source VA as the readback surface, with a
 generation-pinned snapshot and a fence delivered with the copy (the driver's
 ~11 s wait fell to 2.3-7.2 ms in the measured boots). Two consecutive boots
-read `GL_FRAME nonblack=291840 px0=(255,0,0)`, live `t/04` is green, and
-`EXPECT_GL_PIXELS=closed`; the gate was re-verified on the later CUDA-side
-rounds. What remains is the **window/screen present**
-(glxgears' window is black and a window draw can wedge X), X start speed
-(the per-boot X first-generation lottery), and the boot lottery where the
+read `GL_FRAME nonblack=291840 px0=(255,0,0)`, live `t/04` was green on that
+proof, and `EXPECT_GL_PIXELS=closed` remains set (re-confirmed by the r62b
+two-boot proof; the latest full run is red on the readback pin/copy race).
+What remains is the **X/GLX frame rate** (0.255 FPS; the PBDMA fetch and
+release are proven, the draw still stores 0 pages and faults `Illegal
+Instruction Encoding`, and X/GLX bring-up is a lottery).
 engine stores after the guest's read. A GZDoom video was separately delivered
 through the guest's **software GL** path (Mesa llvmpipe) as a
 guaranteed-quality deliverable; it is not a vGPU rendering claim.
 
 **Current wall (2026-11-20): the X/GLX frame rate.** `glxgears` measures
-0.255 FPS on the direct-GL stack (r64-r71). The X/DDX completion edge is fixed
-(`8a66919e`: `GR-REL-PAIR` plus a cross-channel fair-share), and the DDX
-launch retirement was cut from ~2.5 s to a 10-18 ms read-only fast path
-(`f8942390`; per-launch p50 221 ms), but FPS did not move. r69 named the real
-wall: the direct-GL client-ring launch (`h=0xbeef0100`, `push=0x400108c`,
-59580 B) has no QMD module-sem word, and r71 showed the PBDMA never fetches it
-(`GP_GET` frozen while `GP_PUT` advances), so the channel release lands
-seconds late and the r70 fetch-gated author patch was disproven. The X/GLX
-bring-up also remains a lottery: a hung GLX client blocks in `poll()` on an
-unsignalled dma-fence `sync_file`, and a DDX channel-idle timeout kills DMA
-init and Xorg exits. Chrome 158 is installed in the guest (158.0.8127.36) but
-reports no GPU while headless; `chrome://gpu` on a healthy X desktop is the
-gate.
+0.255 FPS on the direct-GL stack (r64-r72). r72b corrected the earlier r71
+diagnosis: the PBDMA fetches the direct-GL client-ring launch
+(`h=0xbeef0100`, `push=0x400108c`, 59580 B) in ~1 ms and the engine writes
+the channel release; the floor was host-side — the debug-only forensic MME
+spin (2.8 s) plus the host no-write retirement wait (~2.45 s when the window
+stores 0 of 1024 tracked pages). r73's beef read-only election cuts the
+retire wait (1337 -> 12 ms, post 1118 -> 52 ms), and r75 mirrors the VTG
+program image into the win0 shadow (`3f34d58a`); the remaining blockers are
+the draw's zero stores plus the engine `Illegal Instruction Encoding` fault.
+The X/GLX bring-up also remains a lottery: a hung GLX client blocks in
+`poll()` on an unsignalled dma-fence `sync_file`, and a DDX channel-idle
+timeout kills DMA init and Xorg exits. Chrome 158 is installed in the guest
+(158.0.8127.36) but reports no GPU while headless; `chrome://gpu` on a
+healthy X desktop is the gate.
 
 ## 6. What is not claimed
 
@@ -247,7 +249,7 @@ gate.
   proves the client's GL init and the direct-GL GR lane, not the game loop or
   a presented frame.
 * No frame-rate **claim**: the one measured number is the current X/GLX floor
-  (`glxgears` 0.255 FPS, r64-r71), reported as a wall measurement, not as a
+  (`glxgears` 0.255 FPS, r64-r72), reported as a wall measurement, not as a
   performance result. The 60 fps target is not met.
 
 ## 7. Related pages

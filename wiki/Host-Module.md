@@ -6,7 +6,7 @@
 > source: [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md);
 > the docs tree wins on disagreement with this page.
 >
-> Status: 2026-11-20, tree `master @ f8942390`. Tags: `[live]` observed with
+> Status: 2026-11-20, tree `master @ 3f34d58a`. Tags: `[live]` observed with
 > the stock guest driver; `[wip]` demonstrated live, being productized;
 > `[gated]` implemented default-off behind supervised gates; `[wall]` known
 > blocking limit; `[target]` designed, not built; `[planned]` roadmap.
@@ -131,7 +131,7 @@ animated frames per run and captured videos (45.4 s and 50 s), the RM
 write-lock holder (Xorg in the DDX vidheap scrub wait) is fixed
 (`df6e71bb`), X and the stock GLX path bring up on a good boot (`glxinfo -B`
 returns OpenGL 4.6.0 direct rendering; the current direct-GL stack measures
-0.255 FPS in `glxgears`, r64-r71, not the older ~520 FPS figure), the X
+0.255 FPS in `glxgears`, r64-r72, not the older ~520 FPS figure), the X
 DDX/ScreenInit stability walls are closed (X green >10 minutes), and the
 direct-GL ring/VAS and USERD machinery is
 hardened (verified page-directory discovery, eager push pins,
@@ -159,13 +159,19 @@ offscreen EGL/GBM shim gives GZDoom a real NVIDIA GL context without
 Xorg/DDX, the real op=4 `CALL(0)` `0x3800` draw is admitted and replayed,
 `CALL(0)` executes its captured macro without trapping (the immediate
 resolves through client SA[0] then golden; not-resident calls are elided),
-and the first DS with real stage data is reached. The remaining gate is the
-client's per-draw MME macro body, never captured (the prelude carries only
-the 12 setup macros; the draw push has no `0x114/0x11c`), with the synthetic
-golden body the surviving wedge (`badf1201`). The next work is that macro
-body, then the vertex/store and the window/screen present; the vGPU path
-still stores nothing (`wrote=0`, `px0=0`) and the window stays black or
-wedges X. A GZDoom video was separately delivered through the guest's
+and the first DS with real stage data is reached. The **GL pixel gate then
+closed on 2026-11-18** (`b5a68b9a`) without the per-draw MME macro body: the
+first clear/CALL(0)-bearing window is archived and replayed, the engine clear
+stores red on the guest surface, and the CE readback follows the copy's
+source VA with a generation-pinned snapshot (two consecutive boots
+`GL_FRAME nonblack=291840`; live `t/04` was green on that proof, red on the
+readback pin/copy race in the latest full run). The current wall is the
+X/GLX frame rate (0.255 FPS): r72b proved the PBDMA fetch and the engine
+release, the floor was the debug-only forensic MME spin plus the host
+no-write retirement wait, r73's beef election cuts the retire wait, and r75
+(`3f34d58a`) mirrors the VTG program image into the win0 shadow; the draw
+still stores 0 pages and faults `Illegal Instruction Encoding`. A GZDoom
+video was separately delivered through the guest's
 **software GL** path (Mesa llvmpipe) as a guaranteed-quality deliverable; it
 is not a vGPU rendering claim.
 

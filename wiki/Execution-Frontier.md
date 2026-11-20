@@ -14,7 +14,7 @@
 > [`../docs/04-implementation/03-execution-frontier.md`](../docs/04-implementation/03-execution-frontier.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-20, tree `master @ f8942390`.
+Status: 2026-11-20, tree `master @ 3f34d58a`.
 Tags: `[live]` observed; `[wip]` partial; `[wall]` current blocker; theories
 are labelled as such.
 
@@ -79,7 +79,9 @@ consecutive clean-boot `guest-accept --cuda` runs printed `MAIL` correct,
 green (`artifacts/acceptance/20261119T225057Z`: `# cuda: 4 assertions, 0
 failed`, `GUEST_ACCEPT_RESULT pass`; `EXPECT_CUDA_BATTERY=closed`). The gate
 was re-proven in r63 (two consecutive clean-boot t/03 greens) and in later
-rounds (r67d, r68b-t03). The wall was crossed by a sequence of bounded
+rounds (r67d, r68b-t03). The latest full acceptance run (2026-11-20 19:49Z)
+is red on the known UVM/GR-wait lottery (`victory_mail rc=1`, 205 s), so the
+gate is not yet every-boot green. The wall was crossed by a sequence of bounded
 root causes, not one change: the CE rings resolved from content
 (`36cbfe66`), the channel-VAS tracker wrap (`47c849a0`), GR ring pairing
 (`3be286ac`), the CE pool layout (`d7d2164e`), the GR ctx-init semaphores
@@ -119,7 +121,7 @@ runs a different engine workload. The display and GL stacks now run end to
 end in the guest: the emulated display engine serves the modeset push buffers,
 nvidia-modeset/NvKms registers (`/dev/dri`), X settles, and the stock NVIDIA
 GLX path brings up on a good boot (`glxinfo -B` OpenGL 4.6.0 direct; the
-current direct-GL stack measures 0.255 FPS in `glxgears`, r64-r71). The X
+current direct-GL stack measures 0.255 FPS in `glxgears`, r64-r72). The X
 DDX waits are fixed and its 3D
 replay executes; the **first non-black GPU-rendered output** landed: a
 pbuffer probe returns `pixel=ff0000ff`, the off-screen path produced 500/500
@@ -184,10 +186,13 @@ replayed, the engine's clear stores red on the guest surface, and the client's
 CE readback follows the copy's source VA with a generation-pinned snapshot
 and a fence delivered with the copy (the measured ~11 s wait fell to
 2.3-7.2 ms). Two consecutive boots read `GL_FRAME nonblack=291840
-px0=(255,0,0)`, live `t/04` is green, and `EXPECT_GL_PIXELS=closed`; the
-proof frame is `r23j-artifact/`. What remains is the **window/screen
-present** (glxgears' window is black and a window draw can wedge X), X start
-speed, and the boot lottery. A GZDoom video was separately delivered
+px0=(255,0,0)`, live `t/04` was green on that proof, and
+`EXPECT_GL_PIXELS=closed` remains set (re-confirmed by the r62b two-boot
+proof; the latest full run is red on the readback pin/copy race); the
+proof frame is `r23j-artifact/`. What remains is the **X/GLX frame rate**
+(0.255 FPS; the PBDMA fetch and release are proven, the draw still stores 0
+pages and faults `Illegal Instruction Encoding`, and X/GLX bring-up is a
+lottery). A GZDoom video was separately delivered
 through the guest's **software GL** path (Mesa llvmpipe) as a
 guaranteed-quality deliverable; it is not a vGPU rendering claim. The guest Vulkan
 pipeline's inline-to-memory upload arm is its gap. The full picture lives on
@@ -234,19 +239,19 @@ boots.
 ## 5. The clear issues (ranked)
 
 **Current wall (2026-11-20) — the X/GLX speed gate.** The compute battery gate
-is closed; the open gate is graphics. `glxgears` measures 0.255 FPS (r64-r71)
-on the direct-GL stack. The DDX completion edge is fixed and committed
-(`8a66919e`: `GR-REL-PAIR` authorship plus a bounded cross-channel
-fair-share) and the DDX launch retirement was cut from ~2.5 s to 10-18 ms
-(`f8942390`; per-launch p50 221 ms), but the frame rate did not move. r69
-located the wall in the direct-GL client-ring launch (`h=0xbeef0100`,
-`push=0x400108c`, 59580 B): it has no QMD module-sem word (`qmd_rel=0`), and
-its channel release `0xc0ffee02` lands only seconds later. r70's fetch-gated
-host author was disproven by r71: `GP_GET` stays frozen while `GP_PUT`
-advances, so the PBDMA never fetches the launch and no release word can
-legitimately be authored. The X/GLX bring-up also remains a lottery: a hung
-GLX client blocks in `poll()` on an unsignalled dma-fence `sync_file`, and a
-DDX channel-idle timeout leads to `Failed to initialize DMA` and Xorg exit.
+is closed; the open gate is graphics. `glxgears` measures 0.255 FPS (r64-r72)
+on the direct-GL stack. r72b corrected the earlier r71 diagnosis: the PBDMA
+fetches the direct-GL client-ring launch (`h=0xbeef0100`, `push=0x400108c`,
+59580 B) in ~1 ms and the engine writes the channel release; the floor was
+host-side — the debug-only forensic MME spin (2.8 s) plus the host no-write
+retirement wait (~2.45 s when the window stores 0 of 1024 tracked pages).
+r73's beef read-only election cuts the retire wait (1337 -> 12 ms, post
+1118 -> 52 ms), and r75 mirrors the VTG program image into the win0 shadow
+(`3f34d58a`); the remaining blockers are the draw's zero stores plus the
+engine `Illegal Instruction Encoding` fault. The X/GLX bring-up also remains
+a lottery: a hung GLX client blocks in `poll()` on an unsignalled dma-fence
+`sync_file`, and a DDX channel-idle timeout leads to `Failed to initialize
+DMA` and Xorg exit.
 
 **Issue A — the staged-transfer class.** Multi-megabyte transfers between
 guest memory and device memory are under repair: some large multi-chunk
@@ -264,29 +269,33 @@ CUDA guests is in progress.
 
 **Issue D — the graphics speed frontier.** The guest GL readback pixel gate
 closed on 2026-11-18, and the host-side draw chain is proven; the current
-wall is the **X/GLX frame rate**: `glxgears` measures 0.255 FPS (r64-r71).
-The X/DDX completion edge is fixed (`8a66919e`) and the DDX launch retirement
-was cut from ~2.5 s to a 10-18 ms read-only fast path (`f8942390`), yet FPS
-did not move. r69 named the real wall — the direct-GL client-ring launch
-(`h=0xbeef0100`, `push=0x400108c`, 59580 B) — and r71 proved the PBDMA never
-fetches it (`GP_GET` frozen while `gp_put` advances), so the channel release
-lands seconds late and the r70 fetch-gated author patch was disproven. A
-parallel lottery remains in X/GLX bring-up: a hung GLX client blocks in
-`poll()` on an unsignalled dma-fence `sync_file`, and a DDX channel-idle
-timeout kills DMA init and Xorg. A GZDoom video was separately delivered
-through the guest's **software GL** path (Mesa llvmpipe) as a
+wall is the **X/GLX frame rate**: `glxgears` measures 0.255 FPS (r64-r72).
+r72b corrected the r71 diagnosis — the PBDMA fetches the direct-GL client-ring
+launch (`h=0xbeef0100`, `push=0x400108c`, 59580 B) in ~1 ms and the engine
+writes the channel release; the floor was the debug-only forensic MME spin
+(2.8 s) plus the host no-write retirement wait (~2.45 s when the window
+stores 0 of 1024 pages). r73's beef read-only election cuts the retire wait
+(1337 -> 12 ms) and r75 mirrors the VTG program image into the win0 shadow
+(`3f34d58a`); the draw still stores 0 pages and faults `Illegal Instruction
+Encoding`. A parallel lottery remains in X/GLX bring-up: a hung GLX client
+blocks in `poll()` on an unsignalled dma-fence `sync_file`, and a DDX
+channel-idle timeout kills DMA init and Xorg. A GZDoom video was separately
+delivered through the guest's **software GL** path (Mesa llvmpipe) as a
 guaranteed-quality deliverable; it is not a vGPU rendering claim
 ([`Graphics-Execution.md`](Graphics-Execution.md)).
 
 ## 6. Lines of investigation (live)
 
-**Current work unit (2026-11-20):** stabilise X/GLX bring-up so a clean boot
-reliably reaches a real NVIDIA `glxinfo -B` and a `0xbeef0100` draw launch,
-then make the PBDMA consume that launch (r71: `GP_GET` frozen while `gp_put`
-advances) so the engine authors the channel release and the client's
-dma-fence `sync_file` can signal; `glxgears` must exceed 30 FPS on two
-consecutive clean boots before `EXPECT_X_DDX` flips. Keep the closed CUDA and
-GL gates green on the same builds.
+**Current work unit (2026-11-20):** make the beef draw write pixels: the
+PBDMA fetch and the channel release are proven (r72b), the zero-write retire
+wait is bounded (r73), and the program shadow now carries the VTG SASS (r75);
+the remaining blockers are the draw's zero stores plus the `Illegal
+Instruction Encoding` fault, and the X/GLX bring-up lottery. The
+draw-synth/RT0 admission, the RB-SNAP replay-on-arm ordering and the CUDA
+`victory_mail` UVM/GR-wait flake are the parallel closure campaigns.
+`glxgears` must exceed 30 FPS on two consecutive clean boots before
+`EXPECT_X_DDX` flips. Keep the closed CUDA and GL gates green on the same
+builds.
 
 1. **Repair the staged-transfer class** — the green clients
    stay the regression battery and must remain green throughout.
@@ -300,9 +309,11 @@ GL gates green on the same builds.
    output (`bad=0` + `STATUS OK`).
 5. **The graphics speed frontier** — the guest GL readback pixel gate is
    closed (2026-11-18, re-confirmed r62b/r63c), and the compute battery gate
-   is closed (2026-11-19). Next: make the PBDMA fetch the direct-GL
-   client-ring launch so the completion edge can signal (the current 0.255 FPS
-   wall), reduce the X/GLX bring-up lottery, and keep both closed gates green;
+   is closed (2026-11-19); the latest full acceptance run is red on the known
+   flake/race classes, so every-boot green is still the bar. Next: make the
+   beef draw store pixels (the PBDMA fetch and release are proven; the
+   zero-write retire wait is bounded; the program shadow carries the VTG
+   SASS), reduce the X/GLX bring-up lottery, and keep both closed gates green;
    the lanes, the walls and the milestone ladder are on
    [`Graphics-Execution.md`](Graphics-Execution.md).
 
