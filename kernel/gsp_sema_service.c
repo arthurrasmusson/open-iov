@@ -463,6 +463,9 @@ struct svc_channel {
 				 * is by this flag. */
 	u64	instance_pa;
 	u64	notifier_pa;	/* error notifier: NvNotification slots */
+	u64	notify_cand_pa[4];	/* r82: RM class-0x3e notifier pages */
+	u32	notify_cand_size[4];
+	u8	notify_cand_n;
 	u32	notifier_as;
 	u64	notified;	/* work-submit-token notifications completed */
 	/*
@@ -3335,6 +3338,18 @@ void gsp_sema_service_channel_add(const struct sema_channel_desc *desc)
 				desc->userd_pa >= 0x10000000ULL;
 		ch->instance_pa = desc->instance_pa;
 		ch->notifier_pa = desc->notifier_pa;
+	ch->notify_cand_n = desc->notifier_cand_n;
+	if (ch->notify_cand_n > 4)
+		ch->notify_cand_n = 4;
+	{
+		u32 ci;
+
+		for (ci = 0; ci < ch->notify_cand_n; ci++) {
+			ch->notify_cand_pa[ci] = desc->notifier_cand_pa[ci];
+			ch->notify_cand_size[ci] =
+				desc->notifier_cand_size[ci];
+		}
+	}
 		ch->notifier_as = desc->notifier_as ? desc->notifier_as
 						    : SVC_APERTURE_SYS;
 		if (same) {
@@ -33865,71 +33880,6 @@ static void svc_ddx_notif_retire(struct nv_vgpu_device *vgpu,
 static u64 svc_ddx_kick_notif_n;
 static u32 svc_ddx_rel_auth_n;
 
-static int svc_ddx_notif_complete_armed(struct nv_vgpu_device *vgpu, u32 h,
-					u64 notifier_pa, u32 notifier_as,
-					u64 base_va, u32 get, u32 put,
-					u64 push_va)
-{
-	u64 ts = ktime_get_real_ns();
-	u32 armed_lo = 0, n_armed = 0;
-	int slot, done = 0;
-
-	if (!notifier_pa)
-		return 0;
-	/*
-	 * The nvPush notifier block is one 4 KB page of 16-byte
-	 * NvNotification records (raw 0..255). Scan every client slot
-	 * (raw 11+), not the class-2d slot 11 / the old slot-17 guess:
-	 * the r81 armed wait is logical notifyIndex 8, whose raw slot is
-	 * 8*numSubDevices + sd + 11. Slot 0 is the channel ERROR notifier
-	 * and raw 1..10 are internal work-submit tokens; both are skipped.
-	 */
-	for (slot = 11; slot < 256; slot++) {
-		u8 nw[SVC_DDX_NOTIFY_SIZE];
-		u16 st = 0, rb = 0;
-		u32 w0 = 0;
-		u64 pa = notifier_pa + slot * SVC_DDX_NOTIFY_SIZE;
-		u64 va = base_va ? base_va + slot * SVC_DDX_NOTIFY_SIZE : 0;
-
-		if (svc_read_ap(vgpu, pa, notifier_as, nw, sizeof(nw)))
-			continue;
-		memcpy(&st, nw + SVC_DDX_NOTIFY_STATUS, sizeof(st));
-		memcpy(&w0, nw, sizeof(w0));
-		if (st != SVC_DDX_NOTIFY_INPROGRESS) {
-			if (slot == 11 || slot == 17)
-				pr_info("vgsp-gr: DDX-NOTIF-SCAN h=0x%x slot=%d arm=0x%04x w0=0x%08x va=0x%llx off=0x%x get=0x%x put=0x%x armed=0\n",
-					h, slot, st, w0, va,
-					(u32)(slot * SVC_DDX_NOTIFY_SIZE),
-					get, put);
-			continue;
-		}
-		n_armed++;
-		if (slot < 32)
-			armed_lo |= 1u << slot;
-		pr_info("vgsp-gr: DDX-NOTIF-SCAN h=0x%x slot=%d arm=0x%04x w0=0x%08x va=0x%llx off=0x%x get=0x%x put=0x%x armed=1\n",
-			h, slot, st, w0, va,
-			(u32)(slot * SVC_DDX_NOTIFY_SIZE), get, put);
-		memset(nw, 0, sizeof(nw));
-		memcpy(nw, &ts, sizeof(ts));
-		if (svc_write_ap(vgpu, pa, notifier_as, nw, sizeof(nw)))
-			continue;
-		if (svc_read_ap(vgpu, pa + SVC_DDX_NOTIFY_STATUS,
-				notifier_as, &rb, sizeof(rb)) || rb)
-			continue;
-		done++;
-		svc_ddx_kick_notif_n++;
-		pr_warn("vgsp-gr: DDX-NOTIF-AUTH h=0x%x push=0x%llx chosen slot=%d va=0x%llx off=0x%x get=0x%x put=0x%x (armed 0x8000 -> 0; engine-fetch witness)\n",
-			h, push_va, slot, va,
-			(u32)(slot * SVC_DDX_NOTIFY_SIZE), get, put);
-	}
-	if (!done)
-		pr_info_ratelimited("vgsp-gr: DDX-NOTIF-NONE h=0x%x push=0x%llx reason=no-armed n_armed=%u armed_lo=0x%08x base=0x%llx page=0x%llx get=0x%x put=0x%x\n",
-				    h, push_va, n_armed, armed_lo, base_va,
-				    notifier_pa, get, put);
-	else
-		gsp_rm_post_channel_event(vgpu, h);
-	return done;
-}
 
 static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 				   struct svc_channel *ch, u64 ring_pa,
@@ -42933,6 +42883,9 @@ struct svc_fwd_req {
 	u32 gr_ddx_rel_ap;
 	u32 gr_ddx_h_vaspace;
 	u64 gr_notify_base_va;
+	u64 gr_notify_cand_pa[4];
+	u32 gr_notify_cand_size[4];
+	u8 gr_notify_cand_n;
 	u32 gr_ddx_get;
 	u32 gr_ddx_put;
 	unsigned long gr_fill_jiffies;
@@ -44783,6 +44736,93 @@ static void svc_gr_fault_synth(struct nv_vgpu_device *vgpu, u32 h_object)
  * word. Gated by gsp_phys_gr_ddx_rel_auth, default off.
  */
 static u32 svc_ddx_rel_auth_n;
+
+static int svc_ddx_notif_scan_page(struct nv_vgpu_device *vgpu, u32 h,
+				   u64 pa, u32 as, u64 base_va,
+				   u32 get, u32 put, u64 push_va,
+				   const char *src, int cand)
+{
+	u64 ts = ktime_get_real_ns();
+	int slot, done = 0;
+
+	for (slot = 11; slot < 256; slot++) {
+		u8 nw[SVC_DDX_NOTIFY_SIZE];
+		u16 st = 0, rb = 0;
+		u32 w0 = 0;
+		u64 spa = pa + slot * SVC_DDX_NOTIFY_SIZE;
+		u64 va = base_va ? base_va + slot * SVC_DDX_NOTIFY_SIZE : 0;
+
+		if (svc_read_ap(vgpu, spa, as, nw, sizeof(nw)))
+			continue;
+		memcpy(&st, nw + SVC_DDX_NOTIFY_STATUS, sizeof(st));
+		memcpy(&w0, nw, sizeof(w0));
+		if (st != SVC_DDX_NOTIFY_INPROGRESS) {
+			if (cand < 0 && (slot == 11 || slot == 17))
+				pr_info("vgsp-gr: DDX-NOTIF-SCAN h=0x%x slot=%d arm=0x%04x w0=0x%08x va=0x%llx off=0x%x get=0x%x put=0x%x armed=0 src=%s pa=0x%llx\n",
+					h, slot, st, w0, va,
+					(u32)(slot * SVC_DDX_NOTIFY_SIZE),
+					get, put, src, pa);
+			continue;
+		}
+		pr_info("vgsp-gr: DDX-NOTIF-SCAN h=0x%x slot=%d arm=0x%04x w0=0x%08x va=0x%llx off=0x%x get=0x%x put=0x%x armed=1 src=%s cand=%d pa=0x%llx\n",
+			h, slot, st, w0, va,
+			(u32)(slot * SVC_DDX_NOTIFY_SIZE), get, put, src,
+			cand, pa);
+		memset(nw, 0, sizeof(nw));
+		memcpy(nw, &ts, sizeof(ts));
+		if (svc_write_ap(vgpu, spa, as, nw, sizeof(nw)))
+			continue;
+		if (svc_read_ap(vgpu, spa + SVC_DDX_NOTIFY_STATUS,
+				as, &rb, sizeof(rb)) || rb)
+			continue;
+		done++;
+		svc_ddx_kick_notif_n++;
+		pr_warn("vgsp-gr: DDX-NOTIF-AUTH h=0x%x push=0x%llx chosen slot=%d va=0x%llx off=0x%x get=0x%x put=0x%x src=%s cand=%d pa=0x%llx (armed 0x8000 -> 0; engine-fetch witness)\n",
+			h, push_va, slot, va,
+			(u32)(slot * SVC_DDX_NOTIFY_SIZE), get, put, src,
+			cand, pa);
+	}
+	return done;
+}
+
+static int svc_ddx_notif_complete_armed(struct nv_vgpu_device *vgpu, u32 h,
+					u64 notifier_pa, u32 notifier_as,
+					u64 base_va, u32 get, u32 put,
+					u64 push_va)
+{
+	u32 ci;
+	int done = 0;
+
+	if (notifier_pa) {
+		done = svc_ddx_notif_scan_page(vgpu, h, notifier_pa,
+					       notifier_as, base_va, get, put,
+					       push_va, "class2d", -1);
+	}
+	/*
+	 * r82: the real nvPush block is a separate RM class-0x3e allocation.
+	 * Scan the RM-derived candidates (newest first) only until the armed
+	 * client slot is found and completed.
+	 */
+	for (ci = 0; !done && ci < svc_fwd_req.gr_notify_cand_n; ci++) {
+		u64 cpa = svc_fwd_req.gr_notify_cand_pa[ci];
+		u32 csz = svc_fwd_req.gr_notify_cand_size[ci];
+
+		if (!cpa || cpa == notifier_pa)
+			continue;
+		pr_info("vgsp-gr: DDX-NOTIF-CAND h=0x%x cand=%u pa=0x%llx size=0x%x (RM class-0x3e notifier page)\n",
+			h, ci, cpa, csz);
+		done = svc_ddx_notif_scan_page(vgpu, h, cpa,
+					       SVC_APERTURE_SYS, 0, get, put,
+					       push_va, "rm-3e", (int)ci);
+	}
+	if (!done)
+		pr_info_ratelimited("vgsp-gr: DDX-NOTIF-NONE h=0x%x push=0x%llx reason=no-armed n_cand=%u base=0x%llx page=0x%llx get=0x%x put=0x%x\n",
+				    h, push_va, svc_fwd_req.gr_notify_cand_n,
+				    base_va, notifier_pa, get, put);
+	else
+		gsp_rm_post_channel_event(vgpu, h);
+	return done;
+}
 
 static void svc_ddx_release_author(struct nv_vgpu_device *vgpu)
 {
@@ -49560,6 +49600,19 @@ static int svc_gr_req_fill(struct nv_vgpu_device *vgpu,
 	svc_fwd_req.gr_ddx_h_vaspace = ch->h_vaspace;
 	svc_fwd_req.gr_notify_base_va = ch->notify2d_va ?
 		(ch->notify2d_va & ~(u64)(SEMA_PAGE_SIZE - 1)) : 0;
+	svc_fwd_req.gr_notify_cand_n = ch->notify_cand_n;
+	if (svc_fwd_req.gr_notify_cand_n > 4)
+		svc_fwd_req.gr_notify_cand_n = 4;
+	{
+		u32 ci;
+
+		for (ci = 0; ci < svc_fwd_req.gr_notify_cand_n; ci++) {
+			svc_fwd_req.gr_notify_cand_pa[ci] =
+				ch->notify_cand_pa[ci];
+			svc_fwd_req.gr_notify_cand_size[ci] =
+				ch->notify_cand_size[ci];
+		}
+	}
 	svc_fwd_req.gr_ddx_get = (u32)ch->last_get;
 	svc_fwd_req.gr_ddx_put = ch->put_prev;
 	svc_fwd_req.gr_notifier_pa = ch->notifier_pa;

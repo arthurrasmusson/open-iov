@@ -325,6 +325,20 @@ module_param_named(gsp_phys_gr_shadow_vtg, gsp_phys_gr_shadow_vtg, bool, 0644);
 MODULE_PARM_DESC(gsp_phys_gr_shadow_vtg,
 	"Mirror the VTG image into the win0 program shadow on the GL draw ring (0xbeef0100) so the QMD entry inside +0x900 holds SASS (default 1)");
 
+/*
+ * r82: the X/DDX draw-synth lane hits the same +0xb00 program-page fault
+ * as the GL draw ring before r75: FAULT-CAP prog_va=0x1e0b00 code_src=win0
+ * code64=82140a00 (PS image/zeros) and 329 "Illegal Instruction Encoding"
+ * SM exceptions. The r75 VTG mirror is restricted to 0xbeef0100; extend
+ * the same class fix to the DDX family (0x1000013 / 0xbfef00xx) under this
+ * separate knob so the GL path is byte-for-byte unchanged. Default 0.
+ */
+static bool gsp_phys_gr_shadow_vtg_ddx;
+module_param_named(gsp_phys_gr_shadow_vtg_ddx, gsp_phys_gr_shadow_vtg_ddx,
+		   bool, 0644);
+MODULE_PARM_DESC(gsp_phys_gr_shadow_vtg_ddx,
+	"Mirror the VTG image into the win0 program shadow on the X/DDX lane (0x1000013/0xbfef00xx) too (default 0 = GL ring only)");
+
 static u32 gsp_phys_gr_ro_h;	/* handle of the current read-only streak */
 static u32 gsp_phys_gr_ro_n;	/* consecutive zero-write launches on it */
 static u32 gsp_phys_gr_ro_fast_log;
@@ -35247,9 +35261,14 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 						 * (r73/r74: code64=82140a00,
 						 * every beef window wrote=0).
 						 */
+						bool vtg_lane =
+							(req->h_object & 0xffffff00u) == 0xbeef0100u ||
+							(READ_ONCE(gsp_phys_gr_shadow_vtg_ddx) &&
+							 gsp_phys_gr_ro_family(req->h_object));
+
 						if (pg->qmd_word == 48u &&
 						    READ_ONCE(gsp_phys_gr_shadow_vtg) &&
-						    (req->h_object & 0xffffff00u) == 0xbeef0100u) {
+						    vtg_lane) {
 							u32 spo = qmd[48] &
 								(GSP_PHYS_PAGE_SIZE - 1);
 							u32 svlen = 0;
@@ -35264,10 +35283,12 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 							    spo < 0x900u + vcp) {
 								memcpy(dst + 0x900u,
 								       svimg, vcp);
-								pr_info("vgsp-gr: SHADOW-VTG page +0x900 <- %u B (QMD entry +0x%x now SASS) h=0x%x push=0x%llx\n",
+								pr_info("vgsp-gr: SHADOW-VTG page +0x900 <- %u B (QMD entry +0x%x now SASS) h=0x%x push=0x%llx lane=%s\n",
 									vcp, spo,
 									req->h_object,
-									req->push_va);
+									req->push_va,
+									(req->h_object & 0xffffff00u) == 0xbeef0100u ?
+										"gl" : "ddx");
 							}
 						}
 						sh_va =

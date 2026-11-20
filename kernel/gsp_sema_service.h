@@ -39,6 +39,15 @@ struct sema_channel_desc {
 	u64 instance_pa;
 	u64 notifier_pa;
 	u32 notifier_as;	/* NV_ADDR_SYSMEM(1) / NV_ADDR_FBMEM(2) */
+	/*
+	 * r82: the nvPush notifier block is a separate NV01_MEMORY_SYSTEM
+	 * allocation, not the channel errorNotifierMem. The RM emulation
+	 * supplies the recent class-0x3e pages for this client so the
+	 * service can find the armed logical-8 NvNotification.
+	 */
+	u64 notifier_cand_pa[4];
+	u32 notifier_cand_size[4];
+	u8 notifier_cand_n;
 };
 
 void gsp_sema_service_channel_add(const struct sema_channel_desc *desc);

@@ -3843,6 +3843,44 @@ static void gsp_rm_ctxshare_vas_retire(struct nv_vgpu_device *vgpu,
 	}
 }
 
+/*
+ * r82: the nvPush library allocates its NvNotification block as a separate
+ * NV01_MEMORY_SYSTEM (class 0x3e) object and maps it into the GPU VAS; it
+ * is NOT the channel's errorNotifierMem. Hand the service the recent
+ * class-0x3e pages for this client (the notifier alloc precedes the channel
+ * alloc). The service only completes an armed 0x8000 slot in one of these
+ * pages, so this is an RM-derived candidate list, not a guess.
+ */
+static void gsp_rm_note_notifier_candidates(struct gsp_rm_emu *rm,
+					    u32 h_client,
+					    struct sema_channel_desc *desc)
+{
+	u32 i;
+
+	desc->notifier_cand_n = 0;
+	for (i = rm->mem_objects_n; i-- > 0 && desc->notifier_cand_n < 4; ) {
+		struct gsp_rm_mem_object *e = &rm->mem_objects[i];
+
+		if (!e->valid || e->h_client != h_client ||
+		    e->class_id != 0x3e || !e->base ||
+		    e->size < 0x100 || e->size > 0x4000)
+			continue;
+		desc->notifier_cand_pa[desc->notifier_cand_n] = e->base;
+		desc->notifier_cand_size[desc->notifier_cand_n] =
+			(u32)e->size;
+		desc->notifier_cand_n++;
+	}
+	if (desc->notifier_cand_n && rm->mem_object_logs < 64) {
+		rm->mem_object_logs++;
+		pr_info("vgsp-rm: notifier candidates hClient=0x%x n=%u base=0x%llx/0x%x base=0x%llx/0x%x base=0x%llx/0x%x base=0x%llx/0x%x\n",
+			h_client, desc->notifier_cand_n,
+			desc->notifier_cand_pa[0], desc->notifier_cand_size[0],
+			desc->notifier_cand_pa[1], desc->notifier_cand_size[1],
+			desc->notifier_cand_pa[2], desc->notifier_cand_size[2],
+			desc->notifier_cand_pa[3], desc->notifier_cand_size[3]);
+	}
+}
+
 static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 				    u32 h_parent,
 				    u32 h_object, const u8 *params,
@@ -3894,6 +3932,8 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 	memset(&desc, 0, sizeof(desc));
 	desc.vgpu = ctx->vgpu;
 	desc.h_object = h_object;
+	/* r82: class-0x3e pages are the nvPush notifier-block candidates. */
+	gsp_rm_note_notifier_candidates(ctx->rm_emu, h_client, &desc);
 	memcpy(&desc.gpfifo_va, params + GSPRM_CHAN_GPFIFO_OFFSET, 8);
 	memcpy(&desc.gpfifo_entries, params + GSPRM_CHAN_GPFIFO_ENTRIES, 4);
 	memcpy(&desc.engine_type, params + GSPRM_CHAN_ENGINE_TYPE, 4);
