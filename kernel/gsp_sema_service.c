@@ -284,6 +284,20 @@ MODULE_PARM_DESC(sema_gr_ram_keep,
 	"Refresh the beef GR ring content-scan budget while the ring is unresolved and no submission was observed; default 1");
 
 /*
+ * r77 (RING-EMPTY): a GPFIFO PUT only names slots the producer has written.
+ * The FB USERD shape scan (svc_chan_userd) and the pump's free-running-put
+ * walk seed (svc_pump_channels) both advance past (PUT-1) mod entries, and
+ * an exact multiple of the ring size is the ring-EMPTY sentinel, not a
+ * producer position: seeding last_get one slot behind it parks the walk on
+ * an unwritten entry that is re-read (and held) every pass forever. Content
+ * gates both sites; default 1, 0 restores the pre-r77 behaviour for A/B.
+ */
+static bool gsp_sema_ring_written = true;
+module_param_named(sema_ring_written, gsp_sema_ring_written, bool, 0644);
+MODULE_PARM_DESC(sema_ring_written,
+	"Gate USERD adoption and the free-running-put walk seed on the newest GPFIFO slot being written (ring-empty sentinel); default 1");
+
+/*
  * r1777 (V12): direct-GL CE-family ring probe gate. Defined here because
  * the demote/promote paths use it before the probe block; the parameter
  * description lives with the probe implementation. Default off.
@@ -32423,6 +32437,47 @@ static bool svc_fb_userd_pristine_scan(struct nv_vgpu_device *vgpu,
 static bool svc_gr_entry_win_ok(u64 ring_va, u64 eva);
 
 /*
+ * r77 (RING-EMPTY): is GPFIFO slot `idx` written? A real producer only
+ * advances GP_PUT past slots it has written, so a PUT whose newest slot
+ * ((PUT-1) mod entries) is a hole is either the ring-EMPTY sentinel (the
+ * shape gate documents `entries` as the wrapped/empty value) or a stale
+ * lookalike block - never a producer position. Used by the FB USERD shape
+ * scan and the pump's free-running-put seed; before this, h=0xbeef0100
+ * adopted fb 0x160200 (put=32768 get=0), the seed parked last_get=32767,
+ * slot 32767 read zero and the walk held it every pass forever:
+ * "zero-entry hold ... idx=32767", submissions=0, while the client's draw
+ * push sat at slot 8 (push 0x400108c len 59580).
+ */
+static u32 svc_gr_written_log;
+static bool svc_ring_slot_written(struct nv_vgpu_device *vgpu,
+				  struct svc_channel *ch, u32 idx)
+{
+	u8 e[SVC_GPFIFO_ENTRY_SIZE];
+	u32 e0, e1, len;
+	u64 va;
+
+	if (!ch->gpfifo_entries || !ch->gpfifo_va)
+		return false;
+	idx %= ch->gpfifo_entries;
+	if (svc_read_va(vgpu,
+			ch->gpfifo_va + (u64)idx * SVC_GPFIFO_ENTRY_SIZE,
+			e, sizeof(e)))
+		return false;
+	memcpy(&e0, e, 4);
+	memcpy(&e1, e + 4, 4);
+	va = ((u64)(e1 & 0xff) << 32) | (u64)(e0 & 0xfffffffc);
+	len = ((e1 >> 10) & 0x1fffff) << 2;
+	if (!va && !len)
+		return false;	/* unwritten slot */
+	if (!va || len < 4 || len > 0x100000)
+		return false;
+	if (svc_gr_entry_win_ok(ch->gpfifo_va, va))
+		return true;
+	return (ch->h_object & 0xfffff000u) == 0xbeef0000u &&
+	       va >= SEMA_VA_LO && va < SEMA_VA_HI;
+}
+
+/*
  * r1653: capture the class2d kick channel's notification target from the
  * FIRST GPFIFO entry. The GL client arms the class2d subchannel with
  * SET_NOTIFY_A/B + NOTIFY in entry 0 and then submits short kick pushes
@@ -34912,7 +34967,34 @@ ce_fb_scan:
 				}
 				/* r1659: a CE control page must account
 				 * for the slot the client is waiting on. */
-				if (ch->engine_type && !newest_ok)
+				/*
+				 * r77 (RING-EMPTY): so must a GR page. The
+				 * loop above only samples the first 64 slots,
+				 * so a PUT far above 64 was never checked
+				 * against the slot it claims; read the newest
+				 * slot directly. A hole there means the block
+				 * is not the live producer (fb 0x160200 put=
+				 * 32768 get=0 was adopted every pass while
+				 * slot 32767 stayed unwritten). Gated by
+				 * sema_ring_written for A/B.
+				 */
+				if (!ch->engine_type && ok && !newest_ok &&
+				    gsp_sema_ring_written && ch->gpfifo_entries) {
+					u32 nslot = (hp - 1) %
+						    ch->gpfifo_entries;
+
+					newest_ok = svc_ring_slot_written(
+							vgpu, ch, nslot);
+					if (!newest_ok &&
+					    svc_gr_written_log < 16) {
+						svc_gr_written_log++;
+						pr_info("sema-chan: userdp h=0x%x rejects fb 0x%llx put=%u (newest slot %u unwritten; not a producer position)\n",
+							ch->h_object, off, hp,
+							nslot);
+					}
+				}
+				if (!newest_ok &&
+				    (ch->engine_type || gsp_sema_ring_written))
 					ok = false;
 				if (!ok) {
 					/*
@@ -54102,6 +54184,24 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 			ch->gr_ram_passes = 0;
 			ch->gr_ram_refresh_at = jiffies + msecs_to_jiffies(2000);
 		}
+		/*
+		 * r77 (RING-EMPTY): the FB USERD shape scan is capped at 512
+		 * sweeps (~13 s at its 25 ms cadence). A beef GR block whose
+		 * PUT is still the ring-EMPTY sentinel is now refused, so the
+		 * cap can retire before the client's first written slot
+		 * appears and the channel never latches. Re-arm it slowly
+		 * while the USERD is unresolved and nothing was consumed -
+		 * the same rationale as the ring-content keep-alive above.
+		 * Once a slot is written the next sweep adopts normally.
+		 */
+		if (gsp_sema_gr_ram_keep && gsp_sema_ring_written &&
+		    !ch->engine_type && !ch->userd_ok && !ch->submissions &&
+		    (ch->h_object & 0xfffff000u) == 0xbeef0000u &&
+		    ch->fb_userd_scan_n >= 512 &&
+		    time_after(jiffies, ch->gr_ram_refresh_at)) {
+			ch->fb_userd_scan_n = 0;
+			ch->gr_ram_refresh_at = jiffies + msecs_to_jiffies(2000);
+		}
 		svc_chan_vas_candidate_promote(vgpu, ch);
 		svc_ring_autopin(vgpu, ch);
 		/*
@@ -55055,13 +55155,42 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 			if (ch->gpfifo_entries > 1 &&
 			    put == (u32)ch->last_get &&
 			    put_raw != ch->gr_ram_put_seeded) {
+				u32 seed = (put + ch->gpfifo_entries - 1) %
+					   ch->gpfifo_entries;
+
 				ch->gr_ram_put_seeded = put_raw;
-				ch->last_get = (put + ch->gpfifo_entries - 1) %
-					       ch->gpfifo_entries;
-				pr_info_ratelimited("sema-chan: GR free-running put h=0x%x put=%u get=%u ent=%u -> walk seed last=%u (modulo collapse consumed nothing)\n",
-					ch->h_object, put_raw, get,
-					ch->gpfifo_entries,
-					(u32)ch->last_get);
+				/*
+				 * r77 (RING-EMPTY): the seed is a producer
+				 * position only when the slot it names was
+				 * written. An exact multiple of the ring
+				 * size whose newest slot is a hole is the
+				 * ring-EMPTY sentinel. The unconditional
+				 * seed parked last_get=32767 on the r76
+				 * boot and every pass re-read that
+				 * unwritten slot as a zero entry
+				 * (h=0xbeef0100 "zero-entry hold idx=32767",
+				 * submissions=0, while the client's draw
+				 * push sat at slot 8). Do not seed then;
+				 * walk nothing and let the latch judge
+				 * reject a block that never advances.
+				 */
+				if (!gsp_sema_ring_written ||
+				    svc_ring_slot_written(vgpu, ch, seed)) {
+					ch->last_get = seed;
+					pr_info_ratelimited("sema-chan: GR free-running put h=0x%x put=%u get=%u ent=%u -> walk seed last=%u (modulo collapse consumed nothing)\n",
+						ch->h_object, put_raw, get,
+						ch->gpfifo_entries, seed);
+				} else {
+					put = (u32)ch->last_get;
+					if (svc_gr_written_log < 16) {
+						svc_gr_written_log++;
+						pr_info("sema-chan: GR free-running put h=0x%x put=%u ent=%u -> ring-empty sentinel (slot %u unwritten; not seeded, last=%u)\n",
+							ch->h_object, put_raw,
+							ch->gpfifo_entries,
+							seed,
+							(u32)ch->last_get);
+					}
+				}
 			}
 		}
 
