@@ -7200,6 +7200,108 @@ static bool svc_gl_shsurf_sync(struct nv_vgpu_device *vgpu, u32 h, u64 va,
 	return wrote > 0;
 }
 
+/*
+ * r75c: deterministic direct-GL bring-up completion edge.
+ *
+ * The GLX client's context-creation dma-fence (sync_file) and the X DDX's
+ * nvClipIdleChannels wait both consume the GL kick's completion: the decoded
+ * release word plus the RM channel event. Two timing holes make that edge a
+ * per-boot lottery:
+ *   1. the release lives in a section that is skipped when the draw is not
+ *      capturable (RT-ADMIT/empty section), so the word is never written;
+ *   2. the event is edge-triggered and the client can arm its waiter after
+ *      the completion, while the generic completion hint is only 1.5 s.
+ * Both holes are closed at the one checkpoint every GL client must pass -
+ * its channel allocation (beef = kernel GL channel, bfef = kick channel):
+ * re-arm the hint window, then on the service thread re-apply the handle's
+ * held release forward-only and post the channel event. No engine word is
+ * faked: only a release already decoded from the client's own push is used,
+ * and every write is the existing forward-only, read-back-proven path.
+ */
+static int svc_sem_read(struct nv_vgpu_device *vgpu, u64 va, u32 *val);
+static int svc_sem_write(struct nv_vgpu_device *vgpu, u32 h, u64 va, u32 val);
+static void svc_pending_add(u64 va, u32 payload, u32 op);
+static bool svc_gl_hold_load(u32 h, u64 *prog, u64 *param, u32 *psize,
+			     u64 *rel, u32 *rpay);
+static bool gsp_sema_gl_bringup = true;
+module_param_named(sema_gl_bringup, gsp_sema_gl_bringup, bool, 0644);
+MODULE_PARM_DESC(sema_gl_bringup,
+	"On a beef/bfef channel registration, re-apply the held GL release and re-arm the event hint (default 1)");
+static unsigned int gsp_sema_gl_bringup_hint_ms = 30000;
+module_param_named(sema_gl_bringup_hint_ms, gsp_sema_gl_bringup_hint_ms, uint, 0644);
+MODULE_PARM_DESC(sema_gl_bringup_hint_ms,
+	"Completion-hint window kept open after a beef/bfef registration, ms (default 30000)");
+static u32 svc_gl_bringup_h;
+static u32 svc_gl_bringup_log;
+
+void gsp_sema_service_gl_bringup(struct nv_vgpu_device *vgpu, u32 h_object)
+{
+	if (!gsp_sema_gl_bringup || !vgpu || !h_object)
+		return;
+	WRITE_ONCE(svc_gl_bringup_h, h_object);
+	WRITE_ONCE(svc.post_hint_until,
+		   jiffies + msecs_to_jiffies(gsp_sema_gl_bringup_hint_ms));
+	if (svc_gl_bringup_log < 64) {
+		svc_gl_bringup_log++;
+		pr_info("vgsp-sema: GLX-BRINGUP arm h=0x%x hint_ms=%u\n",
+			h_object, gsp_sema_gl_bringup_hint_ms);
+	}
+}
+
+static void svc_gl_bringup_apply(struct nv_vgpu_device *vgpu, u32 h)
+{
+	u64 prog = 0, param = 0, rel = 0;
+	u32 psize = 0, pay = 0, cur = 0;
+	bool have_rel, have_word;
+	bool authored = false, complete = false, deferred = false;
+	int posted;
+
+	have_rel = svc_gl_hold_load(h, &prog, &param, &psize, &rel, &pay);
+	have_word = have_rel && rel && pay;
+	if (have_word) {
+		if (svc_sem_read(vgpu, rel, &cur)) {
+			svc_pending_add(rel, pay, 0);
+			deferred = true;
+			pr_info("vgsp-sema: GLX-BRINGUP h=0x%x release va=0x%llx pay=%u deferred (no translation yet)\n",
+				h, rel, pay);
+		} else if (cur < pay) {
+			if (!svc_sem_write(vgpu, h, rel, pay)) {
+				authored = true;
+				pr_info("vgsp-sema: GLX-BRINGUP h=0x%x release va=0x%llx pay=%u cur=%u -> authored\n",
+					h, rel, pay, cur);
+			}
+		} else {
+			complete = true;
+			pr_info("vgsp-sema: GLX-BRINGUP h=0x%x release va=0x%llx pay=%u cur=%u (already complete)\n",
+				h, rel, pay, cur);
+		}
+	}
+	/* The shared-surface refCount (DDX idle poll) from the client's lkr. */
+	if (rel)
+		(void)svc_gl_shsurf_sync(vgpu, h, rel, 0);
+	if (rel != SVC_GLSHSURF_VA)
+		(void)svc_gl_shsurf_sync(vgpu, h, SVC_GLSHSURF_VA, 0);
+	posted = gsp_rm_post_channel_event_force(vgpu, h);
+	if (posted)
+		posted = gsp_rm_post_all_events(vgpu);
+	if (!posted && (authored || complete))
+		pr_info("vgsp-sema: GLX-BRINGUP PASS h=0x%x release=%s event=posted hint_ms=%u\n",
+			h, authored ? "authored" : "complete",
+			gsp_sema_gl_bringup_hint_ms);
+	else if (!posted && deferred)
+		pr_info("vgsp-sema: GLX-BRINGUP PASS h=0x%x release=deferred event=posted (queued for the pending pass)\n",
+			h);
+	else if (!posted)
+		pr_warn("vgsp-sema: GLX-BRINGUP PENDING h=0x%x release=none event=posted (wake-only: no decoded release for this handle yet)\n",
+			h);
+	else if (authored || complete || deferred)
+		pr_warn("vgsp-sema: GLX-BRINGUP PENDING h=0x%x release=done event=none (no registered RM event)\n",
+			h);
+	else
+		pr_warn("vgsp-sema: GLX-BRINGUP FAIL h=0x%x release=none event=none (no held release and no RM event)\n",
+			h);
+}
+
 static void svc_pool_boot_forget(u64 va)
 {
 	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
@@ -11699,10 +11801,10 @@ MODULE_PARM_DESC(sema_gl_draw_synth,
  * it when the section is skipped is safe; forward-only + jump-bound guards
  * make a duplicate/stale apply harmless.
  */
-static bool gsp_sema_gl_hold_apply;
+static bool gsp_sema_gl_hold_apply = true;
 module_param_named(sema_gl_hold_apply, gsp_sema_gl_hold_apply, bool, 0644);
 MODULE_PARM_DESC(sema_gl_hold_apply,
-	"Apply a decoded GL release forward-only when the draw section is not captured (default 0)");
+	"Apply a decoded GL release forward-only when the draw section is not captured (default 1 since r75c: the DDX/GLX fence otherwise has no host edge on a skipped section)");
 #define SVC_GL_SYNTH_PROG_VA	0x121201b00ULL
 #define SVC_GL_SYNTH_PARAM_VA	0x1214fa220ULL
 #define SVC_GL_SYNTH_PARAM_SIZE	0x10u
@@ -14033,6 +14135,11 @@ static void svc_gl_rt_note(const u8 *buf, u32 len, u64 h, u64 push)
 	}
 }
 
+static bool svc_gl_rt0_admit = true;
+module_param_named(sema_gl_rt0_admit, svc_gl_rt0_admit, bool, 0644);
+MODULE_PARM_DESC(sema_gl_rt0_admit,
+	"Admit a beef draw-synth window on the booter's RT0 supply (sema_gl_rt0_synth armed with a usable target) when the window has no local bind but a validated colour-target bind is persisted, or carries a real draw marker; makes the admitted push independent of bind-shaped data words in the push (default 1)");
+
 static bool svc_gl_window_drawwin_ok(const u8 *buf, u32 len, u32 start_off,
 				     u32 at_off, u64 h)
 {
@@ -14087,6 +14194,42 @@ static bool svc_gl_window_drawwin_ok(const u8 *buf, u32 len, u32 start_off,
 		if (rt_fix_adm_log < 16u) {
 			rt_fix_adm_log++;
 			pr_info("sema-gl: 3D mark admitted (RT0-FIX: draw marker, no local/persisted bind; booter supplies RT0) start=0x%x at=0x%x win=%u words\n",
+				start_off, at_off,
+				at_off > start_off ?
+					(at_off - start_off) / 4u : 0u);
+		}
+		return true;
+	}
+	/*
+	 * rt0-design: make the beef draw-synth admission deterministic.  The
+	 * launch builder binds RT0 itself when the explicit synth is armed
+	 * (gsp_phys_gr_rt0_synth_ready; it emits ahead of the first CALL
+	 * run), so a window carrying no usable bind of its own is still
+	 * fully provisioned on the engine.  The remaining lottery was the
+	 * bind-shaped-data-word scan: the same push was admitted on the boots
+	 * whose section happened to cover a 0x1618/0xd78/0x3910-shaped word
+	 * and refused (RT-ADMIT-BLOCK ... has_draw=0) on the others.  Admit
+	 * when a validated colour-target bind was persisted on the channel
+	 * (the eng89 carry-across-sections state) or the window carries a
+	 * real CALL marker; the booter's spec says which target the engine
+	 * will see, so rt_valid/rt0_first are no longer admission inputs.
+	 * The persisted-only form is bounded to the proven single-block
+	 * window: a marker-less state window larger than that would ride the
+	 * one forward slot through a long chunk replay and starve the draws.
+	 */
+	if (READ_ONCE(svc_gl_rt0_admit) &&
+	    gsp_phys_gr_rt0_synth_ready() &&
+	    (svc_gl_win_has_draw(buf, len) ||
+	     (READ_ONCE(svc_gl_rtp) && svc_gl_rtp_valid() &&
+	      at_off > start_off &&
+	      (at_off - start_off) / 4u <= 448u))) {
+		static u32 rt0_sup_adm_log;
+
+		if (rt0_sup_adm_log < 16u) {
+			rt0_sup_adm_log++;
+			pr_info("sema-gl: 3D mark admitted (RT0-SUPPLY: booter binds RT0 via sema_gl_rt0_synth; persisted_mask=0x%x has_draw=%d) start=0x%x at=0x%x win=%u words\n",
+				READ_ONCE(svc_gl_rtp_mask),
+				svc_gl_win_has_draw(buf, len),
 				start_off, at_off,
 				at_off > start_off ?
 					(at_off - start_off) / 4u : 0u);
@@ -16294,6 +16437,19 @@ struct svc_rb_copy {
 	u64 src_va;
 	u64 dst_va;
 	u64 bytes;
+	/*
+	 * r76: journal the copy's execution, not only its arm. The guest can
+	 * deliver a readback copy's release before the surface store lands;
+	 * the r62b replay only covers a copy still waiting at arm time. When
+	 * the copy already executed, the arm arrives too late and the guest's
+	 * next CPU read sees the pre-store staging page. Marking the copy done
+	 * (with the destination page it actually wrote and the generation it
+	 * observed) lets the arm replay that copy to the live staging page.
+	 */
+	u64 gen;		/* generation observed when the copy executed */
+	u64 dst_pa;		/* destination page the copy wrote (0 = unknown) */
+	u32 dst_ap;		/* destination aperture at execution */
+	bool executed;		/* the copy's destination write completed */
 };
 static struct {
 	bool valid;		/* snapshot content is armed for a readback */
@@ -16353,6 +16509,20 @@ MODULE_PARM_DESC(sema_gl_keep_replay_now,
 	"r62b: replay a kept clear-bearing window past the prelude/attr-settle gate when a captured-surface D2H copy is waiting for its store (default 0)");
 static u32 svc_gl_keep_replay_now_log;
 
+/*
+ * r76: replay an already-executed readback copy when the surface store arms
+ * after the copy's release. The r62b path only covers a copy still waiting at
+ * arm time; when the guest's copy ran first, the arm arrives too late and the
+ * guest's next CPU read sees the pre-store staging page. The journal marks the
+ * copy executed and the arm re-writes it to the live destination page. Gated
+ * by sema_gl_readback_pin; default 1 inside that opt-in lane so the A/B can
+ * disable it without rebuilding.
+ */
+static bool svc_gl_rb_replay_exec = true;
+module_param_named(sema_gl_readback_replay, svc_gl_rb_replay_exec, bool, 0644);
+MODULE_PARM_DESC(sema_gl_readback_replay,
+	"r76: replay an executed readback copy to the live staging page when the surface store arms after the copy (default 1; only active when sema_gl_readback_pin=1)");
+
 /* Is a captured-surface readback copy waiting for its surface store? */
 static bool svc_surf_rb_waiting(void)
 {
@@ -16363,6 +16533,9 @@ static bool svc_surf_rb_waiting(void)
 static int svc_read_copy_src_live(struct nv_vgpu_device *vgpu, u64 va,
 				  void *buf, size_t len);
 static bool svc_surf_engine_lookup(u64 va, u64 *hpa_out);
+static int svc_rb_replay_copy_locked(struct nv_vgpu_device *vgpu,
+				     struct svc_rb_copy *c, const char *why,
+				     u64 rel_va);
 
 static void svc_rb_clear_locked(const char *why)
 {
@@ -16445,6 +16618,24 @@ static bool svc_rb_take_locked(struct nv_vgpu_device *vgpu, bool engine_only,
 		pr_info("vgsp-sema: RB-SNAP armed why=%s gen=%llu va=0x%llx pages=%u first0=%08x%s (readback pinned to this surface generation)\n",
 			why, svc_rb.gen, sva, n, w0,
 			svc_rb.adopt ? " adopt=1" : "");
+	}
+	/*
+	 * r76: the store arm can arrive after the guest's readback copy already
+	 * executed. Replay the most recent executed copy to the live staging
+	 * page now; the release-time replay only covers copies still waiting at
+	 * arm time. The "copy" arm is before execution, so it never replays.
+	 */
+	if (svc_gl_rb_replay_exec && !strcmp(why, "store")) {
+		u32 i;
+
+		for (i = svc_rb.copies_n; i > 0; i--) {
+			struct svc_rb_copy *c = &svc_rb.copies[i - 1];
+
+			if (!c->executed)
+				continue;
+			(void)svc_rb_replay_copy_locked(vgpu, c, why, 0);
+			break;
+		}
 	}
 	return true;
 }
@@ -16594,19 +16785,66 @@ static void svc_surf_snap_copy_note(struct nv_vgpu_device *vgpu, u64 push_va,
 		    svc_rb.copies[i].dst_va == dst_va &&
 		    svc_rb.copies[i].bytes == bytes)
 			break;
-	if (i == svc_rb.copies_n && svc_rb.copies_n < SVC_RB_COPIES) {
+	if (i < svc_rb.copies_n) {
+		struct svc_rb_copy *c = &svc_rb.copies[i];
+
+		/*
+		 * r76: a repeat note is a fresh execution attempt. Clear the
+		 * previous execution mark so the arm only replays a copy whose
+		 * destination write has completed for this attempt.
+		 */
+		c->push_va = push_va;
+		c->executed = false;
+		c->gen = 0;
+		c->dst_pa = 0;
+		c->dst_ap = SVC_APERTURE_SYS;
+	} else if (svc_rb.copies_n < SVC_RB_COPIES) {
 		struct svc_rb_copy *c = &svc_rb.copies[svc_rb.copies_n++];
 
 		c->push_va = push_va;
 		c->src_va = src_va;
 		c->dst_va = dst_va;
 		c->bytes = bytes;
+		c->executed = false;
+		c->gen = 0;
+		c->dst_pa = 0;
+		c->dst_ap = SVC_APERTURE_SYS;
 	}
 	svc_rb.expire = jiffies + msecs_to_jiffies(READ_ONCE(svc_rb_win_ms));
 	if (svc_rb.valid && svc_rb_log < 32) {
 		svc_rb_log++;
 		pr_info("vgsp-sema: RB-SNAP copy push=0x%llx src=0x%llx dst=0x%llx bytes=0x%llx gen=%llu (served from the pinned generation)\n",
 			push_va, src_va, dst_va, bytes, svc_rb.gen);
+	}
+	mutex_unlock(&svc_rb_mtx);
+}
+
+/*
+ * r76: mark a journaled readback copy as executed after its destination write
+ * completed. The arm uses this to replay a copy whose release already passed;
+ * the destination page is recorded for diagnostics, but the replay resolves
+ * the live page again so a recycled staging page is handled.
+ */
+static void svc_surf_snap_copy_done(u64 src_va, u64 dst_va, u64 bytes,
+				    u64 dst_pa, u32 dst_ap)
+{
+	u32 i;
+
+	if (!READ_ONCE(svc_rb_on))
+		return;
+	mutex_lock(&svc_rb_mtx);
+	for (i = 0; i < svc_rb.copies_n; i++) {
+		struct svc_rb_copy *c = &svc_rb.copies[i];
+
+		if (c->src_va != src_va || c->dst_va != dst_va ||
+		    c->bytes != bytes)
+			continue;
+		c->executed = true;
+		c->dst_pa = dst_pa;
+		c->dst_ap = dst_ap;
+		c->gen = svc_rb.adopt ? READ_ONCE(svc_rb.adopt_gen) :
+					READ_ONCE(svc_surf_store_gen);
+		break;
 	}
 	mutex_unlock(&svc_rb_mtx);
 }
@@ -16630,6 +16868,65 @@ static void svc_surf_snap_store_note(void)
 	if (!svc_rb.valid && svc_rb.req)
 		(void)svc_rb_take_locked(svc_rb.vgpu, true, "store");
 	mutex_unlock(&svc_rb_mtx);
+}
+
+/*
+ * r76: replay one journaled copy to its destination's LIVE page. The staging
+ * page may have been recycled since the copy executed, so resolve the live
+ * mapping on every replay instead of trusting the page recorded at execution.
+ * The source bytes come from the armed snapshot (the store's final pixels);
+ * a copy whose source is outside the snapshot is left to the release-time
+ * replay path.
+ */
+static int svc_rb_replay_copy_locked(struct nv_vgpu_device *vgpu,
+				     struct svc_rb_copy *c, const char *why,
+				     u64 rel_va)
+{
+	u64 done = 0, first_pa = 0;
+	int first_ap = SVC_APERTURE_SYS;
+	int rc = 0;
+
+	if (!c->executed)
+		return -EAGAIN;
+	if (c->src_va < svc_rb.base_va ||
+	    c->src_va + c->bytes > svc_rb.base_va + svc_rb.len)
+		return -EINVAL;
+	while (done < c->bytes) {
+		u64 dpa = 0;
+		int dap = SVC_APERTURE_SYS;
+		u32 chunk = (u32)min_t(u64, c->bytes - done,
+				       SEMA_PAGE_SIZE -
+				       ((c->dst_va + done) &
+					(SEMA_PAGE_SIZE - 1)));
+		int r;
+
+		r = svc_lookup_live(vgpu, c->dst_va + done, &dpa, &dap);
+		if (r)
+			r = svc_lookup(vgpu, c->dst_va + done, &dpa, &dap);
+		if (r) {
+			rc = r;
+			break;
+		}
+		if (svc_write_ap(vgpu, dpa, (u32)dap,
+				 svc_rb.buf +
+				 (size_t)(c->src_va - svc_rb.base_va) +
+				 done, chunk)) {
+			rc = -EIO;
+			break;
+		}
+		if (!done) {
+			first_pa = dpa;
+			first_ap = dap;
+		}
+		done += chunk;
+	}
+	if (svc_rb_replay_log < 16) {
+		svc_rb_replay_log++;
+		pr_info("vgsp-sema: RB-REPLAY-EXEC why=%s rel=0x%llx push=0x%llx src=0x%llx dst=0x%llx bytes=0x%llx gen=%llu done=0x%llx pa=0x%llx ap=%d rc=%d\n",
+			why, rel_va, c->push_va, c->src_va, c->dst_va,
+			c->bytes, c->gen, done, first_pa, first_ap, rc);
+	}
+	return rc;
 }
 
 /*
@@ -16881,6 +17178,8 @@ static int svc_copy_1d(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t tot
 	/* r18: the source is a captured-surface page read via the launch HPA. */
 	bool src_surf_hpa = false;
 	u64 src_surf_addr = 0;
+	/* r76: this copy was journaled for a possible post-execution replay. */
+	bool surf_copy = false;
 	u8 *snap = NULL;
 	static u64 bigcopy_log;
 	static u32 shadow_dst_log;	/* r614 diag: shadow-lane dst witness */
@@ -17167,6 +17466,7 @@ static int svc_copy_1d(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t tot
 			 */
 			svc_surf_snap_copy_note(vgpu, 0, src_orig, dst_orig,
 						total);
+			surf_copy = true;
 			if (svc_surf_store_hold &&
 			    !READ_ONCE(svc_surf_store_gen) && !svc_surf_hold_at &&
 			    svc_surf_hold_log < 16) {
@@ -17991,6 +18291,14 @@ src_page_done:
 			svc_ledger_store(dst_orig + po, dst + po, cap);
 		}
 	}
+	if (surf_copy)
+		/*
+		 * r76: the surface readback copy's destination write completed.
+		 * Journal the execution so a later store arm can replay it to
+		 * the live staging page when the guest's release already passed.
+		 */
+		svc_surf_snap_copy_done(src_orig, dst_orig, total, dst,
+					dst_aperture);
 	if (snap)
 		svc_copy_snap_free(dst_orig, src_orig, total, owner_ch,
 				   owner_idx, owner_hash);
@@ -49747,8 +50055,14 @@ static bool svc_gr_request(struct nv_vgpu_device *vgpu,
 		 * any other slice of this channel, so the DRAW CALL reaches
 		 * the engine on the first launch of the admitted window even
 		 * when the entry path would otherwise pick the base capture.
+		 * sema_gl_stream_inorder: honour strict window order here as
+		 * well; the chunker already stops stamping order 0, but the
+		 * slice is still flagged for the draw= receipt and this scan
+		 * would otherwise keep launching it ahead of the state slices
+		 * that carry its argument runs (the CALL-before-setup poison).
 		 */
-		for (ri = 0; ri < SVC_GR_CAND_RING; ri++) {
+		for (ri = 0; !READ_ONCE(svc_gl_stream_inorder) &&
+			   ri < SVC_GR_CAND_RING; ri++) {
 			struct svc_gr_cand_rec *c = &svc_gr_cand_ring[ri];
 
 			if (!c->valid || c->offered || !c->draw_slice ||
@@ -51108,6 +51422,22 @@ static void svc_userd_sweep(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
  * consumed window produces.
  */
 #define SVC_GR_STALE_WEDGE_MS	3000u
+/*
+ * STALLFREE (CUDA ctx-init flake): the recovery above arms gr_pub_armed,
+ * but the counter publish is only invoked from the entry loop when the pump
+ * processes a channel - a fresh channel whose residual put is already fully
+ * consumed (last_get == put, no new submission) never reaches it, so the
+ * guest's UVM context-init tracker polls its completion word until its
+ * external 400 s kill (r75d: gr_wedge=1 with counter pub_calls=0). Deliver
+ * the completion directly from the recovery: publish the current put and
+ * post the channel event, the same two edges svc_fwd_hold_gr_release uses.
+ * 0 restores the arming-only recovery for an A/B.
+ */
+static bool gsp_sema_gr_stale_complete = true;
+module_param_named(sema_gr_stale_complete, gsp_sema_gr_stale_complete,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gr_stale_complete,
+	"Publish the completion counter and post the channel event on a stale-wedge recovery (default 1; 0 = arming-only)");
 static void svc_gr_stale_wedge_check(struct nv_vgpu_device *vgpu,
 				     struct svc_channel *ch, u32 put, u32 get)
 {
@@ -51215,6 +51545,16 @@ static void svc_gr_stale_wedge_check(struct nv_vgpu_device *vgpu,
 		ch->wd_rewind_off_until = jiffies +
 			msecs_to_jiffies(8u * SVC_GR_STALE_WEDGE_MS);
 		reason = "stale-replay";
+	}
+	if (gsp_sema_gr_stale_complete) {
+		u64 cpa = ch->release_pa ? ch->release_pa :
+					   ch->counter_pa;
+
+		svc_counter_publish(vgpu, ch, put);
+		if (ch->h_object)
+			gsp_rm_post_channel_event_force(vgpu, ch->h_object);
+		pr_info("vgsp-gr: GR-STALL-stale-complete h=0x%x put=%u pa=0x%llx event=%d reason=%s (forced completion for the guest wait)\n",
+			ch->h_object, put, cpa, ch->h_object ? 1 : 0, reason);
 	}
 	ch->wd_since = 0;
 	ch->wd_put = put;
@@ -51546,6 +51886,13 @@ static void svc_ahead_copy_in(struct nv_vgpu_device *vgpu, u32 ch_h,
 				first_ap, (int)sizeof(sb), sb,
 				(int)sizeof(db), db, ch_h);
 		}
+		/*
+		 * r76: the copy's destination write completed. Journal the
+		 * execution so a later store arm can replay it to the live
+		 * staging page when the guest's release already passed.
+		 */
+		svc_surf_snap_copy_done(src_va, dst_va, bytes, first_pa,
+					first_ap);
 		return;
 	}
 	/* Do not consume a copy whose destination is not mapped yet. */
@@ -53356,8 +53703,18 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 	 */
 	{
 		static unsigned long watch_at;
+		u32 bh = READ_ONCE(svc_gl_bringup_h);
 		u64 sva = svc_gl.rel_va ? svc_gl.rel_va : SVC_GLSHSURF_VA;
 
+		/*
+		 * r75c: consume the registration edge first; it re-applies the
+		 * held release and posts the event even when the periodic
+		 * shared-surface watch is disabled.
+		 */
+		if (bh) {
+			WRITE_ONCE(svc_gl_bringup_h, 0);
+			svc_gl_bringup_apply(vgpu, bh);
+		}
 		if ((gsp_sema_gl_shsurf_watch || gsp_sema_gl_shsurf_kick) &&
 		    time_after(jiffies, watch_at)) {
 			watch_at = jiffies + HZ;

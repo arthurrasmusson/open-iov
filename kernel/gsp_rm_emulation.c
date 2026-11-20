@@ -4196,6 +4196,16 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 		}
 	}
 	gsp_sema_service_channel_add(&desc);
+	/*
+	 * r75c: every direct-GL client (beef = glcore kernel channel, bfef =
+	 * GLX kick channel) must pass this allocation before it can submit the
+	 * fence-bearing kick. Register the deterministic bring-up edge here:
+	 * the service re-applies the held GL release and re-arms the RM event
+	 * hint window, closing the skipped-section and late-waiter races.
+	 */
+	if ((h_object & 0xffff0000u) == 0xbeef0000u ||
+	    (h_object & 0xffffff00u) == 0xbfef0000u)
+		gsp_sema_service_gl_bringup(ctx->vgpu, h_object);
 }
 
 /*

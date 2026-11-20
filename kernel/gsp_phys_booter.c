@@ -23094,6 +23094,25 @@ module_param_named(sema_gl_rt0_td, gsp_phys_gr_rt0_td, bool, 0644);
 MODULE_PARM_DESC(sema_gl_rt0_td,
 	"Emit the 8-method RT0 group (0x818 THIRD_DIMENSION=1, 0x81c ARRAY_PITCH=0) instead of the 6-method form (default 1)");
 
+/*
+ * rt0-design admission helper (see gsp_phys_gpu.h): true only when the
+ * explicit synth can actually emit a group.  The admission side uses this
+ * to accept a beef draw-synth window that carries no bind of its own, so
+ * the same push is admitted on every boot instead of depending on whether
+ * one of its data words happened to decode as a bind.
+ */
+bool gsp_phys_gr_rt0_synth_ready(void)
+{
+	u32 w, h;
+
+	if (!READ_ONCE(gsp_phys_rmcall_gr_rt0_synth))
+		return false;
+	w = READ_ONCE(gsp_phys_gr_rt0_w);
+	h = READ_ONCE(gsp_phys_gr_rt0_h);
+	return READ_ONCE(gsp_phys_gr_rt0_target) != 0 &&
+	       w != 0 && h != 0 && w <= 0x4000u && h <= 0x4000u;
+}
+
 
 static int gsp_phys_rmcall_gr_rt0_bind;
 module_param_named(sema_gl_rt0_bind, gsp_phys_rmcall_gr_rt0_bind, int,

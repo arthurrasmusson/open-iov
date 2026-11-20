@@ -169,6 +169,16 @@ bool gsp_phys_gr_forward_enabled(void);
 u32 gsp_phys_gr_surf_alias_gen(u64 va);
 
 /*
+ * rt0-design admission helper: true when the launch builder is configured to
+ * bind a colour target for a draw window without one of its own (the
+ * explicit sema_gl_rt0_* synth has a usable target and size). The sema
+ * service consults this before refusing a beef draw-synth window, so
+ * admission and the engine-visible bind agree on every boot instead of
+ * depending on whether the push happened to carry a bind-shaped word.
+ */
+bool gsp_phys_gr_rt0_synth_ready(void);
+
+/*
  * True when the gsp_phys_guest_mem module parameter is set (default 0: the
  * debugfs rm-call ladder stays entirely on module-owned buffers, exactly as
  * before). When set, ladder triggers 6 (W2G) and 7 (G2H) may point the real

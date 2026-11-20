@@ -43,6 +43,13 @@ struct sema_channel_desc {
 
 void gsp_sema_service_channel_add(const struct sema_channel_desc *desc);
 void gsp_sema_service_channel_del(struct nv_vgpu_device *vgpu, u32 h_object);
+/*
+ * r75c: deterministic direct-GL bring-up edge. Called when a beef (GL kernel
+ * channel) or bfef (GL kick channel) registers: re-arm the completion hint
+ * window and have the service thread re-apply the handle's held release and
+ * post the channel event, so a fence armed after the completion still wakes.
+ */
+void gsp_sema_service_gl_bringup(struct nv_vgpu_device *vgpu, u32 h_object);
 
 /*
  * r616 diag: manually write a channel's error notifier (engine-exception
