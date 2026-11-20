@@ -33710,6 +33710,23 @@ MODULE_PARM_DESC(gr_rel_pair_author,
 	"Author the missing module-semaphore release word when the engine retired only one of the two GR completion edges (default 1)");
 static u32 gsp_phys_gr_rel_pair_log;
 
+/*
+ * r80 LAUNCH-GATE: the beef channel can forward a ring/compute push that
+ * carries no 3D window and no MME prelude (r79: push=0x4000000, n_data=
+ * 1024, tracked=1024, ro=0, win3d_n=0, total_ms=54215, ch_rel=0, pbfetch=
+ * 0x10a028 hdr=31000205). Such a launch publishes a compute PB the engine
+ * never fetches (its PBDMA sits in the guest ring push), the MME stays at
+ * pc=0/ir=0 and the MME-REGS watchdog fires twice. It also burns the
+ * single forwarding slot for ~54 s. The MME DRAW_IAB path only exists in
+ * a 3D window build (MME-DRAW-IAB-SYNTH/MME-PRELUDE/MME-CALL-HOLD), so
+ * refuse the launch until a 3D window or a resident MME prelude exists.
+ * Default 1; 0 restores the unconditional legacy submit.
+ */
+static bool gsp_phys_gr_launch_gate = true;
+module_param_named(sema_gl_launch_gate, gsp_phys_gr_launch_gate, bool, 0644);
+MODULE_PARM_DESC(sema_gl_launch_gate,
+	"Refuse a beef launch with no 3D window and no resident MME prelude (default 1; 0 = legacy unconditional submit)");
+
 int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 				     struct gsp_phys_backend_copy_result *out)
 {
@@ -33892,6 +33909,47 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	static u32 reloc_gap;
 	static u64 reloc_gap_first;
 	int ret = 0;
+
+	/*
+	 * r80 LAUNCH-GATE (see sema_gl_launch_gate): a beef submit with no
+	 * 3D window and no MME prelude is the ring/compute lane, not the
+	 * DRAW_IAB lane. Refuse it before the build so the engine never
+	 * sees a compute PB with pc=0/ir=0 (r79: 54 s, MME-REGS timeout
+	 * twice) and the one forwarding slot stays free for the real 3D
+	 * window.
+	 */
+	if (req && (req->h_object & 0xfffff000u) == 0xbeef0000u &&
+	    READ_ONCE(gsp_phys_gr_launch_gate) &&
+	    !stream3d && !req->mme_carrier && !req->mme_release &&
+	    !READ_ONCE(gsp_phys_gr_mme_prelude_gen) &&
+	    !READ_ONCE(gsp_phys_gr_mme_pack_done_gen)) {
+		static u32 gate_log;
+
+		if (gate_log < 16u) {
+			gate_log++;
+			pr_info("vgsp-gr: GR-LAUNCH-GATE h=0x%x push=0x%llx len=%u n_data=%u stream_n=%u stream3d=%u mme_prelude_gen=%u pack_done_gen=%u decision=SKIP reason=no-3d-window-no-mme (ring/compute lane not launched; waiting for the 3D window)\n",
+				req->h_object, (unsigned long long)req->push_va,
+				req->push_len, req->n_data, req->stream_n,
+				stream3d ? 1u : 0u,
+				READ_ONCE(gsp_phys_gr_mme_prelude_gen),
+				READ_ONCE(gsp_phys_gr_mme_pack_done_gen));
+		}
+		ret = 0;
+		goto out;
+	}
+	if (req && (req->h_object & 0xfffff000u) == 0xbeef0000u &&
+	    READ_ONCE(gsp_phys_gr_launch_gate) && stream3d) {
+		static u32 gate_ok_log;
+
+		if (gate_ok_log < 16u) {
+			gate_ok_log++;
+			pr_info("vgsp-gr: GR-LAUNCH-GATE h=0x%x push=0x%llx stream_n=%u stream3d=1 mme_prelude_gen=%u pack_done_gen=%u decision=LAUNCH reason=3d-window\n",
+				req->h_object, (unsigned long long)req->push_va,
+				req->stream_n,
+				READ_ONCE(gsp_phys_gr_mme_prelude_gen),
+				READ_ONCE(gsp_phys_gr_mme_pack_done_gen));
+		}
+	}
 
 	fast_rearmed = false;
 	deposit_rb_done = false;

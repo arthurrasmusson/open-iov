@@ -32885,6 +32885,22 @@ MODULE_PARM_DESC(sema_ddx_quick,
 	"Run the DDX tracker follower at the top of the service pass, before the scrub/rebuild (default 1)");
 
 /*
+ * r79b (X CE readback ring head).  The X DDX's nvPush channel (0x1000013)
+ * keeps its declared FBMEM USERD at 0/0 while the guest's CE readback push
+ * (SET_SEMAPHORE_A + LAUNCH_DMA on subchannel 4, va 0x12001xxxx) sits at the
+ * ring head; the pump then never walks it and the guest's nvSemWait on the
+ * sysmem semaphore (the `WAIT (0-S, 17, ...)` line, id 17 is only
+ * NV_UNIQUE_WAIT_ID_KEPLER_READ_IMAGE) spins forever.  When enabled, decode
+ * the ring head with release-only ops (no method execution) even when the
+ * declared USERD says idle, so the client-authored semaphore release is
+ * applied forward-only.  h=0x1000013 only; default 0 = off.
+ */
+static bool gsp_sema_ddx_xring;
+module_param_named(sema_ddx_xring, gsp_sema_ddx_xring, bool, 0644);
+MODULE_PARM_DESC(sema_ddx_xring,
+	"Decode the X DDX (0x1000013) ring head while its declared USERD is idle so the CE readback semaphore release is applied (default 0 = off)");
+
+/*
  * r9x (DDX burst drain).  The follower used to probe exactly eight 24-byte
  * slots per call.  A GL frame's kick burst authors more than eight slots in
  * one go (r9x2: a 16-slot frame burst), so a burst took several service
@@ -33172,13 +33188,14 @@ static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 	u32 rel_len = 0;
 	bool released = false;
 	bool head_unreadable = false;
+	bool xring = gsp_sema_ddx_xring && ch->h_object == 0x1000013u;
 
 	if (!gsp_sema_ddx_tracker_auth)
 		return;
 	if (!svc_userd_ddx_family(ch))
 		return;
-	if (ch->ddx_head_at && time_before(jiffies, ch->ddx_head_at) &&
-	    !svc_ddx_lane_hot()) {
+	if (!xring && ch->ddx_head_at &&
+	    time_before(jiffies, ch->ddx_head_at) && !svc_ddx_lane_hot()) {
 		reason = "rate";
 		goto miss;
 	}
@@ -33190,7 +33207,18 @@ static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 		head_unreadable = true;
 		goto miss;
 	}
-	if (!entries || start >= entries) {
+	if (xring) {
+		/*
+		 * The X CE readback lane's declared USERD can be idle (or
+		 * carry a previous generation's last_get) while its ring is
+		 * populated; always scan from the head, with a fixed bound
+		 * when the registration entry count was never validated for
+		 * this generation.
+		 */
+		if (!entries)
+			entries = 32u;
+		start = 0;
+	} else if (!entries || start >= entries) {
 		reason = "no-entry";
 		head_unreadable = true;
 		goto miss;
@@ -33204,7 +33232,7 @@ static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 	 * channel that has already consumed entries keeps the original
 	 * bounded 8-slot scan.
 	 */
-	maxn = min_t(u32, start ? 8u : 32u, entries - start);
+	maxn = min_t(u32, (start || xring) ? 32u : 8u, entries - start);
 	for (idx = 0; idx < maxn; idx++) {
 		u8 ent[SVC_GPFIFO_ENTRY_SIZE];
 		u32 e0, e1, mark;
@@ -33256,14 +33284,25 @@ static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 				continue;
 			break;
 		}
+		if (xring) {
+			static u32 xring_log;
+
+			if (xring_log < 128) {
+				xring_log++;
+				pr_info("vgsp-gr: DDX-XRING h=0x%x idx=%u slot=%u va=0x%llx len=%u entries=%u start=%u\n",
+					ch->h_object, idx, slot, va, len,
+					entries, start);
+			}
+		}
 		/*
 		 * r1780 round-4: after the first tracker release, follow
 		 * only the progress-tracker segment (the pushes that can
 		 * carry the next tracker payload).  The DDX ring interleaves
 		 * main-pushbuffer entries; decoding those here would clear
-		 * the GR candidate state for no benefit.
+		 * the GR candidate state for no benefit.  The X CE readback
+		 * xring path deliberately decodes the main push as well.
 		 */
-		if (released && gsp_sema_ddx_head_scan_all &&
+		if (!xring && released && gsp_sema_ddx_head_scan_all &&
 		    (va < rel_push_va || va - rel_push_va >= 0x100000ULL)) {
 			reason = "non-tracker";
 			continue;
@@ -33295,6 +33334,38 @@ static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 			continue;
 		}
 		mark = svc_rel_count;
+		if (xring) {
+			u64 saved_va = ch->ddx_cache_va;
+			u32 saved_pay = ch->ddx_cache_payload;
+			bool saved_valid = ch->ddx_cache_valid;
+
+			/*
+			 * No ops (allow_ops=false): releases still apply.
+			 * Save/restore the tracker cache: the CE readback's
+			 * semaphore (0x12000c010) is not the DDX progress
+			 * tracker (0x120001000) the follower anchors on.
+			 */
+			svc_decode_stream(vgpu, buf, len,
+					  svc_read_last_pa &
+						  ~(u64)(SEMA_PAGE_SIZE - 1),
+					  false, ch, slot, va, true, false,
+					  NULL);
+			if (svc_rel_count != mark && ch->ddx_cache_valid) {
+				static u32 xring_rel_log;
+
+				if (xring_rel_log < 128) {
+					xring_rel_log++;
+					pr_info("vgsp-gr: DDX-XRING-REL h=0x%x slot=%u va=0x%llx rel=0x%llx pay=0x%x\n",
+						ch->h_object, slot, va,
+						ch->ddx_cache_va,
+						ch->ddx_cache_payload);
+				}
+			}
+			ch->ddx_cache_va = saved_va;
+			ch->ddx_cache_payload = saved_pay;
+			ch->ddx_cache_valid = saved_valid;
+			continue;
+		}
 		/*
 		 * No ops (allow_ops=false): the release apply and the
 		 * trusted-decode side effects stay, method execution does
@@ -33310,9 +33381,11 @@ static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 			 * Only chain releases to the SAME target: the DDX
 			 * tracker is one VA (0x120001000); a later entry
 			 * that releases somewhere else must not extend the
-			 * scan past the tracker generation.
+			 * scan past the tracker generation.  The xring scan
+			 * must see the CE readback's own semaphore target.
 			 */
-			if (released && rel_va && ch->ddx_cache_va != rel_va)
+			if (!xring && released && rel_va &&
+			    ch->ddx_cache_va != rel_va)
 				break;
 			released = true;
 			rel_va = ch->ddx_cache_va;
@@ -33375,6 +33448,20 @@ static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 		}
 	}
 	svc_ddx_state_store(vgpu, ch);
+	if (xring) {
+		static u32 xring_sum_log;
+		u32 scanned = idx;
+
+		if (xring_sum_log < 64) {
+			xring_sum_log++;
+			pr_info("vgsp-gr: DDX-XRING-SUM h=0x%x entries=%u start=%u scanned=%u last_slot=%u released=%d reason=%s rel=0x%llx pay=0x%x\n",
+				ch->h_object, entries, start, scanned, slot,
+				released ? 1 : 0,
+				reason ? reason :
+					 (released ? "released" : "none"),
+				rel_va, rel_pay);
+		}
+	}
 	if (released) {
 		pr_info_ratelimited("sema-ddx: head-decode h=0x%x idx=%u va=0x%llx len=%u rel=0x%llx pay=0x%x\n",
 			ch->h_object, rel_slot, rel_push_va, rel_len, rel_va,
@@ -33779,27 +33866,54 @@ static u32 svc_ddx_rel_auth_n;
 
 static int svc_ddx_notif_complete_armed(struct nv_vgpu_device *vgpu, u32 h,
 					u64 notifier_pa, u32 notifier_as,
-					u64 push_va)
+					u64 captured_va, u64 push_va)
 {
 	u8 slots[16u * 32u];
 	u64 ts = ktime_get_real_ns();
+	u32 armed = 0;
 	int slot, done = 0;
 
 	if (!notifier_pa)
 		return 0;
 	if (svc_read_ap(vgpu, notifier_pa, notifier_as, slots, sizeof(slots))) {
-		pr_info_ratelimited("vgsp-gr: DDX-NOTIF-NONE h=0x%x push=0x%llx (notifier page 0x%llx unreadable)\n",
-				    h, push_va, notifier_pa);
+		pr_info_ratelimited("vgsp-gr: DDX-NOTIF-NONE h=0x%x push=0x%llx reason=unreadable page=0x%llx captured=0x%llx\n",
+				    h, push_va, notifier_pa, captured_va);
 		return 0;
 	}
-	for (slot = 11; slot < 32; slot++) {
-		u8 nw[SVC_DDX_NOTIFY_SIZE];
-		u16 st = 0, rb = 0;
-		u64 pa = notifier_pa + slot * SVC_DDX_NOTIFY_SIZE;
+	for (slot = 0; slot < 32; slot++) {
+		u16 st = 0;
 
 		memcpy(&st, slots + slot * SVC_DDX_NOTIFY_SIZE +
 			   SVC_DDX_NOTIFY_STATUS, sizeof(st));
-		if (st != SVC_DDX_NOTIFY_INPROGRESS)
+		if (st == SVC_DDX_NOTIFY_INPROGRESS)
+			armed |= 1u << slot;
+	}
+	{
+		static u32 scan_log;
+		u16 st11 = 0, st17 = 0;
+
+		memcpy(&st11, slots + 11 * SVC_DDX_NOTIFY_SIZE +
+			   SVC_DDX_NOTIFY_STATUS, sizeof(st11));
+		memcpy(&st17, slots + 17 * SVC_DDX_NOTIFY_SIZE +
+			   SVC_DDX_NOTIFY_STATUS, sizeof(st17));
+		if (scan_log < 64) {
+			scan_log++;
+			pr_info("vgsp-gr: DDX-NOTIF-SCAN h=0x%x capture=0x%llx page=0x%llx n_slots=32 slot11[st=0x%04x w0=0x%08x] slot17[st=0x%04x w0=0x%08x] armed=0x%08x\n",
+				h, captured_va, notifier_pa, st11,
+				get_unaligned_le32(slots +
+						   11 * SVC_DDX_NOTIFY_SIZE),
+				st17,
+				get_unaligned_le32(slots +
+						   17 * SVC_DDX_NOTIFY_SIZE),
+				armed);
+		}
+	}
+	for (slot = 11; slot < 32; slot++) {
+		u8 nw[SVC_DDX_NOTIFY_SIZE];
+		u16 rb = 0;
+		u64 pa = notifier_pa + slot * SVC_DDX_NOTIFY_SIZE;
+
+		if (!(armed & (1u << slot)))
 			continue;
 		memset(nw, 0, sizeof(nw));
 		memcpy(nw, &ts, sizeof(ts));
@@ -33816,8 +33930,9 @@ static int svc_ddx_notif_complete_armed(struct nv_vgpu_device *vgpu, u32 h,
 				h, push_va, slot, pa);
 	}
 	if (!done)
-		pr_info_ratelimited("vgsp-gr: DDX-NOTIF-NONE h=0x%x push=0x%llx (no client-armed slot 11..31; page 0x%llx)\n",
-				    h, push_va, notifier_pa);
+		pr_info_ratelimited("vgsp-gr: DDX-NOTIF-NONE h=0x%x push=0x%llx reason=no-armed armed=0x%08x capture=0x%llx page=0x%llx\n",
+				    h, push_va, armed, captured_va,
+				    notifier_pa);
 	else
 		gsp_rm_post_channel_event(vgpu, h);
 	return done;
@@ -44766,16 +44881,17 @@ static void svc_fwd_outcome_check(struct nv_vgpu_device *vgpu)
 				vgpu, svc_fwd_req.gr_h_object,
 				svc_fwd_req.gr_notifier_pa,
 				svc_fwd_req.gr_notifier_as,
+				svc_fwd_req.gr_notify2d_va,
 				svc_fwd_req.gr_push_va);
 		else
-			pr_info_ratelimited("vgsp-gr: DDX-NOTIF-NONE h=0x%x push=0x%llx (no class-2d NOTIFY captured; not a DDX lane)\n",
+			pr_info_ratelimited("vgsp-gr: DDX-NOTIF-NONE h=0x%x push=0x%llx reason=no-class2d (not a DDX lane)\n",
 					    svc_fwd_req.gr_h_object,
 					    svc_fwd_req.gr_push_va);
 		(void)svc_sem_read(vgpu, svc_fwd_req.gr_rel_va, &rel_now);
 		svc_ddx_rel_auth_n++;
 		if (svc_ddx_rel_auth_n <= 64 ||
 		    !(svc_ddx_rel_auth_n & 1023))
-			pr_warn("vgsp-gr: DDX-REL-AUTH h=0x%x push=0x%llx rel=0x%llx pay=0x%x rel_now=0x%x notif=%d (engine-fetch witness + magic QMD release + DDX family; release/fence authored)\n",
+			pr_warn("vgsp-gr: DDX-REL-AUTH h=0x%x push=0x%llx rel=0x%llx pay=0x%x rel_now=0x%x notif=%d (tracker release authored; notif=0 means no armed NvNotification - the fence is elsewhere, see DDX-NOTIF-SCAN)\n",
 				svc_fwd_req.gr_h_object,
 				svc_fwd_req.gr_push_va,
 				svc_fwd_req.gr_rel_va,
@@ -54664,12 +54780,12 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 					xelen = ((u64)((xe1 >> 10) &
 						       0x1fffffu)) << 2;
 				}
-				pr_info("sema-xchan: h=0x%x rrc=%d uok=%u upa=0x%llx uas=%d put=%u get=%u last=%u ring_pa=0x%llx rap=%d e0va=0x%llx elen=%llu\n",
+				pr_info("sema-xchan: h=0x%x rrc=%d uok=%u upa=0x%llx uas=%d put=%u get=%u last=%u entries=%u ring_pa=0x%llx rap=%d e0va=0x%llx elen=%llu\n",
 					ch->h_object, rrc,
 					ch->userd_ok ? 1u : 0u,
 					ch->userd_pa, ch->userd_as, put, get,
-					(u32)ch->last_get, ring_pa, ring_ap,
-					xeva, xelen);
+					(u32)ch->last_get, ch->gpfifo_entries,
+					ring_pa, ring_ap, xeva, xelen);
 			}
 		}
 		if (!ch->userd_ok) {
@@ -54807,6 +54923,16 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 			if (!put) {
 				bool head = ch->last_get != 0;
 
+				/*
+				 * r79b: the X DDX's declared USERD stays idle
+				 * while its CE readback entry is queued; force
+				 * the bounded ring-head decode for this lane so
+				 * the client-authored semaphore release is
+				 * applied (default-off knob, 0x1000013 only).
+				 */
+				if (gsp_sema_ddx_xring &&
+				    ch->h_object == 0x1000013u)
+					head = true;
 				if (!head && svc_userd_ddx_family(ch) &&
 				    ring_pa && !rrc) {
 					u8 he[8];
