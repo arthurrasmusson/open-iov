@@ -1886,6 +1886,9 @@ struct sema_svc {
 						 * request busy verdicts */
 	u32			fwd_gr_enoe_log;/* SESSION 127: first-N fill
 						 * ENOENT page witnesses */
+	u64			fwd_gr_enoe_defer;	/* r63: unresolved fill
+						 * page kept under the bounded
+						 * defer cap (launch lottery) */
 	u64			fwd_gr_defer;	/* m150: held for data-arg retry */
 	u64			fwd_gr_dstpend;	/* r541: held for an unexecuted
 						 * device write on a data page */
@@ -35096,8 +35099,16 @@ static bool svc_ce_init_entry(struct nv_vgpu_device *vgpu,
 			      u32 *entry_idx)
 {
 	static const u64 udeltas[] = { 0x10000, 0x2000, 0x1000, 0x0 };
-	u64 cand[ARRAY_SIZE(udeltas) + 1];
-	u32 as[ARRAY_SIZE(udeltas) + 1];
+	/*
+	 * r63 (UBSAN index-out-of-bounds at the USERD-delta insert below): the
+	 * three pre-loop sources (registered-VAS walk, discovered walk, learned
+	 * ring) can each add one candidate and the USERD loop adds one per
+	 * delta. udeltas[3] is 0, so a channel with userd_pa >= 0x10000 reaches
+	 * 3 + 4 = 7 writes into what used to be a 5-entry array. Size the
+	 * arrays for all sources and keep an explicit guard at every insert.
+	 */
+	u64 cand[ARRAY_SIZE(udeltas) + 3];
+	u32 as[ARRAY_SIZE(udeltas) + 3];
 	u32 nc = 0, i, k;
 	u64 va = 0;
 	u32 len = 0;
@@ -35122,6 +35133,8 @@ static bool svc_ce_init_entry(struct nv_vgpu_device *vgpu,
 	}
 	if (ch->userd_pa) {
 		for (i = 0; i < ARRAY_SIZE(udeltas); i++) {
+			if (nc >= ARRAY_SIZE(cand))
+				break;
 			if (ch->userd_pa < udeltas[i])
 				continue;
 			cand[nc] = ch->userd_pa - udeltas[i];
@@ -49836,6 +49849,30 @@ static bool svc_gr_request(struct nv_vgpu_device *vgpu,
 		clear_bit_unlock(SVC_FWD_INFLIGHT, &svc_fwd_state);
 		mutex_unlock(&svc_fwd_lock);
 		svc.fwd_gr_refused++;
+		/*
+		 * r63 launch-lottery: an unresolved launch page (fill -ENOENT,
+		 * e.g. the QMD device VA on a boot whose page-table directory
+		 * discovery has not completed yet) used to consume the
+		 * candidate immediately through the bridge fallback, so the
+		 * launch could never run even when a later pump pass would
+		 * resolve the page. Keep the candidate alive and let the pump
+		 * re-offer it under the shared bounded defer cap; every
+		 * re-offer re-runs the page notes (and the ring-PD discovery),
+		 * so a transient miss heals instead of costing the boot. The
+		 * cap makes a genuinely absent page fall through to the
+		 * historical software completion, never a hang.
+		 */
+		if (rc == -ENOENT &&
+		    !svc_gr_defer_expired(svc_gr_cand.push_va)) {
+			svc_gr_busy_defer = true;
+			svc.fwd_gr_enoe_defer++;
+			if (svc.fwd_gr_enoe_defer <= 16 ||
+			    (svc.fwd_gr_enoe_defer & 0xFF) == 1)
+				pr_info("vgsp-work: GR forward deferred h=0x%x push=0x%llx (unresolved launch page; bounded retry) n=%llu\n",
+					ch->h_object, svc_gr_cand.push_va,
+					svc.fwd_gr_enoe_defer);
+			return false;
+		}
 		svc.fwd_gr_fallback++;
 		if (svc.fwd_gr_refused < 8 ||
 		    (svc.fwd_gr_fallback & SVC_FWD_LOG_MASK) == 1)
