@@ -16459,10 +16459,18 @@ struct svc_rb_copy {
 	 * next CPU read sees the pre-store staging page. Marking the copy done
 	 * (with the destination page it actually wrote and the generation it
 	 * observed) lets the arm replay that copy to the live staging page.
+	 *
+	 * gen is latched when the copy is armed, before it reads its source:
+	 * a store that lands while the copy is in flight must not relabel the
+	 * bytes the copy actually read. h_vas is the channel VAS that answered
+	 * the copy's destination at execution; the arm-time replay runs on the
+	 * booter witness thread, where svc_cur_vas belongs to the last serviced
+	 * channel, so the journal must carry its own VAS.
 	 */
-	u64 gen;		/* generation observed when the copy executed */
+	u64 gen;		/* generation the copy read its source at */
 	u64 dst_pa;		/* destination page the copy wrote (0 = unknown) */
 	u32 dst_ap;		/* destination aperture at execution */
+	u32 h_vas;		/* channel VAS at execution (0 = none) */
 	bool executed;		/* the copy's destination write completed */
 };
 static struct {
@@ -16635,20 +16643,21 @@ static bool svc_rb_take_locked(struct nv_vgpu_device *vgpu, bool engine_only,
 	}
 	/*
 	 * r76: the store arm can arrive after the guest's readback copy already
-	 * executed. Replay the most recent executed copy to the live staging
-	 * page now; the release-time replay only covers copies still waiting at
-	 * arm time. The "copy" arm is before execution, so it never replays.
+	 * executed. Replay every executed copy that read an older generation
+	 * than the snapshot now; the release-time replay only covers copies
+	 * still waiting at arm time. The "copy" arm is before execution, so it
+	 * never replays. Both halves of a split readback are distinct journal
+	 * entries and both must be served, not just the most recent.
 	 */
 	if (svc_gl_rb_replay_exec && !strcmp(why, "store")) {
 		u32 i;
 
-		for (i = svc_rb.copies_n; i > 0; i--) {
-			struct svc_rb_copy *c = &svc_rb.copies[i - 1];
+		for (i = 0; i < svc_rb.copies_n; i++) {
+			struct svc_rb_copy *c = &svc_rb.copies[i];
 
-			if (!c->executed)
+			if (!c->executed || c->gen >= svc_rb.gen)
 				continue;
 			(void)svc_rb_replay_copy_locked(vgpu, c, why, 0);
-			break;
 		}
 	}
 	return true;
@@ -16805,11 +16814,14 @@ static void svc_surf_snap_copy_note(struct nv_vgpu_device *vgpu, u64 push_va,
 		/*
 		 * r76: a repeat note is a fresh execution attempt. Clear the
 		 * previous execution mark so the arm only replays a copy whose
-		 * destination write has completed for this attempt.
+		 * destination write has completed for this attempt. The
+		 * generation is latched now, before the copy reads its source.
 		 */
 		c->push_va = push_va;
 		c->executed = false;
-		c->gen = 0;
+		c->gen = svc_rb.adopt ? READ_ONCE(svc_rb.adopt_gen) :
+					READ_ONCE(svc_surf_store_gen);
+		c->h_vas = READ_ONCE(svc_cur_vas);
 		c->dst_pa = 0;
 		c->dst_ap = SVC_APERTURE_SYS;
 	} else if (svc_rb.copies_n < SVC_RB_COPIES) {
@@ -16820,10 +16832,20 @@ static void svc_surf_snap_copy_note(struct nv_vgpu_device *vgpu, u64 push_va,
 		c->dst_va = dst_va;
 		c->bytes = bytes;
 		c->executed = false;
-		c->gen = 0;
+		c->gen = svc_rb.adopt ? READ_ONCE(svc_rb.adopt_gen) :
+					READ_ONCE(svc_surf_store_gen);
+		c->h_vas = READ_ONCE(svc_cur_vas);
 		c->dst_pa = 0;
 		c->dst_ap = SVC_APERTURE_SYS;
 	}
+	/*
+	 * r76: the bounded release hold is per readback attempt, not per
+	 * adopted-span lifetime. Without this reset a second glReadPixels
+	 * on the same surface inherits the first attempt's expired window
+	 * and its fence is delivered before the store, exactly the race the
+	 * hold exists to close.
+	 */
+	svc_surf_hold_at = 0;
 	svc_rb.expire = jiffies + msecs_to_jiffies(READ_ONCE(svc_rb_win_ms));
 	if (svc_rb.valid && svc_rb_log < 32) {
 		svc_rb_log++;
@@ -16837,7 +16859,9 @@ static void svc_surf_snap_copy_note(struct nv_vgpu_device *vgpu, u64 push_va,
  * r76: mark a journaled readback copy as executed after its destination write
  * completed. The arm uses this to replay a copy whose release already passed;
  * the destination page is recorded for diagnostics, but the replay resolves
- * the live page again so a recycled staging page is handled.
+ * the live page again so a recycled staging page is handled. gen was latched
+ * at note time (what the copy actually read) and is deliberately not refreshed
+ * here: a store landing mid-copy must leave the entry marked stale.
  */
 static void svc_surf_snap_copy_done(u64 src_va, u64 dst_va, u64 bytes,
 				    u64 dst_pa, u32 dst_ap)
@@ -16856,8 +16880,6 @@ static void svc_surf_snap_copy_done(u64 src_va, u64 dst_va, u64 bytes,
 		c->executed = true;
 		c->dst_pa = dst_pa;
 		c->dst_ap = dst_ap;
-		c->gen = svc_rb.adopt ? READ_ONCE(svc_rb.adopt_gen) :
-					READ_ONCE(svc_surf_store_gen);
 		break;
 	}
 	mutex_unlock(&svc_rb_mtx);
@@ -16891,17 +16913,33 @@ static void svc_surf_snap_store_note(void)
  * The source bytes come from the armed snapshot (the store's final pixels);
  * a copy whose source is outside the snapshot is left to the release-time
  * replay path.
+ *
+ * The arm runs on the booter's retire-witness thread, where svc_cur_vas is
+ * whatever the service thread last serviced. Resolve through the journaled
+ * channel VAS first, then the live walk, then the trusted chain; the recorded
+ * dest PA is never written blind because the staging page can be freed and
+ * recycled once the release lands.
  */
 static int svc_rb_replay_copy_locked(struct nv_vgpu_device *vgpu,
 				     struct svc_rb_copy *c, const char *why,
 				     u64 rel_va)
 {
 	u64 done = 0, first_pa = 0;
-	int first_ap = SVC_APERTURE_SYS;
+	int first_ap = -1;
+	int lrc = 0;
 	int rc = 0;
+	u32 via = 0;
 
 	if (!c->executed)
 		return -EAGAIN;
+	/*
+	 * The armed snapshot is the generation the client must read. A copy
+	 * that already read that generation needs no rewrite; only a copy
+	 * that read an older generation is stale (the observed boot: copy
+	 * gen=0, store arm gen=1).
+	 */
+	if (c->gen >= svc_rb.gen)
+		return -EALREADY;
 	if (c->src_va < svc_rb.base_va ||
 	    c->src_va + c->bytes > svc_rb.base_va + svc_rb.len)
 		return -EINVAL;
@@ -16912,22 +16950,36 @@ static int svc_rb_replay_copy_locked(struct nv_vgpu_device *vgpu,
 				       SEMA_PAGE_SIZE -
 				       ((c->dst_va + done) &
 					(SEMA_PAGE_SIZE - 1)));
-		int r;
+		int r = -ENOENT;
 
-		r = svc_lookup_live(vgpu, c->dst_va + done, &dpa, &dap);
-		if (r)
-			r = svc_lookup(vgpu, c->dst_va + done, &dpa, &dap);
+		via = 0;
+		if (c->h_vas) {
+			r = svc_vas_lookup_h(vgpu, c->h_vas,
+					     c->dst_va + done, &dpa, &dap);
+			if (!r)
+				via = 1;
+		}
 		if (r) {
+			r = svc_lookup_live(vgpu, c->dst_va + done, &dpa, &dap);
+			if (!r)
+				via = 2;
+		}
+		if (r) {
+			r = svc_lookup(vgpu, c->dst_va + done, &dpa, &dap);
+			if (!r)
+				via = 3;
+		}
+		if (r) {
+			lrc = r;
 			rc = r;
 			break;
 		}
-		if (svc_write_ap(vgpu, dpa, (u32)dap,
-				 svc_rb.buf +
-				 (size_t)(c->src_va - svc_rb.base_va) +
-				 done, chunk)) {
-			rc = -EIO;
+		rc = svc_write_ap(vgpu, dpa, (u32)dap,
+				  svc_rb.buf +
+				  (size_t)(c->src_va - svc_rb.base_va) +
+				  done, chunk);
+		if (rc)
 			break;
-		}
 		if (!done) {
 			first_pa = dpa;
 			first_ap = dap;
@@ -16936,9 +16988,10 @@ static int svc_rb_replay_copy_locked(struct nv_vgpu_device *vgpu,
 	}
 	if (svc_rb_replay_log < 16) {
 		svc_rb_replay_log++;
-		pr_info("vgsp-sema: RB-REPLAY-EXEC why=%s rel=0x%llx push=0x%llx src=0x%llx dst=0x%llx bytes=0x%llx gen=%llu done=0x%llx pa=0x%llx ap=%d rc=%d\n",
+		pr_info("vgsp-sema: RB-REPLAY-EXEC why=%s rel=0x%llx push=0x%llx src=0x%llx dst=0x%llx bytes=0x%llx gen=%llu cgen=%llu hvas=0x%x via=%u done=0x%llx pa=0x%llx ap=%d lrc=%d rc=%d\n",
 			why, rel_va, c->push_va, c->src_va, c->dst_va,
-			c->bytes, c->gen, done, first_pa, first_ap, rc);
+			c->bytes, svc_rb.gen, c->gen, c->h_vas, via, done,
+			first_pa, first_ap, lrc, rc);
 	}
 	return rc;
 }
