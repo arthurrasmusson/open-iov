@@ -769,3 +769,35 @@ needs.
    bits. Only after `glMapBufferRange` and a color+depth FBO succeed should
    the beef launch/real-draw work be re-tested; only then can a native
    `glReadPixels`/GZDoom screenshot become nonblack.
+
+### G.1 Root cause: nvClip modeNum state, not memory placement (2026-11-21)
+
+The follow-up live A/B isolates the buffer OOM to the guest GL client's
+mode-switch state. Memory placement does not move it: baseline, local-memory
+off, the `0x9096` size/address variants, full BAR1 and display-event knobs all
+give the same `glBufferData(data)` `GL_OUT_OF_MEMORY` (`0x505`) and
+`glMapBufferRange` `NULL` for 1-128 MiB, with all 12 FBO variants still
+`GL_FRAMEBUFFER_UNSUPPORTED` (`0x8cdd`).
+
+- `gdb catch syscall ioctl` shows **no NVIDIA RM ioctl** between the GL
+  version print and the OOM; the failure is client-side. A debug-context
+  callback reports `GL_OUT_OF_MEMORY ... Failed to allocate memory for
+  buffer object.`
+- The shared nvClip `screens[0].modeNum` is **3 (odd)**.
+  `__glNVStateInit` tests its low bit, `__glNVStateReset` clears
+  `state->initBits`, and `BufferObjectExpandLocations` returns no locations.
+- Decisive proof: clearing the LSB to 2 makes `glBufferData(data,64)` return
+  `err=0` and `glMapBufferRange` return a valid pointer.
+- A tty-owned Xorg (`-keeptty`, own VT) once produced `modeNum=2` and
+  `DATA_64 err=0` without a debugger poke, but a repeat with VT=3 produced 3;
+  the launch is not yet deterministic.
+- The FBO/pixel criteria were not re-tested in the modeNum=2 state; the
+  cycle then hit a host cleanup oops (`svc_page_nonzero`,
+  `svc_ring_entry_dead`, `gsp-sema-svc ... irqs disabled`) and left `vgsp`
+  stuck `Unloading`, requiring a supervised reboot.
+
+The next experiment is deterministic nvClip state at Xorg start
+(tty-owned VT / no VT switch, instrumentation of the GLS DISABLE-ENABLE
+pair), then FBO/pixel probes and the native GZDoom capture. The guest
+driver is not patched; the gdb LSB write is proof only, not a deliverable.
+
