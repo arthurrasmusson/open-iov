@@ -719,3 +719,53 @@ split (640x440 per guest) matches the two delivered videos.
    0xC597 class object can be constructed on V7 after the accepted promote
    (same helper, `:8936`) without the wired-golden deadlock class
    (`:816-822`), before any stream replay work.
+
+---
+
+## G. Native GZDoom GL object blockers (2026-11-21)
+
+This is live evidence from the `campaign/r76` native-only video attempt at
+`5207de2b` (Xorg `:1`, stock NVIDIA 570.144 GLX, no software renderer,
+no Xvfb, no `gz_es`/shim, no X screen capture). GZDoom 4.14.2 never reaches
+a draw: the guest GL driver cannot create the objects its hardware renderer
+needs.
+
+1. **`glMapBufferRange` fails for every size.** A native GLX probe creates
+   buffers with `glBufferData`/`glBufferStorage` successfully, then maps
+   1, 4, 16, 32, 64 and 128 MiB: every map returns `NULL` with
+   `GL_OUT_OF_MEMORY` (`0x505`). GZDoom's `FFlatVertexBuffer` maps a 64 MiB
+   buffer and crashes at the null mapping (signal 11 at `0x20`). The driver
+   has no CPU-accessible mapping for these buffer objects on the vGPU.
+2. **Every FBO is `GL_FRAMEBUFFER_UNSUPPORTED`.** Twelve combinations of
+   color renderbuffer/texture and depth renderbuffer/texture/depth24/
+   depth-stencil at 320x240 and 1536x864 all return
+   `GL_FRAMEBUFFER_UNSUPPORTED` (`0x8cdd`) with `glGetError()==0`. A
+   color-only 320x240 RGBA8 renderbuffer is enough to fail, so this is not a
+   size/OOM problem.
+3. **The native pixel path is still black.** Native 4.6/3.3 core and ES 3.2
+   contexts clear/draw and `glReadPixels`: the default framebuffer is
+   `nonblack=0/1327104` at 1536x864 and `733/76800` (noise) at 320x240; the
+   FBO path is `61/65536` (noise). The clear/readback path is not yet
+   producing visible pixels.
+4. **The beef lane is never reached.** The host journal for the final stack
+   has 8392 `GR LAUNCH submitted`, all on the X/DDX channel
+   (`h=0xbfef0002`), and **zero** `h=0xbeef0100` (GL draw ring) launches.
+   GZDoom dies before any 3D window, so the r80/r83 beef/DRAW_IAB/MME A/Bs
+   are unreachable until the GL objects work.
+5. **UVM can block GL init before the object tests.** The default GZDoom
+   backend probes Vulkan (only a Mesa software ICD is present), falls back to
+   GLES, and spins in `uvm_api_register_gpu` ->
+   `uvm_push_end_and_wait` -> `uvm_spin_loop` before `GL_VENDOR`. A clean
+   desktop GL run requires the guest's UVM registration to complete (or the
+   CUDA interop library to be kept out of the GL path); this is the same
+   counter-publication/UVM-wait class as the CUDA stale-wedge fix, but it is
+   a separate gate from the GL object failures above.
+6. **Next implementation target.** Fix the host vGPU memory/render-target
+   capability, not a GZDoom or MME parameter: back GL buffer objects with a
+   CPU-mappable sysmem shadow (or force sysmem allocation when local memory
+   is not backed), and make the GR surface-format/completeness path accept
+   the basic color+depth FBO attachments. Instrument the guest's buffer/FBO
+   RM allocations against a physical GPU and compare the format/capability
+   bits. Only after `glMapBufferRange` and a color+depth FBO succeed should
+   the beef launch/real-draw work be re-tested; only then can a native
+   `glReadPixels`/GZDoom screenshot become nonblack.
