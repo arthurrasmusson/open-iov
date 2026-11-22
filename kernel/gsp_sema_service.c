@@ -3266,6 +3266,15 @@ void gsp_sema_service_channel_add(const struct sema_channel_desc *desc)
 		if (prev_ddx_seen && prev_ddx_gen == svc_sess_gen &&
 		    (desc->h_object & 0xff000000u) == 0x01000000u)
 			ch->ddx_regen = prev_ddx_regen + 1;
+		else if ((desc->h_object & 0xff000000u) == 0x01000000u)
+			/*
+			 * r84f: a first DDX generation has no counted
+			 * re-registration, but the VA-keyed page can still
+			 * carry a previous session's residue (live:
+			 * 0x12405c0, GP_GET 73).  Arm the one-shot reset
+			 * allowance (gidx 0 only) for this generation.
+			 */
+			ch->ddx_regen_reset = 0xffffffffu;
 		/*
 		 * r1652: restore the class2d notification target saved before the
 		 * memset. A short kick (NOTIFY only) then still has the address the
