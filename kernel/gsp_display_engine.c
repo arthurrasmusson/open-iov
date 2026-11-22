@@ -18,7 +18,12 @@
  *      NV2080_CTRL_CMD_INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER (0x20800a58):
  *      {addressSpace, physicalAddr, limit, cacheSnoop, hclass,
  *       channelInstance, valid, pbTargetAperture, channelPBSize,
- *       subDeviceId}.  The emulator records it here.
+ *       subDeviceId}.  The emulator records it here.  The control is sent
+ *      on every channel alloc and grab, i.e. every time the RM (re)starts
+ *      the push buffer at offset 0, so registration also re-baselines the
+ *      emulated control page (PUT=GET=0; disp_ctl_reset=0 for the legacy
+ *      A/B).  Without that, the BAR0 shadow's previous-generation PUT
+ *      survives a free/realloc and the pump publishes it as GET.
  *
  *   2. PUT polling + GET emulation: PUT (offset 0x0) and GET (0x4) live in
  *      the channel's control page in the BAR0 shadow (UDISP windows: core
@@ -132,6 +137,22 @@ struct gsp_disp_chan {
 	u32 last_put;		/* for change detection / logs */
 	bool valid;
 
+	/*
+	 * Control-page generation.  The RM (re)programs a push buffer through
+	 * 0xa58 on every channel alloc and grab; each announcement starts a new
+	 * generation with PUT=GET=0.  The pump snapshots channels, so it must
+	 * revalidate this generation before writing GET: a stale read pointer
+	 * published into a freshly programmed channel is exactly the
+	 * nvEvoMakeRoom "GET ahead of PUT" wedge.
+	 */
+	u32 gen;
+	u32 reg_put;		/* PUT read when this generation was installed */
+	u32 reg_get;		/* GET read when this generation was installed */
+	u32 alloc_h;		/* RM hObject that announced the push buffer */
+	bool ctl_reset;		/* baseline PUT=GET=0 written at registration */
+	bool saw_kick;		/* a post-baseline PUT was observed */
+	bool stale_logged;	/* one-shot stale/foreign-control diagnostic */
+
 	/* Completion-notifier programming captured from the push buffer. */
 	u32 notifier_handle;
 	u32 notifier_ctrl;
@@ -171,6 +192,7 @@ static struct {
 	u32 log_budget;
 	u32 push_dumps;		/* bounded raw push dumps (disp_dbg) */
 	u32 im_logs;		/* bounded instance-memory diagnostics */
+	u32 gen_seq;		/* control-page generation counter */
 	/* Cached display-instance-memory base per guest (<= 2 guests). */
 	struct {
 		struct nv_vgpu_device *vgpu;
@@ -240,6 +262,22 @@ MODULE_PARM_DESC(disp_notifier_pa, "Explicit notifier surface guest PA override 
 static unsigned gsp_disp_dump;
 module_param_named(disp_dump, gsp_disp_dump, uint, 0644);
 MODULE_PARM_DESC(disp_dump, "Write 1 to dump the display-engine channel table to dmesg (self-clearing)");
+
+/*
+ * Baseline the EVO control page whenever the RM (re)programs a push buffer
+ * (0xa58 alloc/grab).  Every such announcement starts the channel at offset 0
+ * on real hardware, but the emulated BAR0 shadow survives a channel
+ * free/realloc, so without the baseline the pump consumes the previous
+ * generation's last PUT and echoes it as GET.  The new driver then finds GET
+ * ahead of its fresh push pointer at nvEvoMakeRoom() and spins forever (the
+ * X ScreenInit wall: core 0xc57d, PUT=0xcd8, driver GET=0xcd8, local
+ * putOffset=0xcd0).  Default 1 = fixed; 0 reproduces the legacy behaviour for
+ * A/B (the stale-kick guard below then refuses to consume the snapshot PUT).
+ */
+static unsigned gsp_disp_ctl_reset = 1;
+module_param_named(disp_ctl_reset, gsp_disp_ctl_reset, uint, 0644);
+MODULE_PARM_DESC(disp_ctl_reset,
+		 "Reset the channel control page (PUT=GET=0) when the RM reprograms a push buffer (default 1; 0 = legacy A/B)");
 
 static int gsp_disp_read(struct nv_vgpu_device *vgpu, u64 gpa, void *buf,
 			 size_t len)
@@ -962,18 +1000,65 @@ static u32 gsp_disp_find_object_locked(struct nv_vgpu_device *vgpu, u32 hclass,
 	return h_object;
 }
 
+/*
+ * Caller must hold disp.lock.  Return the live table entry that still
+ * carries the control-page generation captured in @s, or NULL when the
+ * channel has been re-registered since the pump snapshotted it.  Writing an
+ * old generation's GET (or bookkeeping) into a new one is the wedge this
+ * revalidation exists to prevent.
+ */
+static struct gsp_disp_chan *
+gsp_disp_live_locked(struct nv_vgpu_device *vgpu, const struct gsp_disp_chan *s)
+{
+	int i;
+
+	for (i = 0; i < GSP_DISP_MAX_CHANNELS; i++) {
+		struct gsp_disp_chan *c = &disp.ch[i];
+
+		if (c->valid && c->vgpu == vgpu && c->hclass == s->hclass &&
+		    c->instance == s->instance && c->pb_pa == s->pb_pa &&
+		    c->gen == s->gen)
+			return c;
+	}
+	return NULL;
+}
+
+/* Publish GET only into the generation the value belongs to. */
+static bool gsp_disp_publish_get(struct nv_vgpu_device *vgpu,
+				 const struct gsp_disp_chan *s, u32 get)
+{
+	unsigned long flags;
+	bool published = false;
+
+	spin_lock_irqsave(&disp.lock, flags);
+	{
+		struct gsp_disp_chan *c = gsp_disp_live_locked(vgpu, s);
+
+		if (c) {
+			gsp_disp_bar0_write(vgpu,
+					    c->ctl_off + GSP_DISP_REG_GET, get);
+			published = true;
+		}
+	}
+	spin_unlock_irqrestore(&disp.lock, flags);
+	return published;
+}
+
 void gsp_disp_engine_channel_add(struct nv_vgpu_device *vgpu, u32 hclass,
 				 u32 instance, u64 pb_pa, u64 limit,
-				 u32 address_space, bool valid)
+				 u32 address_space, bool valid, u32 src_handle)
 {
 	struct gsp_disp_chan *ch = NULL;
 	unsigned long flags;
+	u32 ctl, put_before = 0, get_before = 0, gen;
+	u64 ctl_pa;
 	int i;
 
 	if (!gsp_disp_engine || !vgpu)
 		return;
 
-	if (!valid || !pb_pa || !gsp_disp_ctl_offset(hclass, instance)) {
+	ctl = gsp_disp_ctl_offset(hclass, instance);
+	if (!valid || !pb_pa || !ctl) {
 		/*
 		 * Always log a rejected registration: this is the one line
 		 * that says whether the guest programmed a channel the
@@ -986,6 +1071,16 @@ void gsp_disp_engine_channel_add(struct nv_vgpu_device *vgpu, u32 hclass,
 	}
 
 	spin_lock_irqsave(&disp.lock, flags);
+
+	/*
+	 * Capture the shadow's control words before the baseline reset.  A
+	 * non-zero snapshot on a freshly announced channel is a leftover from
+	 * the previous alloc/grab generation - the exact state that poisoned
+	 * the new driver's first nvEvoMakeRoom().
+	 */
+	put_before = gsp_disp_bar0_read(vgpu, ctl + GSP_DISP_REG_PUT);
+	get_before = gsp_disp_bar0_read(vgpu, ctl + GSP_DISP_REG_GET);
+
 	for (i = 0; i < GSP_DISP_MAX_CHANNELS; i++) {
 		struct gsp_disp_chan *c = &disp.ch[i];
 
@@ -1010,6 +1105,10 @@ void gsp_disp_engine_channel_add(struct nv_vgpu_device *vgpu, u32 hclass,
 		return;
 	}
 
+	gen = ++disp.gen_seq;
+	if (!gen)
+		gen = ++disp.gen_seq;	/* never reuse 0 after wrap */
+
 	memset(ch, 0, sizeof(*ch));
 	ch->vgpu = vgpu;
 	ch->hclass = hclass;
@@ -1018,16 +1117,38 @@ void gsp_disp_engine_channel_add(struct nv_vgpu_device *vgpu, u32 hclass,
 	ch->pb_pa = pb_pa;
 	ch->limit = (u32)min_t(u64, limit, 0xfff);
 	ch->address_space = address_space;
-	ch->ctl_off = gsp_disp_ctl_offset(hclass, instance);
+	ch->ctl_off = ctl;
 	ch->consumed = 0;
 	ch->last_put = 0;
+	ch->gen = gen;
+	ch->reg_put = put_before;
+	ch->reg_get = get_before;
+	ch->alloc_h = src_handle;
 	ch->valid = true;
 	if (hclass == GSP_DISP_CLASS_CORE && instance == 0)
 		disp.boot_jiffies = jiffies;
+
+	/*
+	 * 0xa58 is the kernel RM's alloc/grab notification and both start the
+	 * channel at offset 0 (nvkms ChannelAllocParams.offset is 0).  Make
+	 * the emulated control page say the same before the driver can kick:
+	 * the BAR0 shadow is not reset by a channel free/realloc, so leaving
+	 * the old PUT here lets the pump "consume" a kick the new generation
+	 * never issued and publish GET past the new driver's write pointer.
+	 */
+	if (gsp_disp_ctl_reset) {
+		gsp_disp_bar0_write(vgpu, ctl + GSP_DISP_REG_PUT, 0);
+		gsp_disp_bar0_write(vgpu, ctl + GSP_DISP_REG_GET, 0);
+		ch->ctl_reset = true;
+	}
 	spin_unlock_irqrestore(&disp.lock, flags);
 
-	pr_info("channel class=0x%x inst=%u hObject=0x%x pb=0x%llx limit=0x%x ctl=0x%x\n",
-		hclass, instance, ch->h_object, pb_pa, ch->limit, ch->ctl_off);
+	ctl_pa = vgpu->bars[0].gpa ? vgpu->bars[0].gpa + ctl : 0;
+	pr_info("channel class=0x%x inst=%u hObject=0x%x pb=0x%llx limit=0x%x ctl=0x%x ctl_pa=0x%llx src=0xa58:0x%x gen=%u put/get=0x%x/0x%x tracked=0x%x/0x%x -> %s\n",
+		hclass, instance, ch->h_object, pb_pa, ch->limit, ch->ctl_off,
+		ctl_pa, src_handle, gen, put_before, get_before, ch->consumed,
+		ch->last_put,
+		ch->ctl_reset ? "baseline PUT/GET=0" : "legacy (not reset)");
 }
 
 /*
@@ -1388,7 +1509,7 @@ void gsp_disp_engine_pump(struct nv_vgpu_device *vgpu)
 	struct gsp_disp_chan snap[GSP_DISP_MAX_CHANNELS];
 	unsigned long flags;
 	unsigned long now = jiffies;
-	int n = 0, i, j;
+	int n = 0, i;
 
 	if (!gsp_disp_engine || !vgpu)
 		return;
@@ -1401,12 +1522,13 @@ void gsp_disp_engine_pump(struct nv_vgpu_device *vgpu)
 
 			if (!c->valid || c->vgpu != vgpu)
 				continue;
-			pr_info("dump class=0x%x inst=%u hObj=0x%x pb=0x%llx gen=%u/%u notif_h=0x%x notif_pa=0x%llx ctrl=0x%x writes=%u posts=%u updates=%llu\n",
+			pr_info("dump class=0x%x inst=%u hObj=0x%x pb=0x%llx gen=%u ctl=0x%x reg_put/get=0x%x/0x%x reset=%d kick=%d consumed/put=0x%x/0x%x notif_h=0x%x notif_pa=0x%llx ctrl=0x%x writes=%u posts=%u updates=%llu\n",
 				c->hclass, c->instance, c->h_object, c->pb_pa,
-				c->consumed, c->last_put, c->notifier_handle,
-				c->notifier_pa, c->notifier_ctrl,
-				c->notifier_writes, c->notifier_posts,
-				c->updates);
+				c->gen, c->ctl_off, c->reg_put, c->reg_get,
+				c->ctl_reset, c->saw_kick, c->consumed,
+				c->last_put, c->notifier_handle, c->notifier_pa,
+				c->notifier_ctrl, c->notifier_writes,
+				c->notifier_posts, c->updates);
 		}
 		spin_unlock_irqrestore(&disp.lock, flags);
 	}
@@ -1422,9 +1544,54 @@ void gsp_disp_engine_pump(struct nv_vgpu_device *vgpu)
 	for (i = 0; i < n; i++) {
 		struct gsp_disp_chan *s = &snap[i];
 		u32 put, get;
+		bool live;
 
 		put = gsp_disp_bar0_read(vgpu, s->ctl_off + GSP_DISP_REG_PUT) &
 		      0xffc;
+
+		/*
+		 * Control-page generation revalidation.  0xa58 (alloc/grab)
+		 * may have reset this channel's PUT/GET and installed a new
+		 * generation while we were parsing another one.  Never apply
+		 * the snapshot - and above all never publish its GET - into
+		 * the new generation: that stale read pointer is what wedged
+		 * nvEvoMakeRoom() at X ScreenInit (host saw PUT=GET=0xcd8
+		 * while the driver's fresh ring was only at 0xcd0).
+		 */
+		spin_lock_irqsave(&disp.lock, flags);
+		live = gsp_disp_live_locked(vgpu, s) != NULL;
+		spin_unlock_irqrestore(&disp.lock, flags);
+		if (!live)
+			continue;
+
+		/*
+		 * One-shot stale/foreign control diagnostics.  A PUT outside
+		 * the driver's 4 KB ring, or (legacy disp_ctl_reset=0) a PUT
+		 * still equal to the value found when the generation was
+		 * installed, is not a kick from the current driver; consuming
+		 * it would be fabricating progress.  With the default reset
+		 * the register is 0 after registration, so the stale case can
+		 * only be the legacy A/B.
+		 */
+		if ((put & 3) || put > s->limit + 4) {
+			if (!s->stale_logged) {
+				s->stale_logged = true;
+				pr_warn("h=0x%x inst=%u foreign PUT=0x%x at ctl=0x%x (limit=0x%x) ignored\n",
+					s->hclass, s->instance, put, s->ctl_off,
+					s->limit);
+			}
+			goto bookkeeping;
+		}
+		if (!s->ctl_reset && put && !s->saw_kick &&
+		    put == s->reg_put) {
+			if (!s->stale_logged) {
+				s->stale_logged = true;
+				pr_warn("h=0x%x inst=%u stale PUT=0x%x at ctl=0x%x (registration baseline, gen=%u) ignored\n",
+					s->hclass, s->instance, put, s->ctl_off,
+					s->gen);
+			}
+			goto bookkeeping;
+		}
 
 		/*
 		 * Ring wrap / reset resync (eng4, 2026-11-12).  nvEvoMakeRoom
@@ -1446,8 +1613,7 @@ void gsp_disp_engine_pump(struct nv_vgpu_device *vgpu)
 		if (put < s->consumed) {
 			s->consumed = 0;
 			s->last_put = 0;
-			gsp_disp_bar0_write(vgpu,
-					    s->ctl_off + GSP_DISP_REG_GET, 0);
+			gsp_disp_publish_get(vgpu, s, 0);
 		}
 
 		/*
@@ -1479,25 +1645,31 @@ void gsp_disp_engine_pump(struct nv_vgpu_device *vgpu)
 				s->ctl_off);
 		}
 		if (put != s->consumed) {
+			s->saw_kick = true;
 			gsp_disp_run(vgpu, s, put);
 
 			/*
 			 * Publish our read pointer; the driver's nvEvoMakeRoom
 			 * and EvoCoreReadGet rely on it to reuse the ring.
+			 * The helper revalidates the generation, so a channel
+			 * re-registered during the parse keeps its fresh
+			 * PUT=GET=0 baseline.
 			 */
-			gsp_disp_bar0_write(vgpu, s->ctl_off + GSP_DISP_REG_GET,
-					    s->consumed);
-			get = gsp_disp_bar0_read(vgpu,
-						 s->ctl_off + GSP_DISP_REG_GET);
+			if (gsp_disp_publish_get(vgpu, s, s->consumed)) {
+				get = gsp_disp_bar0_read(vgpu,
+							 s->ctl_off +
+							 GSP_DISP_REG_GET);
 
-			if (disp.log_budget < 4096) {
-				u64 age = (u64)(now - disp.boot_jiffies) *
-					  (NSEC_PER_SEC / HZ);
+				if (disp.log_budget < 4096) {
+					u64 age = (u64)(now - disp.boot_jiffies) *
+						  (NSEC_PER_SEC / HZ);
 
-				disp.log_budget++;
-				pr_info("pump h=0x%x inst=%u put=0x%x get=0x%x consumed=0x%x at %llu ms\n",
-					s->hclass, s->instance, put, get,
-					s->consumed, div_u64(age, 1000000));
+					disp.log_budget++;
+					pr_info("pump h=0x%x inst=%u put=0x%x get=0x%x consumed=0x%x gen=%u at %llu ms\n",
+						s->hclass, s->instance, put,
+						get, s->consumed, s->gen,
+						div_u64(age, 1000000));
+				}
 			}
 		}
 
@@ -1530,22 +1702,23 @@ void gsp_disp_engine_pump(struct nv_vgpu_device *vgpu)
 			}
 		}
 
-		/* Write the bookkeeping back if the slot still names this
-		 * channel (registration may have replaced it during a boot
-		 * round in another context). */
+bookkeeping:
+		/* Write the bookkeeping back only into the same control-page
+		 * generation (registration may have replaced the channel while
+		 * we processed the snapshot). */
 		spin_lock_irqsave(&disp.lock, flags);
-		for (j = 0; j < GSP_DISP_MAX_CHANNELS; j++) {
-			struct gsp_disp_chan *c = &disp.ch[j];
+		{
+			struct gsp_disp_chan *c =
+				gsp_disp_live_locked(vgpu, s);
 
-			if (c->valid && c->vgpu == vgpu &&
-			    c->hclass == s->hclass &&
-			    c->instance == s->instance &&
-			    c->pb_pa == s->pb_pa) {
+			if (c) {
 				c->consumed = s->consumed;
 				c->last_put = s->last_put;
 				c->methods = s->methods;
 				c->updates = s->updates;
 				c->wraps = s->wraps;
+				c->saw_kick = s->saw_kick;
+				c->stale_logged = s->stale_logged;
 				c->notifier_handle = s->notifier_handle;
 				c->notifier_ctrl = s->notifier_ctrl;
 				c->notifier_pa = s->notifier_pa;
@@ -1559,7 +1732,6 @@ void gsp_disp_engine_pump(struct nv_vgpu_device *vgpu)
 				c->update_logs = s->update_logs;
 				c->logged_update = s->logged_update;
 				c->last_dbg = s->last_dbg;
-				break;
 			}
 		}
 		spin_unlock_irqrestore(&disp.lock, flags);
@@ -1612,6 +1784,7 @@ int gsp_disp_engine_init(void)
 	disp.log_budget = 0;
 	disp.push_dumps = 0;
 	disp.im_logs = 0;
+	disp.gen_seq = 0;
 	pr_info("display engine emulation %s\n",
 		gsp_disp_engine ? "enabled" : "disabled");
 	return 0;

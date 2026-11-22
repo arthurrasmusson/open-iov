@@ -5574,7 +5574,7 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 			memcpy(rp, pp, req.paramsSize);
 			gsp_disp_engine_channel_add(ctx->vgpu, hclass, instance,
 						    pa, limit, address_space,
-						    valid != 0);
+						    valid != 0, req.hObject);
 		}
 		out_status = 0;
 		out_params_size = req.paramsSize;

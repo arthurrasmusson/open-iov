@@ -39,10 +39,15 @@ struct nv_vgpu_device;
 #define GSP_DISP_CLASS_WINDOW_IMM	0xc57b	/* immediate-mode window */
 #define GSP_DISP_CLASS_CURSOR_PIO	0xc57a	/* PIO cursor (valid=0) */
 
-/* Channel was announced by NV2080_CTRL_CMD_INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER. */
+/*
+ * Channel was announced by NV2080_CTRL_CMD_INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER.
+ * @src_handle is the RM control's hObject (diagnostics only): the 0xa58
+ * control is sent by the kernel RM on channel alloc and on grab, i.e. every
+ * time the channel's push buffer is (re)programmed at offset 0.
+ */
 void gsp_disp_engine_channel_add(struct nv_vgpu_device *vgpu, u32 hclass,
 				 u32 instance, u64 pb_pa, u64 limit,
-				 u32 address_space, bool valid);
+				 u32 address_space, bool valid, u32 src_handle);
 
 /*
  * A display channel object was allocated (RM handle).  The push buffer's
