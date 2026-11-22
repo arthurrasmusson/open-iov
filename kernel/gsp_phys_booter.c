@@ -24658,6 +24658,26 @@ module_param_named(sema_gl_win_tail_trim, gsp_phys_gr_win_tail_trim, bool,
 MODULE_PARM_DESC(sema_gl_win_tail_trim,
 	"Trim the emitted 3D window at the last complete FIFO run boundary (default 1; 0 = legacy bytes)");
 
+/*
+ * r1785 diagnostics for the first-3D-window PBDMA PBENTRY wedge:
+ *  - sema_gl_blockval_max raises the BLOCKVAL budget (the per-boot 48 was
+ *    consumed long before the direct-GL client starts). The validator now
+ *    decodes the count field with the hardware's 13 bits (bits 28:16), so a
+ *    run whose data is not fully present is reported at its real offset.
+ *  - sema_gl_block_dump=N dumps the next N emitted 3D STREAM replay blocks
+ *    (full dwords with the window offset), the exact bytes the PBDMA walks.
+ */
+static unsigned gsp_phys_gr_blockval_max = 48u;
+module_param_named(sema_gl_blockval_max, gsp_phys_gr_blockval_max, uint, 0644);
+MODULE_PARM_DESC(sema_gl_blockval_max,
+	"Number of emitted method blocks validated by BLOCKVAL (default 48)");
+
+static unsigned gsp_phys_gr_block_dump = 0u;
+module_param_named(sema_gl_block_dump, gsp_phys_gr_block_dump, uint, 0644);
+MODULE_PARM_DESC(sema_gl_block_dump,
+	"Dump the next N emitted 3D STREAM replay blocks in full (default 0)");
+static unsigned gsp_phys_gr_block_dump_n;
+
 static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 					   const struct gsp_phys_gr_submit *req,
 					   const u32 *qmd, u64 qmd_va,
@@ -28535,6 +28555,40 @@ clear_first_done:
 				     wi < win3d_n; wi++)
 					pr_cont("%08x ", win3d[wi]);
 				pr_cont("\n");
+			}
+			/*
+			 * r1785: full emitted-block dump for the PBENTRY
+			 * wedge. win_emit_off marks the first window word;
+			 * the dwords before it are the host prepends and
+			 * the dwords after the window are the release tail.
+			 */
+			if (READ_ONCE(gsp_phys_gr_block_dump) &&
+			    gsp_phys_gr_block_dump_n <
+				    READ_ONCE(gsp_phys_gr_block_dump) &&
+			    (u32)(p - pb) <= GSP_PHYS_RMCALL_GR_METHOD_WORDS) {
+				u32 dn = (u32)(p - pb), di;
+
+				gsp_phys_gr_block_dump_n++;
+				pr_info("vgsp-gr: BLOCK-DUMP #%u h=0x%x push=0x%llx words=%u win_off=%u win_words=%u\n",
+					gsp_phys_gr_block_dump_n,
+					req->h_object, req->push_va, dn,
+					win_emit_off, win3d_n);
+				for (di = 0; di < dn; di += 8) {
+					u32 lim = min_t(u32, 8u, dn - di);
+
+					pr_info("vgsp-gr: BLK[%3u]%s %08x %08x %08x %08x %08x %08x %08x %08x\n",
+						di,
+						(di == 0 || di >= win_emit_off) ?
+							" " : ">",
+						pb[di + 0],
+						lim > 1 ? pb[di + 1] : 0,
+						lim > 2 ? pb[di + 2] : 0,
+						lim > 3 ? pb[di + 3] : 0,
+						lim > 4 ? pb[di + 4] : 0,
+						lim > 5 ? pb[di + 5] : 0,
+						lim > 6 ? pb[di + 6] : 0,
+						lim > 7 ? pb[di + 7] : 0);
+				}
 			}
 		}
 		return (u32)(p - pb);
@@ -38973,11 +39027,11 @@ draw_iab_done:
 		const u32 *bv = methods;
 		u32 bo = 0, nbad = 0;
 
-		if (blkval_log < 48) {
+		if (blkval_log < READ_ONCE(gsp_phys_gr_blockval_max)) {
 			while (bo < words && nbad < 4) {
 				u32 h = bv[bo];
 				u32 bop = (h >> 29) & 7u;
-				u32 bcnt = (h >> 16) & 0xfffu;
+				u32 bcnt = (h >> 16) & 0x1fffu;
 				u32 bspan = 1u;
 
 				if (bop == 1u || bop == 3u || bop == 5u)
