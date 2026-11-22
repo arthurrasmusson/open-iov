@@ -55462,7 +55462,19 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 			 * consumed yet; the function is bounded and only
 			 * runs when sema_ddx_tracker_auth is enabled.
 			 */
-			if (!put) {
+			/*
+			 * r84b: a DDX latch can serve a foreign block whose
+			 * PUT is the ring-empty sentinel (put == entries,
+			 * measured 65536) and never advance.  The walk below
+			 * then consumes nothing and the client's tracker
+			 * release is never decoded.  Run the same bounded
+			 * plausible-head decode for that sentinel state; the
+			 * head content and the release apply stay
+			 * client-authored and forward-only.
+			 */
+			if (!put ||
+			    (svc_userd_ddx_family(ch) && ring_pa && !rrc &&
+			     put >= ch->gpfifo_entries)) {
 				bool head = ch->last_get != 0;
 
 				/*
