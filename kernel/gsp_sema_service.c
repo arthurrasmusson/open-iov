@@ -33138,6 +33138,19 @@ MODULE_PARM_DESC(sema_vas_dead_demote,
  * -1 = not this lane (caller falls back).
  */
 static u32 svc_ddx_tracker_try_log;
+static u32 svc_ddx_try_dbg;
+
+static void svc_ddx_try_note(const struct svc_channel *ch, u64 va, u32 payload,
+			     const char *why)
+{
+	if (svc_ddx_try_dbg >= 24)
+		return;
+	svc_ddx_try_dbg++;
+	pr_info("sema-ddx: tracker-try h=0x%x va=0x%llx pay=0x%x -> %s (vas=0x%x cache=0x%llx valid=%d regen=%u/%u eng=%u)\n",
+		ch->h_object, va, payload, why, ch->h_vaspace,
+		ch->ddx_cache_va, ch->ddx_cache_valid ? 1 : 0,
+		ch->ddx_regen, ch->ddx_regen_reset, ch->engine_type);
+}
 
 static int svc_ddx_tracker_try(struct nv_vgpu_device *vgpu,
 			       struct svc_channel *ch, u64 va,
@@ -33155,31 +33168,39 @@ static int svc_ddx_tracker_try(struct nv_vgpu_device *vgpu,
 	if (ch->engine_type ||
 	    (ch->h_object & 0xff000000u) != 0x01000000u)
 		return -1;
-	if (!ch->ddx_cache_va || va != ch->ddx_cache_va)
+	if (!ch->ddx_cache_va || va != ch->ddx_cache_va) {
+		svc_ddx_try_note(ch, va, payload, "no-cache");
 		return -1;
+	}
 	/* The tracker is an absolute release; reductions keep the old path. */
-	if (op != HOST_SEM_OP_RELEASE)
+	if (op != HOST_SEM_OP_RELEASE) {
+		svc_ddx_try_note(ch, va, payload, "op");
 		return -1;
-	if (!ch->h_vaspace)
-		return -1;
+	}
 
 	page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
-	if (svc_walk_vas_by_handle(vgpu, ch->h_vaspace, page, &wpa, &wap) ||
+	if (!ch->h_vaspace ||
+	    svc_walk_vas_by_handle(vgpu, ch->h_vaspace, page, &wpa, &wap) ||
 	    !wpa) {
 		/*
-		 * The registered handle can be the page directory the guest
-		 * just replaced.  Try the published VAS walk (still a page
-		 * table translation, never the VA-keyed pin cache) before
-		 * declaring the page unknowable.
+		 * The X DDX's nvPush channel can register without a VAS
+		 * handle, and the registered handle can be the page
+		 * directory the guest just replaced.  Try the published VAS
+		 * walk (still a page table translation, never the VA-keyed
+		 * pin cache) before declaring the page unknowable.
 		 */
 		wpa = 0;
 		wap = SVC_APERTURE_SYS;
-		if (svc_walk_vaspaces(vgpu, page, &wpa, &wap) || !wpa)
+		if (svc_walk_vaspaces(vgpu, page, &wpa, &wap) || !wpa) {
+			svc_ddx_try_note(ch, va, payload, "walk-miss");
 			return -1;
+		}
 	}
 	addr = wpa + (va & (SEMA_PAGE_SIZE - 1));
-	if (svc_read_ap(vgpu, addr, svc_ap_of(wap), &cur, sizeof(cur)))
+	if (svc_read_ap(vgpu, addr, svc_ap_of(wap), &cur, sizeof(cur))) {
+		svc_ddx_try_note(ch, va, payload, "read-fail");
 		return -1;
+	}
 
 	gidx = (payload >> 18) & 0x3fffu;
 	if (payload <= cur) {
@@ -33194,11 +33215,15 @@ static int svc_ddx_tracker_try(struct nv_vgpu_device *vgpu,
 			goto ahead;
 	}
 	if (svc_write_ap(vgpu, addr, svc_ap_of(wap), &payload,
-			 sizeof(payload)))
+			 sizeof(payload))) {
+		svc_ddx_try_note(ch, va, payload, "write-fail");
 		return -1;
+	}
 	if (svc_read_ap(vgpu, addr, svc_ap_of(wap), &back, sizeof(back)) ||
-	    back != payload)
+	    back != payload) {
+		svc_ddx_try_note(ch, va, payload, "back-fail");
 		return -1;
+	}
 	/*
 	 * Latch the generation on its first proven apply (reset or normal):
 	 * after that no later slot may overwrite a legitimate monotonic
