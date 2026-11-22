@@ -24640,6 +24640,24 @@ static bool gsp_phys_gr_hdr_plausible(const u32 *w, u32 n)
 
 static bool gsp_phys_gr_surf_alias_ready(void);
 
+
+/*
+ * r1783: tail-run trim for the 3D window.  The captured window end can
+ * fall inside a method run (the slice is bounded by the section/push, not
+ * by the FIFO run grammar).  The engine then walks the truncated run's
+ * remaining data words as method headers: undefined NVC597 offsets
+ * (0x1654, 0x1b34, 0x2024, ...) raise the ChID/Class/Offset/Data graphics
+ * exception and park the front-end.  Walk the window with the same FIFO
+ * grammar as BLOCKVAL and cut it at the last complete run boundary; the
+ * dropped tail is data/state, never the release (emitted separately).
+ * Default 1; A/B with 0 = legacy bytes.
+ */
+static bool gsp_phys_gr_win_tail_trim = true;
+module_param_named(sema_gl_win_tail_trim, gsp_phys_gr_win_tail_trim, bool,
+		   0644);
+MODULE_PARM_DESC(sema_gl_win_tail_trim,
+	"Trim the emitted 3D window at the last complete FIFO run boundary (default 1; 0 = legacy bytes)");
+
 static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 					   const struct gsp_phys_gr_submit *req,
 					   const u32 *qmd, u64 qmd_va,
@@ -24685,6 +24703,45 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 				win3d_n -= t;
 				break;
 			}
+		}
+	}
+
+
+	/*
+	 * r1783: tail-run trim (see the knob above). Applied after the head
+	 * trim and before every prepend, so the emitted stream always ends
+	 * on a complete FIFO run.
+	 */
+	if (win3d && win3d_n > 1u && READ_ONCE(gsp_phys_gr_win_tail_trim)) {
+		u32 i = 0, safe = 0;
+
+		while (i < win3d_n) {
+			u32 h = win3d[i];
+			u32 op = (h >> 29) & 7u;
+			u32 cnt = (h >> 16) & 0x1fffu;
+			u32 span = 1u;
+
+			if (op == 6u)
+				break;	/* reserved encoding */
+			if (op == 1u || op == 3u || op == 5u) {
+				if ((u64)i + 1u + (u64)cnt > (u64)win3d_n)
+					break;	/* truncated run */
+				span = 1u + cnt;
+			}
+			i += span;
+			safe = i;
+		}
+		if (safe && safe < win3d_n) {
+			static u32 tt_log;
+
+			if (tt_log < 16u) {
+				tt_log++;
+				pr_info("vgsp-gr: WIN-TAIL-TRIM h=0x%x push=0x%llx old=%u new=%u\n",
+					req->h_object,
+					(unsigned long long)req->push_va,
+					win3d_n, safe);
+			}
+			win3d_n = safe;
 		}
 	}
 
