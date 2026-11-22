@@ -8,7 +8,7 @@
 > when the two disagree, the docs tree wins. Front door:
 > [`../docs/README.md`](../docs/README.md).
 
-Status: 2026-11-20, tree `master @ f8942390`. Tags: `[live]` proven with the
+Status: 2026-11-22, tree `vgpu/campaign/r76 @ 1c4c9bd2`. Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented, default-off or parameter-gated;
 `[wip]` partial; `[wall]` current blocker; `[target]` named success latch;
 `[planned]` designed, not built.
@@ -163,7 +163,7 @@ guest: push + QMD + GPFIFO entry + doorbell (BAR0 0x88704)
   notifier/`UPDATE` completion, class-aware arm), so NvKms registers, X
   settles and the stock NVIDIA GLX path brings up on a good boot
   (`glxinfo -B` OpenGL 4.6.0 direct; the current direct-GL stack measures
-  0.255 FPS in `glxgears`, r64-r71); the X DDX waits are fixed (the
+  0.255 FPS in `glxgears`, r64-r72); the X DDX waits are fixed (the
   idle-DMA/ScreenInit, USERD-latch, re-probe, kernel-mode-spin and flip-event
   walls are closed, and X has stayed green >10 minutes), and the guest's real
   GL draws now forward and execute on the physical GPU (`backend_ok=5-7`,
@@ -196,19 +196,23 @@ guest: push + QMD + GPFIFO entry + doorbell (BAR0 0x88704)
   stores red on the guest surface, the readback fence is delivered with the
   copy (11.03-11.05 s measured down to 2.3-7.2 ms), and the CE D2H copy's
   source VA is adopted as the readback surface. Two consecutive boots read
-  `GL_FRAME nonblack=291840 px0=(255,0,0)`, live `t/04` is green, and
-  `EXPECT_GL_PIXELS=closed` (re-confirmed by the r62b two-boot proof). What
-  remains is the **window/screen present**: `glxgears` measures 0.255 FPS on
-  the direct-GL stack (r64-r71), and the wall is named — the direct-GL
-  client-ring launch (`h=0xbeef0100`, `push=0x400108c`, 59580 B) has no QMD
-  module-sem word, and r71 showed the PBDMA never fetches it (`GP_GET`
-  frozen), so the channel release lands seconds late; the X/GLX bring-up is
-  also a lottery (a hung GLX client blocks in `poll()` on an unsignalled
-  dma-fence `sync_file`; a DDX channel-idle timeout kills DMA init). The DDX
-  completion edge is fixed (`8a66919e`) and its launch retirement cut to
-  10-18 ms (`f8942390`) without moving FPS. A GZDoom video was separately
-  delivered through the guest's **software GL** path (Mesa llvmpipe) as a
-  guaranteed-quality deliverable; it is not a vGPU rendering claim. Those are
+  `GL_FRAME nonblack=291840 px0=(255,0,0)`, live `t/04` was green on that
+  proof, and `EXPECT_GL_PIXELS=closed` remains set (re-confirmed by the r62b
+  two-boot proof; the latest full run is red on the readback pin/copy race).
+  What remains is the **window/screen present**: `glxgears` measures 0.255 FPS
+  on the direct-GL stack (r64-r72). r72b corrected the earlier diagnosis: the
+  PBDMA fetches the direct-GL client-ring launch (`h=0xbeef0100`,
+  `push=0x400108c`, 59580 B) in ~1 ms and the engine writes the channel
+  release; the floor was host-side (a 2.8 s forensic MME spin enabled by
+  debug params, plus a ~2.45 s no-write retirement wait when the window
+  stores 0 pages). r73's beef read-only election cuts the retire wait
+  (1337 -> 12 ms) and r75 mirrors the VTG program image into the win0 shadow
+  (`3f34d58a`); the remaining blockers are the draw's zero stores plus the
+  engine `Illegal Instruction Encoding` fault, and the X/GLX bring-up lottery
+  (a hung GLX client blocks in `poll()` on an unsignalled dma-fence
+  `sync_file`; a DDX channel-idle timeout kills DMA init). The current named
+  wall is the second direct-GL window's partial MME pack, which poisons the
+  lane before a swap ([`Virtual-Display.md`](Virtual-Display.md)). Those are
   the named blockers. The lanes and the ladder are on
   [`Graphics-Execution.md`](Graphics-Execution.md).
 

@@ -24,6 +24,7 @@
 ** OpenGL
 ** Vulkan
 ** DirectX
+** Virtual Display
 * Project
 ** Open-IOV:About|About Open-IOV
 ** Install and First Run

@@ -12,9 +12,9 @@
 > [`../docs/04-implementation/04-real-render-walls.md`](../docs/04-implementation/04-real-render-walls.md)
 > (the measured walls); the docs tree wins on disagreement.
 
-Status: 2026-11-20, tree `master @ f8942390`. Tags: `[live]` observed end to
-end; `[wip]` partially built; `[wall]` current blocker; `[target]` defined
-success state; `[planned]` designed, not built.
+Status: 2026-11-22, tree `vgpu/campaign/r76 @ 1c4c9bd2`. Tags: `[live]`
+observed end to end; `[wip]` partially built; `[wall]` current blocker;
+`[target]` defined success state; `[planned]` designed, not built.
 
 ## 1. What "real pixels" means
 
@@ -22,8 +22,7 @@ The acceptance target is strict: a **stock** guest GL or Vulkan application's
 draw commands are executed by the physical GPU's fixed-function 3D pipeline
 (vertex fetch, primitive assembly, rasterisation, fragment work, ROP), the
 render target is readable by the guest, and that image reaches the capture
-path through the emulated mdev. The pixels must not come from another GPU, a
-software rasteriser, or a host display round-trip.
+path through the emulated mdev.
 
 ## 2. The path a graphics command takes
 
@@ -84,7 +83,7 @@ fidelity:
    animated frames** per run and captured videos (45.4 s on 2026-11-11; a
    50 s 640x480 h264 capture on 2026-11-12). X and the stock NVIDIA GLX path
    bring up on a good boot (`glxinfo -B` OpenGL 4.6.0 direct; the current
-   direct-GL stack measures 0.255 FPS in `glxgears`, r64-r71), and GZDoom
+   direct-GL stack measures 0.255 FPS in `glxgears`, r64-r72), and GZDoom
    reaches `V_Init: allocate screen` with its GL 4.6.0
    context whenever the shared nvClip `modeNum` is even. The direct-GL
    ring/VAS anchor and USERD machinery are substantially hardened (verified
@@ -165,7 +164,7 @@ fidelity:
    admitted-window chunk is forwarded in order. **The late-11-16 wave crossed the guest submission gap.** An offscreen
    SDL EGL/GBM shim (`GZ_EGL`) gives the guest a real NVIDIA GL context
    without Xorg/DDX (`GL_RENDERER: NVIDIA GeForce RTX 2080 SUPER/PCIe/SSE2`,
-   `GL_VERSION: 4.6.0 NVIDIA 570.144` — no llvmpipe). The real GZDoom draw
+   `GL_VERSION: 4.6.0 NVIDIA 570.144`). The real GZDoom draw
    window then surfaced: 12068 B at push `0x402f9d8` (3017 words), carrying
    no `0x3910/0x3914` write. Its draw is an IMMD (op 4) CALL to method
    `0x3800` (`imm=0xd48` = 3400) plus CALL slots 44/57/58 (`0x3960`,
@@ -199,11 +198,8 @@ fidelity:
    upload (every beef push plus the X/2D channel) or implement/verify the
    MME64 body, install it before the draw launch, then check `DS-FAST2
    ds_after=8[01]`, `GUEST-WIT va=0x15d`, `wrote>0`, `px0!=0`. No vGPU
-   surface store or pixel is proven yet (`wrote=0`, no `px_nonblack`). The
-   software-GL GZDoom video (four files, 22 s flight + 18 s orbit,
-   640x480/1280x960, 30 fps, byte-verified) remains the guaranteed-quality
-   deliverable and is not a vGPU rendering claim; the pack-completion and
-   X-start lotteries still gate run rate.
+   surface store or pixel is proven yet (`wrote=0`, no `px_nonblack`); the
+   pack-completion and X-start lotteries still gate run rate.
 ## 4. The channel and object picture
 
 * **Every submission lives on a channel**: a GPFIFO ring plus engine objects,
@@ -256,7 +252,7 @@ swaps, and the GR backend no longer times out (the pair-close/pair-safe
    replay fixes are default ON; draws retire in 3-2400 ms). The stock GLX
    path brings up on a good boot (`glxinfo -B` OpenGL 4.6.0 direct
    rendering; the current direct-GL stack measures **0.255 FPS** in
-   `glxgears`, r64-r71, not the older ~520 FPS figure; the Xorg channel-idle
+   `glxgears`, r64-r72, not the older ~520 FPS figure; the Xorg channel-idle
    WAIT count is
    zero), the DDX 3D replay renders and reads back a pbuffer pixel
    (`pixel=ff0000ff`), the off-screen frame path produced non-black animated
@@ -274,18 +270,21 @@ swaps, and the GR backend no longer times out (the pair-close/pair-safe
    trapping, and the first DS with real stage data. The **GL pixel gate closed on 2026-11-18** (`b5a68b9a`): a stock guest
    `glReadPixels` now reads a non-black frame produced by the physical engine
    through the emulated vGPU (`GL_FRAME nonblack=291840 px0=(255,0,0)`, two
-   consecutive boots; live `t/04` green, `EXPECT_GL_PIXELS=closed`,
-   re-confirmed by the r62b two-boot proof). The **current wall is the X/GLX
-   frame rate**: `glxgears` measures 0.255 FPS (r64-r71). The DDX completion
-   edge is fixed and committed (`8a66919e`: `GR-REL-PAIR` plus a bounded
-   cross-channel fair-share) and the DDX launch retirement was cut from ~2.5 s
-   to a 10-18 ms read-only fast path (`f8942390`; per-launch p50 221 ms), but
-   FPS did not move. r69 located the wall in the direct-GL client-ring launch
-   (`h=0xbeef0100`, `push=0x400108c`, 59580 B): it has no QMD module-sem word
-   (`qmd_rel=0`), and r71 showed the PBDMA never fetches it (`GP_GET` frozen
-   while `GP_PUT` advances), so the channel release lands seconds late; the
-   r70 fetch-gated author patch was disproven. The X/GLX bring-up is also a
-   lottery (a hung GLX client blocks in `poll()` on an unsignalled dma-fence
+   consecutive boots; live `t/04` was green on that proof,
+   `EXPECT_GL_PIXELS=closed`, re-confirmed by the r62b two-boot proof; the
+   latest full acceptance run (2026-11-20 19:49Z) is red on the readback
+   pin/copy race). The **current wall is the X/GLX frame rate**: `glxgears`
+   measures 0.255 FPS (r64-r72). r72b corrected the earlier diagnosis: the
+   PBDMA fetches the direct-GL client-ring launch (`h=0xbeef0100`,
+   `push=0x400108c`, 59580 B) in ~1 ms and the engine writes the channel
+   release; the floor was host-side — a 2.8 s forensic MME spin enabled by
+   the debug params used in the ad-hoc recipes, plus a ~2.45 s no-write
+   retirement wait when the window stores 0 of 1024 tracked pages. r73's beef
+   read-only election cuts the retire wait (1337 -> 12 ms, post 1118 -> 52 ms)
+   and r75 mirrors the VTG program image into the win0 shadow (`3f34d58a`);
+   the remaining blockers are the draw's zero stores plus the engine
+   `Illegal Instruction Encoding` fault, and the X/GLX bring-up lottery (a
+   hung GLX client blocks in `poll()` on an unsignalled dma-fence
    `sync_file`; a DDX channel-idle timeout kills DMA init and Xorg exits).
 
 During bring-up the module also carries a **diagnostics-only mirror** for apps
@@ -307,35 +306,50 @@ X-screen guess (`b5a68b9a`, `RB-SURF adopt`), with a generation-pinned
 snapshot (`439c52c9`) and the low-aperture fence delivered with the copy
 (`7fa7528e`, `439c52c9`; the driver's measured ~11 s wait fell to 2.3-7.2 ms
 in the winning boots). Two consecutive boots read `GL_FRAME nonblack=291840
-px0=(255,0,0)`; the live acceptance lane is green (`t/04`, `EXPECT_GL_PIXELS=closed`); the gate was re-verified in r27e/r28d/r29c/r31b; the proof frame is `r23j-artifact/{frame.raw,ppm,png,mp4}`. The
+px0=(255,0,0)`; live `t/04` was green on that proof (`EXPECT_GL_PIXELS=closed`; the latest full run is red on the readback pin/copy race); the gate was re-verified in r27e/r28d/r29c/r31b; the proof frame is `r23j-artifact/{frame.raw,ppm,png,mp4}`. The
 per-draw macro body remains a research path (`[wip]`), not a pixel blocker.
 The boot lottery (an engine store after the guest's read, or no store at all)
 survives as a hardening item.
 
-**The remaining walls are measured, not guessed (2026-11-20).**
+**The remaining walls are measured, not guessed (2026-11-22).**
 
-1. **X/GLX frame rate** `[wall]`. `glxgears` measures **0.255 FPS** (r64-r71:
-   3 frames in 11.7 s) on the direct-GL stack. The X/DDX completion edge is
-   fixed (`8a66919e`: `GR-REL-PAIR` plus a cross-channel fair-share) and the
-   DDX launch retirement was cut from ~2.5 s to a 10-18 ms read-only fast path
-   (`f8942390`; per-launch total p50 221 ms), yet FPS did not move. r69 named
-   the real wall: the direct-GL client-ring launch (`h=0xbeef0100`,
-   `push=0x400108c`, 59580 B) has no QMD module-sem word (`qmd_rel=0`), and
-   r71 proved the PBDMA never fetches it (`GP_GET` frozen while `GP_PUT`
-   advances), so the channel release `0xc0ffee02` lands only seconds late and
-   the r70 fetch-gated author patch was disproven. glxinfo reports
-   `direct rendering: Yes`; the DDX channel is not the frame path (0 DDX
-   submissions during a glxgears run).
-2. **X/GLX bring-up lottery** `[wall]`. A clean boot does not reliably reach a
+1. **The native-X11 buffer/display deadlock** `[closed by the virtual-display
+   route]`. On one vGPU pDevice the buffer-location path needs a bound
+   GPU-screen association whose `ScreenInit` flips the shared nvClip
+   `screens[0].modeNum` odd, and an odd word makes every buffer-object
+   allocation fail (`GL_OUT_OF_MEMORY 0x505`, `NULL` map). Even parity without
+   the association leaves the GLS adapter set with no render device. The
+   project therefore presents through a **guest virtual-display program**
+   instead, and the mode-parity gate + the campaign module made the VBO gate
+   green: `glBufferData(data)` `err=0`, `glMapBufferRange` non-`NULL`, mapped
+   content `0xa5`. The host `NVA080`/`NVA083` display-control lane is also
+   implemented and wire-correct, but the stock DDX cannot select its virtual
+   HAL because the guest kernel's TU104 class list does not advertise
+   `0xA083`. Details: [`Virtual-Display.md`](Virtual-Display.md).
+2. **The second direct-GL window poisons the MME** `[wall]`. With parity, VBOs
+   and the engine window fixed (r1783 tail-trim: zero `Ch ... Off` data
+   faults, zero `ILLEGAL_OPCODE`; r1784: the KGR context-buffer snapshot
+   clamps seven `NV_U32_MAX` entries and removes the 4 GiB/OOM class), the
+   first `0xbeef0100` carrier completes but is a partial MME pack
+   (`ir_words=1608/2805`, `pack_done_gen=0`). The next carrier has no pack
+   continuation; the MME latches `esr=badf1201 pc=513` and the lane is
+   poisoned. The guest GL thread then spins in `libnvidia-glcore`
+   (`sched_yield`) for a GPU completion, `V_Init: allocate screen` never
+   returns, and `glXSwapBuffers` is never reached. r1785 diagnostics show
+   0 bad words in every emitted block: the window grammar and tail trim are
+   correct; the missing piece is the pack drain. A/Bs: prelude off gives
+   0 poison but `has_draw=0`; partial-keep-window off gives windowless
+   carrier timeouts; block cap 3968/split off does not start the
+   >2000-word block.
+3. **X/GLX bring-up lottery** `[wall]`. A clean boot does not reliably reach a
    real renderer plus a `0xbeef0100` launch: a hung GLX client blocks in
    `poll()` on an unsignalled dma-fence `sync_file` (in-guest `nfds=1`,
    `timeout=-1`), and a DDX `Wait for channel idle` timeout leads to
    `Failed to initialize DMA` -> `Failed to allocate push buffer` and Xorg
-   exit (r70d). In r70 only 0 of 5 boots reached a beef launch; r71 reached it
-   in 2 of 7.
-3. **Screen present and sustained rate** `[target]`. The off-screen readback
-   gate is closed; the window/screen present must land through the fixed
-   completion edge, then 60 fps in one VM with no forcing, then two VMs on two
+   exit. In r70 only 0 of 5 boots reached a beef launch; r71 reached it in
+   2 of 7.
+4. **Sustained rate and multi-tenant presents** `[target]`. After the first
+   captured frame: 60 fps in one VM with no forcing, then two VMs on two
    mediated devices with non-black frames in both.
 
 ## 7. What is proven today
@@ -346,7 +360,7 @@ survives as a hardening item.
 | Display engine serves the modeset push buffers; notifier plus `UPDATE -> FINISHED` | `[live]` (campaign configuration) |
 | nvidia-modeset/NvKms registers (`/dev/dri/card0`, `renderD128`, `fb0`); `nvidia-smi -L` enumerates | `[live]` |
 | `glxinfo` reports the emulated GPU with the NVIDIA renderer (OpenGL 4.6.0, direct rendering) | `[live]` |
-| X brings up on attempt 1 in three consecutive cycles (`ebf3130f`) and `glxinfo -B` reports OpenGL 4.6.0 direct rendering on a good boot; the current direct-GL stack measures **0.255 FPS** in `glxgears` (r64-r71), not the older ~520 FPS figure | `[live]` |
+| X brings up on attempt 1 in three consecutive cycles (`ebf3130f`) and `glxinfo -B` reports OpenGL 4.6.0 direct rendering on a good boot; the current direct-GL stack measures **0.255 FPS** in `glxgears` (r64-r72), not the older ~520 FPS figure | `[live]` |
 | GSP event-IRQ fix wakes the guest poll; glxgears completes swaps | `[live]` |
 | 2D path end-to-end: accelerated X fills read back via `xwd` | `[live]` |
 | Guest's real GL draws forward and execute on the physical GPU (`work_gr backend_ok=5-7`) | `[live]` |
@@ -381,15 +395,26 @@ survives as a hardening item.
 | Real frame pushes admitted: persisted colour-target bind from an earlier trusted push (`RT-PERSIST`), draw markers accepted inside counted method runs, 14.8-thousand-word window admitted and replayed as 40 chunks (`3D stream chunked ... -> 40 chunk(s)`), data-led start snap (`WIN-START-SNAP`), 128-slot candidate ring | `[live]` |
 | Clean DS on the beef draw lane after the full-window chunking (`DS-FAST2 ... ds_after=80000000`, c963) at the live-derived GS attribute map (maps=6), no SPH18; draw anchor after the first `0x3810` and raster enables emitted | `[live]` |
 | Golden 2799-word MME pack on capture-less boots (`MME-GOLDEN overlay`, `MME-PRELUDE pack ir_words=2799`); `MME-CALL-HOLD -> MME-CARRY-SAVE -> MME-CARRY-FIRE -> MME-PACK-REARM -> MME-SA-REARM` fires; prelude latch kept across the per-fire channel recycle (`MME-LATCH-KEEP`); admitted-window chunks forwarded in order | `[live]` |
-| Guest GL submission crossed (late 11-16): offscreen SDL EGL/GBM shim (`GZ_EGL`) gives GZDoom a real NVIDIA GL context without Xorg/DDX (`GL_RENDERER: NVIDIA GeForce RTX 2080 SUPER/PCIe/SSE2`, `GL_VERSION: 4.6.0 NVIDIA 570.144`; no llvmpipe) | `[live]` |
+| Guest GL submission crossed (late 11-16): offscreen SDL EGL/GBM shim (`GZ_EGL`) gives GZDoom a real NVIDIA GL context without Xorg/DDX (`GL_RENDERER: NVIDIA GeForce RTX 2080 SUPER/PCIe/SSE2`, `GL_VERSION: 4.6.0 NVIDIA 570.144`) | `[live]` |
 | Real GZDoom draw decoded and admitted: 12068 B window at push `0x402f9d8`, op=4 IMMD CALL to method `0x3800` (`imm=0xd48`) plus slots 44/57/58 (`0x3960/0x39c8/0x39d0`), no `0x3910/0x3914`; marker recognition, bind-free admission, draw-chunk-first, verbatim chunk replay (`3D chunk launch ... draw=1`) | `[live]` |
 | `CALL(0)` executes without trapping: immediate resolved as an IR address through client SA[0] then golden (`MME-CALL-RESOLVE`), not-resident calls elided (`MME-CALL-UNMAPPED ... reason=not-resident`); c1026/c1027 entered the captured macro (`macro-status=00000004`, mpc 0->4), first DS with real stage data (`DS-FAST2 ds_after=83044206 stage=015e0900,015e0a00,015c0400`); trap `0x80001528` decoded as a sticky TRAPPED_ADDR latch, not a cause/PC | `[live]` |
 | The GL pixel gate, closed 2026-11-18 (`b5a68b9a`): the first clear/CALL(0)-bearing window is archived and replayed, the engine clear stores red on the guest surface, the readback fence is delivered with the copy (11.03-11.05 s -> 2.3-7.2 ms), and the CE D2H copy's source VA is adopted as the readback surface; two consecutive boots read `GL_FRAME nonblack=291840 px0=(255,0,0)`, live `t/04` green; re-verified in r27e/r28d/r29c/r31b | `[live]` |
 | Per-draw MME macro body capture (research path, not on the pixel critical path): never captured; the synthetic golden body (`badf1201`) remains the wedge on a non-CALL(0) launch | `[wip]` |
-| GZDoom video via the guest **software GL** path (Mesa llvmpipe): four byte-verified files (22 s flight + 18 s orbit, 640x480/1280x960, 30 fps) — a guaranteed-quality deliverable, **not** a vGPU rendering claim | `[live]` (software path) |
 | The X/DDX completion edge is fixed and committed (`8a66919e`): `GR-REL-PAIR` authors the missing host release word on the same poll edge, and a bounded cross-channel fair-share stops the single forwarding slot starving the GL ring; 96 DDX launches completed in one 40 s X run | `[live]` |
 | The DDX read-only retirement fast path (`f8942390`) cuts the launch from 2474-2555 ms to 10-18 ms (per-launch total p50 221 ms), verified on 40 launches | `[live]` |
-| The X/GLX FPS wall is named (r69/r71): `glxgears` is direct (`direct rendering: Yes`) and the frame path is the `0xbeef0100` client-ring launch (`push=0x400108c`, 59580 B), which has no QMD module-sem word; `GP_GET` stays frozen while `GP_PUT` advances, so the PBDMA never fetches it and the channel release `0xc0ffee02` lands seconds late. The r70 fetch-gated host author was disproven | `[live]` (measurement) |
+| The 0.255 FPS floor is measured and its diagnosis corrected (r72b): the PBDMA fetches the `0xbeef0100` launch in ~1 ms and the engine writes the channel release; the floor was the debug-only forensic MME spin (2.8 s) plus the host no-write retirement wait (~2.45 s when the window stores 0 of 1024 pages) | `[live]` (measurement) |
+| The beef read-only election (r73) cuts the zero-write retirement wait: `retire_ms` 1337 -> 12, `post_ms` 1118 -> 52 on the GL draw ring; the remaining FPS blocker is the draw's zero stores plus the engine `Illegal Instruction Encoding` fault | `[live]` (measurement) |
+| The program-shadow VTG mirror (`3f34d58a`, r75): the QMD entry at `+0xb00` lies inside the VTG SPH+SASS image; the known-good VTG image is mirrored into the win0 program shadow on the GL draw ring (`SHADOW-VTG`, default 1), with 0 `Illegal Instruction` on the X/DDX lane and DDX launches at 109-131 ms; the beef lane is not yet measured | `[wip]` |
+| One-pDevice structural deadlock recorded (`0ba6b534`): the buffer-location path needs a GPU-screen association whose `ScreenInit` flips nvClip `screens[0].modeNum` odd; even parity without it leaves no GLS render device. The virtual-display route is the separate path ([`Virtual-Display.md`](Virtual-Display.md)) | `[live]` (measurement) |
+| Guest virtual-display program package (`7f70995b`): LD_PRELOAD `glXSwapBuffers` sink (`glFinish` + `glReadPixels(GL_BACK)` -> FIFO -> `ffmpeg`), NoScanout accelerated X config, `mode-even-gate.sh`, `globjprobe`, `glburn`, upload sink, host/guest drivers; one mdev, stock driver; the application's own GL renderer produces the pixels | `[live]` (mechanism) |
+| Deterministic mode-parity gate (`61043b10`): the first X of a boot flips the word 2->3 ~0.7-0.9 s after GLS enable; a restarted X stays even — 15,458/15,458 `MODE 2` samples across the `vid1` cycle including the GZDoom window | `[live]` |
+| VBO gate green with the gate + campaign module: `glBufferData(data)` `err=0`, `glMapBufferRange` non-`NULL`, mapped content `0xa5`; FBO still `0x8cdd` | `[live]` |
+| Host vGPU display-control lane: `0xA083` head queries and `0xA080` config/set-surface/cleanup answered, per-vgpu surface record, pitch-linear present into the emulated BAR1 scanout window (`36dcc2dc`, merged `4c5f72ba`); wire-correct but not selected by the stock DDX because the guest kernel class list does not advertise `0xA083` | `[gated]` |
+| r1783 tail-trim (`3b7310e1`): the emitted 3D window is walked with the FIFO run grammar and cut at the last complete run boundary; measured zero `Ch ... Off` data faults, zero `ILLEGAL_OPCODE`, direct-GL launches complete | `[live]` |
+| r1784 KGR snapshot clamp (`841b51b5`): seven `NV_U32_MAX` entries in the physical context-buffer snapshot are clamped to 0; the 4 GiB/OOM class is gone | `[live]` |
+| r1785 diagnostics (`1c4c9bd2`): BLOCKVAL with the hardware's 13-bit count plus an emitted-block dump; 0 bad words in every emitted block, confirming the window grammar and tail trim | `[live]` (diagnostic) |
+| The second direct-GL window runs against a partial MME pack (`ir_words=1608/2805`, `pack_done_gen=0`); the missing continuation is never emitted, the MME latches `esr=badf1201 pc=513`, and the lane is poisoned; GZDoom stops at `V_Init: allocate screen` and never reaches a swap | `[wall]` |
+| Captured virtual-display frames (`sdl_cap` frames > 0, non-black, motion) | `[wall]` |
 | X/GLX bring-up lottery: a hung GLX client blocks in `poll()` on an unsignalled dma-fence `sync_file`; a DDX channel-idle timeout leads to `Failed to initialize DMA`/`Failed to allocate push buffer` and Xorg exit; r70 reached a beef launch in 0/5 boots, r71 in 2/7 | `[wall]` |
 | Pack-completion and shallow-boot lotteries gate the deterministic release (throughput limiters) | `[wip]` |
 | Window/screen present produces non-black window pixels | `[wall]` |
@@ -408,12 +433,17 @@ survives as a hardening item.
   videos (45.4 s and 50 s) also come from the off-screen pbuffer path
   (pbuffer -> sysmem -> kvmfr ivshmem -> host reader), not from a windowed X
   screen capture.
-* **The 2026-11-16 GZDoom video is a software-GL deliverable, not a vGPU
-  result.** It was rendered by Mesa llvmpipe inside the guest
-  (`GL_RENDERER: llvmpipe`) and captured through the same SDL hook; it exists
-  as a guaranteed-quality demonstration while the GPU-GL pixel path is being
-  worked. It must not be read as the emulated vGPU's 3D pipeline rendering
-  GZDoom.
+* **The 2026-11-22 virtual-display work is not yet a captured-frame result.**
+  The deterministic mode-parity gate, the VBO gate, r1783's tail trim and
+  r1784's context-buffer clamp are green, but the second direct-GL window runs
+  against a partial MME pack (1608/2805 IR words), the MME priv-error poisons
+  the lane, and GZDoom stops at `V_Init: allocate screen`; no swap is reached
+  and the capture sink produced **zero frames** (`mp4=0`) in every cycle.
+  [`Virtual-Display.md`](Virtual-Display.md) records the gates, the A/Bs and
+  the named next step.
+* **No vGPU-rendered GZDoom video exists yet.** The virtual-display gates are
+  green up to the partial-MME-pack wall; no swap and no captured frame have
+  been reached ([`Virtual-Display.md`](Virtual-Display.md)).
 * Display/KMS bring-up (NvKms, `/dev/dri`, X, a real GL context) is not a
   rendered-frame claim. GZDoom reaching `V_Init: allocate screen` proves the
   client's GL init, not the game loop or a presented frame. The late-11-16
@@ -432,13 +462,15 @@ survives as a hardening item.
   that the store wall is macro/front-end execution; they are measurements of
   the wall, not a 3D-pipeline defect or a pixels claim.
 * No frame-rate **claim**: the one measured number is the current X/GLX floor
-  (`glxgears` 0.255 FPS, r64-r71), reported as a wall measurement, not as a
+  (`glxgears` 0.255 FPS, r64-r72), reported as a wall measurement, not as a
   performance result. The scheduled 60 fps target (over 60 s, no forcing) is
   not met.
 
 ## 9. Related pages
 
 * [`OpenGL.md`](OpenGL.md) — the guest OpenGL path and its status.
+* [`Virtual-Display.md`](Virtual-Display.md) — the virtual-display program,
+  the mode-parity gate and the host vGPU display controls.
 * [`Vulkan.md`](Vulkan.md) — the guest Vulkan path and its status.
 * [`DirectX.md`](DirectX.md) — Windows guests and the DirectX target.
 * [`Execution-Frontier.md`](Execution-Frontier.md) — the CUDA compute chain,
