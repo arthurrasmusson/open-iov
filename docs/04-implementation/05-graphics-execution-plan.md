@@ -801,3 +801,33 @@ The next experiment is deterministic nvClip state at Xorg start
 pair), then FBO/pixel probes and the native GZDoom capture. The guest
 driver is not patched; the gdb LSB write is proof only, not a deliverable.
 
+### G.2 Two-path deadlock and the vGPU virtual-display route (2026-11-22)
+
+With one vGPU pDevice the two requirements for a native X11 GL client are
+mutually exclusive on the physical-display path:
+
+- The **buffer-location path** needs a real-mode primary surface plus a
+  bound GPU-screen/`GPUDevice` association. Binding it closes/regenerates
+  the master during ScreenInit; the screen-close path performs the raw
+  `modeNum++`, so the shared `screens[0].modeNum` flips 2->3 about 0.5 s
+  after X start, before any client can connect.
+- **Even parity without the association** is reachable (NoScanout, or
+  `AutoAddGPU`/`AutoBindGPU` disabled) but the GLS adapter set has no
+  render device, so buffer locations are absent: `glBufferData` `0x505`,
+  `glMapBufferRange` `NULL`, FBO `0x8cdd`, and the client fails at
+  `glXMakeCurrent` or in the first buffer write.
+- The DDX refuses a GPU screen on a pDevice that already has a protocol
+  screen, so the single-pDevice NVIDIA master cannot have a real GPU
+  screen of its own. VT switches only increment the counter further.
+
+The vGPU display interface provides a separate path: the X driver's
+virtual-display HAL uses the vGPU display controls (`NVA080`
+`VGPU_DISPLAY_SET_SURFACE_PROPERTIES` / cleanup, and the `NVA083`
+virtual-display head queries) to hand the guest's scanout surface to the
+host compositor instead of binding a physical GPU screen. Activating this
+path on the emulated vGPU is the next implementation target: it can supply
+the display/scanout surface without the screen-close modeNum increment, so
+the GLS buffer path and even parity are no longer mutually exclusive. The
+guest driver is not patched; the control path is exercised through the
+normal RM interface.
+
