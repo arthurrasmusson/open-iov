@@ -21321,6 +21321,32 @@ MODULE_PARM_DESC(sema_gl_mme_prelude_live_skip,
 	"Skip the forced per-launch prelude re-emission once the generation's final part has been carried by a launch the engine executed (default 1; 0 = always re-emit, pre-CONT-103 behavior)");
 
 /*
+ * r1788 GOLDEN-GEN: under the forced golden overlay the packed MME
+ * program is the driver's own deterministic macro image, and the client
+ * "generation" is a capture counter, not a code identity. The IRAM gate
+ * promotes the GOLDEN generation (live_gen == pack_done_gen), so a later
+ * client capture generation's CALL runs execute against that resident
+ * image even though live_gen != pl_gen. Without this every later
+ * generation is classified not-resident: MME-PACK-REARM-SKIP keeps the
+ * CALL runs held, MME-DRAW-IAB-RES reason=not-resident elides the draw,
+ * and the client semaphore is never released (vid6: pl_gen=1,
+ * live_gen=pack_gen=1196248389 -> draw elided -> 0xbadf1201 poison).
+ * Gated on the forced golden overlay, which is what makes the image
+ * generation-independent.
+ */
+static bool gsp_phys_gr_mme_gen_resident(u32 pl_gen)
+{
+	u32 live = READ_ONCE(gsp_phys_gr_mme_live_gen);
+	u32 pack = READ_ONCE(gsp_phys_gr_mme_pack_done_gen);
+
+	if (pl_gen && live == pl_gen)
+		return true;
+	return READ_ONCE(gsp_phys_rmcall_gr_mme_golden) &&
+	       READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force) &&
+	       live && pack && live == pack;
+}
+
+/*
  * CONT-103: elide the program-address pair runs (method space
  * [0x2054, 0x2158]) from a calls-kept window. With the prelude-live skip the
  * calls-kept launch starts, and the engine then traps 0x80002058 on the
@@ -24454,7 +24480,7 @@ bool gsp_phys_gr_mme_fe_defer_wanted(u32 h_object, u32 win3d_n)
 	latch_now = (pl_gen == READ_ONCE(gsp_phys_gr_mme_prelude_gen) &&
 		     h_object == READ_ONCE(gsp_phys_gr_mme_prelude_h));
 	live_now = (READ_ONCE(gsp_phys_rmcall_gr_mme_live_skip) &&
-		    READ_ONCE(gsp_phys_gr_mme_live_gen) == pl_gen);
+		    gsp_phys_gr_mme_gen_resident(pl_gen));
 	if (latch_now && live_now) {
 		gsp_phys_gr_mme_fe_defer_n = 0;
 		return false;	/* calls-bearing launch, no carrier */
@@ -25263,8 +25289,8 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				     ((READ_ONCE(gsp_phys_rmcall_gr_keep_mask) &&
 				       !(READ_ONCE(
 						 gsp_phys_rmcall_gr_mme_live_skip) &&
-					 READ_ONCE(gsp_phys_gr_mme_live_gen) ==
-					 pl_gen)) ||
+					 gsp_phys_gr_mme_gen_resident(
+						 pl_gen))) ||
 				      pl_gen != READ_ONCE(
 						gsp_phys_gr_mme_prelude_gen)))) {
 					/*
@@ -27019,7 +27045,7 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				 READ_ONCE(gsp_phys_gr_mme_prelude_h));
 			bool live_now =
 				(READ_ONCE(gsp_phys_rmcall_gr_mme_live_skip) &&
-				 READ_ONCE(gsp_phys_gr_mme_live_gen) == pl_gen);
+				 gsp_phys_gr_mme_gen_resident(pl_gen));
 
 			/*
 			 * eng36: a launch that emits only a PART of the
@@ -27093,9 +27119,8 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 					 gsp_phys_rmcall_gr_mme_strict_grace));
 				bool strict_ok = (!strict ||
 						  (pre_words_out == 0 &&
-						   READ_ONCE(
-						    gsp_phys_gr_mme_live_gen) ==
-						    pl_gen &&
+						   gsp_phys_gr_mme_gen_resident(
+						    pl_gen) &&
 						   (fe_idle_now || grace_used)));
 
 				/*
@@ -27252,6 +27277,11 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 			bool pack_gen_later =
 				READ_ONCE(gsp_phys_rmcall_gr_mme_rearm_later) &&
 				pack_gen && pl_gen && pack_gen < pl_gen;
+			bool pack_gen_golden =
+				READ_ONCE(gsp_phys_rmcall_gr_mme_golden) &&
+				READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force) &&
+				pack_gen &&
+				READ_ONCE(gsp_phys_gr_mme_live_gen) == pack_gen;
 			static u32 pack_rearm_log;
 
 			/*
@@ -27260,8 +27290,12 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 			 * against a generation whose prelude never loaded
 			 * (r9f4 gen=4: MME-PRELUDE part 0/649, then REARM,
 			 * then the FE park). Calls stay held (fail closed).
+			 * r1788: the forced golden pack is generation-
+			 * independent - accept it when the IRAM gate promoted
+			 * that same golden generation.
 			 */
-			if (!pack_gen_match && !pack_gen_later) {
+			if (!pack_gen_match && !pack_gen_later &&
+			    !pack_gen_golden) {
 				if (pack_rearm_log < 8u) {
 					pack_rearm_log++;
 					pr_info("vgsp-gr: MME-PACK-REARM-SKIP reason=gen-mismatch gen=%u done=%u h=0x%x push=0x%llx (calls stay held)\n",
@@ -27282,9 +27316,10 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				gsp_phys_gr_mme_release_cancel("released");
 			if (pack_rearm_log < 8u) {
 				pack_rearm_log++;
-				pr_info("vgsp-gr: MME-PACK-REARM h=0x%x gen=%u pack_gen=%u later=%u (pack complete%s; calls released) push=0x%llx\n",
+				pr_info("vgsp-gr: MME-PACK-REARM h=0x%x gen=%u pack_gen=%u later=%u golden=%u (pack complete%s; calls released) push=0x%llx\n",
 					req->h_object, pl_gen, pack_gen,
 					pack_gen_later ? 1u : 0u,
+					pack_gen_golden ? 1u : 0u,
 					READ_ONCE(gsp_phys_gr_mme_pack_done_h) ==
 						req->h_object ?
 						" + contiguous load" :
@@ -28344,10 +28379,8 @@ clear_first_done:
 					 */
 					bool resident =
 						pre_words_out == 0u &&
-						pl_gen &&
-						READ_ONCE(
-						 gsp_phys_gr_mme_live_gen) ==
-						pl_gen;
+						gsp_phys_gr_mme_gen_resident(
+							pl_gen);
 
 					mme_exec_log++;
 					pr_info("vgsp-gr: MME-CALL-RESOLVE slot=0 imm=0x%x -> addr=0x%x src=%s h=0x%x rel=%u op=%u\n",
@@ -28548,7 +28581,8 @@ clear_first_done:
 					u32 live_gen = READ_ONCE(gsp_phys_gr_mme_live_gen);
 					u32 held = READ_ONCE(gsp_phys_gr_mme_release.held);
 					bool resident = pre_words_out == 0u &&
-							pl_gen && live_gen == pl_gen;
+							gsp_phys_gr_mme_gen_resident(
+								pl_gen);
 					const char *why = !addr ?
 						"no-sa34" :
 						(!resident ? "not-resident" :
@@ -36436,11 +36470,12 @@ gr_page_unmapped:
 					}
 				} else {
 					bool voverlap = false;
+					bool valready = false;
 
 					for (vj2 = 0; vj2 < req->n_inl; vj2++) {
 						const struct gsp_phys_gr_inline *inl =
 							&req->inl[vj2];
-						u64 io, ie;
+						u64 io, ie, coff;
 
 						if ((inl->dst_va &
 						     ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) !=
@@ -36450,10 +36485,45 @@ gr_page_unmapped:
 						     (GSP_PHYS_PAGE_SIZE - 1);
 						ie = io + inl->len;
 						if (io < 0x900u + vlen &&
-						    0x900u < ie)
+						    0x900u < ie) {
 							voverlap = true;
+							/*
+							 * r1789: an
+							 * overlapping inline
+							 * record that already
+							 * carries the same VTG
+							 * image at +0x900 (the
+							 * shadow mirror wrote
+							 * it) means the bind
+							 * page is already
+							 * authored. Binding
+							 * j1 there is safe and
+							 * required: an
+							 * unbound j1 makes the
+							 * synthetic DRAW_IAB
+							 * hit the DS poison
+							 * (vid8: j1=none ->
+							 * grfifo=0xbadf1201).
+							 */
+							coff = 0x900u - io;
+							if (coff + 16u <= inl->len &&
+							    vlen >= 16u &&
+							    !memcmp(inl->data + coff,
+								    vsrc, 16u))
+								valready = true;
+						}
 					}
-					if (voverlap) {
+					if (voverlap && valready) {
+						vtg_auth = true;
+						if (sph_auth_log < 64u) {
+							sph_auth_log++;
+							pr_info("vgsp-gr: SPH-AUTHOR already-authored fam=0x%llx dst=0x%llx len=%u src=overlap h=0x%x push=0x%llx\n",
+								fam, fam + 0x900u,
+								vlen,
+								req->h_object,
+								req->push_va);
+						}
+					} else if (voverlap) {
 						if (sph_auth_log < 64u) {
 							sph_auth_log++;
 							pr_info("vgsp-gr: SPH-AUTHOR skip=%s fam=0x%llx dst=0x%llx len=%u h=0x%x push=0x%llx\n",
