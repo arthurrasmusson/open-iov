@@ -23273,6 +23273,19 @@ static u32 gsp_phys_gr_vp_insert_off(const u32 *win, u32 n, int pos)
 		u32 cnt = (h >> 16) & 0x1fffu;
 		u32 span = 1u, k;
 
+		/*
+		 * r1787: op 6 (reserved) and op 7 (END_PB_SEGMENT) are not
+		 * method headers; their low 12 bits are data, not an address.
+		 * A vertex/constant data word such as 0xfffffe50 decodes
+		 * with method field 0x3940 and was mistaken for CALL(40), so
+		 * the RT0 synth got inserted in the middle of the data and
+		 * orphaned its tail (the engine then stopped at the segment
+		 * end before the release).  Never match them.
+		 */
+		if (op == 6u || op == 7u) {
+			r += span;
+			continue;
+		}
 		if ((op == 1u || op == 3u || op == 5u) && cnt &&
 		    r + 1u + cnt <= n)
 			span = 1u + cnt;
@@ -24682,6 +24695,14 @@ static bool gsp_phys_gr_surf_alias_ready(void);
  * exception and park the front-end.  Walk the window with the same FIFO
  * grammar as BLOCKVAL and cut it at the last complete run boundary; the
  * dropped tail is data/state, never the release (emitted separately).
+ *
+ * r1787: an op 7 header is DMA_SEC_OP_END_PB_SEGMENT, not a method.  The
+ * captured window can end with vertex/constant data whose first word
+ * happens to decode as op 7 (vid3: 0xfffffe50, method field 0x3940).  The
+ * PBDMA stops the pushbuffer segment there, so the release tail emitted
+ * after the window is never executed and the launch times out.  Treat op 7
+ * as a run boundary exactly like the reserved op 6: cut the window before
+ * it so the release stays reachable.
  * Default 1; A/B with 0 = legacy bytes.
  */
 static bool gsp_phys_gr_win_tail_trim = true;
@@ -24773,8 +24794,8 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 			u32 cnt = (h >> 16) & 0x1fffu;
 			u32 span = 1u;
 
-			if (op == 6u)
-				break;	/* reserved encoding */
+			if (op == 6u || op == 7u)
+				break;	/* reserved encoding / end of segment */
 			if (op == 1u || op == 3u || op == 5u) {
 				if ((u64)i + 1u + (u64)cnt > (u64)win3d_n)
 					break;	/* truncated run */
@@ -28614,6 +28635,22 @@ clear_first_done:
 		p = gsp_phys_rmcall_push_gr(p,
 					    GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_D,
 					    GSP_PHYS_RMCALL_GR_SEM_RELEASE_D);
+		/*
+		 * r1787: terminate the pushbuffer segment explicitly.
+		 *
+		 * The PBDMA honours DMA_SEC_OP_END_PB_SEGMENT (op 7) as a
+		 * hard segment end: when the captured window still carried
+		 * an op-7 data word (vid3: 0xfffffe50 at window word 117)
+		 * the engine stopped there and never executed this release
+		 * tail, so the launch timed out. The r1787 window trim now
+		 * cuts such a window before that word, which removes the
+		 * accidental terminator; the PBDMA then ran past the block
+		 * end (vid4: pbfetch voff 576/177) into stale shadow words
+		 * and poisoned the lane. Emit the canonical END_PB_SEGMENT
+		 * AFTER the release so the segment ends deterministically
+		 * once the semaphore has been written.
+		 */
+		*p++ = 0xE0000000u;
 		{
 			static u32 gr3d_log;
 
