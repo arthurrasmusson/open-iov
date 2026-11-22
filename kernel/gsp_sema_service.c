@@ -29067,8 +29067,34 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 									   &cur,
 									   sizeof(cur));
 					} else {
-						rrc2 = svc_sem_read(vgpu, sem_va,
-								    &cur);
+						/*
+						 * r84d: the X/DDX nvPush tracker is
+						 * decoded here (a C36F release, not
+						 * the HOST_M_SEM path).  Try the
+						 * channel-VAS-proven page first; the
+						 * generic resolver can answer the
+						 * previous channel generation's
+						 * page (live: 0x12405c0 vs payloads
+						 * 1/0x4017e/0x801af/0xc01f7) and
+						 * the forward-only comparison then
+						 * drops every release.  When the
+						 * helper handled it, seed cur with
+						 * the proven payload so the generic
+						 * tail neither re-writes nor
+						 * defers it.
+						 */
+						int drc = svc_ddx_tracker_try(vgpu, ch,
+									      sem_va,
+									      st.sem_payload,
+									      HOST_SEM_OP_RELEASE);
+
+						if (drc >= 0) {
+							cur = st.sem_payload;
+							rrc2 = 0;
+						} else {
+							rrc2 = svc_sem_read(vgpu, sem_va,
+									    &cur);
+						}
 					}
 					if (svc_pool_sem_va(sem_va) && gsp_sema_dbg &&
 					    svc.counter_rel_dbg < 256) {
