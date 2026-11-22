@@ -24465,6 +24465,38 @@ bool gsp_phys_gr_mme_fe_defer_wanted(u32 h_object, u32 win3d_n)
 }
 
 /*
+ * r1786 PACK-GATE: is the SPLIT packed MME prelude still only PARTIALLY
+ * resident?
+ *
+ * The split pack (sema_gl_mme_pack_split) drains SA once + whole-
+ * instruction IR chunks across consecutive launches (see the
+ * gsp_phys_gr_mme_pack_off comment). The completion record
+ * (gsp_phys_gr_mme_pack_done_gen) is set only when the final chunk goes
+ * out. While it is 0 and a chunk has already gone out (pack_off > 0) the
+ * engine holds a TRUNCATED macro image: a later window's CALL/DS state
+ * runs against instructions that were never loaded and the FECS priv-error
+ * sentinel (0xbadf1201) poisons the lane (vid2c: part 1 1608/2805, then a
+ * window launch with no IR continuation -> MME-REGS wedge-poison
+ * esr=badf1201 pc=513 macro_addr=0xf1 -> 0x40000 channel exception ->
+ * WEDGE-RECOVER/PARK-RECOVER, the guest waits on a completion that never
+ * comes).
+ *
+ * Both the emission decision (keep draining the pack on later launches)
+ * and the window gate (drop the window while the pack is partial) key on
+ * this predicate. It is a no-op when the pack is off, the cursor has not
+ * started, or the pack already completed. Callers evaluate it AFTER the
+ * launch's own emission step so a launch that completes the pack is not
+ * treated as a partial carrier.
+ */
+static bool gsp_phys_gr_mme_pack_partial(void)
+{
+	return READ_ONCE(gsp_phys_rmcall_gr_mme_prelude_pack) &&
+	       READ_ONCE(gsp_phys_rmcall_gr_mme_pack_split) &&
+	       READ_ONCE(gsp_phys_gr_mme_pack_off) > 0u &&
+	       READ_ONCE(gsp_phys_gr_mme_pack_done_gen) == 0u;
+}
+
+/*
  * r1487 STREAM-DAMAGE: a client 3D section is sliced into method-aligned
  * chunks replayed as separate launches (svc_gl_stream_chunks). The channel
  * state accumulates across those launches, so a chunk that is *dropped*
@@ -24800,6 +24832,7 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 		bool mme_load_only = false;
 		bool latch_before = false;
 		bool stream_damaged = false;
+		bool pack_was_partial = false;
 		bool carrier = req && req->mme_carrier;
 		bool release = req && req->mme_release;
 		u32 pre_words_out = 0;
@@ -25275,6 +25308,21 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				 * Emit whenever the WHOLE prelude fits too.
 				 */
 				if (pl_room >= 24u || pl_room == pl_n) {
+					/*
+					 * r1786 PACK-GATE: a partial split
+					 * pack must keep draining on later
+					 * launches. The latch/off test above
+					 * only covers the RAW prelude drain
+					 * (pre_emit_off), which is already
+					 * complete for the synthetic golden
+					 * generation (pl_n==0), so the pack
+					 * continuation was never emitted and
+					 * the next window ran against a
+					 * truncated program (vid2c poison).
+					 * Keep emitting while the packed
+					 * image is partial (cursor > 0,
+					 * completion not recorded).
+					 */
 					emit_prelude =
 						(pl_gen != READ_ONCE(
 							gsp_phys_gr_mme_prelude_gen) ||
@@ -25282,7 +25330,8 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 							gsp_phys_gr_mme_prelude_h) ||
 						 READ_ONCE(
 							gsp_phys_gr_mme_pre_emit_off) <
-							pl_n);
+							pl_n ||
+						 gsp_phys_gr_mme_pack_partial());
 				} else {
 					static u32 pre_defer_log;
 
@@ -26100,6 +26149,14 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 			       (0x234u >> 2);
 			*p++ = 1u;
 		}
+		/*
+		 * r1786 PACK-GATE: remember whether the packed program was
+		 * already partial BEFORE this launch's emission step (see
+		 * gsp_phys_gr_mme_pack_partial). A launch that starts or
+		 * ends with a partial pack is a load carrier, never a
+		 * window launch.
+		 */
+		pack_was_partial = gsp_phys_gr_mme_pack_partial();
 		if (emit_prelude) {
 			u32 g0 = pl_gen, g1 = 0, sdrop = 0, pwords = 0;
 			u32 doff = READ_ONCE(gsp_phys_gr_mme_pre_emit_off);
@@ -26878,6 +26935,36 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 					req->h_object, req->push_va, sdrop,
 					block_cap);
 			}
+		}
+		/*
+		 * r1786 PACK-GATE: never execute a real 3D window against a
+		 * partially resident packed MME program. While the split pack
+		 * is still incomplete after this launch's own emission step
+		 * (or was already incomplete before it), force the proven
+		 * windowless LOAD-ONLY carrier shape: this launch keeps
+		 * draining the pack (emit_prelude above), the completion
+		 * record/release arm on the final part, and the next launch -
+		 * which starts with a complete pack - runs the window with its
+		 * CALL runs released. The r1783 tail trim is untouched (the
+		 * window is dropped whole, never re-cut). The host-initiated
+		 * and saved-window release carriers are already windowless /
+		 * pack-complete and are left alone.
+		 */
+		if (!carrier && !release &&
+		    (pack_was_partial || gsp_phys_gr_mme_pack_partial())) {
+			if (!mme_load_only) {
+				static u32 pack_gate_log;
+
+				pack_gate_log++;
+				if (pack_gate_log <= 16u)
+					pr_info("vgsp-gr: MME-PACK-GATE h=0x%x off=%u pack_done_gen=%u window=%u dropped (packed program partial; continuation/next launch) push=0x%llx\n",
+						req->h_object,
+						READ_ONCE(gsp_phys_gr_mme_pack_off),
+						READ_ONCE(gsp_phys_gr_mme_pack_done_gen),
+						win3d_n,
+						(unsigned long long)req->push_va);
+			}
+			mme_load_only = true;
 		}
 		/*
 		 * SESSION 153-CONTINUED-107: prelude-only LOAD carriers while
