@@ -33777,13 +33777,37 @@ static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 		 * retire the armed nvPush notifier only when that exact page
 		 * still reads back the client's payload.
 		 */
-		if (!xring && ch->ddx_tracker_pa) {
+		if (!xring) {
 			u32 back = 0;
+			bool proven = false;
 
-			if (!svc_read_ap(vgpu, ch->ddx_tracker_pa,
-					 ch->ddx_tracker_as, &back,
-					 sizeof(back)) &&
-			    back == rel_pay)
+			/*
+			 * r84e: the tracker word can already be at the
+			 * client's payload (the client's own PUT landed and
+			 * the r84 helper had nothing to write), while the
+			 * nvPush idle wait still polls its armed notifier
+			 * (live: WAIT (…, GET == PUT) with status 0x8000).
+			 * Prove the payload through the written page when
+			 * one is known, else through the resolver, and
+			 * retire the armed records on that equality.
+			 */
+			if (ch->ddx_tracker_pa) {
+				proven = !svc_read_ap(vgpu, ch->ddx_tracker_pa,
+						      ch->ddx_tracker_as, &back,
+						      sizeof(back)) &&
+					 back == rel_pay;
+			} else {
+				u64 tpa = 0;
+				int tap = SVC_APERTURE_SYS;
+
+				if (!svc_resolve_va(vgpu, rel_va, &tpa, &tap) &&
+				    tpa &&
+				    !svc_read_ap(vgpu, tpa, svc_ap_of(tap),
+						 &back, sizeof(back)) &&
+				    back == rel_pay)
+					proven = true;
+			}
+			if (proven)
 				svc_ddx_notif_retire(vgpu, ch, back);
 		}
 		pr_info_ratelimited("sema-ddx: head-decode h=0x%x idx=%u va=0x%llx len=%u rel=0x%llx pay=0x%x\n",
