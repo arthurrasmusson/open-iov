@@ -5321,6 +5321,63 @@ static int gsp_rm_send_rm_control(struct gsp_emu_context *ctx, u32 sequence,
 }
 
 /*
+ * r1784: sanitise the live-GSP KGR ctx-buffer snapshot.
+ *
+ * The mode-35 boot capture asks the physical GSP the real client's
+ * KGR_GET_CONTEXT_BUFFERS_INFO (0x20800a32) and stores the raw reply. The
+ * physical RM reports NV_U32_MAX for engine IDs Turing does not support
+ * (grDiscoverCtxBufferSize); the guest's kgraphicsSetCtxBufferInfo /
+ * kgrctxAlloc*CtxBuffer treat that as a 0xFFFFFFFF-byte buffer and round it
+ * up to exactly 4 GiB in the page-count computation. That is the transient
+ * guest-sysmem spike (MemFree 11.3 GB -> ~2.7 GB) that stalls/OOMs GZDoom at
+ * V_Init.  r1781/8c7bf295 fixed the *emulated* handler to report 0/0 for
+ * those IDs, but gsp_rm_kgr_snap_serve() runs before the switch and served
+ * the un-sanitised physical table, reintroducing the spike whenever the
+ * mode-35 lane is active (gsp_phys_rmcall_gr_promote=35). Clamp the
+ * NV_U32_MAX size/alignment entries to 0 here, the same "not supported"
+ * convention the emulated handler uses; if the reply is not the expected
+ * 8x26 table, decline the snapshot so the emulated handler answers.
+ */
+static bool gsp_rm_kgr_snap_ctxbuf_sanitize = true;
+module_param_named(kgr_snap_ctxbuf_sanitize,
+		   gsp_rm_kgr_snap_ctxbuf_sanitize, bool, 0644);
+MODULE_PARM_DESC(kgr_snap_ctxbuf_sanitize,
+	"Clamp NV_U32_MAX entries in the live-GSP KGR ctx-buffer snapshot to 0 (default 1; 0 = legacy physical bytes)");
+
+static bool gsp_rm_kgr_snap_sanitize_ctxbuf(struct gsp_emu_context *ctx,
+					    u32 cmd, u8 *out_params, u32 n)
+{
+	struct tu104_gr_get_context_buffers_info_params *info;
+	u32 e, i, clamped = 0;
+
+	if (cmd != TU104_CTRL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO)
+		return true;
+	if (!READ_ONCE(gsp_rm_kgr_snap_ctxbuf_sanitize))
+		return true;
+	if (n != sizeof(*info))
+		return false;
+
+	info = (struct tu104_gr_get_context_buffers_info_params *)out_params;
+	for (e = 0; e < TU104_CTX_GPU_MAX_ENGINES; e++) {
+		for (i = 0; i < TU104_CTX_ENGINE_ID_COUNT; i++) {
+			struct tu104_ctx_buffer_info *b =
+				&info->engineContextBuffersInfo[e].engine[i];
+
+			if (b->size != ~0u && b->alignment != ~0u)
+				continue;
+			b->size = 0;
+			b->alignment = 0;
+			clamped++;
+		}
+	}
+	if (clamped)
+		nv_vgpu_info(ctx->vgpu,
+			     "vgsp-rm: KGR ctxbuf snapshot: clamped %u NV_U32_MAX entr%s to 0 (r1784)",
+			     clamped, clamped == 1 ? "y" : "ies");
+	return true;
+}
+
+/*
  * Real-GSP KGR static-data snapshots (mode-35 boot capture; see
  * gsp_phys_kgr_snap_get in gsp_phys_booter.c). The physical backend asks the
  * live GSP the real client's KGR query set at boot and retains the replies;
@@ -5347,6 +5404,11 @@ static bool gsp_rm_kgr_snap_serve(struct gsp_emu_context *ctx, u32 cmd,
 
 	/* Never answer with more bytes than the guest asked for. */
 	if (n > req_params_size)
+		return false;
+
+	/* r1784: never hand the guest the physical table's NV_U32_MAX
+	 * "not supported" entries (4 GiB rounding at V_Init). */
+	if (!gsp_rm_kgr_snap_sanitize_ctxbuf(ctx, cmd, out_params, n))
 		return false;
 
 	*out_params_size = n;
