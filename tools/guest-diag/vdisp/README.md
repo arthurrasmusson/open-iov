@@ -99,7 +99,8 @@ Live proof with this recipe (campaign module, one mdev):
   OK.
 * `mf2`: `MODE 2` from the restarted X at 255.1 through GZDoom start (260.3)
   and its GL init; GZDoom stayed alive for 22 s and was OOM-killed at the
-  next wall (`V_Init` huge allocation), not at the old `0x20` SIGSEGV.
+  next wall (the huge guest-allocation class; the `V_Init` line was not
+  flushed before SIGKILL), not at the old `0x20` SIGSEGV.
 
 The remaining wall is the `V_Init` guest allocation/OOM, downstream of this
 gate. The AutoAddGPU/AutoBindGPU False variant does not remove the
