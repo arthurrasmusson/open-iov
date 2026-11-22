@@ -3878,6 +3878,31 @@ static void gsp_rm_note_notifier_candidates(struct gsp_rm_emu *rm,
 			desc->notifier_cand_pa[1], desc->notifier_cand_size[1],
 			desc->notifier_cand_pa[2], desc->notifier_cand_size[2],
 			desc->notifier_cand_pa[3], desc->notifier_cand_size[3]);
+	} else if (!desc->notifier_cand_n && rm->mem_object_logs < 64) {
+		u32 shown = 0, n3e = 0;
+
+		/*
+		 * r84 diag: the r83 candidate scan found nothing on the DDX
+		 * boot. Name the class-0x3e objects the table does hold (and
+		 * their hClient/size) so the next live run can tell "not an
+		 * RM 0x3e allocation" from "filtered by the size window"
+		 * without guessing. Bounded by the shared log budget.
+		 */
+		rm->mem_object_logs++;
+		for (i = 0; i < rm->mem_objects_n && shown < 4; i++) {
+			struct gsp_rm_mem_object *e = &rm->mem_objects[i];
+
+			if (!e->valid || e->class_id != 0x3e)
+				continue;
+			n3e++;
+			if (e->h_client != h_client)
+				continue;
+			pr_info("vgsp-rm: notifier cand-miss hClient=0x%x hObject=0x%x base=0x%llx size=0x%llx (class-0x3e, size window 0x100..0x4000)\n",
+				h_client, e->h_object, e->base, e->size);
+			shown++;
+		}
+		pr_info("vgsp-rm: notifier cand-none hClient=0x%x n3e=%u shown=%u (notifier scan will use the registered notifier_pa)\n",
+			h_client, n3e, shown);
 	}
 }
 

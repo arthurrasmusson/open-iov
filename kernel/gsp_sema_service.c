@@ -983,6 +983,19 @@ struct svc_channel {
 	 * when it decodes a later slot (GP_GET != 0).
 	 */
 	bool	ddx_reset;
+	/*
+	 * r84 (X/DDX generation reset): the client frees and re-allocates its
+	 * nvPush channel between DMA-init attempts.  ddx_regen counts those
+	 * re-registrations; ddx_regen_reset names the re-registration whose
+	 * first tracker slot (GP_GET 0) was already allowed to overwrite a
+	 * stale higher word.  At most one reset write is permitted per
+	 * re-created generation, and only on a page the channel's own VAS
+	 * proved, so a legitimate monotonic tracker is never rewound.
+	 */
+	u32	ddx_regen;
+	u32	ddx_regen_reset;
+	/* r84: exact target written by the last proven tracker apply. */
+	u32	ddx_tracker_as;
 	/* r829: bounded count of zero-entry (bad-translation) holds; see the
 	 * zero-entry hold in svc_pump_channels. Persists via the write-back. */
 	u32	zero_held;
@@ -3037,6 +3050,9 @@ void gsp_sema_service_channel_add(const struct sema_channel_desc *desc)
 	unsigned long flags;
 	u64 prev_notify2d_va = 0;
 	u32 prev_notify2d_gen = 0;
+	u32 prev_ddx_regen = 0;
+	u32 prev_ddx_gen = 0;
+	bool prev_ddx_seen = false;
 	int i;
 
 	if (!desc || !desc->h_object || !desc->gpfifo_va ||
@@ -3118,6 +3134,33 @@ void gsp_sema_service_channel_add(const struct sema_channel_desc *desc)
 		}
 		if (!ch && !svc.chan[i].valid)
 			ch = &svc.chan[i];
+	}
+	/*
+	 * r84: the DDX's FREE/ALLOC retry can leave the previous instance
+	 * valid=false, so capture the re-creation counter from any slot that
+	 * still carries this (guest, handle) pair, not just a live one.  A
+	 * live slot wins so a stale retired duplicate cannot move the count
+	 * backwards.
+	 */
+	for (i = 0; i < SVC_MAX_CHANNELS; i++) {
+		if (svc.chan[i].valid && svc.chan[i].vgpu == desc->vgpu &&
+		    svc.chan[i].h_object == desc->h_object) {
+			prev_ddx_regen = svc.chan[i].ddx_regen;
+			prev_ddx_gen = svc.chan[i].session_gen;
+			prev_ddx_seen = true;
+			break;
+		}
+	}
+	if (!prev_ddx_seen) {
+		for (i = 0; i < SVC_MAX_CHANNELS; i++) {
+			if (svc.chan[i].vgpu == desc->vgpu &&
+			    svc.chan[i].h_object == desc->h_object) {
+				prev_ddx_regen = svc.chan[i].ddx_regen;
+				prev_ddx_gen = svc.chan[i].session_gen;
+				prev_ddx_seen = true;
+				break;
+			}
+		}
 	}
 	if (ch) {
 		int k;
@@ -3212,6 +3255,17 @@ void gsp_sema_service_channel_add(const struct sema_channel_desc *desc)
 			 */
 			ch->ddx_cache_va = keep_ddx_cache_va;
 		}
+		/*
+		 * r84: a same-session, same-handle DDX re-creation is a new
+		 * generation whose tracker starts at 0.  Count it even when
+		 * the previous instance was already unregistered (FREE then
+		 * ALLOC: valid=false, so the `same` test above is false) so
+		 * the apply path can allow exactly one reset write on a
+		 * channel-VAS-proven page.
+		 */
+		if (prev_ddx_seen && prev_ddx_gen == svc_sess_gen &&
+		    (desc->h_object & 0xff000000u) == 0x01000000u)
+			ch->ddx_regen = prev_ddx_regen + 1;
 		/*
 		 * r1652: restore the class2d notification target saved before the
 		 * memset. A short kick (NOTIFY only) then still has the address the
@@ -21421,17 +21475,34 @@ static void svc_counter_learn(struct nv_vgpu_device *vgpu, u32 h, u64 sem_va)
  * svc_rel_va_seen/svc_rel_count bookkeeping on that, exactly as before).
  * Service-thread only, like every other release path.
  */
+static int svc_ddx_tracker_try(struct nv_vgpu_device *vgpu,
+			       struct svc_channel *ch, u64 va,
+			       u32 payload, u32 op);
+
 static bool svc_rel_apply_906f(struct nv_vgpu_device *vgpu,
-			       const struct svc_channel *ch, u64 va,
+			       struct svc_channel *ch, u64 va,
 			       u32 payload, u32 op)
 {
 	u32 cur = 0;
+	int drc;
 
 	if (ch->h_object && svc_counter_va(va)) {
 		svc_counter_learn(vgpu, ch->h_object, va);
 		svc_counter_release_apply(vgpu, ch->h_object, va, payload,
 					  op == HOST_SEM_OP_REDUCTION);
 		return false;
+	}
+	/*
+	 * r84: a DDX tracker release must land on the page the client polls.
+	 * Try the channel-VAS-proven target before the generic resolver,
+	 * which can answer a previous generation's page after the nvPush
+	 * channel is re-created.  A negative answer means "not this lane";
+	 * fall through to the historical path unchanged.
+	 */
+	if (ch) {
+		drc = svc_ddx_tracker_try(vgpu, ch, va, payload, op);
+		if (drc >= 0)
+			return drc > 0;
 	}
 	if (svc_sem_read(vgpu, va, &cur)) {
 		/*
@@ -32842,6 +32913,39 @@ MODULE_PARM_DESC(sema_ddx_reset_clear,
 	"Clear the DDX post-reset latch after the follower applies the new generation's slot-0 value (default 1)");
 
 /*
+ * r84 (X/DDX generation reset after channel re-creation).  A re-created
+ * nvPush generation starts its progress tracker at 0, while a VA-keyed
+ * pin/learned entry can still answer the previous generation's page, whose
+ * word is already far ahead.  The generic forward-only rule then drops the
+ * new generation's releases forever.  Allow the first slot (GP_GET 0) of a
+ * re-created generation to overwrite a higher word, but only when the
+ * target page was proved through the channel's own VAS and only once per
+ * re-registration; every later slot keeps the strict forward-only rule.
+ * Default 1; 0 restores the r83 value-only rule.
+ */
+static bool gsp_sema_ddx_regen_reset = true;
+module_param_named(sema_ddx_regen_reset, gsp_sema_ddx_regen_reset, bool,
+		   0644);
+MODULE_PARM_DESC(sema_ddx_regen_reset,
+	"Allow the re-created DDX generation's first tracker slot to reset a stale higher word on a channel-VAS-proven page, once per re-registration (default 1)");
+
+/*
+ * r84 (X/DDX nvPush notifier scan).  The nvPush idle wait is logical
+ * notify index 8, whose raw slot is 8*numSubDevices + sd + 11 (19/27/77 in
+ * the observed boots), not the class-2d slot 11 the retire helper wrote
+ * before.  When the targeted slots are not armed after a proven tracker
+ * release, scan the client slots (11..127) of the DDX notifier block for an
+ * exact 0x8000 status and complete those.  Slot 0 (the ERROR notifier) and
+ * a 0xFFFF status are never written.  Rate-limited per channel so a hot
+ * release loop cannot turn into a page scan per apply.
+ */
+static bool gsp_sema_ddx_notif_scan = true;
+module_param_named(sema_ddx_notif_scan, gsp_sema_ddx_notif_scan, bool,
+		   0644);
+MODULE_PARM_DESC(sema_ddx_notif_scan,
+	"Scan the DDX nvPush notifier block (slots 11..127, exact 0x8000) when the targeted slots are not armed after a proven tracker release (default 1)");
+
+/*
  * r1780 round-9 (X/DDX notifier lane).
  *
  * The DDX's IdleChannel arms the class-2d NvNotification at slot 11 of its
@@ -33008,6 +33112,131 @@ MODULE_PARM_DESC(sema_vas_dead_demote,
 	"Demote a registered verified VAS directory whose page reads all-zero so a rebuilt directory can be validated (default 1)");
 
 /*
+ * r84 (X/DDX tracker apply on the client's own page).
+ *
+ * The decoded tracker release used to go through svc_sem_read()/
+ * svc_sem_write(), whose generic resolver is VA-keyed and shared across
+ * VASes.  After the DDX frees and re-allocates its nvPush channel, the same
+ * tracker VA (0x120001000) names a new 4 KB leaf while the old pin/learned
+ * entry still answers the previous generation's page.  Live r83 evidence:
+ * probe va=0x120001000 -> pa=0x11ed6a000, word=0x12405c0, so
+ * svc_rel_apply_906f()'s payload > cur test (payloads 1/0x4017e/0x801af/
+ * 0xc01f7) dropped every release and the client never saw its PUT.
+ *
+ * This helper proves the page through the channel's own VAS (the client's
+ * authority) and writes the client-authored payload there.  Rules:
+ *   - own-VAS translation only; a miss returns "not handled" so the
+ *     historical generic path is byte-for-byte unchanged;
+ *   - forward-only by value, except for exactly one reset write per
+ *     same-session re-registration (ch->ddx_regen) and only for the
+ *     generation's first slot (GP_GET == 0).  Both conditions are authored
+ *     by the client (re-creation + reset slot), so a legitimate monotonic
+ *     tracker is never rewound;
+ *   - read-back proof of the exact word before returning "applied".
+ *
+ * Returns 1 = written+proven, 0 = own-VAS page already at/ahead (no write),
+ * -1 = not this lane (caller falls back).
+ */
+static u32 svc_ddx_tracker_try_log;
+
+static int svc_ddx_tracker_try(struct nv_vgpu_device *vgpu,
+			       struct svc_channel *ch, u64 va,
+			       u32 payload, u32 op)
+{
+	u64 page, wpa = 0, addr, gpa = 0;
+	int wap = SVC_APERTURE_SYS, gap = SVC_APERTURE_SYS;
+	u32 cur = 0, back = 0, gidx;
+	bool reset_gen = false;
+	bool gok;
+
+	if (!ch || !gsp_sema_ddx_tracker_auth ||
+	    !gsp_sema_ddx_tracker_follow || !gsp_sema_ddx_pageid)
+		return -1;
+	if (ch->engine_type ||
+	    (ch->h_object & 0xff000000u) != 0x01000000u)
+		return -1;
+	if (!ch->ddx_cache_va || va != ch->ddx_cache_va)
+		return -1;
+	/* The tracker is an absolute release; reductions keep the old path. */
+	if (op != HOST_SEM_OP_RELEASE)
+		return -1;
+	if (!ch->h_vaspace)
+		return -1;
+
+	page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
+	if (svc_walk_vas_by_handle(vgpu, ch->h_vaspace, page, &wpa, &wap) ||
+	    !wpa) {
+		/*
+		 * The registered handle can be the page directory the guest
+		 * just replaced.  Try the published VAS walk (still a page
+		 * table translation, never the VA-keyed pin cache) before
+		 * declaring the page unknowable.
+		 */
+		wpa = 0;
+		wap = SVC_APERTURE_SYS;
+		if (svc_walk_vaspaces(vgpu, page, &wpa, &wap) || !wpa)
+			return -1;
+	}
+	addr = wpa + (va & (SEMA_PAGE_SIZE - 1));
+	if (svc_read_ap(vgpu, addr, svc_ap_of(wap), &cur, sizeof(cur)))
+		return -1;
+
+	gidx = (payload >> 18) & 0x3fffu;
+	if (payload <= cur) {
+		/*
+		 * The own-VAS word is at/ahead.  Only a re-created
+		 * generation's first slot may reset it, once.
+		 */
+		if (gsp_sema_ddx_regen_reset && !gidx &&
+		    ch->ddx_regen != ch->ddx_regen_reset)
+			reset_gen = true;
+		else
+			goto ahead;
+	}
+	if (svc_write_ap(vgpu, addr, svc_ap_of(wap), &payload,
+			 sizeof(payload)))
+		return -1;
+	if (svc_read_ap(vgpu, addr, svc_ap_of(wap), &back, sizeof(back)) ||
+	    back != payload)
+		return -1;
+	/*
+	 * Latch the generation on its first proven apply (reset or normal):
+	 * after that no later slot may overwrite a legitimate monotonic
+	 * tracker, so the reset allowance is bounded to the re-creation
+	 * window, not merely to the first GP_GET-0 slot forever.
+	 */
+	if (ch->ddx_regen != ch->ddx_regen_reset)
+		ch->ddx_regen_reset = ch->ddx_regen;
+	ch->ddx_tracker_pa = addr;
+	ch->ddx_tracker_as = svc_ap_of(wap);
+	svc_pin_store(page, wpa, wap);
+	svc_lat_store(va, addr, wap);
+	svc.pushes_pending++;
+	svc.releases_applied++;
+	svc.post_hint_until = jiffies + msecs_to_jiffies(SVC_POST_HINT_MS);
+	if (svc_ddx_tracker_try_log < 64) {
+		svc_ddx_tracker_try_log++;
+		gok = !svc_resolve_va(vgpu, va, &gpa, &gap);
+		pr_info("sema-ddx: tracker-apply h=0x%x va=0x%llx pa=0x%llx ap=%u cur=0x%x pay=0x%x gp=%u reset=%d regen=%u generic=0x%llx gok=%d vas=0x%x back=0x%x\n",
+			ch->h_object, va, addr, svc_ap_of(wap), cur, payload,
+			gidx, reset_gen ? 1 : 0, ch->ddx_regen,
+			gok ? gpa : 0ull, gok, ch->h_vaspace, back);
+	}
+	return 1;
+
+ahead:
+	if (svc_ddx_tracker_try_log < 64) {
+		svc_ddx_tracker_try_log++;
+		gok = !svc_resolve_va(vgpu, va, &gpa, &gap);
+		pr_info("sema-ddx: tracker-apply h=0x%x va=0x%llx pa=0x%llx ap=%u cur=0x%x pay=0x%x gp=%u ahead regen=%u/%u generic=0x%llx gok=%d vas=0x%x\n",
+			ch->h_object, va, addr, svc_ap_of(wap), cur, payload,
+			gidx, ch->ddx_regen, ch->ddx_regen_reset,
+			gok ? gpa : 0ull, gok, ch->h_vaspace);
+	}
+	return 0;
+}
+
+/*
  * Persist the head-decode pacing/cache immediately: the !userd_ok path
  * `continue`s past the end-of-pass snapshot write-back, so the 100 ms rate
  * limit and the cached release must survive on their own.
@@ -33036,8 +33265,15 @@ static void svc_ddx_state_store(struct nv_vgpu_device *vgpu,
 			svc.chan[i].ddx_follow_n = ch->ddx_follow_n;
 			svc.chan[i].ddx_follow_log = ch->ddx_follow_log;
 			svc.chan[i].ddx_tracker_pa = ch->ddx_tracker_pa;
+			svc.chan[i].ddx_tracker_as = ch->ddx_tracker_as;
 			svc.chan[i].ddx_seg_pa = ch->ddx_seg_pa;
 			svc.chan[i].ddx_reset = ch->ddx_reset;
+			/*
+			 * ddx_regen is owned by channel_add (under the lock);
+			 * persisting a pass snapshot here could move it
+			 * backwards if the client re-registers mid-pass.
+			 */
+			svc.chan[i].ddx_regen_reset = ch->ddx_regen_reset;
 			break;
 		}
 	}
@@ -33185,6 +33421,10 @@ static bool svc_ddx_lane_hot(void)
 	return svc_ddx_last_apply && hold &&
 	       time_before(jiffies, svc_ddx_last_apply + hold);
 }
+
+/* r84: defined below the head decoder; used on its proven-release edge. */
+static void svc_ddx_notif_retire(struct nv_vgpu_device *vgpu,
+				 struct svc_channel *ch, u32 get_bytes);
 
 static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 				struct svc_channel *ch, u64 ring_pa,
@@ -33479,6 +33719,22 @@ static void svc_ddx_head_decode(struct nv_vgpu_device *vgpu,
 		}
 	}
 	if (released) {
+		/*
+		 * r84: the head decoder is the live path on this boot (the
+		 * follower may never anchor).  The apply helper writes the
+		 * tracker word through the channel's own VAS and proves it;
+		 * retire the armed nvPush notifier only when that exact page
+		 * still reads back the client's payload.
+		 */
+		if (!xring && ch->ddx_tracker_pa) {
+			u32 back = 0;
+
+			if (!svc_read_ap(vgpu, ch->ddx_tracker_pa,
+					 ch->ddx_tracker_as, &back,
+					 sizeof(back)) &&
+			    back == rel_pay)
+				svc_ddx_notif_retire(vgpu, ch, back);
+		}
 		pr_info_ratelimited("sema-ddx: head-decode h=0x%x idx=%u va=0x%llx len=%u rel=0x%llx pay=0x%x\n",
 			ch->h_object, rel_slot, rel_push_va, rel_len, rel_va,
 			rel_pay);
@@ -33808,11 +34064,14 @@ static u64 svc_ddx_notif_n;
  * bits are the record offset.  Every write is preceded by an exact 0x8000
  * read and followed by a status read-back; nothing else is touched.
  */
+static unsigned long svc_ddx_notif_scan_at;
+static u64 svc_ddx_notif_scan_n;
+
 static void svc_ddx_notif_retire(struct nv_vgpu_device *vgpu,
 				 struct svc_channel *ch, u32 get_bytes)
 {
 	u32 offs[3];
-	int n = 0, i;
+	int n = 0, i, done = 0;
 	u64 ts;
 
 	if (!gsp_sema_ddx_notif_retire || !ch || ch->engine_type)
@@ -33858,12 +34117,79 @@ static void svc_ddx_notif_retire(struct nv_vgpu_device *vgpu,
 			continue;
 		gsp_rm_post_channel_event(vgpu, ch->h_object);
 		svc_ddx_notif_n++;
+		done++;
 		if (gsp_sema_dbg &&
 		    (svc_ddx_notif_n <= 48 || !(svc_ddx_notif_n & 1023)))
 			pr_info("sema-ddx: notif-retire h=0x%x slot=%u pa=0x%llx get=0x%x (client release retired; 0x8000 -> 0)\n",
 				ch->h_object, offs[i] / SVC_DDX_NOTIFY_SIZE,
 				pa, get_bytes);
 	}
+	/*
+	 * r84: the nvPush idle wait is logical notify index 8, whose raw slot
+	 * is 8*numSubDevices + sd + 11 (19/27/77 in the observed boots), not
+	 * the class-2d slot 11/raw 3 the targeted pass above covers.  Only
+	 * when nothing armed was found there, scan the client slots
+	 * (11..127) of the registered notifier block and any RM class-0x3e
+	 * candidate page, still accepting only an exact 0x8000 status.
+	 * Rate-limited: the follower can retire many slots per pass.
+	 */
+	if (done || !gsp_sema_ddx_notif_scan)
+		return;
+	if (svc_ddx_notif_scan_at &&
+	    !time_after(jiffies, svc_ddx_notif_scan_at))
+		return;
+	svc_ddx_notif_scan_at = jiffies + msecs_to_jiffies(50);
+	for (i = -1; i < (int)ch->notify_cand_n; i++) {
+		u64 base;
+		u32 as;
+
+		if (i < 0) {
+			base = ch->notifier_pa;
+			as = ch->notifier_as;
+		} else {
+			base = ch->notify_cand_pa[i];
+			as = SVC_APERTURE_SYS;
+		}
+		if (!base || (i >= 0 && base == ch->notifier_pa))
+			continue;
+		{
+			int slot;
+
+			for (slot = 11; slot < 128; slot++) {
+				u64 pa = base + (u64)slot *
+					 SVC_DDX_NOTIFY_SIZE;
+				u8 nw[SVC_DDX_NOTIFY_SIZE];
+				u16 st = 0, rb = 0;
+
+				/* Slot 0 and 0xFFFF are never completions. */
+				if (svc_read_ap(vgpu,
+						pa + SVC_DDX_NOTIFY_STATUS,
+						as, &st, sizeof(st)))
+					continue;
+				if (st != SVC_DDX_NOTIFY_INPROGRESS)
+					continue;
+				memset(nw, 0, sizeof(nw));
+				memcpy(nw, &ts, sizeof(ts));
+				if (svc_write_ap(vgpu, pa, as, nw,
+						 sizeof(nw)))
+					continue;
+				if (svc_read_ap(vgpu,
+						pa + SVC_DDX_NOTIFY_STATUS,
+						as, &rb, sizeof(rb)) || rb)
+					continue;
+				gsp_rm_post_channel_event(vgpu,
+							  ch->h_object);
+				svc_ddx_notif_n++;
+				svc_ddx_notif_scan_n++;
+				done++;
+				pr_info("sema-ddx: notif-retire h=0x%x slot=%d pa=0x%llx get=0x%x src=scan (0x8000 -> 0; logical-8 candidate)\n",
+					ch->h_object, slot, pa, get_bytes);
+			}
+		}
+	}
+	if (done && svc_ddx_notif_scan_n <= 32)
+		pr_info("sema-ddx: notif-scan h=0x%x done=%d n=%llu (proven tracker release; client slots 11..127)\n",
+			ch->h_object, done, svc_ddx_notif_scan_n);
 }
 
 /*
@@ -33966,6 +34292,7 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 						    latok, lpa);
 			}
 			ch->ddx_tracker_pa = tpa;
+			ch->ddx_tracker_as = svc_ap_of(tap);
 			svc_pin_store(page,
 				      tpa & ~(u64)(SEMA_PAGE_SIZE - 1), tap);
 			svc_lat_store(tva, tpa, tap);
@@ -34004,6 +34331,15 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 		ch->ddx_reset = true;
 	have_cur = true;
 	expect = cur ? ((((cur >> 18) & 0x3fffu) + 1) & 0x3fffu) : 0u;
+	/*
+	 * r84: a re-created generation starts at slot 0 even when the
+	 * own-VAS page still carries the previous generation's higher word
+	 * (the client has not overwritten it yet).  Aim at slot 0 once per
+	 * re-registration; the apply helper allows exactly that reset.
+	 */
+	if (gsp_sema_ddx_regen_reset && cur &&
+	    ch->ddx_regen != ch->ddx_regen_reset)
+		expect = 0;
 	/*
 	 * Always start the probe at the slot the current word says is next:
 	 * a kick written after the previous pass's cursor went by is picked
@@ -34088,10 +34424,22 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 			 * so only a word equal to the client's payload proves
 			 * the apply.
 			 */
-			prc = svc_resolve_va(vgpu, rel, &pa, &ap);
-			if (!prc)
-				(void)svc_read_ap(vgpu, pa, ap, &back,
+			if (pid && ch->ddx_tracker_pa) {
+				/*
+				 * r84: read back through the page the apply
+				 * wrote (channel-VAS proven), never the
+				 * generic resolver that can answer the
+				 * previous generation's page.
+				 */
+				prc = svc_read_ap(vgpu, ch->ddx_tracker_pa,
+						  ch->ddx_tracker_as, &back,
 						  sizeof(back));
+			} else {
+				prc = svc_resolve_va(vgpu, rel, &pa, &ap);
+				if (!prc)
+					(void)svc_read_ap(vgpu, pa, ap, &back,
+							  sizeof(back));
+			}
 			/*
 			 * r1780 round-8 (post-reset latch): the applied slot
 			 * is the client's own next value (the C36F payload's
@@ -43567,8 +43915,10 @@ static void svc_fwd_rel_apply_all_ex(struct nv_vgpu_device *vgpu,
 			continue;
 		switch (rel[i].kind) {
 		case SVC_FWD_REL_906F:
-			svc_rel_apply_906f(vgpu, ch, rel[i].va,
-					   rel[i].payload, rel[i].op);
+			/* r84: the tracker helper heals channel state. */
+			svc_rel_apply_906f(vgpu, (struct svc_channel *)ch,
+					   rel[i].va, rel[i].payload,
+					   rel[i].op);
 			break;
 		case SVC_FWD_REL_REPORTSEM:
 			svc_rel_apply_reportsem(vgpu, ch, rel[i].va,
