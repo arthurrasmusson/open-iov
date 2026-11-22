@@ -83,6 +83,7 @@
 
 #define GSP_DISP_MAX_CHANNELS	24
 #define GSP_DISP_MAX_NOTES	24
+#define GSP_DISP_SURF_MAX	4
 
 /* BAR0 UDISP channel-control windows (TU104 / DISP v04.00 layout). */
 #define GSP_DISP_CORE_CTL_BASE		0x680000
@@ -207,6 +208,13 @@ static struct {
 			unsigned long until;
 		} nf[4];
 	} im[2];
+	/* vGPU virtual-display scanout surface per guest/head (<= 4). */
+	struct {
+		struct nv_vgpu_device *vgpu;
+		struct gsp_disp_surface s;
+		bool valid;
+		unsigned long at;
+	} surf[GSP_DISP_SURF_MAX];
 } disp;
 
 /*
@@ -278,6 +286,179 @@ static unsigned gsp_disp_ctl_reset = 1;
 module_param_named(disp_ctl_reset, gsp_disp_ctl_reset, uint, 0644);
 MODULE_PARM_DESC(disp_ctl_reset,
 		 "Reset the channel control page (PUT=GET=0) when the RM reprograms a push buffer (default 1; 0 = legacy A/B)");
+
+/*
+ * vGPU virtual-display scanout (NVA080 VGPU_DISPLAY_SET_SURFACE_PROPERTIES).
+ * The X driver's virtual display HAL hands us the guest's own scanout
+ * surface instead of programming a physical head.  disp_vgpu gates the
+ * whole lane (0 = stay on the physical/EVO path); disp_vgpu_present copies
+ * a resolvable pitch-linear surface into the emulated BAR1 scanout window
+ * so the existing scanout/capture path sees the client's pixels.
+ * disp_vgpu_surf_gpa overrides the resolved base for evidence runs when the
+ * guest allocation is kernel-local (0 = use the RM memory-object table).
+ */
+static unsigned gsp_disp_vgpu = 1;
+module_param_named(disp_vgpu, gsp_disp_vgpu, uint, 0644);
+MODULE_PARM_DESC(disp_vgpu,
+		 "Handle the NVA080/NVA083 virtual-display controls (default 1; 0 = legacy generic-SUCCESS)");
+
+static unsigned gsp_disp_vgpu_present = 1;
+module_param_named(disp_vgpu_present, gsp_disp_vgpu_present, uint, 0644);
+MODULE_PARM_DESC(disp_vgpu_present,
+		 "Present a resolvable vGPU surface into the emulated BAR1 scanout window (default 1)");
+
+static unsigned long long gsp_disp_vgpu_surf_gpa;
+module_param_named(disp_vgpu_surf_gpa, gsp_disp_vgpu_surf_gpa, ullong, 0644);
+MODULE_PARM_DESC(disp_vgpu_surf_gpa,
+		 "Override the vGPU scanout surface guest PA (0 = resolve hMemory through the RM memory-object table)");
+
+static unsigned long long gsp_disp_vgpu_scanout_off = 0x200000;
+module_param_named(disp_vgpu_scanout_off, gsp_disp_vgpu_scanout_off, ullong, 0644);
+MODULE_PARM_DESC(disp_vgpu_scanout_off,
+		 "BAR1 offset of the emulated scanout window used for vGPU surface presents (default 0x200000)");
+
+static int gsp_disp_read(struct nv_vgpu_device *vgpu, u64 gpa, void *buf,
+			 size_t len);
+
+static u32 gsp_disp_surf_bpp(u32 format)
+{
+	switch (format) {
+	case 0x1e:			/* I8 */
+		return 1;
+	case 0xe8:			/* R5G6B5 */
+	case 0xe9:			/* A1R5G5B5 */
+		return 2;
+	case 0xcf:			/* A8R8G8B8 */
+	case 0xd5:			/* A8B8G8R8 */
+	case 0xd1:			/* A2B10G10R10 */
+	case 0x22:			/* X2BL10GL10RL10_XRBIAS */
+	default:
+		return 4;
+	case 0xc6:			/* R16_G16_B16_A16 */
+	case 0xca:			/* RF16_GF16_BF16_AF16 */
+		return 8;
+	}
+}
+
+static void gsp_disp_surf_present(struct nv_vgpu_device *vgpu,
+				  const struct gsp_disp_surface *s)
+{
+	u64 fb_size = nv_vgpu_fb_emul_size(vgpu);
+	u8 *fb = vgpu->bars[1].vaddr;
+	u32 bpp = gsp_disp_surf_bpp(s->format);
+	u32 row_bytes = s->width * bpp;
+	u32 spitch = s->pitch ? s->pitch : row_bytes;
+	u64 doff = READ_ONCE(gsp_disp_vgpu_scanout_off);
+	u64 gpa = s->gpa;
+	u8 *row;
+	u32 y;
+	int rc = 0;
+	static u32 present_logs;
+
+	if (!gsp_disp_vgpu_present)
+		return;
+	if (READ_ONCE(gsp_disp_vgpu_surf_gpa))
+		gpa = READ_ONCE(gsp_disp_vgpu_surf_gpa);
+	if (!fb || !gpa) {
+		if (present_logs < 4) {
+			present_logs++;
+			pr_info("surface head=%u hMem=0x%x not presented (fb=%d gpa=0x%llx)\n",
+				s->head, s->h_memory, fb != NULL, gpa);
+		}
+		return;
+	}
+	if (s->layout != 1) {
+		if (present_logs < 4) {
+			present_logs++;
+			pr_info("surface head=%u layout=%u (blocklinear not presented yet)\n",
+				s->head, s->layout);
+		}
+		return;
+	}
+	if (!s->width || !s->height || s->width > 4096 || s->height > 4096 ||
+	    spitch < row_bytes || spitch > 0x10000 ||
+	    (u64)spitch * s->height > (64u << 20) ||
+	    doff + (u64)spitch * s->height > fb_size) {
+		pr_info_ratelimited("surface head=%u present rejected: %ux%u pitch=%u off=0x%llx fb=0x%llx\n",
+				    s->head, s->width, s->height, spitch,
+				    doff, fb_size);
+		return;
+	}
+
+	row = kmalloc(spitch, GFP_KERNEL);
+	if (!row) {
+		pr_info_ratelimited("surface present: no row buffer (pitch=%u)\n",
+				    spitch);
+		return;
+	}
+	for (y = 0; y < s->height; y++) {
+		rc = gsp_disp_read(vgpu, gpa + (u64)y * spitch, row, spitch);
+		if (rc)
+			break;
+		memcpy(fb + doff + (u64)y * spitch, row, row_bytes);
+	}
+	kfree(row);
+	if (present_logs < 4 || (present_logs & 63) == 0) {
+		present_logs++;
+		pr_info("surface presented head=%u %ux%u pitch=%u fmt=0x%x gpa=0x%llx -> BAR1+0x%llx rows=%u/%u rc=%d\n",
+			s->head, s->width, s->height, spitch, s->format, gpa,
+			doff, y, s->height, rc);
+	}
+}
+
+bool gsp_disp_engine_vgpu_enabled(void)
+{
+	return !!READ_ONCE(gsp_disp_vgpu);
+}
+
+void gsp_disp_engine_surface_set(struct nv_vgpu_device *vgpu,
+				 const struct gsp_disp_surface *s)
+{
+	unsigned long flags;
+	int slot = -1;
+	int i;
+
+	spin_lock_irqsave(&disp.lock, flags);
+	for (i = 0; i < GSP_DISP_SURF_MAX; i++) {
+		if (disp.surf[i].valid && disp.surf[i].vgpu == vgpu &&
+		    disp.surf[i].s.head == s->head) {
+			slot = i;
+			break;
+		}
+		if (!disp.surf[i].valid && slot < 0)
+			slot = i;
+	}
+	if (slot < 0)
+		slot = 0;
+	disp.surf[slot].vgpu = vgpu;
+	disp.surf[slot].s = *s;
+	disp.surf[slot].valid = true;
+	disp.surf[slot].at = jiffies;
+	spin_unlock_irqrestore(&disp.lock, flags);
+
+	pr_info("surface set head=%u primary=%u hMem=0x%x off=0x%x layout=%u blk=%u pitch=%u fmt=0x%x %ux%u rect=%ux%u size=0x%x gpa=0x%llx\n",
+		s->head, s->is_primary, s->h_memory, s->offset, s->layout,
+		s->block_height, s->pitch, s->format, s->width, s->height,
+		s->rect_width, s->rect_height, s->size, s->gpa);
+
+	gsp_disp_surf_present(vgpu, s);
+}
+
+void gsp_disp_engine_surface_cleanup(struct nv_vgpu_device *vgpu, u32 head)
+{
+	unsigned long flags;
+	int i;
+
+	spin_lock_irqsave(&disp.lock, flags);
+	for (i = 0; i < GSP_DISP_SURF_MAX; i++) {
+		if (disp.surf[i].valid && disp.surf[i].vgpu == vgpu &&
+		    disp.surf[i].s.head == head)
+			memset(&disp.surf[i], 0, sizeof(disp.surf[i]));
+	}
+	spin_unlock_irqrestore(&disp.lock, flags);
+	pr_info("surface cleanup head=%u\n", head);
+}
+
 
 static int gsp_disp_read(struct nv_vgpu_device *vgpu, u64 gpa, void *buf,
 			 size_t len)
@@ -1762,6 +1943,9 @@ void gsp_disp_engine_vgpu_cleanup(struct nv_vgpu_device *vgpu)
 	for (i = 0; i < ARRAY_SIZE(disp.im); i++)
 		if (disp.im[i].vgpu == vgpu)
 			memset(&disp.im[i], 0, sizeof(disp.im[i]));
+	for (i = 0; i < GSP_DISP_SURF_MAX; i++)
+		if (disp.surf[i].vgpu == vgpu)
+			memset(&disp.surf[i], 0, sizeof(disp.surf[i]));
 	spin_unlock_irqrestore(&disp.lock, flags);
 }
 
@@ -1771,6 +1955,7 @@ int gsp_disp_engine_init(void)
 	memset(disp.ch, 0, sizeof(disp.ch));
 	memset(disp.note, 0, sizeof(disp.note));
 	memset(disp.im, 0, sizeof(disp.im));
+	memset(disp.surf, 0, sizeof(disp.surf));
 	disp.pbuf = kmalloc(4096, GFP_KERNEL);
 	if (!disp.pbuf)
 		return -ENOMEM;
@@ -1799,4 +1984,5 @@ void gsp_disp_engine_fini(void)
 	memset(disp.ch, 0, sizeof(disp.ch));
 	memset(disp.note, 0, sizeof(disp.note));
 	memset(disp.im, 0, sizeof(disp.im));
+	memset(disp.surf, 0, sizeof(disp.surf));
 }

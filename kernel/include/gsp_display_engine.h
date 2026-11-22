@@ -80,6 +80,36 @@ void gsp_disp_engine_pump(struct nv_vgpu_device *vgpu);
 void gsp_disp_engine_inst_mem(struct nv_vgpu_device *vgpu, u64 pa, u64 size,
 			      u32 addr_space);
 
+/*
+ * vGPU virtual-display scanout surface (NVA080 VGPU_DISPLAY_SET_SURFACE_
+ * PROPERTIES).  The X driver's virtual display HAL hands its scanout
+ * surface to us instead of programming a physical head; we record the
+ * surface and, when the backing guest memory is resolvable, present it
+ * through the emulated BAR1 scanout window (the same window the DDX's 2D
+ * engine draws into on the physical path).
+ */
+struct gsp_disp_surface {
+	u32 head;
+	u32 is_primary;
+	u32 h_memory;
+	u32 offset;
+	u32 layout;		/* 0 = blocklinear, 1 = pitch */
+	u32 block_height;
+	u32 pitch;
+	u32 format;
+	u32 width;
+	u32 height;
+	u32 rect_width;
+	u32 rect_height;
+	u32 size;
+	u64 gpa;		/* resolved guest physical base, 0 = unknown */
+};
+
+bool gsp_disp_engine_vgpu_enabled(void);
+void gsp_disp_engine_surface_set(struct nv_vgpu_device *vgpu,
+				 const struct gsp_disp_surface *s);
+void gsp_disp_engine_surface_cleanup(struct nv_vgpu_device *vgpu, u32 head);
+
 /* Drop all display channels of one guest (mdev cleanup). */
 void gsp_disp_engine_vgpu_cleanup(struct nv_vgpu_device *vgpu);
 

@@ -5356,6 +5356,193 @@ static bool gsp_rm_kgr_snap_serve(struct gsp_emu_context *ctx, u32 cmd,
 	return true;
 }
 
+
+/* ============================================================
+ * vGPU virtual display (NVA083 GRID_DISPLAYLESS + NVA080 VGPU)
+ *
+ * The X driver's virtual display HAL (disp/virtual/nv_virtual.c in the
+ * userspace driver) is selected when the GPU class list advertises
+ * NVA083_GRID_DISPLAYLESS.  It hands the guest's own scanout surface to
+ * the host through NVA080 VGPU_DISPLAY_SET_SURFACE_PROPERTIES and reads
+ * the virtual head parameters through NVA083:
+ *
+ *   A083/0x01 GET_NUM_HEADS          {numHeads, maxNumHeads}
+ *   A083/0x02 GET_MAX_RESOLUTION     {headIndex, maxH, maxV}
+ *   A083/0x03 GET_DEFAULT_EDID       {pEdid, edidSize, connector}
+ *   A083/0x04 IS_ACTIVE              {NvBool isDisplayActive}
+ *   A083/0x05 IS_CONNECTED           {NvU32 isDisplayConnected}
+ *   A083/0x06 GET_MAX_PIXELS         {NvU64 maxPixels}
+ *   A080/0x0103 SET_SURFACE_PROPERTIES (76-byte surface description)
+ *   A080/0x0104 CLEANUP_SURFACE
+ *   A080/0x0301 VGPU_GET_CONFIG      (caps; all-zero = no optional features)
+ *
+ * The class list reply is a TU104 list (the GPU this vGPU presents) with
+ * NVA083 added, so the virtual HAL is tried before the physical EVO HAL.
+ * The surface is recorded in the display engine, which presents it through
+ * the emulated BAR1 scanout window when its backing guest memory resolves
+ * through the RM memory-object table.  Everything here is host-side
+ * emulation; the guest driver stays unmodified.
+ * ============================================================ */
+
+#define GSPRM_VGPU_CTRL_GET_CLASSLIST_V2	0x800292
+#define GSPRM_VGPU_CTRL_GET_VIRT_MODE		0x800289
+#define GSPRM_VGPU_CTRL_SET_SURFACE		0xa0800103
+#define GSPRM_VGPU_CTRL_CLEANUP_SURFACE		0xa0800104
+#define GSPRM_VGPU_CTRL_VGPU_GET_CONFIG		0xa0800301
+#define GSPRM_VGPU_CTRL_GET_NUM_HEADS		0xa0830101
+#define GSPRM_VGPU_CTRL_GET_MAX_RESOLUTION	0xa0830102
+#define GSPRM_VGPU_CTRL_GET_DEFAULT_EDID	0xa0830103
+#define GSPRM_VGPU_CTRL_IS_ACTIVE		0xa0830104
+#define GSPRM_VGPU_CTRL_IS_CONNECTED		0xa0830105
+#define GSPRM_VGPU_CTRL_GET_MAX_PIXELS		0xa0830106
+
+#define GSPRM_VGPU_MAX_H_RES			1920
+#define GSPRM_VGPU_MAX_V_RES			1080
+#define GSPRM_VGPU_MAX_PIXELS			0x4000000ULL
+
+/* TU104 class list (compiled driver list) + NVA083_GRID_DISPLAYLESS. */
+static const u32 gsp_rm_vgpu_classlist[] = {
+	0x0000c365,	/* ACCESS_COUNTER_NOTIFY_BUFFER */
+	0x00009067,	/* FERMI_CONTEXT_SHARE_A */
+	0x0000902d,	/* FERMI_TWOD_A */
+	0x000090f1,	/* FERMI_VASPACE_A */
+	0x0000844c,	/* G84_PERFBUFFER */
+	0x00009072,	/* GF100_DISP_SW */
+	0x000090ec,	/* GF100_HDACODEC */
+	0x000090e7,	/* GF100_SUBDEVICE_INFOROM */
+	0x000090e6,	/* GF100_SUBDEVICE_MASTER */
+	0x00009074,	/* GF100_TIMED_SEMAPHORE_SW */
+	0x00009096,	/* GF100_ZBC_CLEAR */
+	0x0000c076,	/* GP100_UVM_SW */
+	0x0000a06c,	/* KEPLER_CHANNEL_GROUP_A */
+	0x0000a080,	/* KEPLER_DEVICE_VGPU */
+	0x0000a140,	/* KEPLER_INLINE_TO_MEMORY_B */
+	0x0000c369,	/* MMU_FAULT_BUFFER */
+	0x00000060,	/* NV0060_SYNC_GPU_BOOST */
+	0x00000040,	/* NV01_MEMORY_LOCAL_USER */
+	0x00000070,	/* NV01_MEMORY_VIRTUAL */
+	0x00000073,	/* NV04_DISPLAY_COMMON */
+	0x0000007d,	/* NV04_SOFTWARE_TEST */
+	0x00005080,	/* NV50_DEFERRED_API_CLASS */
+	0x000050a0,	/* NV50_MEMORY_VIRTUAL */
+	0x0000503b,	/* NV50_P2P */
+	0x0000503c,	/* NV50_THIRD_PARTY_P2P */
+	0x0000a081,	/* NVA081_VGPU_CONFIG */
+	0x0000a083,	/* NVA083_GRID_DISPLAYLESS (enables the virtual HAL) */
+	0x0000a084,	/* NVA084_KERNEL_HOST_VGPU_DEVICE */
+	0x000c371,	/* NVC371_DISP_SF_USER */
+	0x0000c372,	/* NVC372_DISPLAY_SW */
+	0x0000c4b0,	/* NVC4B0_VIDEO_DECODER */
+	0x0000c4b7,	/* NVC4B7_VIDEO_ENCODER */
+	0x0000c570,	/* NVC570_DISPLAY */
+	0x0000c573,	/* NVC573_DISP_CAPABILITIES */
+	0x0000c57a,	/* NVC57A_CURSOR_IMM_CHANNEL_PIO */
+	0x0000c57b,	/* NVC57B_WINDOW_IMM_CHANNEL_DMA */
+	0x0000c57d,	/* NVC57D_CORE_CHANNEL_DMA */
+	0x0000c57e,	/* NVC57E_WINDOW_CHANNEL_DMA */
+	0x000000de,	/* RM_USER_SHARED_DATA */
+	0x0000c597,	/* TURING_A */
+	0x0000c46f,	/* TURING_CHANNEL_GPFIFO_A */
+	0x0000c5c0,	/* TURING_COMPUTE_A */
+	0x0000c5b5,	/* TURING_DMA_COPY_A */
+	0x0000c461,	/* TURING_USERMODE_A */
+	0x0000c36f,	/* VOLTA_CHANNEL_GPFIFO_A */
+	0x0000c361,	/* VOLTA_USERMODE_A */
+};
+
+/* One virtual DVI-D head, 1920x1080@60 detailed timing + 1280x720 standard
+ * timing.  Used only when the guest has no CustomEDID override; the X config
+ * in this campaign sets CustomEDID because the A083 EDID reply carries a
+ * client pointer this emulation cannot dereference. */
+static const u8 gsp_rm_vgpu_edid[128] = {
+	0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x3a, 0xc4, 0x01, 0x00,
+	0x01, 0x00, 0x00, 0x00, 0x01, 0x1e, 0x01, 0x03, 0x80, 0x34, 0x1e, 0x78,
+	0x02, 0xee, 0x95, 0xa3, 0x55, 0x4f, 0xa8, 0x26, 0x0f, 0x50, 0x54, 0x00,
+	0x00, 0x00, 0xd1, 0xc0, 0x81, 0xc0, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+	0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02, 0x3a, 0x80, 0x18, 0x71, 0x38,
+	0x2d, 0x40, 0x58, 0x2c, 0x45, 0x00, 0xfd, 0x1e, 0x11, 0x00, 0x00, 0x1a,
+	0x00, 0x00, 0x00, 0xfc, 0x00, 0x56, 0x47, 0x50, 0x55, 0x20, 0x56, 0x49,
+	0x52, 0x54, 0x55, 0x41, 0x4c, 0x0a, 0x00, 0x00, 0x00, 0xfd, 0x00, 0x32,
+	0x4b, 0x1e, 0x53, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xdc,
+};
+
+static u32 gsp_rm_vgpu_classlist_reply(u8 *rp, u32 params_size)
+{
+	u32 maxn = params_size >= 4 ? (params_size - 4) / 4 : 0;
+	u32 n = min_t(u32, (u32)ARRAY_SIZE(gsp_rm_vgpu_classlist), maxn);
+
+	if (params_size < 4)
+		return 0;
+	memcpy(rp, &n, 4);
+	if (n)
+		memcpy(rp + 4, gsp_rm_vgpu_classlist, n * 4);
+	return n;
+}
+
+/*
+ * Resolve the SET_SURFACE_PROPERTIES hMemory handle.  GSP-allocated sysmem
+ * objects carry their guest PA; kernel-local vidheap objects do not, and the
+ * control still succeeds (the surface metadata is recorded, present is
+ * skipped).  Never synthesize a PA.
+ */
+static u64 gsp_rm_vgpu_surface_gpa(struct gsp_rm_emu *rm, u32 h_client,
+				   u32 h_memory, u32 offset)
+{
+	struct gsp_rm_mem_object *e;
+	u32 i;
+
+	e = gsp_rm_mem_object_find(rm, h_client, h_memory);
+	if (!e) {
+		for (i = 0; i < rm->mem_objects_n; i++) {
+			if (rm->mem_objects[i].valid &&
+			    rm->mem_objects[i].h_object == h_memory) {
+				e = &rm->mem_objects[i];
+				break;
+			}
+		}
+	}
+	if (!e)
+		return 0;
+	if (e->address_space == GSPRM_MEM_AS_SYSMEM)
+		return e->base + offset;
+	return 0;
+}
+
+static void gsp_rm_handle_vgpu_surface(struct gsp_emu_context *ctx,
+				       const struct gsp_rm_control_req *req,
+				       const u8 *pp, u8 *rp,
+				       u32 *out_status,
+				       u32 *out_params_size)
+{
+	struct gsp_rm_emu *rm = ctx->rm_emu;
+	struct gsp_disp_surface s;
+	u32 v[19] = { 0 };
+	u32 n = min_t(u32, req->paramsSize, sizeof(v));
+
+	memset(&s, 0, sizeof(s));
+	memcpy(v, pp, n);
+	s.head = v[0];
+	s.is_primary = v[1];
+	s.h_memory = v[2];
+	s.offset = v[3];
+	s.layout = v[4];
+	s.block_height = v[5];
+	s.pitch = v[6];
+	s.format = v[7];
+	s.width = v[8];
+	s.height = v[9];
+	s.rect_width = v[12];
+	s.rect_height = v[13];
+	s.size = v[14];
+	s.gpa = gsp_rm_vgpu_surface_gpa(rm, req->hClient, s.h_memory,
+					s.offset);
+	gsp_disp_engine_surface_set(ctx->vgpu, &s);
+	*out_status = 0;
+	*out_params_size = 0;
+}
+
 static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 				     const u8 *elem, u32 sequence)
 {
@@ -5437,6 +5624,159 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 		goto rm_control_reply;
 
 	switch (req.cmd) {
+	case GSPRM_VGPU_CTRL_GET_CLASSLIST_V2: {
+		u8 *rp = reply + GSP_RM_CTRL_HDR_SIZE;
+		u32 n = 0;
+
+		if (gsp_disp_engine_vgpu_enabled())
+			n = gsp_rm_vgpu_classlist_reply(rp, req.paramsSize);
+		if (gsp_disp_engine_vgpu_enabled() || gsp_sema_dbg)
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: GET_CLASSLIST_V2 hClient=0x%x hObject=0x%x params=%u -> %u classes%s",
+				     req.hClient, req.hObject, req.paramsSize,
+				     n, n ? "" : " (generic zero reply)");
+		out_status = 0;
+		out_params_size = req.paramsSize;
+		break;
+	}
+
+	case GSPRM_VGPU_CTRL_GET_VIRT_MODE: {
+		u8 *rp = reply + GSP_RM_CTRL_HDR_SIZE;
+		u32 mode = 0;
+
+		if (gsp_disp_engine_vgpu_enabled()) {
+			mode = 2;	/* NV0080_CTRL_GPU_VIRTUALIZATION_MODE_VGX */
+			if (req.paramsSize >= 4)
+				memcpy(rp, &mode, 4);
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: GET_VIRTUALIZATION_MODE -> VGX (2)");
+		}
+		out_status = 0;
+		out_params_size = req.paramsSize;
+		break;
+	}
+
+	case GSPRM_VGPU_CTRL_GET_NUM_HEADS: {
+		u8 *rp = reply + GSP_RM_CTRL_HDR_SIZE;
+		u32 heads[2] = { 1, 1 };
+
+		if (gsp_disp_engine_vgpu_enabled())
+			memcpy(rp, heads, min_t(u32, req.paramsSize,
+						sizeof(heads)));
+		out_status = 0;
+		out_params_size = req.paramsSize;
+		break;
+	}
+
+	case GSPRM_VGPU_CTRL_GET_MAX_RESOLUTION: {
+		u8 *rp = reply + GSP_RM_CTRL_HDR_SIZE;
+		const u8 *pp = req_data + GSP_RM_CTRL_HDR_SIZE;
+		u32 r[3] = { 0, GSPRM_VGPU_MAX_H_RES, GSPRM_VGPU_MAX_V_RES };
+
+		if (gsp_disp_engine_vgpu_enabled()) {
+			if (req.paramsSize >= 4)
+				memcpy(&r[0], pp, 4);
+			memcpy(rp, r, min_t(u32, req.paramsSize, sizeof(r)));
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: VGPU_GET_MAX_RESOLUTION head=%u -> %ux%u",
+				     r[0], r[1], r[2]);
+		}
+		out_status = 0;
+		out_params_size = req.paramsSize;
+		break;
+	}
+
+	case GSPRM_VGPU_CTRL_GET_DEFAULT_EDID: {
+		u8 *rp = reply + GSP_RM_CTRL_HDR_SIZE;
+		const u8 *pp = req_data + GSP_RM_CTRL_HDR_SIZE;
+		u64 p_edid = 0;
+		u32 edid_size = 0;
+
+		if (req.paramsSize)
+			memcpy(rp, pp, req.paramsSize);
+		if (req.paramsSize >= 12) {
+			memcpy(&p_edid, pp, 8);
+			memcpy(&edid_size, pp + 8, 4);
+		}
+		if (gsp_disp_engine_vgpu_enabled()) {
+			u32 sz = sizeof(gsp_rm_vgpu_edid);
+
+			/*
+			 * The reply carries a client pointer this emulation
+			 * cannot dereference (no embedded-param whitelist
+			 * entry for this control).  Report the size and let
+			 * the driver allocate; the campaign's X config uses a
+			 * CustomEDID file so DpyConnectVirtual takes the file
+			 * path and never depends on this reply's buffer.
+			 */
+			if (req.paramsSize >= 12)
+				memcpy(rp + 8, &sz, 4);
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: VGPU_GET_DEFAULT_EDID pEdid=0x%llx size=%u -> size=%u (buffer not dereferenced)",
+				     p_edid, edid_size, sz);
+		}
+		out_status = 0;
+		out_params_size = req.paramsSize;
+		break;
+	}
+
+	case GSPRM_VGPU_CTRL_IS_ACTIVE:
+	case GSPRM_VGPU_CTRL_IS_CONNECTED: {
+		u8 *rp = reply + GSP_RM_CTRL_HDR_SIZE;
+		u32 v = 1;
+
+		if (gsp_disp_engine_vgpu_enabled() && req.paramsSize >= 4)
+			memcpy(rp, &v, 4);
+		out_status = 0;
+		out_params_size = req.paramsSize;
+		break;
+	}
+
+	case GSPRM_VGPU_CTRL_GET_MAX_PIXELS: {
+		u8 *rp = reply + GSP_RM_CTRL_HDR_SIZE;
+		u64 mp = GSPRM_VGPU_MAX_PIXELS;
+
+		if (gsp_disp_engine_vgpu_enabled() && req.paramsSize >= 8)
+			memcpy(rp, &mp, 8);
+		out_status = 0;
+		out_params_size = req.paramsSize;
+		break;
+	}
+
+	case GSPRM_VGPU_CTRL_VGPU_GET_CONFIG: {
+		u8 *rp = reply + GSP_RM_CTRL_HDR_SIZE;
+
+		/* All caps off: no PCIe blit, no SRIOV, no UVM features. */
+		if (gsp_disp_engine_vgpu_enabled() && req.paramsSize)
+			memset(rp, 0, req.paramsSize);
+		nv_vgpu_info(ctx->vgpu,
+			     "vgsp-rm: VGPU_GET_CONFIG -> zero caps (params=%u)",
+			     req.paramsSize);
+		out_status = 0;
+		out_params_size = req.paramsSize;
+		break;
+	}
+
+	case GSPRM_VGPU_CTRL_SET_SURFACE: {
+		gsp_rm_handle_vgpu_surface(ctx, &req,
+					   req_data + GSP_RM_CTRL_HDR_SIZE,
+					   reply + GSP_RM_CTRL_HDR_SIZE,
+					   &out_status, &out_params_size);
+		break;
+	}
+
+	case GSPRM_VGPU_CTRL_CLEANUP_SURFACE: {
+		const u8 *pp = req_data + GSP_RM_CTRL_HDR_SIZE;
+		u32 head = 0;
+
+		if (req.paramsSize >= 4)
+			memcpy(&head, pp, 4);
+		gsp_disp_engine_surface_cleanup(ctx->vgpu, head);
+		out_status = 0;
+		out_params_size = 0;
+		break;
+	}
+
 	case TU104_CTRL_FIFO_GET_DEVICE_INFO_TABLE:
 		gsp_rm_handle_fifo_device_table(ctx, sequence, &req,
 			req_data + GSP_RM_CTRL_HDR_SIZE,
