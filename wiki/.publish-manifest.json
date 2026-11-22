@@ -379,11 +379,11 @@
  },
  "Virtual Display": {
   "file": "Virtual-Display.wiki",
-  "new_revid": 24295,
-  "old_revid": 24291,
-  "source_sha": "6fb297f85e286bed",
-  "summary": "2026-11-22: Virtual Display page (remove pre-merge repo link)",
-  "timestamp": "2026-11-22T21:35:12Z",
+  "new_revid": 24296,
+  "old_revid": 24295,
+  "source_sha": "1ff923c22b718a12",
+  "summary": "2026-11-22: Virtual Display - clarify that the live cycle confirmed the class-list gate (host lane inert, no A08x control reached it)",
+  "timestamp": "2026-11-22T21:37:51Z",
   "title": "Virtual Display"
  },
  "Vulkan": {

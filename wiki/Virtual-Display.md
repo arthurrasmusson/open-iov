@@ -151,9 +151,9 @@ stock DDX cannot select the virtual HAL. The guest-side virtual-display
 program (§2) is the supported route; the host lane remains the interface for
 a guest program that chooses to use the vGPU display controls directly.
 
-The lane was validated for wire correctness in a live cycle: the guest-side
-virtual HAL did not run (as expected from the class list), and the host lane
-is inert when the guest never sends the `0xA08x` controls.
+The live cycle confirmed the expected path: the guest-side virtual HAL did
+not run (the class-list gate), and the host lane stayed inert — no `0xA08x`
+control reached it.
 
 ## 5. Current state and walls (2026-11-22)
 
