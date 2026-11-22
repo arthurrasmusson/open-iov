@@ -19615,6 +19615,17 @@ static bool gsp_phys_gr_mme_draw_method(u32 m)
 	       m == 0x3960u || m == 0x39c8u || m == 0x39d0u;
 }
 
+/*
+ * r86 CALL-SEL: a CALL run is a method-bearing op (0/1/3/4/5).  Op 2/6/7
+ * words in shader/data windows are not calls; the v6 phantom
+ * MME-CALL-HOLD came from an op-7 data word whose low method bits read
+ * 0x3800.  This predicate is the common gate for every call walker.
+ */
+static bool gsp_phys_gr_mme_call_op(u32 op)
+{
+	return op == 0u || op == 1u || op == 3u || op == 4u || op == 5u;
+}
+
 static bool gsp_phys_gr_mme_window_has_draw_ia(const u32 *win, u32 n)
 {
 	u32 r = 0;
@@ -19641,6 +19652,9 @@ static bool gsp_phys_gr_mme_window_has_draw_ia(const u32 *win, u32 n)
 		for (k = 0; k < span; k++) {
 			u32 m = ((h & 0xfffu) << 2) + 4u * k;
 
+			/* r86 CALL-SEL: data ops are not CALLs. */
+			if (!gsp_phys_gr_mme_call_op(op))
+				break;
 			if (k && op != 1u && op != 3u)
 				break;
 			if (!gsp_phys_gr_mme_draw_method(m))
@@ -19800,6 +19814,51 @@ module_param_named(sema_gl_mme_draw_res, gsp_phys_rmcall_gr_mme_draw_res,
 		   bool, 0644);
 MODULE_PARM_DESC(sema_gl_mme_draw_res,
 	"Log the slot-34 DRAW_IAB resolution decision (selected/resident and why) with a PASS/FAIL line (default 1)");
+
+/*
+ * r86 CALL-SEL: released CALL body selection.
+ *
+ * The v6 GZDoom trace (MME-PACK-EMIT hash 0x0b1cdccdba529745) proves the
+ * failure mode this knob addresses: the pack completes with a golden-only
+ * 2805-word image (the client's 0x114 upload was never captured -
+ * MME-PRE-DUMP words=0 ir_end=0 covered=0), sema_gl_mme_stub_body_only
+ * repoints SA[0] at the packed two-NOP end-noop, and the released window's
+ * client CALL word 0x8d480e00 (op 4, method 0x3800, imm 0xd48) therefore
+ * executes the stub.  MME-CALL-RESOLVE only ever resolves slot 0
+ * (gsp_phys_gr_mme_call_resolve0), so the client's draw-class calls
+ * (slots 34/44/57/58) are selected only when the synthetic 0x3910 run made
+ * it into the window; when the E4 emitter fails closed (NVB) the released
+ * call is the wrong body and the FE later latches the 0xbadf1201 FECS
+ * priv-error sentinel.
+ *
+ * This knob makes the final-window selector pick the CLIENT's own resumed
+ * CALL state instead of the stub:
+ *   0 = legacy (execute whatever SA[0] resolves to, stubs included).
+ *   1 = safe default: execute a CALL(0) only when the captured client
+ *       body covers its SA[0] entry; otherwise elide the run
+ *       (MME-CALL-SEL-HELD) so no stub or uncovered golden body reaches
+ *       the FE.  Client draw-class CALL runs (0x3910/0x3960/0x39c8/
+ *       0x39d0) are kept in the emitted window once the pack is resident.
+ *   2 = diagnostic: additionally allow the packed golden slot-0 body
+ *       (SETUP_FIXED_CONST) to execute - still never the stub - for the
+ *       keyed GZDoom CALL word so the released call runs a real body.
+ *
+ * Keying: the selection is keyed on the client-authored CALL word and the
+ * START-ADDRESS RAM entry (client 0x11c/0x120 capture), never on a
+ * synthesized method stream.  The pack hash is carried in the receipt as
+ * the one-shot diagnostic key for the v6 trace.
+ */
+static unsigned int gsp_phys_rmcall_gr_mme_call_sel = 1;
+module_param_named(sema_gl_mme_call_sel, gsp_phys_rmcall_gr_mme_call_sel,
+		   uint, 0644);
+MODULE_PARM_DESC(sema_gl_mme_call_sel,
+	"Released CALL body selection: 0 = legacy, 1 = execute only a captured client body and never the packed end-noop stub (default), 2 = also allow the packed golden slot-0 body (diagnostic)");
+#define GSP_PHYS_GR_MME_GZDOOM_CALL0	0x8d480e00u
+#define GSP_PHYS_GR_MME_GZDOOM_CALL0_IMM	0xd48u
+static u32 gsp_phys_gr_mme_call_sel_log;
+/* Last MME-PACK-EMIT hash (r81 receipt); the v6 pack key is 0x0b1c... */
+static u64 gsp_phys_gr_mme_pack_hash;
+
 static bool gsp_phys_rmcall_gr_mme_draw_iab_vb;
 module_param_named(sema_gl_mme_draw_iab_vb, gsp_phys_rmcall_gr_mme_draw_iab_vb,
 		   bool, 0644);
@@ -20166,6 +20225,11 @@ static bool gsp_phys_gr_mme_window_has_call2(const u32 *win, u32 n)
 		if ((op == 1u || op == 3u || op == 5u) && cnt &&
 		    r + 1u + cnt <= n)
 			span = 1u + cnt;
+		/* r86 CALL-SEL: only method-bearing ops carry CALL(2). */
+		if (!gsp_phys_gr_mme_call_op(op)) {
+			r += span;
+			continue;
+		}
 		if (m0 == 0x3810u)
 			return true;
 		r += span;
@@ -20288,6 +20352,11 @@ static void gsp_phys_gr_mme_call_census(const struct gsp_phys_gr_submit *req,
 		if ((op == 1u || op == 3u || op == 5u) && cnt &&
 		    r + 1u + cnt <= req->stream_n)
 			span = 1u + cnt;
+		/* r86 CALL-SEL: reject data-word phantoms (v6 op 7). */
+		if (!gsp_phys_gr_mme_call_op(op)) {
+			r += span;
+			continue;
+		}
 		if (op == 1u || op == 3u)
 			nk = span - 1u;
 		else if (op == 4u || op == 5u)
@@ -22159,6 +22228,95 @@ MODULE_PARM_DESC(sema_gl_mme_prelude_pack,
 
 /* Packed IR image; indexed by IR word address (<= 0x420 in captures). */
 static u32 gsp_phys_gr_mme_ir_pack[4096];
+
+/*
+ * r86 CALL-SEL helpers.  The client's CALL runs are the only thing the host
+ * may execute; these predicates identify them from the client-authored
+ * bytes (CALL word / START-ADDRESS RAM capture) and reject the packed
+ * two-NOP stub, so a released call can never run a body the client did not
+ * author.
+ */
+static bool gsp_phys_gr_mme_body_is_stub(u32 entry)
+{
+	u32 w;
+
+	if (entry >= ARRAY_SIZE(gsp_phys_gr_mme_ir_pack) / 3u)
+		return false;
+	w = entry * 3u;
+	if (w + ARRAY_SIZE(gsp_phys_gr_mme_stub_code) >
+	    ARRAY_SIZE(gsp_phys_gr_mme_ir_pack))
+		return false;
+	return !memcmp(&gsp_phys_gr_mme_ir_pack[w],
+		       gsp_phys_gr_mme_stub_code,
+		       sizeof(gsp_phys_gr_mme_stub_code));
+}
+
+/*
+ * The client's own slot-0 body: the capture published SA[0] (0x11c/0x120)
+ * AND its 0x114 code upload covers the entry.  Entry 0 is valid (the
+ * client's draw macro starts at IR 0); only coverage decides.
+ */
+static bool gsp_phys_gr_mme_client_slot0(u32 *entry)
+{
+	u32 sa_ent[64];
+	u64 sa_mask = gsp_sema_mme_sa_get(sa_ent, 64);
+
+	if (!(sa_mask & 1ull))
+		return false;
+	if (!gsp_sema_mme_ir_covered(sa_ent[0]))
+		return false;
+	if (gsp_phys_gr_mme_body_is_stub(sa_ent[0]))
+		return false;
+	if (entry)
+		*entry = sa_ent[0];
+	return true;
+}
+
+/* The GZDoom draw dispatch: op 4 CALL_MME_MACRO(0), imm 0xd48. */
+static bool gsp_phys_gr_mme_window_has_gzdoom_call0(const u32 *win, u32 n)
+{
+	u32 r = 0;
+
+	if (!win)
+		return false;
+	while (r < n) {
+		u32 h = win[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0x1fffu;
+		u32 span = 1u;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if (op == 4u && ((h & 0xfffu) << 2) == 0x3800u &&
+		    (h == GSP_PHYS_GR_MME_GZDOOM_CALL0 ||
+		     cnt == GSP_PHYS_GR_MME_GZDOOM_CALL0_IMM))
+			return true;
+		r += span;
+	}
+	return false;
+}
+
+/* A client draw-class CALL method: slot 34 / 44 / 57 / 58. */
+static bool gsp_phys_gr_mme_call_is_draw_class(u32 m)
+{
+	return m == 0x3910u || m == 0x3960u || m == 0x39c8u ||
+	       m == 0x39d0u;
+}
+
+/* The client capture covers this draw-class slot's SA entry. */
+static bool gsp_phys_gr_mme_slot_covered(u32 m)
+{
+	u32 j, sa_ent[64];
+	u64 sa_mask;
+
+	if (!gsp_phys_gr_mme_call_is_draw_class(m))
+		return false;
+	j = (m - 0x3800u) / 8u;
+	sa_mask = gsp_sema_mme_sa_get(sa_ent, 64);
+	return (sa_mask & (1ull << j)) &&
+	       gsp_sema_mme_ir_covered(sa_ent[j]);
+}
 
 /*
  * CONT-112: A/B IR-word override for the packed MME program. The offline
@@ -26008,6 +26166,38 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 								    sa_ent[gj]))
 								continue;
 						}
+						/*
+						 * r86 CALL-SEL: the captured
+						 * client slot-0 body is the
+						 * client's own resumed CALL
+						 * state (the v6 GZDoom CALL
+						 * word 0x8d480e00 resolves
+						 * here).  Force mode must not
+						 * overwrite it with the golden
+						 * SETUP_FIXED_CONST body: the
+						 * release then executes the
+						 * captured draw macro instead
+						 * of a golden setup or the
+						 * packed stub.
+						 */
+						if (READ_ONCE(
+						     gsp_phys_rmcall_gr_mme_call_sel) &&
+						    gj == 0u &&
+						    (sa_mask & 1ull) &&
+						    gsp_sema_mme_ir_covered(
+							    sa_ent[0]) &&
+						    gsp_phys_gr_mme_window_has_gzdoom_call0(
+							    win3d, win3d_n)) {
+							if (gsp_phys_gr_mme_call_sel_log <
+							    32u) {
+								gsp_phys_gr_mme_call_sel_log++;
+								pr_info("vgsp-gr: MME-CALL-SEL-KEEP slot=0 entry=0x%x (client capture preserved over the golden overlay) h=0x%x push=0x%llx\n",
+									sa_ent[0],
+									req->h_object,
+									(unsigned long long)req->push_va);
+							}
+							continue;
+						}
 						for (q = 0;
 						     q < gn &&
 						     gent * 3u + q < 4096u;
@@ -26126,8 +26316,44 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				if (READ_ONCE(gsp_phys_rmcall_gr_mme_stub_body_only)) {
 					static u32 stub_body_log;
 					u32 sw = (maxa + 2u) / 3u * 3u;
-
-					if (sw + 6u <=
+					u32 sel = READ_ONCE(
+						gsp_phys_rmcall_gr_mme_call_sel);
+					u32 cli0 = 0;
+					bool keep_client =
+						sel == 1u &&
+						gsp_phys_gr_mme_client_slot0(
+							&cli0) &&
+						gsp_phys_gr_mme_window_has_gzdoom_call0(
+							win3d, win3d_n);
+					/*
+					 * r86 CALL-SEL: do not repoint SA[0]
+					 * at the end-noop when the client's
+					 * captured slot-0 body is resident
+					 * (mode 1/2) or when mode 2 asks for
+					 * the packed golden body.  The CALL(0)
+					 * run stays in the window as the E4
+					 * anchor, but the body it resolves to
+					 * is a real one: the client's own
+					 * resumed macro or (diagnostic mode)
+					 * the golden SETUP_FIXED_CONST.  In
+					 * the golden-only v6 boot (no 0x114
+					 * capture) mode 1 still installs the
+					 * stub and the final-window selector
+					 * elides the released CALL instead of
+					 * executing it.
+					 */
+					if (sel >= 2u || keep_client) {
+						if (stub_body_log < 8u) {
+							stub_body_log++;
+							pr_info("vgsp-gr: MME-CALL-SEL-STUB-SKIP slot=0 mode=%u client=0x%x reason=%s h=0x%x push=0x%llx\n",
+								sel, cli0,
+								keep_client ?
+								"client-body" :
+								"golden-body",
+								req->h_object,
+								(unsigned long long)req->push_va);
+						}
+					} else if (sw + 6u <=
 					    ARRAY_SIZE(gsp_phys_gr_mme_ir_pack)) {
 						u32 q, old0 = (sa_mask & 1ull) ?
 							      sa_ent[0] : 0u;
@@ -26497,6 +26723,16 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 					for (ek = 0; ek < el; ek++)
 						eh = (eh ^ eb[ek]) *
 						     0x100000001b3ull;
+					/*
+					 * r86 CALL-SEL: keep the pack hash
+					 * for the released-CALL receipt.
+					 * The v6 GZDoom pack key is
+					 * 0x0b1cdccdba529745; the selector
+					 * logs it on every decision so an
+					 * A/B run can be tied to the exact
+					 * emitted image.
+					 */
+					WRITE_ONCE(gsp_phys_gr_mme_pack_hash, eh);
 					gsp_phys_gr_mme_pack_emit_log++;
 					pr_info("vgsp-gr: MME-PACK-EMIT h=0x%x push=0x%llx pwords=%u pl_n=%u poff=%u doff=%u pack_done_gen=%u pack_done_h=0x%x first=%08x %08x %08x %08x last=%08x %08x %08x %08x hash=0x%016llx decision=%s reason=%s\n",
 						req->h_object,
@@ -27586,6 +27822,15 @@ pack_rearm_done:
 					u32 m = ((h & 0xfffu) << 2) +
 						4u * k;
 
+					/*
+					 * r86 CALL-SEL: only a
+					 * method-bearing op is a CALL;
+					 * an op 2/6/7 data word (the v6
+					 * shader chunks) must never be
+					 * held/released as one.
+					 */
+					if (!gsp_phys_gr_mme_call_op(op))
+						break;
 					if (k && op != 1u && op != 3u)
 						break;
 					if (m >= 0x3800u && m <= 0x39fcu) {
@@ -27614,6 +27859,33 @@ pack_rearm_done:
 							req->h_object,
 							(unsigned long long)req->push_va,
 							pack_done, pl_gen);
+					}
+					iscall = false;
+				}
+				/*
+				 * r86 CALL-SEL: the CLIENT'S own
+				 * draw-class call runs (slots 34/44/57/
+				 * 58) are the resumed CALL state this
+				 * change exists to execute.  Once the
+				 * pack is resident and the client
+				 * capture covers the slot's SA entry,
+				 * keep the run in the emitted window
+				 * instead of holding it with the
+				 * prelude-hold batch; the final-window
+				 * selector then logs it as the selected
+				 * client draw.  Uncovered slots stay
+				 * held (the stub/drop decision below
+				 * still owns them).
+				 */
+				if (iscall && draw_keep_ok &&
+				    READ_ONCE(gsp_phys_rmcall_gr_mme_call_sel) &&
+				    gsp_phys_gr_mme_slot_covered(m0)) {
+					if (held_log < 8u) {
+						held_log++;
+						pr_info("vgsp-gr: MME-CALL-HOLD-CLIENT-KEEP h=0x%x push=0x%llx method=0x%x (client SA entry covered; pack gen=%u <= pl_gen=%u)\n",
+							req->h_object,
+							(unsigned long long)req->push_va,
+							m0, pack_done, pl_gen);
 					}
 					iscall = false;
 				}
@@ -27942,6 +28214,105 @@ clear_first_done:
 								req->h_object,
 								req->push_va);
 						}
+					}
+					/*
+					 * r86 CALL-SEL: select the
+					 * CLIENT's resumed CALL body for
+					 * the released GZDoom draw.
+					 *
+					 * The v6 trace (pack hash
+					 * 0x0b1cdccdba529745) released
+					 * the client's CALL word
+					 * 0x8d480e00 (op 4, method
+					 * 0x3800, imm 0xd48) with SA[0]
+					 * pointing at the packed two-NOP
+					 * stub: the engine ran the stub
+					 * (macro-status 000393a2) and the
+					 * lane later latched the
+					 * 0xbadf1201 FECS priv-error.
+					 * Mode 1 executes a CALL(0) only
+					 * when the captured client body
+					 * covers its SA entry; a stub or
+					 * an uncovered golden body is
+					 * elided (fail closed), never
+					 * executed.  Mode 2 is the
+					 * diagnostic that also allows
+					 * the packed golden slot-0 body
+					 * (still never the stub) so the
+					 * released call runs a real
+					 * driver-generated body.
+					 */
+					if (op == 4u &&
+					    READ_ONCE(
+					     gsp_phys_rmcall_gr_mme_call_sel)) {
+						u32 sel = READ_ONCE(
+							gsp_phys_rmcall_gr_mme_call_sel);
+						u32 cli0 = 0;
+						bool have_cli =
+							gsp_phys_gr_mme_client_slot0(
+								&cli0);
+						bool client_body = have_cli &&
+							addr == cli0;
+						bool stub =
+							gsp_phys_gr_mme_body_is_stub(
+								addr);
+						bool gz =
+							gsp_phys_gr_mme_window_has_gzdoom_call0(
+								&pb[win_emit_off],
+								en - win_emit_off);
+						bool elide = stub ||
+							(sel < 2u &&
+							 !client_body);
+						u64 hash = READ_ONCE(
+							gsp_phys_gr_mme_pack_hash);
+
+						if (hash ==
+						    0x0b1cdccdba529745ULL &&
+						    gsp_phys_gr_mme_call_sel_log <
+						    32u) {
+							gsp_phys_gr_mme_call_sel_log++;
+							pr_info("vgsp-gr: MME-CALL-SEL-DIAG hash=0x%016llx call=%08x imm=0x%x sa0=0x%x stub=%u cov=%u client=%u sel=%u gz=%u h=0x%x push=0x%llx\n",
+								(unsigned long long)hash,
+								pb[ew], imm, cli0,
+								stub ? 1u : 0u,
+								gsp_sema_mme_ir_covered(
+									addr) ? 1u : 0u,
+								client_body ? 1u : 0u,
+								sel, gz ? 1u : 0u,
+								req->h_object,
+								(unsigned long long)req->push_va);
+						}
+						if (elide) {
+							if (gsp_phys_gr_mme_call_sel_log <
+							    32u) {
+								gsp_phys_gr_mme_call_sel_log++;
+								pr_info("vgsp-gr: MME-CALL-SEL-HELD slot=0 addr=0x%x reason=%s hash=0x%016llx h=0x%x push=0x%llx rel=%u\n",
+									addr,
+									stub ?
+									"stub-body" :
+									"client-body-absent",
+									(unsigned long long)hash,
+									req->h_object,
+									(unsigned long long)req->push_va,
+									req->stream_rel);
+							}
+							pb[ew] = 0u;
+							ew += span;
+							continue;
+						}
+						pr_info("vgsp-gr: MME-CALL-SEL-EXEC slot=0 addr=0x%x src=%s draw=%u hash=0x%016llx h=0x%x push=0x%llx rel=%u\n",
+							addr,
+							client_body ?
+							"client-capture" :
+							"golden-body",
+							gsp_phys_gr_mme_window_has_draw_ia(
+								&pb[win_emit_off],
+								en - win_emit_off) ?
+								1u : 0u,
+							(unsigned long long)hash,
+							req->h_object,
+							(unsigned long long)req->push_va,
+							req->stream_rel);
 					}
 					if (op == 4u &&
 					    READ_ONCE(

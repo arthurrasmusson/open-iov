@@ -400,6 +400,9 @@ struct svc_channel {
 	 * never sees them and the fetch pages stay zero. Sweep the head
 	 * once per channel registration in inline-only mode. */
 	bool	head_inline_done;
+	u8	head_inline_tries;	/* r87: retry the head sweep while it
+					 * reads nothing (the ring VAS can
+					 * resolve after registration) */
 	u64	gpfifo_va;
 	u32	gpfifo_entries;
 	u64	userd_pa;
@@ -24233,6 +24236,26 @@ MODULE_PARM_DESC(sema_mme_prelude_cap_any,
 	"Capture MME context-setup method runs from ANY channel, not only trusted beef pushes (default 0 = legacy beef-only)");
 
 /*
+ * r87 MME-SWEEP-CAPTURE: the GZDoom GL client's MME IR/SA upload rides the
+ * utility/CE lane, not the pushes the put-bounded main decode reads.  v6/v7
+ * prove the split: the main decode's copy of the 59 KB setup push
+ * (va=0x40010b4) reports m114/m11c/m120=0 and feeds MME-PRE-DUMP words=0,
+ * while the util sweep's read of the same entry parses 3200 methods and
+ * materialises its LOAD_INLINE_DATA.  The sweep already holds the parsed
+ * client method stream (pbuf/rlen) but only applied the LID/copy-in arms;
+ * this knob feeds that exact buffer to the existing signature-deduped MME
+ * (and attr) prelude capture, so the client's 0x114/0x118/0x11c/0x120 runs
+ * become the replayed program.  Read-only capture: it records client-authored
+ * setup runs; the GR launch builder's existing gates still decide replay.
+ * Default 0 keeps the legacy feed bit-for-bit.
+ */
+static bool svc_mme_prelude_from_sweep;
+module_param_named(sema_mme_prelude_from_sweep, svc_mme_prelude_from_sweep,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_mme_prelude_from_sweep,
+	"Feed the util/CE sweep's parsed client method stream to the MME prelude capture (0x114/0x11c/0x120), capturing the GL client's macro program the main decode cannot read (default 0)");
+
+/*
  * SESSION 153-CONTINUED-63: the MME START-ADDRESS RAM table (macro slot ->
  * IR instruction address), captured unbounded by the 512-word prelude
  * buffer. The r1116 0x238c wall proved the replay's SA table was
@@ -32965,6 +32988,40 @@ MODULE_PARM_DESC(sema_ddx_regen_reset,
 	"Allow the re-created DDX generation's first tracker slot to reset a stale higher word on a channel-VAS-proven page, once per re-registration (default 1)");
 
 /*
+ * r85 (X/DDX generation cursor / put clamp).
+ *
+ * nvidia-push's kickoff (nvWriteGpEntry) constructs the progress-tracker
+ * payload as GP_GET = gpPutOffset/2 for the entry it publishes, and publishes
+ * GP_PUT = gpPutOffset + 2 in the channel's control page at the same kick
+ * (UserDKickoff).  So for one generation every authored payload satisfies
+ *     GP_GET * 2  <  GP_PUT
+ * and the newest one sits at GP_GET * 2 == GP_PUT - 2.  The client's
+ * free-entry test is `while (nextGpPut == ReadGpGetOffset())`, and
+ * ReadGpGetOffset() returns the tracker word's GP_GET * 2, so a word of
+ * GP_PUT (one kickoff past the client's own put) makes the test true forever:
+ * Xorg spins at 99% CPU in nvWriteGpEntry.
+ *
+ * A re-created nvPush generation reuses the same tracker-segment VA (it is
+ * derived from the channel geometry, gpfifo_va + entries*8 aligned to 0x80),
+ * so the previous generation's 24-byte C36F slots are still readable at the
+ * same indices.  The forward-only follower cannot tell them apart and drains
+ * them as if the client had authored them, moving the word past GP_PUT.
+ * Live: GP_PUT 16, the follower applied slots 0..7, then residue slots 8/9
+ * and left the word at 0x24026f (GP_GET 9 -> 18 == nextGpPut).
+ *
+ * This clamps every apply to the client's own published GP_PUT (read from the
+ * channel control page, the same word the client writes at kickoff) and lets
+ * the follower correct an already-wedged word by rewriting the newest
+ * client-authored payload of this generation (slot GP_PUT/2 - 1).  Nothing is
+ * synthesized: both the bound and the repaired value come from the client's
+ * own words.  Default 1; 0 restores the r84f behaviour for A/B.
+ */
+static bool gsp_sema_ddx_put_clamp = true;
+module_param_named(sema_ddx_put_clamp, gsp_sema_ddx_put_clamp, bool, 0644);
+MODULE_PARM_DESC(sema_ddx_put_clamp,
+	"Bound DDX tracker applies by the client's published GP_PUT and repair a word left at/ahead of it (default 1; 0 = r84f A/B)");
+
+/*
  * r84 (X/DDX nvPush notifier scan).  The nvPush idle wait is logical
  * notify index 8, whose raw slot is 8*numSubDevices + sd + 11 (19/27/77 in
  * the observed boots), not the class-2d slot 11 the retire helper wrote
@@ -33146,6 +33203,9 @@ module_param_named(sema_vas_dead_demote, gsp_sema_vas_dead_demote,
 MODULE_PARM_DESC(sema_vas_dead_demote,
 	"Demote a registered verified VAS directory whose page reads all-zero so a rebuilt directory can be validated (default 1)");
 
+static bool svc_ddx_gp_put(struct nv_vgpu_device *vgpu,
+			   struct svc_channel *ch, u32 *put_out);
+
 /*
  * r84 (X/DDX tracker apply on the client's own page).
  *
@@ -33238,6 +33298,25 @@ static int svc_ddx_tracker_try(struct nv_vgpu_device *vgpu,
 	}
 
 	gidx = (payload >> 18) & 0x3fffu;
+	/*
+	 * r85 (generation cursor): a generation's payloads all satisfy
+	 * GP_GET*2 < GP_PUT (see sema_ddx_put_clamp).  Anything at/after the
+	 * client's published put is previous-generation residue in the reused
+	 * tracker segment, not progress: applying it moves the word to
+	 * GP_PUT/+2, where nvWriteGpEntry's `nextGpPut == ReadGpGetOffset()`
+	 * free-entry test stays true forever.  Refuse it here, in the one
+	 * apply helper every path (head decode, follower, cached apply) uses,
+	 * so no lane can recreate the wedge.
+	 */
+	if (gsp_sema_ddx_put_clamp) {
+		u32 gp_put = 0;
+
+		if (svc_ddx_gp_put(vgpu, ch, &gp_put) &&
+		    (u64)gidx * 2u >= (u64)gp_put) {
+			svc_ddx_try_note(ch, va, payload, "beyond-put");
+			return 0;
+		}
+	}
 	if (payload <= cur) {
 		/*
 		 * The own-VAS word is at/ahead.  Only a re-created
@@ -34015,6 +34094,135 @@ static bool svc_ddx_read_slot(struct nv_vgpu_device *vgpu,
 	return !svc_read_va_push(vgpu, ch, va, buf, len);
 }
 
+#define SVC_DDX_SEG_SLOT	24u
+
+/*
+ * r85: read one tracker slot's client-authored payload and prove it belongs
+ * to that slot (C36F release shape, this channel's tracker VA, and the slot's
+ * own GP_GET index).  Used only to repair an already-wedged word from the
+ * client's own words; nothing is synthesized.
+ */
+static bool svc_ddx_slot_payload(struct nv_vgpu_device *vgpu,
+				 struct svc_channel *ch, u32 gidx, u32 *pay_out)
+{
+	u8 buf[SVC_DDX_SEG_SLOT];
+	u64 rel = 0;
+	u32 pay = 0;
+	bool proven = false;
+
+	if (!ch->ddx_seg_va || !ch->ddx_cache_va)
+		return false;
+	if (!svc_ddx_read_slot(vgpu, ch,
+			       ch->ddx_seg_va + (u64)gidx * SVC_DDX_SEG_SLOT,
+			       buf, sizeof(buf), &proven))
+		return false;
+	if (!svc_ddx_c36f_release(buf, &rel, &pay))
+		return false;
+	if (rel != ch->ddx_cache_va)
+		return false;
+	if (((pay >> 18) & 0x3fffu) != gidx)
+		return false;
+	*pay_out = pay;
+	return true;
+}
+
+/*
+ * r85: read the client's own GPFIFO PUT from the channel's control page and
+ * corroborate it against the client's own published tracker slot.
+ *
+ * This is the only word that says how far *this* generation has actually
+ * advanced: nvidia-push stores GP_PUT = nextGpPut there at every kickoff,
+ * after its free-entry test passed and before the tracker slot is written
+ * (InsertProgressTracker) and the kick is published (UserDKickoff).  The
+ * declared FB control page can still carry fill until the first store, so
+ * only a plausible even value inside the ring is accepted, and when the
+ * segment is already anchored the newest slot it implies must exist with
+ * the client's own C36F shape and index.  Anything else reports "unknown"
+ * and the caller keeps the legacy r84f behaviour.
+ */
+static bool svc_ddx_gp_put(struct nv_vgpu_device *vgpu,
+			   struct svc_channel *ch, u32 *put_out)
+{
+	u32 put = 0, off;
+
+	if (!ch->userd_pa || ch->gpfifo_entries < 2)
+		return false;
+	off = gsp_sema_userd_swap ? SVC_USERD_GP_GET : SVC_USERD_GP_PUT;
+	if (svc_read_ap(vgpu, ch->userd_pa + off, ch->userd_as, &put,
+			sizeof(put)))
+		return false;
+	if (!put || (put & 1u) || put > ch->gpfifo_entries)
+		return false;
+	if (ch->ddx_seg_va && ch->ddx_cache_va) {
+		u32 pay;
+
+		/* The newest published kick's slot must already be authored. */
+		if (!svc_ddx_slot_payload(vgpu, ch, put / 2u - 1u, &pay))
+			return false;
+	}
+	*put_out = put;
+	return true;
+}
+
+static u32 svc_ddx_rewind_n;
+static u32 svc_ddx_put_unknown_log;
+static unsigned long svc_ddx_rewind_at;
+
+/*
+ * r85 (wedge breaker): the live word sits at/ahead of the client's own
+ * GP_PUT, a state this generation can never author, so the client is already
+ * spinning in nvWriteGpEntry.  No future kick will come, so a forward-only
+ * rule can never heal it.  Rewrite the newest payload this generation could
+ * have authored - the segment slot at GP_PUT/2 - 1 - through the channel's
+ * own VAS page, read it back, and hand the corrected word to the follower
+ * (which re-aims from it).  Both the slot and the value are the client's own
+ * bytes; the backward move is bounded (32 per boot, 1/s) and logged.
+ */
+static void svc_ddx_wedge_repair(struct nv_vgpu_device *vgpu,
+				 struct svc_channel *ch, u32 cur, u32 gp_put,
+				 u32 *cur_out)
+{
+	u32 gidx = (cur >> 18) & 0x3fffu, slot, pay = 0, back = 0;
+	u64 page = ch->ddx_cache_va & ~(u64)(SEMA_PAGE_SIZE - 1);
+	u64 wpa = 0, addr;
+	int wap = SVC_APERTURE_SYS;
+
+	if (!gp_put || (gp_put & 1u))
+		return;
+	if (svc_ddx_rewind_n >= 32 ||
+	    (svc_ddx_rewind_at &&
+	     time_before(jiffies, svc_ddx_rewind_at + msecs_to_jiffies(1000))))
+		return;
+	svc_ddx_rewind_at = jiffies;
+	slot = gp_put / 2u - 1u;
+	if (!svc_ddx_slot_payload(vgpu, ch, slot, &pay))
+		return;
+	if ((u64)((pay >> 18) & 0x3fffu) * 2u >= (u64)gp_put)
+		return;
+	if (!ch->h_vaspace ||
+	    svc_walk_vas_by_handle(vgpu, ch->h_vaspace, page, &wpa, &wap) ||
+	    !wpa) {
+		wpa = 0;
+		wap = SVC_APERTURE_SYS;
+		if (svc_walk_vaspaces(vgpu, page, &wpa, &wap) || !wpa)
+			return;
+	}
+	addr = wpa + (ch->ddx_cache_va & (SEMA_PAGE_SIZE - 1));
+	if (svc_write_ap(vgpu, addr, svc_ap_of(wap), &pay, sizeof(pay)))
+		return;
+	if (svc_read_ap(vgpu, addr, svc_ap_of(wap), &back, sizeof(back)) ||
+	    back != pay)
+		return;
+	svc_ddx_rewind_n++;
+	ch->ddx_tracker_pa = addr;
+	ch->ddx_tracker_as = svc_ap_of(wap);
+	svc_pin_store(page, wpa, wap);
+	svc_lat_store(ch->ddx_cache_va, addr, wap);
+	*cur_out = pay;
+	pr_info("sema-ddx: wedge-repair h=0x%x word=0x%x gp=%u >= put=%u; rewrote slot=%u pay=0x%x pa=0x%llx\n",
+		ch->h_object, cur, gidx, gp_put, slot, pay, addr);
+}
+
 /*
  * Derive the tracker segment from the channel geometry and adopt it once a
  * slot proves the C36F shape with a self-consistent slot index.  The first
@@ -34298,6 +34506,8 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 	u32 entries, per, span, probes, i;
 	u64 tva;
 	u32 cur = 0, expect;
+	u32 gp_put = 0;
+	bool gp_put_ok = false;
 	bool have_cur;
 	u64 gpa = 0, tpa = 0;
 	u32 gap = SVC_APERTURE_SYS;
@@ -34413,6 +34623,29 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 	}
 	if (!cur)
 		ch->ddx_reset = true;
+	/*
+	 * r85 (generation cursor): repair a word that already sits at/ahead of
+	 * the client's own published GP_PUT.  This generation can never author
+	 * GP_GET*2 >= GP_PUT (see sema_ddx_put_clamp), so that state is stale
+	 * residue or a previously-drained wedge, and the client is blocked in
+	 * nvWriteGpEntry: no further kick can move the word, so forward-only
+	 * cannot recover it.  The helper rewrites the newest client-authored
+	 * slot (GP_PUT/2 - 1) and returns the corrected word.
+	 */
+	if (gsp_sema_ddx_put_clamp && cur) {
+		u32 wput = 0;
+
+		if (svc_ddx_gp_put(vgpu, ch, &wput)) {
+			if ((u64)((cur >> 18) & 0x3fffu) * 2u >= (u64)wput)
+				svc_ddx_wedge_repair(vgpu, ch, cur, wput, &cur);
+		} else if (svc_ddx_put_unknown_log < 8) {
+			svc_ddx_put_unknown_log++;
+			pr_info("sema-ddx: put-unknown h=0x%x word=0x%x (GP_PUT unreadable/implausible; put clamp inactive for this pass)\n",
+				ch->h_object, cur);
+		}
+	}
+	if (gsp_sema_ddx_put_clamp)
+		gp_put_ok = svc_ddx_gp_put(vgpu, ch, &gp_put);
 	have_cur = true;
 	expect = cur ? ((((cur >> 18) & 0x3fffu) + 1) & 0x3fffu) : 0u;
 	/*
@@ -34472,6 +34705,15 @@ static void svc_ddx_tracker_follow(struct nv_vgpu_device *vgpu,
 		slot = gidx % per;
 		if (slot != off / 24u)
 			goto next;	/* not this slot's payload */
+		/*
+		 * r85: only the slots this generation has published may be
+		 * drained.  The segment VA is fixed by the channel geometry,
+		 * so a re-created channel reads the previous generation's
+		 * C36F slots at the same indices; beyond GP_PUT they are not
+		 * this client's progress and must not move the word.
+		 */
+		if (gp_put_ok && (u64)gidx * 2u >= (u64)gp_put)
+			goto next;
 		if (have_cur && gidx != expect)
 			goto next;	/* stale entry / sequence gap */
 		if (ch->ddx_reset && gidx != 0)
@@ -53857,8 +54099,8 @@ static u32 svc_util_lid_scan(const u8 *buf, u32 len, u32 *first_subch)
  * this: a shadowed channel read consumed the entry without a parseable
  * buffer while the walk resolves the true pages.
  */
-static void svc_gr_util_sweep_n(struct nv_vgpu_device *vgpu,
-				struct svc_channel *ch, u32 maxent_override)
+static u32 svc_gr_util_sweep_n(struct nv_vgpu_device *vgpu,
+			       struct svc_channel *ch, u32 maxent_override)
 {
 /*
  * The observed utility-channel pushes are the ~17 KB setup block and the
@@ -53878,6 +54120,10 @@ static void svc_gr_util_sweep_n(struct nv_vgpu_device *vgpu,
 					 * channel read was zero-headed */
 	static u64 svc_util_tail_try;	/* ... and the walk attempts (alt is
 					 * the subset that yielded non-zero) */
+	/* r87: once-per-distinct-content feed to the MME prelude capture. */
+	static u64 svc_sweep_cap_keys[64];
+	static u32 svc_sweep_cap_n;
+	static u32 svc_sweep_cap_log;
 	u32 i, maxent = maxent_override ?
 			min_t(u32, maxent_override, 64) :
 			min_t(u32, gsp_sema_gr_util_scan, 64);
@@ -53885,7 +54131,7 @@ static void svc_gr_util_sweep_n(struct nv_vgpu_device *vgpu,
 	bool first_sight = false;
 
 	if (!gsp_sema_gr_xlate || !maxent)
-		return;
+		return 0u;
 	if (!ch->gpfifo_va || !ch->gpfifo_entries) {
 		/* SESSION 143: name every channel the sweep cannot cover. */
 		u32 k;
@@ -53900,7 +54146,7 @@ static void svc_gr_util_sweep_n(struct nv_vgpu_device *vgpu,
 				ch->h_object, ch->engine_type, ch->gpfifo_va,
 				ch->gpfifo_entries, ch->userd_ok ? 1 : 0);
 		}
-		return;
+		return 0u;
 	}
 	{
 		u32 k;
@@ -54095,6 +54341,96 @@ static void svc_gr_util_sweep_n(struct nv_vgpu_device *vgpu,
 				nmade++;
 			swept++;
 			/*
+			 * r87 MME-SWEEP-CAPTURE: the sweep's read of the setup
+			 * entry is the only host view that parses as a method
+			 * stream (the main decode resolves the same VA to the
+			 * SASS payload and captures 0 setup runs).  Feed that
+			 * parsed, client-authored stream to the MME/attr
+			 * prelude capture.  Strict parse is the gate; the
+			 * capture dedups by exact-run signature and only
+			 * records the setup families.  Nothing is executed
+			 * here: the GR launch builder still owns replay.
+			 */
+			if (READ_ONCE(svc_mme_prelude_from_sweep) &&
+			    ch->engine_type == 0u && (parse_a || parse_b) &&
+			    svc_method_stream_plausible(pbuf, rlen)) {
+				u64 ckey = svc_push_hash(pbuf, rlen) ^
+					   ((u64)ch->h_object << 32) ^ va;
+				u32 ck;
+
+				for (ck = 0; ck < svc_sweep_cap_n; ck++)
+					if (svc_sweep_cap_keys[ck] == ckey)
+						break;
+				if (ck == svc_sweep_cap_n) {
+					u32 mn0, mg0, an0, ag0, mn1, mg1;
+					u32 so = 0, m114 = 0, m118 = 0;
+					u32 m11c = 0, m120 = 0;
+
+					if (svc_sweep_cap_n <
+					    ARRAY_SIZE(svc_sweep_cap_keys))
+						svc_sweep_cap_keys[
+							svc_sweep_cap_n++] =
+							ckey;
+					(void)gsp_sema_mme_prelude_get(&mn0,
+								       &mg0);
+					(void)gsp_sema_attr_prelude_get(&an0,
+									&ag0);
+					/* r87 diagnostic: name the setup
+					 * families this sweep buffer really
+					 * carries (same op/cnt grammar as
+					 * the capture). */
+					while (so + 4u <= rlen) {
+						u32 h, op, cnt, ad, sp = 1u;
+
+						memcpy(&h, pbuf + so, 4);
+						op = (h >> 29) & 7u;
+						cnt = (h >> 16) & 0xfffu;
+						ad = (h & 0x1fffu) << 2;
+						if ((op == 1u || op == 3u ||
+						     op == 5u) && cnt &&
+						    (u64)so + 4u +
+						    (u64)cnt * 4u <=
+						    (u64)rlen)
+							sp = 1u + cnt;
+						if (ad == 0x114u) m114++;
+						else if (ad == 0x118u) m118++;
+						else if (ad == 0x11cu) m11c++;
+						else if (ad == 0x120u) m120++;
+						so += sp * 4u;
+					}
+					if (svc_sweep_cap_log < 32u) {
+						svc_sweep_cap_log++;
+						pr_info("vgsp-sema: MME-SWEEP-SCAN h=0x%x va=0x%llx len=%u src=%s m114=%u m118=%u m11c=%u m120=%u first=%08x\n",
+							ch->h_object, va, rlen,
+							pbuf == bbuf ?
+							"walk" : "chan",
+							m114, m118, m11c,
+							m120,
+							rlen >= 4u ?
+							get_unaligned_le32(
+								pbuf) : 0);
+					}
+					svc_mme_prelude_capture(pbuf, rlen,
+								va,
+								ch->h_object);
+					svc_attr_prelude_capture(pbuf, rlen,
+								 va,
+								 ch->h_object);
+					(void)gsp_sema_mme_prelude_get(&mn1,
+								       &mg1);
+					if (mn1 != mn0 &&
+					    svc_sweep_cap_log < 32u) {
+						svc_sweep_cap_log++;
+						pr_info("vgsp-sema: MME-SWEEP-CAPTURE h=0x%x va=0x%llx len=%u mme_words=%u->%u gen=%u code_words=%u (%s)\n",
+							ch->h_object, va,
+							rlen, mn0, mn1, mg1,
+							gsp_sema_mme_code_words_get(),
+							pbuf == bbuf ?
+							"walk" : "chan");
+					}
+				}
+			}
+			/*
 			 * Bounded witness, one line per distinct LID-carrying
 			 * (or unparseable) entry content: which attempt was
 			 * used, the parses, the tail resolution and what the
@@ -54142,12 +54478,13 @@ static void svc_gr_util_sweep_n(struct nv_vgpu_device *vgpu,
 			ch->h_object, swept, nmade, svc_gr_util_entries,
 			svc_gr_util_writes);
 	}
+	return swept;
 }
 
-static void svc_gr_util_sweep(struct nv_vgpu_device *vgpu,
-			      struct svc_channel *ch)
+static u32 svc_gr_util_sweep(struct nv_vgpu_device *vgpu,
+			     struct svc_channel *ch)
 {
-	svc_gr_util_sweep_n(vgpu, ch, 0);
+	return svc_gr_util_sweep_n(vgpu, ch, 0);
 }
 
 /*
@@ -55346,7 +55683,7 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 		 * with the main loop and the GR sweep a no-op.
 		 */
 		if (gsp_sema_gr_util_scan && gsp_sema_gr_xlate)
-			svc_gr_util_sweep(vgpu, ch);
+			(void)svc_gr_util_sweep(vgpu, ch);
 		/*
 		 * SESSION 154 r1509: the beef group's one-shot init uploads
 		 * (the GL client's LOAD_INLINE_DATA code/constant/vertex
@@ -55360,9 +55697,20 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 		 * while releases and QMD work stay untouched.
 		 */
 		if (gsp_sema_gr_xlate && !ch->head_inline_done &&
+		    ch->head_inline_tries < 16u &&
 		    (ch->h_object & 0xfffff000u) == 0xbeef0000u) {
-			ch->head_inline_done = true;
-			svc_gr_util_sweep_n(vgpu, ch, 64);
+			/*
+			 * r87: do not latch "head done" on a pass that read
+			 * nothing.  v6 ran this at 23:34:05 while the ring VAS
+			 * was still unresolved (read=none) and the entries
+			 * carrying the client's 0x114/0x11c setup runs were
+			 * never swept again.  Retry (bounded) until the ring
+			 * is readable; a successful sweep keeps the one-shot
+			 * cost.
+			 */
+			ch->head_inline_tries++;
+			if (svc_gr_util_sweep_n(vgpu, ch, 64u))
+				ch->head_inline_done = true;
 		}
 
 		/*
