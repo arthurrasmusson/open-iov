@@ -48,6 +48,7 @@ static int cap_w = 1280, cap_h = 720;
 static long max_frames = 0;
 static long frames = 0;
 static int once = 0;
+static int noswap = 0;
 static int inited = 0;
 static unsigned char *buf;
 
@@ -74,6 +75,7 @@ static void init_once(void)
     e = getenv("GZCAP_MAX");
     if (e) max_frames = atol(e);
     once = getenv("GZCAP_ONCE") != NULL;
+    noswap = getenv("GZCAP_NOSWAP") != NULL;
     e = getenv("GZCAP_FIFO");
     if (e) {
         out_fd = open(e, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -144,7 +146,7 @@ void SDL_GL_SwapWindow(void *window)
         real = (sdl_swap_fn)dlsym(RTLD_NEXT, "SDL_GL_SwapWindow");
     init_once();
     capture();
-    if (real)
+    if (!noswap && real)
         real(window);
 }
 
@@ -152,7 +154,7 @@ void glXSwapBuffers(Display *dpy, GLXDrawable drawable)
 {
     init_once();
     capture();
-    if (real_swap)
+    if (!noswap && real_swap)
         real_swap(dpy, drawable);
 }
 
@@ -167,6 +169,8 @@ static int64_t my_swap_msc(Display *dpy, GLXDrawable drawable,
 {
     init_once();
     capture();
+    if (noswap)
+        return 0;
     if (real_swap_msc)
         return real_swap_msc(dpy, drawable, a, b, c);
     if (real_swap) {
