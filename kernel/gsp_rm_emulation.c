@@ -2708,6 +2708,56 @@ static void gsp_rm_handle_gmmu_get_static_info(struct gsp_emu_context *ctx,
 }
 
 /*
+ * INTERNAL_MEMSYS_GET_STATIC_CONFIG (0x20800a1c)
+ *
+ * kmemsysInitStaticConfig_KERNEL() asks the physical RM (us) for the memory
+ * system static config. The guest's memmgrAllocDetermineAlignment_GM107()
+ * uses comprPageSize from it: with the historical generic zero reply,
+ * comprPageSize-1 == 0xFFFFFFFF becomes the alignment for every compressed
+ * 4KB-page surface, so a 48 KB client sysmem surface is rounded up to
+ * exactly 4 GiB (the V_Init 7 x 4 GiB nv_alloc_pages wave). Serve the TU104
+ * values instead; 128 KiB comprPageSize aligns such surfaces normally.
+ * Param memsys_static_config=0 restores the legacy zero reply.
+ */
+static bool gsp_rm_memsys_static_config = true;
+module_param_named(memsys_static_config, gsp_rm_memsys_static_config, bool, 0644);
+MODULE_PARM_DESC(memsys_static_config,
+	"Serve the TU104 MEMSYS_GET_STATIC_CONFIG (comprPageSize=128K) instead of the legacy zero reply (default 1)");
+
+static void gsp_rm_handle_memsys_get_static_config(struct gsp_emu_context *ctx,
+						   u8 *out_params,
+						   u32 out_len,
+						   u32 *out_status,
+						   u32 *out_params_size)
+{
+	u64 l2 = TU104_MEMSYS_L2_CACHE_SIZE;
+	u32 compr = TU104_MEMSYS_COMPR_PAGE_SIZE;
+	u32 shift = TU104_MEMSYS_COMPR_PAGE_SHIFT;
+	u32 ram = TU104_MEMSYS_RAM_TYPE_GDDR6;
+	u32 ltc = TU104_MEMSYS_LTC_COUNT;
+	u32 lts = TU104_MEMSYS_LTS_PER_LTC;
+
+	if (out_len < 40)
+		return;
+
+	memset(out_params, 0, 40);
+	/* bools 0..6 stay 0; l2CacheSize at 8; bFbpaPresent at 16. */
+	memcpy(out_params + 8, &l2, 8);
+	memcpy(out_params + 20, &compr, 4);
+	memcpy(out_params + 24, &shift, 4);
+	memcpy(out_params + 28, &ram, 4);
+	memcpy(out_params + 32, &ltc, 4);
+	memcpy(out_params + 36, &lts, 4);
+
+	*out_params_size = 40;
+	*out_status = 0;
+
+	nv_vgpu_info(ctx->vgpu,
+		     "vgsp-rm: MEMSYS_GET_STATIC_CONFIG -> comprPageSize=0x%x shift=%u l2=0x%llx ltc=%u lts/ltc=%u",
+		     compr, shift, (unsigned long long)l2, ltc, lts);
+}
+
+/*
  * STATIC_KGR_GET_GLOBAL_SM_ORDER (0x20800a22)
  *
  * kgrStaticInit copies globalSmOrder[grIdx] into the GR engine's static
@@ -5605,6 +5655,11 @@ static void gsp_rm_handle_vgpu_surface(struct gsp_emu_context *ctx,
 	*out_params_size = 0;
 }
 
+static bool gsp_rm_log_ffff_param;
+module_param_named(gsp_rm_log_ffff, gsp_rm_log_ffff_param, bool, 0644);
+MODULE_PARM_DESC(gsp_rm_log_ffff,
+	"Log every RM_CONTROL reply carrying a 0xFFFFFFFF word in its params (default 0, read-only)");
+
 static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 				     const u8 *elem, u32 sequence)
 {
@@ -6116,6 +6171,19 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 			reply + GSP_RM_CTRL_HDR_SIZE, &out_params_size);
 		break;
 
+	case TU104_CTRL_INTERNAL_MEMSYS_GET_STATIC_CONFIG:
+		if (gsp_rm_memsys_static_config)
+			gsp_rm_handle_memsys_get_static_config(ctx,
+				reply + GSP_RM_CTRL_HDR_SIZE,
+				reply_data_len - GSP_RM_CTRL_HDR_SIZE,
+				&out_status, &out_params_size);
+		else {
+			/* legacy path: generic zero reply */
+			out_params_size = req.paramsSize;
+			out_status = 0;
+		}
+		break;
+
 	case TU104_CTRL_STATIC_KGR_GET_GLOBAL_SM_ORDER:
 		gsp_rm_handle_kgr_get_global_sm_order(ctx, sequence,
 			&out_status,
@@ -6560,6 +6628,43 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 	 */
 
 rm_control_reply:
+	/*
+	 * r1791 diagnostic: log every reply that carries a 0xFFFFFFFF word in
+	 * its params. The guest's V_Init 4 GiB sysmem/page-table wave has a
+	 * 0xFFFFFFFF-1/0xFFFFFFFF-shaped size; this scan decides whether any
+	 * host-served control reply could be feeding it (vs the guest's own
+	 * RM default). Off by default; read-only.
+	 */
+	if (gsp_rm_log_ffff_param && out_params_size) {
+		u8 *rp = reply + GSP_RM_CTRL_HDR_SIZE;
+		u32 off;
+
+		for (off = 0; off + 4 <= out_params_size; off += 4) {
+			u32 val;
+
+			memcpy(&val, rp + off, sizeof(val));
+			if (val != 0xffffffffu)
+				continue;
+			/* A second 0xffffffff word right after means an
+			 * all-ones 64-bit value; report it as such. */
+			if (off + 8 <= out_params_size) {
+				u64 v64;
+
+				memcpy(&v64, rp + off, sizeof(v64));
+				if (v64 == ~0ull) {
+					nv_vgpu_info(ctx->vgpu,
+						     "vgsp-rm: reply FFFF64 cmd=0x%x off=%u (out=%u status=0x%x)",
+						     req.cmd, off, out_params_size,
+						     out_status);
+					off += 4;
+					continue;
+				}
+			}
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: reply FFFFFFFF cmd=0x%x off=%u (out=%u status=0x%x)",
+				     req.cmd, off, out_params_size, out_status);
+		}
+	}
 	/* Build the reply header */
 	memcpy(reply + 0, &req.hClient, 4);
 	memcpy(reply + 4, &req.hObject, 4);

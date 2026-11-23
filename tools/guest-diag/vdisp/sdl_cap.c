@@ -15,14 +15,16 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 #include <X11/Xlib.h>
 #include <GL/glx.h>
 #include <GL/gl.h>
 
 typedef void (*swap_fn)(Display *, GLXDrawable);
+typedef int64_t (*swap_msc_fn)(Display *, GLXDrawable, int64_t, int64_t, int64_t);
+typedef void *(*getproc_fn)(const GLubyte *);
 typedef void (*rp_fn)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
 typedef void (*fin_fn)(void);
 typedef void (*gi_fn)(GLenum, GLint *);
@@ -31,6 +33,9 @@ typedef void (*rb_fn)(GLenum);
 typedef void *(*gp_fn)(const GLubyte *);
 
 static swap_fn real_swap;
+static swap_msc_fn real_swap_msc;
+static getproc_fn real_getprocarb;
+static getproc_fn real_getproc;
 static rp_fn p_readpixels;
 static fin_fn p_finish;
 static gi_fn p_getint;
@@ -53,8 +58,9 @@ static void init_once(void)
         return;
     inited = 1;
     real_swap = (swap_fn)dlsym(RTLD_NEXT, "glXSwapBuffers");
-    if (!real_swap)
-        real_swap = (swap_fn)dlsym(RTLD_NEXT, "glXSwapBuffersMscOML");
+    real_swap_msc = (swap_msc_fn)dlsym(RTLD_NEXT, "glXSwapBuffersMscOML");
+    if (!real_getprocarb)
+        real_getprocarb = (getproc_fn)dlsym(RTLD_NEXT, "glXGetProcAddressARB");
     p_getproc = (gp_fn)glXGetProcAddressARB((const GLubyte *)"glXGetProcAddressARB");
     p_readpixels = (rp_fn)glXGetProcAddressARB((const GLubyte *)"glReadPixels");
     p_finish = (fin_fn)glXGetProcAddressARB((const GLubyte *)"glFinish");
@@ -118,10 +124,79 @@ static void capture(void)
         fprintf(stderr, "sdl_cap: frame=%ld viewport=%dx%d\n", frames, w, h);
 }
 
+__attribute__((constructor)) static void cap_boot(void)
+{
+    fprintf(stderr, "sdl_cap: preloaded pid=%d\n", (int)getpid());
+}
+
+/*
+ * GZDoom's SDL2 framebuffer calls SDL_GL_SwapWindow; interpose the SDL API
+ * directly because SDL may reach glXSwapBuffers through its own dispatch
+ * table rather than the exported libGLX symbol.
+ */
+typedef void (*sdl_swap_fn)(void *window);
+
+void SDL_GL_SwapWindow(void *window)
+{
+    static sdl_swap_fn real;
+
+    if (!real)
+        real = (sdl_swap_fn)dlsym(RTLD_NEXT, "SDL_GL_SwapWindow");
+    init_once();
+    capture();
+    if (real)
+        real(window);
+}
+
 void glXSwapBuffers(Display *dpy, GLXDrawable drawable)
 {
     init_once();
     capture();
     if (real_swap)
         real_swap(dpy, drawable);
+}
+
+/*
+ * SDL2's X11 GL backend obtains glXSwapBuffers through glXGetProcAddress(ARB),
+ * i.e. a function pointer, so plain symbol interposition above is bypassed.
+ * Interpose the getter too and hand back our wrapper for the swap entry
+ * points; everything else forwards to the real libGLX.
+ */
+static int64_t my_swap_msc(Display *dpy, GLXDrawable drawable,
+                           int64_t a, int64_t b, int64_t c)
+{
+    init_once();
+    capture();
+    if (real_swap_msc)
+        return real_swap_msc(dpy, drawable, a, b, c);
+    if (real_swap) {
+        real_swap(dpy, drawable);
+        return 0;
+    }
+    return -1;
+}
+
+static void *cap_getproc(const GLubyte *name)
+{
+    const char *n = (const char *)name;
+
+    if (n) {
+        if (!strcmp(n, "glXSwapBuffers"))
+            return (void *)glXSwapBuffers;
+        if (!strcmp(n, "glXSwapBuffersMscOML"))
+            return (void *)my_swap_msc;
+    }
+    if (!real_getprocarb)
+        real_getprocarb = (getproc_fn)dlsym(RTLD_NEXT, "glXGetProcAddressARB");
+    return real_getprocarb ? real_getprocarb(name) : NULL;
+}
+
+__GLXextFuncPtr glXGetProcAddressARB(const GLubyte *name)
+{
+    return (__GLXextFuncPtr)cap_getproc(name);
+}
+
+__GLXextFuncPtr glXGetProcAddress(const GLubyte *name)
+{
+    return (__GLXextFuncPtr)cap_getproc(name);
 }

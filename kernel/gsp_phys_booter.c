@@ -68,6 +68,7 @@
  * (the full-capture profile becomes a per-boot lottery otherwise).
  */
 #include "golden-mme-tu104.h"
+#include "gsp_rm_tu104.h"
 #include "gsp_phys_registry_img_srvctx.h"
 
 static bool gsp_phys_boot_param;
@@ -8361,6 +8362,95 @@ int gsp_phys_kgr_snap_get(u32 cmd, void *dst, u32 dst_len, u32 *out_len)
 	return -ENODATA;
 }
 EXPORT_SYMBOL_GPL(gsp_phys_kgr_snap_get);
+
+/*
+ * r1791: read-only dump of the mode-35 KGR snapshot table.
+ *
+ * The guest's V_Init 4 GiB sysmem wave arrives while the ctxbuf snapshot is
+ * not yet captured (the guest queries KGR before stage 3 finishes), so this
+ * dump is the record of what the live GSP actually answered for every
+ * captured query. Rows carry the raw bytes; decode offline. Also decodes the
+ * KGR_GET_CONTEXT_BUFFERS_INFO table (engine x buffer size/alignment) because
+ * the mode-35 capture stores the *unsanitised* physical table (the r1784
+ * clamp only applies when the snapshot is served to the guest).
+ */
+static int gsp_phys_kgr_dump_show(struct seq_file *m, void *v)
+{
+	static const u32 cmds[] = {
+		0x20800a1fu, 0x20800a2au, 0x20800a2cu, 0x20800a2eu,
+		0x20800a30u, 0x20800a32u, 0x20800a34u, 0x20800a3du,
+		0x20800a3fu, 0x20800a48u,
+	};
+	unsigned int i, e, b;
+
+	if (gsp_phys_backend_state() != GSP_PHYS_BACKEND_READY)
+		seq_printf(m, "kgr-dump: backend not READY (state=%d)\n",
+			   gsp_phys_backend_state());
+
+	for (i = 0; i < ARRAY_SIZE(gsp_phys_kgr_snaps); i++) {
+		struct gsp_phys_kgr_snap *s = &gsp_phys_kgr_snaps[i];
+		u32 w;
+
+		if (!s->valid)
+			continue;
+		seq_printf(m, "kgr cmd=0x%08x size=%u generation=%u\n",
+			   s->cmd, s->size, s->generation);
+		for (w = 0; w + 4 <= s->size; w += 16) {
+			u32 k, n = min_t(u32, 16, s->size - w);
+
+			seq_printf(m, "  +0x%03x:", w);
+			for (k = 0; k + 4 <= n; k += 4) {
+				u32 val;
+
+				memcpy(&val, s->data + w + k, sizeof(val));
+				seq_printf(m, " %08x", val);
+			}
+			seq_puts(m, "\n");
+		}
+	}
+
+	/* Decoded ctxbuf table: 8 engines x 26 {size, alignment}. */
+	for (i = 0; i < ARRAY_SIZE(gsp_phys_kgr_snaps); i++) {
+		struct gsp_phys_kgr_snap *s = &gsp_phys_kgr_snaps[i];
+		struct tu104_gr_get_context_buffers_info_params *info;
+
+		if (!s->valid || s->cmd != 0x20800a32u)
+			continue;
+		if (s->size < sizeof(*info)) {
+			seq_printf(m, "kgr-ctxbuf: short snapshot %u bytes\n",
+				   s->size);
+			break;
+		}
+		info = (struct tu104_gr_get_context_buffers_info_params *)s->data;
+		seq_puts(m, "kgr-ctxbuf rows: engine:buf size align\n");
+		for (e = 0; e < TU104_CTX_GPU_MAX_ENGINES; e++) {
+			for (b = 0; b < TU104_CTX_ENGINE_ID_COUNT; b++) {
+				struct tu104_ctx_buffer_info *c =
+					&info->engineContextBuffersInfo[e].engine[b];
+
+				if (!c->size && !c->alignment)
+					continue;
+				seq_printf(m, "  e%u:b%u %08x %08x\n",
+					   e, b, c->size, c->alignment);
+			}
+		}
+		break;
+	}
+	return 0;
+}
+
+static int gsp_phys_kgr_dump_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, gsp_phys_kgr_dump_show, NULL);
+}
+
+static const struct file_operations gsp_phys_kgr_dump_fops = {
+	.owner = THIS_MODULE,
+	.open = gsp_phys_kgr_dump_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
 
 /*
  * Record one mode-35 KGR query reply. Called under the boot thread only
@@ -45205,6 +45295,15 @@ int gsp_phys_boot_debugfs_init(void)
 				   &gsp_phys_mme_dump_fops);
 	if (IS_ERR_OR_NULL(file))
 		pr_warn("vgsp-boot: debugfs file gsp-phys-mme-dump creation failed (MME state dump unavailable)\n");
+	/*
+	 * r1791: mode-35 KGR snapshot table (raw + decoded ctxbuf rows).
+	 * Diagnostic only; failure must not fail the init.
+	 */
+	file = debugfs_create_file("gsp-phys-kgr-dump", 0444,
+				   gsp_phys_debugfs_root, NULL,
+				   &gsp_phys_kgr_dump_fops);
+	if (IS_ERR_OR_NULL(file))
+		pr_warn("vgsp-boot: debugfs file gsp-phys-kgr-dump creation failed (KGR snapshot dump unavailable)\n");
 	pr_info("vgsp-boot: debugfs files /sys/kernel/debug/vgsp/{gsp-phys-state read-only, gsp-phys-log-dump read-only, gsp-phys-status-drain read-only, gsp-phys-reg-probe read-only, gsp-phys-ds-spy read-only, gsp-phys-ctx-dump read-only, gsp-phys-ctx-read write-only, gsp-phys-unload-rpc write-only, gsp-phys-rm-probe write-only, gsp-phys-rm-call write-only, gsp-phys-guest-gpa write-only, gsp-phys-guest-ram write-only} ready\n");
 	return 0;
 }
