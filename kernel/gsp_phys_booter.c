@@ -2171,6 +2171,18 @@ static u32 gsp_phys_rmcall_gr_3d_release_d(void)
 	return d;
 }
 
+/*
+ * r1805 SELF-CONTAINED WINDOW (see the MME-RELOAD-WIN site): re-emit the
+ * packed MME program from word 0 on a client 3D window launch after a
+ * completed pack, so the window-only replay keeps the block shape that
+ * always drains (pack load + window). Diagnostic A/B.
+ */
+static bool gsp_phys_rmcall_gr_mme_reload_win = true;
+module_param_named(sema_gl_mme_reload_win,
+		   gsp_phys_rmcall_gr_mme_reload_win, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_reload_win,
+	"Re-emit the packed MME program from word 0 on a client 3D window launch / saved-window release after pack completion so the window keeps the prelude+window block shape that drains (default 1; 0 = legacy window-only replay)");
+
 /* LAUNCH_DMA: PIPELINED 1:0=1, FLUSH_ENABLE bit2, SEMAPHORE_TYPE 4:3=
  * RELEASE_ONE_WORD_SEMAPHORE, SRC/DST PITCH bits7/8, SRC/DST TYPE VIRTUAL
  * bits12/13=0 (clc5b5.h:69-108); exactly the UVM user-channel pitch copy
@@ -20696,6 +20708,21 @@ static u32 gsp_phys_gr_mme_release_due_ms(void)
  * walk turns that (and a non-resident program) into a MME-CALL-UNMAPPED
  * elision instead of letting the FE trap on a macro that is not there.
  */
+/*
+ * r1806 CALL(0) target policy: prefer the client's own captured START-ADDRESS
+ * entry over the call's immediate.
+ *
+ * The GZDoom draw encodes CALL_MME_MACRO(0) as an IMMD whose immediate is a
+ * *macro parameter* (0xd48/0x10a4 in the setup window, 0xc8/0xd0 in the
+ * 531-word draw window), not an instruction address. The r1799 imm-ir rule
+ * accepted any immediate the packed image "covered", so these small
+ * parameters resolved to unrelated IR instructions (MME-CALL-RESOLVE
+ * slot=0 imm=0xd0 -> addr=0xd0 src=imm-ir) and the macro executed a random
+ * body that read VA 0 (GPCCLIENT_PE_0 FAULT_PTE) and poisoned the lane.
+ * The client capture always supplies SA[0] = the client's own macro body
+ * (entry 0 is valid); use it first. The immediate remains a fallback only
+ * when the capture has no SA[0] for this incarnation.
+ */
 static bool gsp_phys_gr_mme_call_resolve0(u32 imm, u32 *addr,
 					  const char **src)
 {
@@ -20704,14 +20731,14 @@ static bool gsp_phys_gr_mme_call_resolve0(u32 imm, u32 *addr,
 	const u32 *gw;
 	u32 gent, gn;
 
-	if (imm && gsp_sema_mme_ir_covered(imm)) {
-		*addr = imm;
-		*src = "imm-ir";
-		return true;
-	}
 	if (sa_mask & 1ull) {
 		*addr = sa_ent[0];
 		*src = "sa-client";
+		return true;
+	}
+	if (imm && gsp_sema_mme_ir_covered(imm)) {
+		*addr = imm;
+		*src = "imm-ir";
 		return true;
 	}
 	if (gsp_phys_gr_golden_slot(0u, &gent, &gw, &gn)) {
@@ -23148,6 +23175,23 @@ MODULE_PARM_DESC(sema_gl_shader_exc_skip,
 	"Skip the emitted SET_SHADER_EXCEPTIONS when the captured window already carries a 0x1528 write (default 1)");
 
 /*
+ * r1806 ONE-SHOT SET_SHADER_EXCEPTIONS. The method is a SW method whose
+ * handler writes the TPC report masks; the masks persist across launches
+ * and context switches, so re-emitting 0x1528 on every replay only asks
+ * the FE to run the SW method again. Live vid39g: the repeated emission
+ * raised `Graphics Exception: Class 0000c597, Offset 00001528, Data 0`
+ * every few windows (each costing a WEDGE-RECOVER) until one poisoned the
+ * context and killed the guest X server. Emit it once per (channel, pack
+ * generation); the captured window's own 0x1528 run is still handled by
+ * the skip rule above. A/B with sema_gl_shader_exc_once=0.
+ */
+static bool gsp_phys_rmcall_gr_shader_exc_once = true;
+module_param_named(sema_gl_shader_exc_once,
+		   gsp_phys_rmcall_gr_shader_exc_once, bool, 0644);
+MODULE_PARM_DESC(sema_gl_shader_exc_once,
+	"Emit SET_SHADER_EXCEPTIONS (0x1528) only once per channel+pack generation instead of on every replayed window (default 1; 0 = legacy every-launch emission)");
+
+/*
  * SESSION 153-CONTINUED-91: clear DS_HWW_REPORT_MASK/_2 (0x405844/0x40584c)
  * ahead of every replayed 3D window (host write + in-stream MME PRI R/W
  * macro 5) so a DS SPH validation miss latches without poisoning the PRI
@@ -25480,6 +25524,7 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 		bool mme_hold_window = false;
 		bool mme_cb_state_ok = false;
 		bool mme_hold_fe_busy = false;
+		bool mme_reload_win = false;
 		bool mme_load_only = false;
 		bool latch_before = false;
 		bool stream_damaged = false;
@@ -26005,6 +26050,38 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 	if (carrier && pl && pl_gen)
 		emit_prelude = true;
 	/*
+	 * r1805 SELF-CONTAINED WINDOW: the first window-only replay after a
+	 * completed pack is submitted without the prelude and the FE stalls
+	 * on it (r1802 FE state: valid context, frozen GR FIFO, no decode)
+	 * while the *same* window preceded by the pack load always drains
+	 * (#1/#2). Re-emit the pack from word 0 on a client 3D window after
+	 * completion so the block keeps the working self-contained shape.
+	 * The load is idempotent (same IR words) and does not touch the
+	 * completion record; the block cap still splits it if needed.
+	 * Diagnostic A/B until the FE-state cause is narrowed further.
+	 */
+	if (READ_ONCE(gsp_phys_rmcall_gr_mme_reload_win) &&
+	    !carrier && gsp_phys_rmcall_gr_3d &&
+	    req->stream_n && win3d && win3d_n &&
+	    !emit_prelude && pl && pl_gen &&
+	    READ_ONCE(gsp_phys_gr_mme_pack_done_gen) != 0u) {
+		static u32 reload_win_log;
+
+		WRITE_ONCE(gsp_phys_gr_mme_pack_off, 0);
+		WRITE_ONCE(gsp_phys_gr_mme_pack_sa, false);
+		WRITE_ONCE(gsp_phys_gr_mme_pack_load_h, 0);
+		WRITE_ONCE(gsp_phys_gr_mme_pack_load_words, 0);
+		emit_prelude = true;
+		mme_reload_win = true;
+		if (reload_win_log < 16u) {
+			reload_win_log++;
+			pr_info("vgsp-gr: MME-RELOAD-WIN gen=%u window=%u release=%u h=0x%x push=0x%llx (window-only replay carries the pack from word 0)\n",
+				pl_gen, win3d_n, release ? 1u : 0u,
+				req->h_object,
+				(unsigned long long)req->push_va);
+		}
+	}
+	/*
 	 * r1797 FE-STARVE: the FE never read idle inside the wait window, so
 	 * this launch must NOT write the MME IRAM (a mid-fetch load is the
 	 * mme_pc=513 / trap=0x1528 / 0xbadf1201 poison class - see
@@ -26029,7 +26106,7 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 	 * Saved-window release carrier: the packed program is already
 	 * resident, so never re-emit it - the window is the payload.
 	 */
-	if (release)
+	if (release && !mme_reload_win)
 		emit_prelude = false;
 
 		*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM << 29) | (1u << 16) |
@@ -26047,16 +26124,28 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		 */
 		if (READ_ONCE(gsp_phys_rmcall_gr_shader_exc)) {
 			static u32 shader_exc_log;
+			static u32 shader_exc_h, shader_exc_gen;
 			bool in_window =
 				READ_ONCE(gsp_phys_rmcall_gr_shader_exc_skip) &&
 				gsp_phys_gr_method_present(win3d, win3d_n,
 							   0x1528u);
+			bool exc_once =
+				READ_ONCE(gsp_phys_rmcall_gr_shader_exc_once) &&
+				shader_exc_h == req->h_object &&
+				shader_exc_gen == pl_gen;
 
 			if (in_window) {
 				if (shader_exc_log < 8u) {
 					shader_exc_log++;
 					pr_info("vgsp-gr: SHADER-EXC skipped (window carries 0x1528) h=0x%x push=0x%llx\n",
 						req->h_object,
+						req->push_va);
+				}
+			} else if (exc_once) {
+				if (shader_exc_log < 16u) {
+					shader_exc_log++;
+					pr_info("vgsp-gr: SHADER-EXC once-skip (h=0x%x gen=%u already set) push=0x%llx\n",
+						req->h_object, pl_gen,
 						req->push_va);
 				}
 			} else if (READ_ONCE(
@@ -26088,6 +26177,8 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 						req->push_va);
 				}
 			}
+			shader_exc_h = req->h_object;
+			shader_exc_gen = pl_gen;
 		}
 		/*
 		 * SESSION 153-CONTINUED-91: DS HWW report suppression.
