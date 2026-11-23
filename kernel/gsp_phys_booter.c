@@ -25580,6 +25580,45 @@ module_param_named(sema_gl_report_sem_scratch,
 MODULE_PARM_DESC(sema_gl_report_sem_scratch,
 	"Redirect client SET_REPORT_SEMAPHORE/SET_NOTIFY targets in replayed 3D windows to the mapped module scratch slot (prevents the FE MMU FAULT_PTE poison; default 1)");
 
+/*
+ * r1809 CLIENT WINDOW RELEASE FLUSH_DISABLE (hardening + probe).
+ *
+ * The vid45 3D window stream wedges the FE (grfifo=0x14141602, not-empty
+ * + FULL, COUNT=22, READ_PTR==WRITE_PTR) while the context is VALID, the
+ * FECS is idle, the decode state carries no current method and the
+ * class/exception latches are clean.  r1803 made the module's own 0x1b00
+ * release tail carry FLUSH_DISABLE; the client's own 0x1b00..0x1b0c
+ * report semaphore is the other release in the replayed window, and a
+ * client release without the same bit would ask the FE to hold the
+ * world-pipeline flush for a draw it may never complete - a plausible
+ * FIFO-fill path that no r1803 change reached.  This appends the same
+ * class bit (SET_REPORT_SEMAPHORE_D bit 2) to the client's bundle while
+ * keeping A/B/C, so the guest's own target still receives the write.
+ *
+ * MEASURED (vid45/vid46): the wedge's FE latch is the MODULE's tail
+ * (`sem b=0x0010c004`) or a client VA with the FE OPERATION decode = 4.
+ * 4 is what the FE records for a release whose class word has
+ * FLUSH_DISABLE set, so the latch does NOT prove a pending flush; the
+ * bit-2 change alone does not clear the wall (vid46b still wedges).  The
+ * one-shot probe below records the client's authored operation word so
+ * the next capture can close that question without a rebuild.  Default 1
+ * (a client release should never carry a flush the host does not own);
+ * knob sema_gl_win_rel_flush_disable=0 restores the verbatim bundle.
+ *
+ * Only the class's own report-semaphore run is matched (method base
+ * 0x1b00, one INC/NONINC/IMMD run of at least four data words).  Method
+ * 0x1b0 is a DIFFERENT 4-word geometry/SASS block in this stream and
+ * must never be patched.
+ */
+static bool gsp_phys_rmcall_gr_win_rel_flush_disable = true;
+module_param_named(sema_gl_win_rel_flush_disable,
+		   gsp_phys_rmcall_gr_win_rel_flush_disable, bool, 0644);
+MODULE_PARM_DESC(sema_gl_win_rel_flush_disable,
+	"Add FLUSH_DISABLE (bit 2) to the CLIENT report-semaphore operation word in a replayed 3D window so the FE cannot hold the method FIFO in a world-pipeline flush (default 1; 0 = verbatim)");
+
+static u32 gsp_phys_gr_win_rel_flush_off;
+static u32 gsp_phys_gr_win_rel_d_probe;
+
 static u32 gsp_phys_gr_reportsem_scratch(u32 *w, u32 n, u32 h_object,
 					 u64 push_va)
 {
@@ -25614,10 +25653,49 @@ static u32 gsp_phys_gr_reportsem_scratch(u32 *w, u32 n, u32 h_object,
 				}
 			}
 		}
+		/*
+		 * r1809: the CLIENT's own report-semaphore bundle, at the
+		 * class method 0x1b00..0x1b0c only.  The operation word is
+		 * the fourth data word (base+0xc).  Keep A/B/C; only add
+		 * FLUSH_DISABLE.  0x1b0 is a different 4-word block and is
+		 * deliberately excluded.
+		 *
+		 * A one-shot probe logs the word the client authored even
+		 * when FLUSH_DISABLE is already set, so the vid45 FE latch
+		 * (`sem b=client VA op=4`) can be attributed to the class
+		 * word (flush bit present or not) in the next capture.
+		 */
+		if (READ_ONCE(gsp_phys_rmcall_gr_win_rel_flush_disable) &&
+		    (op == 1u || op == 3u || op == 5u) && span >= 5u &&
+		    m0 == 0x1b00u) {
+			u32 *d = &w[r + 4u];
+
+			if (gsp_phys_gr_win_rel_d_probe < 8u) {
+				gsp_phys_gr_win_rel_d_probe++;
+				pr_info("vgsp-gr: WIN-REL-D-PROBE h=0x%x push=0x%llx m0=0x%x op=%u A=%08x B=%08x C=%08x D=%08x flush_disable=%u\n",
+					h_object,
+					(unsigned long long)push_va, m0, op,
+					w[r + 1u], w[r + 2u], w[r + 3u],
+					*d, (*d & 0x4u) ? 1u : 0u);
+			}
+			if (!(*d & 0x4u)) {
+				u32 old = *d;
+
+				*d |= 0x4u;
+				fixed++;
+				if (gsp_phys_gr_win_rel_flush_off < 16u) {
+					gsp_phys_gr_win_rel_flush_off++;
+					pr_info("vgsp-gr: WIN-REL-FLUSH-DISABLE h=0x%x push=0x%llx m0=0x%x op=%u d %08x->%08x (client world-flush release cannot hold the FE FIFO)\n",
+						h_object,
+						(unsigned long long)push_va,
+						m0, op, old, *d);
+				}
+			}
+		}
 		r += span;
 	}
 	if (fixed)
-		pr_info_ratelimited("vgsp-gr: REPORT-SEM-SCRATCH %u word(s) redirected to VA=0x%llx (h=0x%x push=0x%llx)\n",
+		pr_info_ratelimited("vgsp-gr: REPORT-SEM-SCRATCH %u word(s) rewritten to VA=0x%llx (h=0x%x push=0x%llx)\n",
 			fixed, (unsigned long long)
 			GSP_PHYS_RMCALL_VA_REPORT_SCRATCH,
 			h_object, push_va);
