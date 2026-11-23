@@ -189,7 +189,17 @@ for i in $(seq 1 90); do
             sleep 4
         done
         sudo dmesg -T 2>/dev/null | grep -E "rm-call: (stage|ladder|REAL GR)|ladder at stage" | tail -10 >> "$LADDER_LOG" || true
-        sudo bash -c "echo '$U /dev/shm/vgpu-guest-ram 0x80000000 0x0 0x300000000' > /sys/kernel/debug/vgsp/gsp-phys-guest-ram" 2>>"$LADDER_LOG" || true
+        # r1794: map the guest-RAM file exactly like QEMU lays it out on
+        # pc-q35: low RAM 0..3 GiB at file offset 0, the 3..4 GiB PCI hole,
+        # then high RAM 4 GiB..N at file offset 3 GiB. The historical single
+        # range (gpa_base 2 GiB, offset 0) shifted every translation (and
+        # left low-memory rings untranslatable -> "zero-entry hold"), which
+        # is what poisoned or stalled the X/GLX lane before GZDoom could
+        # create its GL context. Two ranges cover the whole 12 GiB file.
+        LOW_SZ=$(printf '0x%x' $((3 * 1024 * 1024 * 1024)))
+        HIGH_SZ=$(printf '0x%x' $((RAM_MB * 1024 * 1024 - 3 * 1024 * 1024 * 1024)))
+        sudo bash -c "echo '$U /dev/shm/vgpu-guest-ram 0x0 0x0 $LOW_SZ' > /sys/kernel/debug/vgsp/gsp-phys-guest-ram" 2>>"$LADDER_LOG" || true
+        sudo bash -c "echo '$U /dev/shm/vgpu-guest-ram 0x100000000 $LOW_SZ $HIGH_SZ' > /sys/kernel/debug/vgsp/gsp-phys-guest-ram" 2>>"$LADDER_LOG" || true
         sleep 1
         sudo cat /sys/kernel/debug/vgsp/gsp-phys-state 2>/dev/null | grep -E "work_gr|guest_ram:" | cut -c1-220 >> "$LADDER_LOG" || true
         if grep -q "ladder at stage 4" "$LADDER_LOG"; then

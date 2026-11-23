@@ -18,6 +18,8 @@
 #include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
+#include <time.h>
 #include <X11/Xlib.h>
 #include <GL/glx.h>
 #include <GL/gl.h>
@@ -51,6 +53,8 @@ static int once = 0;
 static int noswap = 0;
 static int inited = 0;
 static unsigned char *buf;
+static struct timespec t_first;
+static int have_t_first;
 
 static void init_once(void)
 {
@@ -58,6 +62,7 @@ static void init_once(void)
     if (inited)
         return;
     inited = 1;
+    signal(SIGPIPE, SIG_IGN);
     real_swap = (swap_fn)dlsym(RTLD_NEXT, "glXSwapBuffers");
     real_swap_msc = (swap_msc_fn)dlsym(RTLD_NEXT, "glXSwapBuffersMscOML");
     if (!real_getprocarb)
@@ -122,8 +127,20 @@ static void capture(void)
     if (write(out_fd, buf, (size_t)cap_w * cap_h * 4) < 0)
         out_fd = -1;
     frames++;
-    if (once)
-        fprintf(stderr, "sdl_cap: frame=%ld viewport=%dx%d\n", frames, w, h);
+    if (once) {
+        struct timespec now;
+        long long ms;
+
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (!have_t_first) {
+            t_first = now;
+            have_t_first = 1;
+        }
+        ms = (long long)(now.tv_sec - t_first.tv_sec) * 1000 +
+             (now.tv_nsec - t_first.tv_nsec) / 1000000;
+        fprintf(stderr, "sdl_cap: frame=%ld viewport=%dx%d t=%lldms\n",
+                frames, w, h, ms);
+    }
 }
 
 __attribute__((constructor)) static void cap_boot(void)

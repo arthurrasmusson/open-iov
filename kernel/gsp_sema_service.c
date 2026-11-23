@@ -11889,6 +11889,18 @@ MODULE_PARM_DESC(sema_gl_draw_synth,
 	"Capture a draw-shaped C597 section with the dev fallback operands when the client supplied none (default 0 since r929; witness marks src=draw-synth)");
 
 /*
+ * r1794: publish the GL section capture's resolved client release page to
+ * the backend as the channel release (sem_hpa). The engine's completion then
+ * writes the client's own payload word and the host polls that word, so a
+ * state/draw window completes on the client's intended semaphore instead of
+ * only on the module sentinel. 0 restores the module-semaphore-only edge.
+ */
+static bool gsp_sema_gl_rel_page = true;
+module_param_named(sema_gl_rel_page, gsp_sema_gl_rel_page, bool, 0644);
+MODULE_PARM_DESC(sema_gl_rel_page,
+	"Point the 3D stream replay's channel release at the resolved guest release page (default 1; 0 = module semaphore only)");
+
+/*
  * Apply a decoded GL release forward-only when the draw section is not
  * captured.  The GLX client's kickoff suffix releases the shared-surface
  * refCount (sharedSurface+0x800+0x10*sd) that the X DDX's nvClipIdleChannels
@@ -12917,6 +12929,29 @@ module_param_named(sema_gl_stream_inorder, svc_gl_stream_inorder, uint, 0644);
 MODULE_PARM_DESC(sema_gl_stream_inorder,
 	"Replay a chunked 3D window strictly in window order (1) instead of draw-slice-first (0, default)");
 
+/*
+ * r1794 WINDOW-ATOMIC: admit a chunked window only when the candidate ring
+ * can hold every slice; otherwise drop the whole capture. The historical
+ * chunker kept the slices it could place and replayed a TRUNCATED window
+ * (vid30: the in-game state push 0x421f444, window=4555 words, was replayed
+ * as its first 384-word slice because the ring was full of unoffered
+ * captures; the engine ran the client CALL(0) body against the missing
+ * state and latched the 0xbadf1201 FECS priv-error 150 ms in). A truncated
+ * window is never a valid dispatch: the client's releases are still
+ * software-completed by the entry hold, so the frame is lost but the lane
+ * survives and the next (draw) push is captured on a clean ring.
+ */
+static unsigned svc_gl_chunk_pending_max = 32u;
+module_param_named(sema_gl_chunk_pending_max, svc_gl_chunk_pending_max,
+		   uint, 0644);
+MODULE_PARM_DESC(sema_gl_chunk_pending_max,
+	"Drop a new chunked window when this channel already has this many unoffered candidates (0 = legacy 128-slot bound)");
+static unsigned svc_gl_chunk_atomic = 1u;
+module_param_named(sema_gl_chunk_atomic, svc_gl_chunk_atomic, uint, 0644);
+MODULE_PARM_DESC(sema_gl_chunk_atomic,
+	"Refuse a chunked window unless all its slices fit the candidate ring (default 1; 0 = legacy truncation)");
+static u32 svc_gl_chunk_drop_n;
+
 static u32 svc_gl_chunk_boundary(const u8 *buf, u32 len, u32 start,
 				 u32 at_off, u32 max_words)
 {
@@ -12965,6 +13000,76 @@ static u32 svc_gl_chunk_boundary(const u8 *buf, u32 len, u32 start,
 			last = start + 4u <= at_off ? start + 4u : at_off;
 	}
 	return last;
+}
+
+/*
+ * r1794: one chunk's [cur, end) plan, shared by the admission count and the
+ * emission loop so the two can never disagree. `draw_at`/`draw_span` are the
+ * window-absolute byte offset/span of the DRAW run (have_draw false when the
+ * census found none); is_draw is set when the slice contains the run.
+ */
+static u32 svc_gl_chunk_end(const u8 *buf, u32 len, u32 cur, u32 at_off,
+			    u32 cw, u32 draw_at, u32 draw_span,
+			    bool have_draw, bool *is_draw)
+{
+	u32 end;
+
+	if (cw > 448u)
+		cw = 448u;
+	end = svc_gl_chunk_boundary(buf, len, cur, at_off, cw);
+	if (is_draw)
+		*is_draw = false;
+	if (!READ_ONCE(svc_gl_stream_inorder) && have_draw) {
+		if (cur < draw_at && draw_at < end) {
+			end = draw_at;
+		} else if (cur == draw_at) {
+			u32 dend = draw_at + draw_span * 4u;
+
+			if (dend > at_off)
+				dend = at_off;
+			if (dend > len)
+				dend = len;
+			if (dend > cur)
+				end = dend;
+			if (is_draw)
+				*is_draw = true;
+		}
+	} else if (have_draw && draw_at >= cur && draw_at < end) {
+		if (is_draw)
+			*is_draw = true;
+	}
+	return end;
+}
+
+/*
+ * r1794: does the admitted 3D section carry an MME instruction/start-address
+ * RAM upload (method 0x114/0x118)? The 59 KB C597 context-setup push is such
+ * a push: its section span includes the client's SASS program data, which is
+ * not a per-frame 3D method window. The MME sweep captures the macro body
+ * from it; replaying the data runs verbatim executes payload words as
+ * methods and latches the FECS priv-error (vid32: the first full setup-slice
+ * replay poisoned the lane 150 ms in). Keep setup pushes on the pack-carrier
+ * path and let the entry hold software-complete their releases.
+ */
+static bool svc_gl_window_has_mme_upload(const u8 *buf, u32 start_off,
+					 u32 at_off)
+{
+	u32 off = start_off;
+
+	while (off + 4u <= at_off) {
+		u32 hdr, op, cnt, m0;
+
+		memcpy(&hdr, buf + off, 4);
+		op = (hdr >> 29) & 7u;
+		cnt = (hdr >> 16) & 0xfffu;
+		m0 = (hdr & 0xfffu) << 2;
+		if ((m0 == 0x114u || m0 == 0x118u) &&
+		    (op <= 3u || op == 5u))
+			return true;
+		off += ((op == 1u || op == 3u || op == 5u) && cnt) ?
+			(1u + cnt) * 4u : 4u;
+	}
+	return false;
 }
 
 /*
@@ -13240,14 +13345,21 @@ static void svc_gl_stream_chunks(struct svc_channel *ch, const u8 *buf,
 		    !svc_gr_cand_ring[ri].offered &&
 		    svc_gr_cand_ring[ri].h_object == ch->h_object)
 			pending++;
-	if (pending >= SVC_GR_CAND_RING) {
-		if (gsp_sema_dbg && svc_gl_mark_log < 64) {
-			svc_gl_mark_log++;
-			pr_info("sema-gl: stream chunks backpressure h=0x%x push=0x%llx pending=%u -> capture dropped\n",
-				ch->h_object, svc_gr_cand.push_va, pending);
+	{
+		u32 pmax = READ_ONCE(svc_gl_chunk_pending_max);
+
+		if (!pmax || pmax > SVC_GR_CAND_RING)
+			pmax = SVC_GR_CAND_RING;
+		if (pending >= pmax) {
+			if (gsp_sema_dbg && svc_gl_mark_log < 64) {
+				svc_gl_mark_log++;
+				pr_info("sema-gl: stream chunks backpressure h=0x%x push=0x%llx pending=%u max=%u -> capture dropped\n",
+					ch->h_object, svc_gr_cand.push_va,
+					pending, pmax);
+			}
+			svc_gr_cand.valid = false;
+			return;
 		}
-		svc_gr_cand.valid = false;
-		return;
 	}
 	/*
 	 * eng89o: locate the DRAW CALL before slicing. The census walks the
@@ -13260,6 +13372,71 @@ static void svc_gl_stream_chunks(struct svc_channel *ch, const u8 *buf,
 		draw_at = svc_gl.start_off + draw_rel * 4u;
 		have_draw = true;
 	}
+	if (svc_gl_window_has_mme_upload(buf, svc_gl.start_off, at_off)) {
+		svc_gl_chunk_drop_n++;
+		if (svc_gl_chunk_drop_n <= 64u)
+			pr_info("sema-gl: SETUP-PUSH-SKIP h=0x%x push=0x%llx window=%u words (MME IRAM/start-address upload; not a 3D state/draw window, capture dropped, releases software-completed)\n",
+				ch->h_object, svc_gr_cand.push_va,
+				(at_off - svc_gl.start_off) / 4u);
+		svc_gr_cand.valid = false;
+		return;
+	}
+	/*
+	 * r1794 SETUP-WINDOW-SKIP: the 59 KB C597 context-setup push admits a
+	 * 10981-word section that is a program/state upload, not a per-frame
+	 * 3D window. The MME sweep captures the client program from it; the
+	 * window itself must not be replayed (vid32b: its program-data chunks
+	 * executed as methods and latched the FECS priv-error). Per-frame
+	 * state/draw sections are ~4.5-5 K words, so 8192 cleanly separates
+	 * them from the setup upload and keeps 33 slices out of the ring.
+	 */
+	if ((at_off - svc_gl.start_off) / 4u >= 8192u) {
+		svc_gl_chunk_drop_n++;
+		if (svc_gl_chunk_drop_n <= 64u)
+			pr_info("sema-gl: SETUP-WINDOW-SKIP h=0x%x push=0x%llx window=%u words (context setup upload; capture dropped, releases software-completed)\n",
+				ch->h_object, svc_gr_cand.push_va,
+				(at_off - svc_gl.start_off) / 4u);
+		svc_gr_cand.valid = false;
+		return;
+	}
+	/*
+	 * r1794 WINDOW-ATOMIC: count the slices this window needs before
+	 * placing any of them. A partial placement is not a dispatch (the
+	 * engine walks a torn state sequence and poisons), so when the ring
+	 * cannot take every slice, drop the capture whole and let the entry
+	 * hold software-complete the client. Chunk 0 reuses this capture's
+	 * own ring slot, so only (need - 1) free slots are required.
+	 */
+	if (READ_ONCE(svc_gl_chunk_atomic)) {
+		u32 cw = svc_gl_chunk_words_param ?
+			svc_gl_chunk_words_param : SVC_GL_STREAM_CHUNK_WORDS;
+		u32 ccur = svc_gl.start_off, need = 0, free = 0;
+
+		while (ccur + 8u <= at_off && need < SVC_GL_STREAM_CHUNK_MAX) {
+			u32 cend = svc_gl_chunk_end(buf, len, ccur, at_off, cw,
+						    draw_at, draw_span,
+						    have_draw, NULL);
+
+			need++;
+			if (cend <= ccur)
+				break;
+			ccur = cend;
+		}
+		for (ri = 0; ri < SVC_GR_CAND_RING; ri++)
+			if (!svc_gr_cand_ring[ri].valid ||
+			    svc_gr_cand_ring[ri].offered)
+				free++;
+		if (need > free + 1u) {
+			svc_gl_chunk_drop_n++;
+			if (svc_gl_chunk_drop_n <= 64u)
+				pr_info("sema-gl: stream chunks WINDOW-DROPPED h=0x%x push=0x%llx window=%u words need=%u free=%u (whole window does not fit; capture dropped, releases software-completed)\n",
+					ch->h_object, svc_gr_cand.push_va,
+					(at_off - svc_gl.start_off) / 4u,
+					need, free);
+			svc_gr_cand.valid = false;
+			return;
+		}
+	}
 	while (cur + 8u <= at_off && n < SVC_GL_STREAM_CHUNK_MAX) {
 		u32 cw = svc_gl_chunk_words_param ?
 			svc_gl_chunk_words_param : SVC_GL_STREAM_CHUNK_WORDS;
@@ -13267,37 +13444,8 @@ static void svc_gl_stream_chunks(struct svc_channel *ch, const u8 *buf,
 		bool is_draw = false;
 		struct svc_gr_cand_rec *c = &svc_gr_cand;
 
-		if (cw > 448u)
-			cw = 448u;
-		end = svc_gl_chunk_boundary(buf, len, cur, at_off, cw);
-		/*
-		 * eng89o: force a chunk boundary around the DRAW run so one
-		 * slice starts at its header and contains its full op span.
-		 * A chunk that would straddle the draw is cut before it; the
-		 * next iteration starts exactly at the run header.
-		 *
-		 * sema_gl_stream_inorder: skip both the cut and the forced
-		 * first launch; the chunk that happens to contain the draw
-		 * is only marked for the receipt, and every slice keeps the
-		 * FIFO stamp of its position in the window.
-		 */
-		if (!READ_ONCE(svc_gl_stream_inorder) && have_draw) {
-			if (cur < draw_at && draw_at < end) {
-				end = draw_at;
-			} else if (cur == draw_at) {
-				u32 dend = draw_at + draw_span * 4u;
-
-				if (dend > at_off)
-					dend = at_off;
-				if (dend > len)
-					dend = len;
-				if (dend > cur)
-					end = dend;
-				is_draw = true;
-			}
-		} else if (have_draw && draw_at >= cur && draw_at < end) {
-			is_draw = true;
-		}
+		end = svc_gl_chunk_end(buf, len, cur, at_off, cw, draw_at,
+				       draw_span, have_draw, &is_draw);
 		rel = (cur - svc_gl.start_off) / 4u;
 		nw = (end - cur) / 4u;
 
@@ -46616,6 +46764,8 @@ static void svc_fwd_gr_work(void)
 	struct gsp_phys_gr_submit gs;
 	struct gsp_phys_backend_copy_result cp = { 0 };
 	u64 rel_hpa = 0;
+	u64 gl_sem_hpa = 0;
+	u32 gl_sem_off = 0;
 	u32 off = 0, i;
 	/* GRVAUDIT: aggregated from the data[]-build loop below (first
 	 * problem page in ga_va/ga_used/ga_led; 0 while clean). */
@@ -46710,6 +46860,64 @@ static void svc_fwd_gr_work(void)
 					rel_hpa ? READ_ONCE(*(u32 *)((u8 *)__va(rel_hpa) + roff)) : 0,
 					svc_fwd_req.gr_rel_payload,
 					rel_unobserved ? 1 : 0);
+			}
+		}
+	}
+
+	/*
+	 * r1794 GL-RELEASE-PAGE: the direct-GL section capture synthesizes its
+	 * QMD with REL_ONE_WORD clear (there is no guest QMD for a 3D stream),
+	 * so the release0 block above never resolves the client's own release
+	 * page for this lane. Resolve it here from the capture's already
+	 * resolved PA and hand the page to the backend as the channel release:
+	 * the emitted SET_REPORT_SEMAPHORE tail then points at a shadow line of
+	 * the guest page, the engine's own completion writes the client's
+	 * payload where the client polls it, and the host poll observes that
+	 * same word instead of only the module sentinel. Forward-only: a page
+	 * whose word is already at/ahead of the payload gets no engine write
+	 * (sem_hpa stays 0 -> module-semaphore host edge).
+	 *
+	 * The release word is zeroed by the backend before each attempt, so a
+	 * stale value cannot complete the launch. The client word is also
+	 * authored by the sema hold on the success edge (forward-only), which
+	 * remains the exactly-once software completion when the engine misses.
+	 */
+	if (READ_ONCE(gsp_sema_gl_rel_page) &&
+	    svc_fwd_req.gr_stream_3d && svc_fwd_req.gr_stream_n &&
+	    (svc_fwd_req.gr_h_object & 0xfffff000u) == 0xbeef0000u &&
+	    svc_fwd_req.gr_rel_va && svc_fwd_req.gr_rel_pa &&
+	    svc_fwd_req.gr_rel_payload) {
+		u8 rel_kind = (svc_fwd_req.gr_rel_ap == SVC_APERTURE_FB) ?
+			      SVC_APERTURE_FB : SVC_APERTURE_SYS;
+		u32 roff = (u32)(svc_fwd_req.gr_rel_va &
+				 (SEMA_PAGE_SIZE - 1));
+		u32 soff = 0;
+
+		if (!svc_fwd_operand_hpa(svc_fwd_req.vgpu, rel_kind,
+					 svc_fwd_req.gr_rel_pa, 0,
+					 SEMA_PAGE_SIZE, &gl_sem_hpa, &soff) &&
+		    !soff && gl_sem_hpa) {
+			if (READ_ONCE(*(u32 *)((u8 *)__va(gl_sem_hpa) + roff)) >=
+			    svc_fwd_req.gr_rel_payload)
+				gl_sem_hpa = 0;
+			else
+				gl_sem_off = roff;
+		} else {
+			gl_sem_hpa = 0;
+		}
+		{
+			static u32 gl_rel_log;
+
+			if (gl_rel_log < 32) {
+				gl_rel_log++;
+				pr_info("vgsp-work: gl-rel-page va=0x%llx pa=0x%llx ap=%u hpa=0x%llx off=%u word=%08x pay=%u -> sem_hpa=%s\n",
+					svc_fwd_req.gr_rel_va,
+					svc_fwd_req.gr_rel_pa,
+					svc_fwd_req.gr_rel_ap, gl_sem_hpa,
+					roff,
+					gl_sem_hpa ? READ_ONCE(*(u32 *)((u8 *)__va(gl_sem_hpa) + roff)) : 0,
+					svc_fwd_req.gr_rel_payload,
+					gl_sem_hpa ? "guest" : "module");
 			}
 		}
 	}
@@ -46885,9 +47093,14 @@ static void svc_fwd_gr_work(void)
 	 * through gsp_sema_gr_write_guard before they land.
 	 */
 	gs.rel_va = svc_fwd_req.gr_rel_va;
-	gs.sem_hpa = 0;
-	gs.sem_off = 0;
-	gs.sem_payload = 0;
+	/*
+	 * r1794: the GL lane's client release page (resolved above) becomes
+	 * the channel release the backend maps/polls; every other lane keeps
+	 * the module-semaphore behavior byte-identical (sem_hpa 0).
+	 */
+	gs.sem_hpa = gl_sem_hpa;
+	gs.sem_off = gl_sem_off;
+	gs.sem_payload = gl_sem_hpa ? svc_fwd_req.gr_rel_payload : 0;
 	gs.push_va = svc_fwd_req.gr_push_va;
 	gs.push_len = svc_fwd_req.gr_push_len;
 	gs.raw = svc_fwd_req.gr_raw;
@@ -50495,6 +50708,19 @@ static int svc_gr_req_fill(struct nv_vgpu_device *vgpu,
 				ok = true;
 		} else if (!svc_resolve_va(vgpu, svc_gr_cand.rel_va, &pa,
 					   &ap)) {
+			ok = true;
+		} else if (gsp_sema_gr_xlate && svc_gr_cand.stream_3d &&
+			   (svc_gr_cand.h_object & 0xfffff000u) == 0xbeef0000u &&
+			   !svc_walk_vaspaces(vgpu,
+				svc_gr_cand.rel_va &
+				~(u64)(SEMA_PAGE_SIZE - 1), &pa, &ap)) {
+			/*
+			 * r1794: the direct-GL client's tracking release
+			 * (e.g. 0x41a5c30) is a client VAS page the generic
+			 * resolver does not know; walk the published VA
+			 * spaces exactly like the QMD page above so the
+			 * backend can point the channel release at it.
+			 */
 			ok = true;
 		}
 		if (ok) {

@@ -24869,6 +24869,38 @@ MODULE_PARM_DESC(sema_gl_block_dump,
 static unsigned gsp_phys_gr_block_dump_n;
 
 /*
+ * r1794: does this 3D window actually dispatch an MME macro (CALL_MME_MACRO/
+ * DATA, methods 0x3800..0x39fc)? The r1786 pack gate must only defer windows
+ * whose execution depends on the packed MME program. The X server's GLX
+ * windows carry plain 3D state with no macro call (vid32: push=0x4010000
+ * DRAW-SCAN found=0), so dropping them against a not-yet-captured game
+ * program stalls X/GLX context creation - and the game's own 59 KB program
+ * upload can never arrive. Windows with a real macro call keep the proven
+ * load-only carrier shape until the pack is resident.
+ */
+static bool gsp_phys_gr_window_has_mme_call(const u32 *win, u32 n)
+{
+	u32 r = 0;
+
+	if (!win)
+		return false;
+	while (r < n) {
+		u32 h = win[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0x1fffu;
+		u32 m0 = (h & 0xfffu) << 2;
+		u32 span = 1u;
+
+		if ((op <= 3u || op == 5u) && cnt && r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if (op <= 5u && m0 >= 0x3800u && m0 < 0x3a00u)
+			return true;
+		r += span;
+	}
+	return false;
+}
+
+/*
  * r1792 PACK-DEFER verdict: the r1786 pack gate dropped this launch's
  * client 3D window (the pack was partial at entry or stayed partial after
  * this launch's own emission). The launch still runs as the pack-advancing
@@ -27119,7 +27151,8 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		 * pack-complete and are left alone.
 		 */
 		if (!carrier && !release &&
-		    (pack_was_partial || gsp_phys_gr_mme_pack_partial())) {
+		    (pack_was_partial || gsp_phys_gr_mme_pack_partial()) &&
+		    gsp_phys_gr_window_has_mme_call(win3d, win3d_n)) {
 			if (!mme_load_only) {
 				static u32 pack_gate_log;
 
@@ -28608,7 +28641,26 @@ clear_first_done:
 							gsp_phys_gr_mme_window_has_gzdoom_call0(
 								&pb[win_emit_off],
 								en - win_emit_off);
-						bool elide = stub ||
+						/*
+						 * r1794 mode 3: hold every
+						 * CALL(0) body. The in-game
+						 * state window's partial
+						 * client body (r1793: 712
+						 * code words, IR 0..0xe9)
+						 * is executed against the
+						 * window's DS/CB state and
+						 * wedges the engine
+						 * irrecoverably (vid32:
+						 * MME-CALL-SEL-EXEC draw=1
+						 * -> PARK-RECOVER rc=-110
+						 * for the rest of the boot).
+						 * With the CALLs elided the
+						 * window's real state runs,
+						 * retires, and the following
+						 * DRAW_VERTEX_ARRAY push can
+						 * execute on a live engine.
+						 */
+						bool elide = stub || sel >= 3u ||
 							(sel < 2u &&
 							 !client_body);
 						u64 hash = READ_ONCE(
@@ -28636,9 +28688,11 @@ clear_first_done:
 								gsp_phys_gr_mme_call_sel_log++;
 								pr_info("vgsp-gr: MME-CALL-SEL-HELD slot=0 addr=0x%x reason=%s hash=0x%016llx h=0x%x push=0x%llx rel=%u\n",
 									addr,
-									stub ?
+									sel >= 3u ?
+									"mode3-hold-all" :
+									(stub ?
 									"stub-body" :
-									"client-body-absent",
+									"client-body-absent"),
 									(unsigned long long)hash,
 									req->h_object,
 									(unsigned long long)req->push_va,
