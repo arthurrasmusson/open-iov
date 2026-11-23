@@ -5877,17 +5877,55 @@ module_param_named(sema_gl_fe_state_probe, gsp_phys_gr_fe_state_probe, bool,
 MODULE_PARM_DESC(sema_gl_fe_state_probe,
 	"Read the FE drain state (GRFIFO control, FECS ctxsw FE0/1, FE decode/method state, FE semaphore state, MME macro status) at the launch begin/end samples (default 1; read-only)");
 
+/*
+ * r1803 GR FIFO resync. The stalled window's GRFIFO_STATUS reads a state
+ * the pointers cannot explain (full=1, count=22, read_ptr==write_ptr) while
+ * the FE reports a valid context and no decode: the PBDMA stops fetching at
+ * the full threshold and the FE never consumes. That is the signature of a
+ * front-end method FIFO whose read credit was left behind by a context
+ * switch. Pulse NV_PGRAPH_GRFIFO_CONTROL.ACCESS disabled->enabled (the RM's
+ * own idiom around a context unload, grContext*_GK104) before publishing a
+ * 3D window, while this lane owns the only in-flight slot, so the FIFO
+ * restarts in a clean empty state. Off by default; diagnostic A/B.
+ */
+static bool gsp_phys_rmcall_gr_fifo_resync;
+module_param_named(sema_gl_grfifo_resync, gsp_phys_rmcall_gr_fifo_resync,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_grfifo_resync,
+	"Pulse GRFIFO_CONTROL access disabled->enabled before a 3D window launch so a FIFO left with mismatched read/write credit by a context switch restarts clean (default 0; diagnostic A/B)");
+
+static void gsp_phys_gr_fifo_resync_locked(void __iomem *bar0, u32 h_object,
+					   u64 push_va)
+{
+	u32 ctl, before, after;
+
+	if (!bar0 || !READ_ONCE(gsp_phys_rmcall_gr_fifo_resync))
+		return;
+	ctl = ioread32(bar0 + 0x00400500u);
+	before = ioread32(bar0 + 0x00400504u);
+	iowrite32(ctl & ~0x00000001u, bar0 + 0x00400500u);
+	udelay(5);
+	iowrite32(ctl | 0x00000001u, bar0 + 0x00400500u);
+	udelay(5);
+	after = ioread32(bar0 + 0x00400504u);
+	pr_info("vgsp-gr: GRFIFO-RESYNC h=0x%x push=0x%llx ctl=%08x grf %08x->%08x\n",
+		h_object, (unsigned long long)push_va, ctl, before, after);
+}
+
 static void gsp_phys_fe_state_log(void __iomem *bar0, const char *tag,
 				  u32 h_object)
 {
-	u32 grfctl, gf, fecs0, fecs1, idle, curctx, newctx, femthd, fedec0;
-	u32 fedata0, sema, semb, semc, semd, fego, intren, route, mmemac;
+	u32 grfctl, gf, fecs0, fecs0b, ifctl, fecs1, idle, curctx, newctx;
+	u32 femthd, fedec0, fedata0, sema, semb, semc, semd, semr, fego;
+	u32 intren, route, mmemac;
 
 	if (!bar0 || !READ_ONCE(gsp_phys_gr_fe_state_probe))
 		return;
 	grfctl = ioread32(bar0 + 0x00400500u);
 	gf = ioread32(bar0 + 0x00400504u);
 	fecs0 = ioread32(bar0 + 0x00409c00u);
+	fecs0b = ioread32(bar0 + 0x00409c04u);
+	ifctl = ioread32(bar0 + 0x00409c08u);
 	fecs1 = ioread32(bar0 + 0x00409400u);
 	idle = ioread32(bar0 + 0x00409420u);
 	curctx = ioread32(bar0 + 0x00409b00u);
@@ -5899,18 +5937,21 @@ static void gsp_phys_fe_state_log(void __iomem *bar0, const char *tag,
 	semb = ioread32(bar0 + 0x00404140u);
 	semc = ioread32(bar0 + 0x00404144u);
 	semd = ioread32(bar0 + 0x00404148u);
+	semr = ioread32(bar0 + 0x0040414cu);
 	fego = ioread32(bar0 + 0x00404154u);
 	intren = ioread32(bar0 + 0x0040013cu);
 	route = ioread32(bar0 + 0x00400140u);
 	mmemac = ioread32(bar0 + 0x004044b4u);
-	pr_info("vgsp-gr: FE-STATE %s h=0x%x grfctl=%08x grf=%08x fecs0=%08x(fe_preempt=%u) fecs1=%08x idle=%08x ctx=%08x/%08x femthd=%08x(subch=%u veid=%u wfi=%u) fedec0=%08x(mthd=%03x fsm=%u vld=%u) fedata0=%08x sema/b/c/d=%08x/%08x/%08x/p%08x loc=%u op=%u go=%08x intren=%08x route=%08x mme=%08x(mpc=%u mac=%03x run=%u)\n",
+	pr_info("vgsp-gr: FE-STATE %s h=0x%x grfctl=%08x grf=%08x fecs0=%08x(fe_preempt=%u) fecs0b=%08x ifctl=%08x fecs1=%08x idle=%08x ctx=%08x/%08x femthd=%08x(subch=%u veid=%u wfi=%u) fedec0=%08x(mthd=%03x fsm=%u vld=%u) fedata0=%08x sema/b/c/d/r=%08x/%08x/%08x/%08x/p%08x loc=%u op=%u go=%08x intren=%08x route=%08x mme=%08x(mpc=%u mac=%03x run=%u)\n",
 		tag, h_object, grfctl, gf, fecs0,
-		(fecs0 >> 6) & 1u, fecs1, idle, curctx, newctx, femthd,
+		(fecs0 >> 6) & 1u, fecs0b, ifctl, fecs1, idle, curctx, newctx,
+		femthd,
 		(femthd >> 13) & 7u, (femthd >> 20) & 0x3fu,
 		(femthd >> 3) & 1u, fedec0,
 		(fedec0 & 0xfffu) << 2, (fedec0 >> 16) & 0x1fu,
-		(fedec0 >> 31) & 1u, fedata0, sema, semb, semc, semd & 0xffffffu,
-		(semd >> 4) & 0xfu, semd & 0xfu, fego, intren, route, mmemac,
+		(fedec0 >> 31) & 1u, fedata0, sema, semb, semc,
+		semd & 0xffffffu, semr, (semd >> 4) & 0xfu, semd & 0xfu,
+		fego, intren, route, mmemac,
 		mmemac & 0xfffu, (mmemac >> 12) & 0xffu,
 		(mmemac >> 20) & 1u);
 }
@@ -40179,6 +40220,10 @@ draw_iab_done:
 	 * run, so the retire re-scan measures the ENGINE's stores alone.
 	 */
 	gsp_phys_gr_wit_capture(req);
+
+	if (stream3d && bar0)
+		gsp_phys_gr_fifo_resync_locked(bar0, req->h_object,
+					      req->push_va);
 
 	if (gsp_phys_gr_vidmem_bracket) {
 		int hret = gsp_sema_service_vidmem_hash_snapshot();
