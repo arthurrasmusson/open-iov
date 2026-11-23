@@ -5813,6 +5813,77 @@ static void gsp_phys_fecs_fast_sample(void __iomem *bar0, const char *tag,
 		tag, h_object, samples, lines);
 }
 
+/*
+ * r1802 FE-DRAIN STATE probe. The in-game window that arrives after a pack
+ * carrier starts with a full GR FIFO (0x400504 count=22, read==write) that
+ * never drains while PGRAPH latches stay clean. The GR FIFO status alone
+ * cannot tell WHY the front end stopped consuming: FIFO access disabled,
+ * FE decode parked on one method, an FE semaphore/pipeline wait, or a
+ * context-preempted FE. Read the FE's own state registers so the frozen
+ * stream is attributed from hardware, not guessed:
+ *
+ *  0x400500 GRFIFO_CONTROL     (ACCESS / SEMAPHORE_ACCESS enabled?)
+ *  0x409c00 FECS_CTXSW_STATUS_FE_0 (CTXSW_REQ/VLD/ACK/STALL/PREEMPTED)
+ *  0x409c08 FECS_CTXSW_INTERFACE_CTL
+ *  0x409400 FECS_CTXSW_STATUS_1
+ *  0x409420 FECS_CTXSW_IDLESTATE
+ *  0x409b00/04 FECS_CURRENT/NEW_CTX
+ *  0x404024 PRI_FE_METHOD_STATE  (current subch/veid, WFI filter)
+ *  0x40a620 PRI_FE_DECODE_STATE(0)      (current MTHD + FSM)
+ *  0x40a640 PRI_FE_DECODE_STATE_DATA(0)
+ *  0x40a630..3c PRI_FE_DECODE_STATE_EX(0..3) (MME-generated witness)
+ *  0x40413c..48 PRI_FE_SEMAPHORE_STATE_A..D (pending semaphore op/location)
+ *  0x404154 PRI_FE_GO_IDLE_TIMEOUT
+ *  0x4044b4 MME macro status (PC/MACRO/RUNNING)
+ *  0x40013c/40 PGRAPH_INTR_EN/ROUTE
+ *
+ * Read-only; default on (a handful of MMIO reads per diagnostic sample). A/B
+ * with sema_gl_fe_state_probe=0.
+ */
+static bool gsp_phys_gr_fe_state_probe = true;
+module_param_named(sema_gl_fe_state_probe, gsp_phys_gr_fe_state_probe, bool,
+		   0644);
+MODULE_PARM_DESC(sema_gl_fe_state_probe,
+	"Read the FE drain state (GRFIFO control, FECS ctxsw FE0/1, FE decode/method state, FE semaphore state, MME macro status) at the launch begin/end samples (default 1; read-only)");
+
+static void gsp_phys_fe_state_log(void __iomem *bar0, const char *tag,
+				  u32 h_object)
+{
+	u32 grfctl, gf, fecs0, fecs1, idle, curctx, newctx, femthd, fedec0;
+	u32 fedata0, sema, semb, semc, semd, fego, intren, route, mmemac;
+
+	if (!bar0 || !READ_ONCE(gsp_phys_gr_fe_state_probe))
+		return;
+	grfctl = ioread32(bar0 + 0x00400500u);
+	gf = ioread32(bar0 + 0x00400504u);
+	fecs0 = ioread32(bar0 + 0x00409c00u);
+	fecs1 = ioread32(bar0 + 0x00409400u);
+	idle = ioread32(bar0 + 0x00409420u);
+	curctx = ioread32(bar0 + 0x00409b00u);
+	newctx = ioread32(bar0 + 0x00409b04u);
+	femthd = ioread32(bar0 + 0x00404024u);
+	fedec0 = ioread32(bar0 + 0x0040a620u);
+	fedata0 = ioread32(bar0 + 0x0040a640u);
+	sema = ioread32(bar0 + 0x0040413cu);
+	semb = ioread32(bar0 + 0x00404140u);
+	semc = ioread32(bar0 + 0x00404144u);
+	semd = ioread32(bar0 + 0x00404148u);
+	fego = ioread32(bar0 + 0x00404154u);
+	intren = ioread32(bar0 + 0x0040013cu);
+	route = ioread32(bar0 + 0x00400140u);
+	mmemac = ioread32(bar0 + 0x004044b4u);
+	pr_info("vgsp-gr: FE-STATE %s h=0x%x grfctl=%08x grf=%08x fecs0=%08x(fe_preempt=%u) fecs1=%08x idle=%08x ctx=%08x/%08x femthd=%08x(subch=%u veid=%u wfi=%u) fedec0=%08x(mthd=%03x fsm=%u vld=%u) fedata0=%08x sema/b/c/d=%08x/%08x/%08x/p%08x loc=%u op=%u go=%08x intren=%08x route=%08x mme=%08x(mpc=%u mac=%03x run=%u)\n",
+		tag, h_object, grfctl, gf, fecs0,
+		(fecs0 >> 6) & 1u, fecs1, idle, curctx, newctx, femthd,
+		(femthd >> 13) & 7u, (femthd >> 20) & 0x3fu,
+		(femthd >> 3) & 1u, fedec0,
+		(fedec0 & 0xfffu) << 2, (fedec0 >> 16) & 0x1fu,
+		(fedec0 >> 31) & 1u, fedata0, sema, semb, semc, semd & 0xffffffu,
+		(semd >> 4) & 0xfu, semd & 0xfu, fego, intren, route, mmemac,
+		mmemac & 0xfffu, (mmemac >> 12) & 0xffu,
+		(mmemac >> 20) & 1u);
+}
+
 static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 				     u32 h_object, u32 ms_override)
 {
@@ -5897,6 +5968,8 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 	pr_info("vgsp-gr: MME-FAST begin %s h=0x%x esr=%08x ds=%08x grfifo=%08x trap=%08x fe0=%08x fe1=%08x cls=%08x exc=%08x intr=%08x fintr=%08x (spin %u ms)\n",
 		tag, h_object, esr_p, ds_p, gf_p, tr_p, fed0_p, fed1_p,
 		cls_p, exc_p, intr_p, fintr_p, ms);
+	if (fast_boot_n <= 40u)
+		gsp_phys_fe_state_log(bar0, tag, h_object);
 	/*
 	 * SESSION 153-CONTINUED-107: IRAM chronology probe (see the
 	 * gsp_phys_mme_iram_probe comment). Bounded to the first 8 fast
@@ -6138,6 +6211,8 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 	}
 	pr_info("vgsp-gr: MME-FAST end %s h=0x%x events=%u%s\n",
 		tag, h_object, n, poisoned ? " (poison)" : "");
+	if (fast_boot_n <= 40u)
+		gsp_phys_fe_state_log(bar0, "end", h_object);
 	/*
 	 * r1497: clear the DS HWW ESR latch (0x405840, W1C) after the
 	 * launch as well as before it. The pre-clear makes each window's
