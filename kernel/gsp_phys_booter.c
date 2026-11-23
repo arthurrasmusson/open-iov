@@ -313,6 +313,36 @@ MODULE_PARM_DESC(gsp_phys_gr_ro_beef,
 	"Extend the read-only first-scan-zero retirement-wait election to the beef GL draw ring (0xbeef*) after >=1 confirmed zero-write launch on the handle (default 1; bounds the ~2.45 s zero-write retire wait)");
 
 /*
+ * r1795 (GPFIFO fetch): the beef GL draw lane is published on the same
+ * ladder channel/ring/doorbell as the X/DDX lane, and it freezes the same
+ * way once the channel has been idle long enough for the TSG timeslice to
+ * expire: the first in-game 3D window after the DDX/setup train shows
+ * GP_GET frozen for the whole first poll window (WINPROBE pbfetch pointing
+ * at the end of the PREVIOUS block, PB_HEADER the previous block's last
+ * method), and the timeout's extended re-arm schedules the channel after
+ * which the PBDMA fetches the very same entry in ~57 ms. The X/DDX family
+ * already has the early kick + re-arm for exactly this class; extend that
+ * proven pair to the GL draw ring so an in-game window is fetched in tens
+ * of ms instead of after the 2.5 s first window (which then defers the
+ * draw and poisons the lane). Both are bounded one-shots per launch and
+ * only run while this launch's entry is still unfetched (USERD GP_GET at
+ * the published slot) and the releases are unset, so a long-running
+ * fetched block is never preempted. Rollback:
+ * gsp_phys_gr_beef_kick_ms=0 gsp_phys_gr_beef_rearm_ms=0.
+ */
+static u32 gsp_phys_gr_beef_kick_ms = 3;
+module_param_named(gsp_phys_gr_beef_kick_ms, gsp_phys_gr_beef_kick_ms, uint,
+		   0644);
+MODULE_PARM_DESC(gsp_phys_gr_beef_kick_ms,
+	"Re-ring the work-submit doorbell once this many ms after a beef GL draw launch (0xbeef*) is published if its GPFIFO entry is still unfetched and the releases are unset (default 3; 0 = off)");
+
+static u32 gsp_phys_gr_beef_rearm_ms = 15;
+module_param_named(gsp_phys_gr_beef_rearm_ms, gsp_phys_gr_beef_rearm_ms, uint,
+		   0644);
+MODULE_PARM_DESC(gsp_phys_gr_beef_rearm_ms,
+	"Run the proven extended re-arm (lane-enable + GPFIFO/TSG schedules + doorbell) once this many ms after a beef GL draw launch if the kick did not get its GPFIFO entry fetched (default 15; 0 = off)");
+
+/*
  * r75: mirror the known-good VTG image into the win0 program shadow on the
  * GL draw ring. The +0x900 SPH author runs after the shadow copy and the
  * QMD entry (+0xb00) lies inside that image's SASS; without the mirror the
@@ -347,6 +377,12 @@ static u32 gsp_phys_gr_ro_fast_log;
 static inline bool gsp_phys_gr_ro_family(u32 h)
 {
 	return h == 0x1000013u || (h & 0xffff0000u) == 0xbfef0000u;
+}
+
+/* r1795: the GL draw ring (beef lane) shares the ladder channel/ring. */
+static inline bool gsp_phys_gr_beef_lane(u32 h)
+{
+	return (h & 0xffff0000u) == 0xbeef0000u;
 }
 
 static inline bool gsp_phys_gr_ro_elect_family(u32 h)
@@ -30895,6 +30931,27 @@ static bool gsp_phys_gr_win0_retry_rearm(u32 *qmd,
 }
 
 /*
+ * r1795: has the PBDMA consumed this launch's GPFIFO entry yet? The USERD
+ * GP_GET advancing past the published slot is the engine-fetch witness (the
+ * same read the poll-break log reports); a frozen GP_GET is the parked/
+ * off-runlist class the early kick + re-arm exists for.
+ */
+static bool gsp_phys_gr_entry_fetched(
+	const struct gsp_phys_rmcall_ce_submit *sub)
+{
+	struct gsp_phys_boot_chunk *ud_c =
+		&boot_stage.rmcall_chunks[GSP_PHYS_RMCALL_BUF_USERD];
+	u8 *ud = ud_c->pages ? gsp_phys_chunk_page_va(ud_c, 0) : NULL;
+	u32 usr_gpget;
+
+	if (!ud)
+		return false;
+	usr_gpget = get_unaligned_le32(ud + gsp_phys_rmcall_userd_ctl_off() +
+				       GSP_PHYS_RMCALL_USERD_GPGET_OFF);
+	return usr_gpget != sub->gpget;
+}
+
+/*
  * F4-a: the first poll break, rendered from a noinline helper so its
  * addresses/counter scratch never grow the (already warning-bound) submit
  * frame. The USERD GP_GET/GP_PUT at the break discriminate an engine ack
@@ -34767,6 +34824,7 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	char qmdwin_note[32] = "";
 	bool rearmed = false;
 	bool ddx_kicked = false, ddx_rearmed = false;
+	bool beef_kicked = false, beef_rearmed = false;
 	bool ddx_notify_owe = false;
 	bool ddx_rel_owe = false;
 	u32 attempts = 0;
@@ -40294,6 +40352,47 @@ draw_iab_done:
 				dr = gsp_phys_rmcall_gr_resched_locked(bar0);
 				mutex_unlock(&gsp_phys_rm_lock);
 				pr_info("vgsp-gr: GR-DDX-REARM h=0x%x push=0x%llx at +%ums rc=%d (lane-enable + schedules + doorbell; entry still unfetched)\n",
+					req->h_object, req->push_va, el_ms, dr);
+			}
+		}
+		/*
+		 * r1795: the GL draw ring's copy of the X/DDX early kick +
+		 * extended re-arm (see the gsp_phys_gr_beef_kick_ms comment).
+		 * Measured on the in-game 3D windows: the entry is published
+		 * with a correct e0/e1 into the same ladder ring the DDX train
+		 * just retired from, yet the PBDMA's GP_GET stays frozen and
+		 * pbfetch/PB_HEADER still name the previous block's end; the
+		 * timeout re-arm schedules the channel and the identical entry
+		 * is fetched ~57 ms later. Gate on the engine-fetch witness so
+		 * a fetched block is never preempted mid-execution.
+		 */
+		if (bar0 && gsp_phys_gr_beef_lane(req->h_object) &&
+		    w1 != want_ch && !gsp_phys_gr_entry_fetched(&sub)) {
+			u32 now_us = (u32)ktime_to_us(ktime_get());
+			u32 el_ms = (now_us - poll_start_us) / 1000u;
+
+			if (!beef_kicked && gsp_phys_gr_beef_kick_ms &&
+			    el_ms >= READ_ONCE(gsp_phys_gr_beef_kick_ms)) {
+				u32 rl = (boot_stage.rmcall_token >> 16) & 0x7fu;
+				u32 chid = boot_stage.rmcall_token & 0xfffu;
+				u32 db = ((rl << 16) & 0x7f00000u) |
+					 (chid & 0xfffu);
+
+				beef_kicked = true;
+				wmb();
+				writel(db, bar0 + GSP_PHYS_RMCALL_DOORBELL_OFF);
+				pr_info("vgsp-gr: GR-GL-KICK h=0x%x push=0x%llx at +%ums (doorbell re-rung; entry unfetched, releases unset)\n",
+					req->h_object, req->push_va, el_ms);
+			}
+			if (!beef_rearmed && gsp_phys_gr_beef_rearm_ms &&
+			    el_ms >= READ_ONCE(gsp_phys_gr_beef_rearm_ms)) {
+				int dr;
+
+				beef_rearmed = true;
+				mutex_lock(&gsp_phys_rm_lock);
+				dr = gsp_phys_rmcall_gr_resched_locked(bar0);
+				mutex_unlock(&gsp_phys_rm_lock);
+				pr_info("vgsp-gr: GR-GL-REARM h=0x%x push=0x%llx at +%ums rc=%d (lane-enable + schedules + doorbell; entry still unfetched)\n",
 					req->h_object, req->push_va, el_ms, dr);
 			}
 		}
