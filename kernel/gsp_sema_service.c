@@ -12952,6 +12952,8 @@ module_param_named(sema_gl_chunk_atomic, svc_gl_chunk_atomic, uint, 0644);
 MODULE_PARM_DESC(sema_gl_chunk_atomic,
 	"Refuse a chunked window unless all its slices fit the candidate ring (default 1; 0 = legacy truncation)");
 static u32 svc_gl_chunk_drop_n;
+/* r1799: bounded RING-RECLAIM receipts (see the WINDOW-ATOMIC block). */
+static u32 svc_gl_chunk_reclaim_n;
 
 static u32 svc_gl_chunk_boundary(const u8 *buf, u32 len, u32 start,
 				 u32 at_off, u32 max_words)
@@ -13441,6 +13443,52 @@ static void svc_gl_stream_chunks(struct svc_channel *ch, const u8 *buf,
 			if (!svc_gr_cand_ring[ri].valid ||
 			    svc_gr_cand_ring[ri].offered)
 				free++;
+		/*
+		 * r1799 RING-RECLAIM: the ring fills with captures that were
+		 * placed but never offered (another lane's window hold, or a
+		 * forward path that never requested them). Once all 128 slots
+		 * are valid-and-unoffered every new window - including the
+		 * in-game DRAW window - is dropped whole (vid36a 11:34:43
+		 * `WINDOW-DROPPED ... need=3 free=0`), so the draw never runs
+		 * and the frames stay black. Those unoffered records are
+		 * stale by construction (a window is self-contained and the
+		 * client has long since reused the push); drop the ones older
+		 * than a full frame's budget and keep the newest capture
+		 * instead. Only this capture's own slices are spared.
+		 */
+		if (need > free + 1u) {
+			unsigned long now = jiffies, need_n = need - free - 1u;
+			u32 freed = 0;
+
+			for (ri = 0; ri < SVC_GR_CAND_RING &&
+			     freed < need_n; ri++) {
+				struct svc_gr_cand_rec *e =
+					&svc_gr_cand_ring[ri];
+
+				if (!e->valid || e->offered)
+					continue;
+				if (e->push_va == svc_gr_cand.push_va)
+					continue;
+				if (time_before(now, e->captured_jiffies +
+						msecs_to_jiffies(1000)))
+					continue;
+				e->valid = false;
+				freed++;
+			}
+			if (freed) {
+				free = 0;
+				for (ri = 0; ri < SVC_GR_CAND_RING; ri++)
+					if (!svc_gr_cand_ring[ri].valid ||
+					    svc_gr_cand_ring[ri].offered)
+						free++;
+				svc_gl_chunk_reclaim_n++;
+				if (svc_gl_chunk_reclaim_n <= 32u)
+					pr_info("sema-gl: stream chunks RING-RECLAIM h=0x%x push=0x%llx freed=%u free=%u need=%u (stale unoffered captures dropped for the new window)\n",
+						ch->h_object,
+						svc_gr_cand.push_va, freed,
+						free, need);
+			}
+		}
 		if (need > free + 1u) {
 			svc_gl_chunk_drop_n++;
 			if (svc_gl_chunk_drop_n <= 64u)
