@@ -2140,6 +2140,37 @@ static inline void gsp_phys_rmcall_wait_quantum(void)
 #define GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_D	0x1b0cu
 #define GSP_PHYS_RMCALL_GR_SEM_RELEASE_D		0x10100000u
 
+/*
+ * r1803 3D window release FLUSH_DISABLE.
+ *
+ * The FE semaphore state (r1802: 0x40413c..0x404148) shows a 3D window's
+ * module-semaphore release stuck in the FE's FLUSH_PENDING_WRITES state with
+ * pipeline location WORLD while the context is VALID and the MME is idle:
+ * the release method waits for the world pipeline to flush, the GR FIFO
+ * stays full (0x02021602), and every following window on the engine cannot
+ * decode. The module semaphore is only the host's "this block was walked"
+ * witness - the guest's own release is a separate method - so the release
+ * does not need the pipeline flush at all. Emit the client's FLUSH_DISABLE
+ * bit (clc597.h SET_REPORT_SEMAPHORE_D_FLUSH_DISABLE, bit 2) on the 3D
+ * window release tails so the semaphore write cannot be held by a pending
+ * world-pipeline write. A/B with sema_gl_rel_flush_disable=0 (legacy
+ * 0x10100000 release word).
+ */
+static bool gsp_phys_rmcall_gr_rel_flush_disable = true;
+module_param_named(sema_gl_rel_flush_disable,
+		   gsp_phys_rmcall_gr_rel_flush_disable, bool, 0644);
+MODULE_PARM_DESC(sema_gl_rel_flush_disable,
+	"Emit the 3D window release tail with FLUSH_DISABLE set (client bit 2) so the module completion semaphore is not held by the FE world-pipeline flush (default 1; 0 = legacy 0x10100000 release word)");
+
+static u32 gsp_phys_rmcall_gr_3d_release_d(void)
+{
+	u32 d = GSP_PHYS_RMCALL_GR_SEM_RELEASE_D;
+
+	if (READ_ONCE(gsp_phys_rmcall_gr_rel_flush_disable))
+		d |= 0x4u;	/* NVC597_SET_REPORT_SEMAPHORE_D_FLUSH_DISABLE */
+	return d;
+}
+
 /* LAUNCH_DMA: PIPELINED 1:0=1, FLUSH_ENABLE bit2, SEMAPHORE_TYPE 4:3=
  * RELEASE_ONE_WORD_SEMAPHORE, SRC/DST PITCH bits7/8, SRC/DST TYPE VIRTUAL
  * bits12/13=0 (clc5b5.h:69-108); exactly the UVM user-channel pitch copy
@@ -29281,7 +29312,21 @@ clear_first_done:
 					    sem_payload);
 		p = gsp_phys_rmcall_push_gr_sub(p, 0u,
 					    GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_D,
-					    GSP_PHYS_RMCALL_GR_SEM_RELEASE_D);
+					    gsp_phys_rmcall_gr_3d_release_d());
+		{
+			static u32 rel_d_log;
+
+			if (rel_d_log < 8u) {
+				rel_d_log++;
+				pr_info("vgsp-gr: 3D-REL-D h=0x%x push=0x%llx d=%08x flush_disable=%u sem_va=0x%llx payload=%08x\n",
+					req->h_object,
+					(unsigned long long)req->push_va,
+					gsp_phys_rmcall_gr_3d_release_d(),
+					READ_ONCE(gsp_phys_rmcall_gr_rel_flush_disable) ? 1u : 0u,
+					(unsigned long long)sem_va,
+					sem_payload);
+			}
+		}
 		/*
 		 * r1787: terminate the pushbuffer segment explicitly.
 		 *
@@ -29472,7 +29517,9 @@ clear_first_done:
 					sem_payload);
 	p = gsp_phys_rmcall_push_gr_sub(p, 0u,
 					GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_D,
-					GSP_PHYS_RMCALL_GR_SEM_RELEASE_D);
+					(win3d && win3d_n) ?
+						gsp_phys_rmcall_gr_3d_release_d() :
+						GSP_PHYS_RMCALL_GR_SEM_RELEASE_D);
 	return (u32)(p - pb);
 }
 
