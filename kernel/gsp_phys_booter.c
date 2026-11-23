@@ -16891,22 +16891,37 @@ static u32 *gsp_phys_rmcall_push_gr(u32 *p, u32 method, u32 data)
  * ladder armed, so the release lands in the module semaphore page. Used by
  * stage 4's GR verify and by the debugfs GR re-run trigger; only called when
  * the stage-3 snapshot selected GR0.
+ *
+ * r1807: gr3d=true emits the same release on TURING_A (0xc597)/subchannel 0,
+ * the pair the forwarded 3D window replay binds. Sending the compute class
+ * to a channel that now carries C597 raises the 0xc5c0 illegal-method class
+ * exception instead of executing the probe.
  */
 static u32 gsp_phys_rmcall_build_gr_methods(u32 *pb, u64 sem_va,
-					    u32 sem_payload)
+					    u32 sem_payload, bool gr3d)
 {
 	u32 *p = pb;
+	u32 subch = gr3d ? 0u : GSP_PHYS_RMCALL_GR_SUBCHANNEL;
+	u32 cls = gr3d ? GSP_PHYS_RMCALL_CLASS_GR_3D :
+			 GSP_PHYS_RMCALL_CLASS_COMPUTE;
 
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_SET_OBJECT,
-				    GSP_PHYS_RMCALL_CLASS_COMPUTE);
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_A,
-				    (u32)(sem_va >> 32));
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_B,
-				    (u32)sem_va);
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_C,
-				    sem_payload);
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_D,
-				    GSP_PHYS_RMCALL_GR_SEM_RELEASE_D);
+	p = gsp_phys_rmcall_push_gr_sub(p, subch,
+					GSP_PHYS_RMCALL_GR_SET_OBJECT, cls);
+	p = gsp_phys_rmcall_push_gr_sub(p, subch,
+					GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_A,
+					(u32)(sem_va >> 32));
+	p = gsp_phys_rmcall_push_gr_sub(p, subch,
+					GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_B,
+					(u32)sem_va);
+	p = gsp_phys_rmcall_push_gr_sub(p, subch,
+					GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_C,
+					sem_payload);
+	p = gsp_phys_rmcall_push_gr_sub(p, subch,
+					GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_D,
+					gr3d ? gsp_phys_rmcall_gr_3d_release_d() :
+					       GSP_PHYS_RMCALL_GR_SEM_RELEASE_D);
+	if (gr3d)
+		*p++ = 0xE0000000u;	/* DMA_SEC_OP_END_PB_SEGMENT */
 	return (u32)(p - pb);
 }
 
@@ -17201,7 +17216,7 @@ static int gsp_phys_rmcall_publish_locked(void __iomem *bar0, u64 pb_gpu_va,
 static int gsp_phys_rmcall_ce_submit_off_locked(void __iomem *bar0,
 						u64 src_va, u64 dst_va,
 						u64 sem_va, u32 bytes,
-						u32 sem_payload, bool gr,
+						u32 sem_payload, u32 gr_kind,
 						u32 pb_off,
 						struct gsp_phys_boot_chunk *pb_alt,
 						u64 pb_alt_va,
@@ -17268,9 +17283,10 @@ static int gsp_phys_rmcall_ce_submit_off_locked(void __iomem *bar0,
 	WRITE_ONCE(*(u32 *)gsp_phys_chunk_page_va(sem, 0), 0);
 	wmb();
 
-	if (gr)
+	if (gr_kind)
 		words = gsp_phys_rmcall_build_gr_methods(pb_va, sem_va,
-							 sem_payload);
+							 sem_payload,
+							 gr_kind == 2u);
 	else
 		words = gsp_phys_rmcall_build_methods(pb_va, sem_va, src_va,
 						      dst_va, bytes,
@@ -17289,7 +17305,8 @@ static int gsp_phys_rmcall_ce_submit_locked(void __iomem *bar0, u64 src_va,
 {
 	return gsp_phys_rmcall_ce_submit_off_locked(bar0, src_va, dst_va,
 						    sem_va, bytes, sem_payload,
-						    gr, 0u, NULL, 0, out);
+						    gr ? 1u : 0u, 0u, NULL, 0,
+						    out);
 }
 
 /*
@@ -17368,18 +17385,256 @@ static int gsp_phys_rmcall_gr_resched_locked(void __iomem *bar0);
 static int gsp_phys_rmcall_gr_sem_push_locked(void __iomem *bar0);
 
 /*
+ * r1807 CLASS-AWARE WARM-SEM PROBE + FECS CONTEXT RESTORE.
+ *
+ * Two independent failures kept the r76 3D lane from surviving past the
+ * first stalled draw:
+ *
+ *  1. The warm-sem liveness probe always emitted the TURING_COMPUTE_A
+ *     (0xc5c0) SET_OBJECT on the compute subchannel. Once the forwarded 3D
+ *     windows bind TURING_A (0xc597) on this channel, the compute class
+ *     object is not valid there and the probe itself raises
+ *     "Graphics Exception: Class 0000c5c0, Offset 00000000, Data 0" and
+ *     times out. The probe then declared a live engine wedged, and the
+ *     recovery ladder preempted a perfectly good context.
+ *  2. The park recovery preempted the TSG without ever restoring the
+ *     context it had just parked: FECS_CTXSW_STATUS_FE_0 latched
+ *     CONTEXT_PREEMPTED (0x42) and every later window stalled at method 0.
+ *     The reference flow (gr_context_gk104.c _grForceCtxImageRestore) is
+ *     FECS_CTXSW_MAILBOX_CLEAR(0)=0xc, METHOD_DATA=CURRENT_CTX,
+ *     METHOD_PUSH=WFI_RESTORE (0x2), then poll the mailbox for the 0x4
+ *     success / 0x8 fail bits. vid41 proved that the WFI_RESTORE completes
+ *     (mailbox=0x4) but FE_0 keeps CONTEXT_PREEMPTED, so the ladder now
+ *     follows it with the _grBindCtx BIND_POINTER (0x3, clear 0x30,
+ *     success 0x10 / fail 0x20) to re-establish CURRENT_CTX.
+ *
+ * The probe now rides the class the last forwarded launch bound (C597 on
+ * subchannel 0 for a 3D window, C5C0 subchannel 1 otherwise), and every
+ * bWait preempt is followed by WFI_RESTORE + BIND_POINTER while the FE is
+ * idle. Both have A/B knobs and are bounded (250 ms mailbox per step).
+ *
+ * r1808 measured result (vid45, live parked context, FE_0=0x42):
+ *   FECS-RESTORE/WFI  OK mailbox=0x4   fe0=00000042
+ *   FECS-RESTORE/BIND OK mailbox=0x10  fe0=00000042
+ * Both reference methods complete, but CONTEXT_PREEMPTED is NOT cleared
+ * and the FE FIFO stays stuck (grfifo=14141602). The parked latch is a
+ * consequence of an un-drainable window, not a missing restore: no
+ * context load can become current while the FE cannot retire the stream.
+ * The restore is kept (it is the correct reference recovery and costs
+ * nothing when the FIFO can drain), and the trigger-10 diagnostic
+ * reproduces the measurement on demand. The un-drainable-window wedge
+ * itself is the remaining wall and is NOT addressed here.
+ */
+#define GSP_PHYS_PGRAPH_FECS_METHOD_DATA		0x00409500u
+#define GSP_PHYS_PGRAPH_FECS_METHOD_PUSH		0x00409504u
+#define GSP_PHYS_PGRAPH_FECS_METHOD_PUSH_WFI_RESTORE	0x002u
+#define GSP_PHYS_PGRAPH_FECS_METHOD_PUSH_BIND_POINTER	0x003u
+#define GSP_PHYS_PGRAPH_FECS_CTXSW_MAILBOX0		0x00409800u
+#define GSP_PHYS_PGRAPH_FECS_CTXSW_MAILBOX_CLEAR0	0x00409840u
+#define GSP_PHYS_PGRAPH_FECS_CURRENT_CTX		0x00409b00u
+#define GSP_PHYS_PGRAPH_FECS_NEW_CTX			0x00409b04u
+#define GSP_PHYS_PGRAPH_FECS_CTXSW_STATUS_FE_0		0x00409c00u
+#define GSP_PHYS_PGRAPH_FECS_CTXSW_IDLESTATE		0x00409420u
+#define GSP_PHYS_FECS_FE0_CTXSW_VLD			0x00000002u
+#define GSP_PHYS_FECS_FE0_CONTEXT_PREEMPTED		0x00000040u
+#define GSP_PHYS_FECS_CTX_VALID				0x80000000u
+/*
+ * FECS mailbox completion bits differ per method (gr_context_gk104.c):
+ *   WFI_RESTORE / WFI_SAVE: success bit2 (0x4) / fail bit3 (0x8),
+ *   BIND_POINTER:           success bit4 (0x10) / fail bit5 (0x20),
+ * and the corresponding MAILBOX_CLEAR values are 0xc and 0x30.
+ */
+#define GSP_PHYS_FECS_MB_WFI_OK				0x00000004u
+#define GSP_PHYS_FECS_MB_WFI_FAIL			0x00000008u
+#define GSP_PHYS_FECS_MB_BIND_OK			0x00000010u
+#define GSP_PHYS_FECS_MB_BIND_FAIL			0x00000020u
+#define GSP_PHYS_FECS_CLEAR_WFI				0x0cu
+#define GSP_PHYS_FECS_CLEAR_BIND			0x30u
+#define GSP_PHYS_FECS_RESTORE_POLL_MS			250u
+
+/*
+ * Class of the last forwarded GR launch on the ladder channel. The 3D
+ * window replay emits SET_OBJECT TURING_A on subchannel 0; the compute
+ * lane keeps TURING_COMPUTE_A on subchannel 1. The warm-sem probe must use
+ * the same (subchannel, class) pair or the FE raises an illegal-method
+ * class error instead of executing the release.
+ */
+static bool gsp_phys_gr_last_launch_3d;
+static bool gsp_phys_gr_3d_seen;	/* sticky: a 3D class was ever bound */
+static bool gsp_phys_gr_forward_seen;	/* sticky: a guest launch was built */
+static bool gsp_phys_rmcall_gr_probe_3d = true;
+module_param_named(sema_gr_probe_3d, gsp_phys_rmcall_gr_probe_3d, bool,
+		   0644);
+MODULE_PARM_DESC(sema_gr_probe_3d,
+	"Bind the class of the last forwarded launch for the warm-sem liveness probe (TURING_A 0xc597/subchannel 0 after a 3D window, TURING_COMPUTE_A 0xc5c0/subchannel 1 otherwise; default 1; 0 = legacy compute probe)");
+
+/*
+ * r1808: before the first forwarded 3D window this ladder channel has no
+ * proven TURING_COMPUTE_A class object (mode 35 runs the golden lane
+ * object-less), yet the guest's own QMD launches make the ladder probe
+ * bind 0xc5c0 - every such probe raised "Class 0000c5c0, Offset 00000000,
+ * Data 0" into the guest fault relay (36 of them in vid40) and could only
+ * hurt the guest driver. With this knob (default 1 = skip) the ladder
+ * liveness probe is not spent before a 3D window has bound C597; the
+ * launch ladder simply continues its bounded fresh-entry retries. Stage-4
+ * boot verification and the debugfs trigger still probe normally (they
+ * run before any forwarded launch).
+ */
+static bool gsp_phys_rmcall_gr_probe_skip_pre3d = true;
+module_param_named(sema_gr_probe_skip_pre3d,
+		   gsp_phys_rmcall_gr_probe_skip_pre3d, bool, 0644);
+MODULE_PARM_DESC(sema_gr_probe_skip_pre3d,
+	"Skip the warm-sem liveness probe in the launch ladder until a forwarded 3D window has bound TURING_A (default 1; 0 = probe with TURING_COMPUTE_A as before)");
+
+static bool gsp_phys_gr_fecs_restore_en = true;
+module_param_named(sema_gr_fecs_restore, gsp_phys_gr_fecs_restore_en, bool,
+		   0644);
+MODULE_PARM_DESC(sema_gr_fecs_restore,
+	"After a bWait TSG preempt, issue the FECS WFI_RESTORE + BIND_POINTER for the parked context when FE_0 reads CONTEXT_PREEMPTED (default 1; see the r1808 measurement: both complete but FE_0 stays 0x42 while the FE FIFO is stuck)");
+
+static bool gsp_phys_gr_park_soft = true;
+module_param_named(sema_gr_park_soft, gsp_phys_gr_park_soft, bool, 0644);
+MODULE_PARM_DESC(sema_gr_park_soft,
+	"Park recovery restores an already-preempted context (FE_0 CONTEXT_PREEMPTED) without preempting it again (default 1; 0 = always preempt as before)");
+
+static inline u32 gsp_phys_gr_fecs_fe0(void __iomem *bar0)
+{
+	return bar0 ? ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_CTXSW_STATUS_FE_0) :
+		      0u;
+}
+
+/*
+ * WFI_RESTORE the context the FECS last parked. methodData uses the exact
+ * NV_PGRAPH_PRI_FECS_CURRENT_CTX format (PTR 27:0 in 4 KB units, TARGET
+ * 29:28, VALID 31), so the live CURRENT_CTX value is reused verbatim (the
+ * instance block, not the promoted context image PA). Caller holds
+ * gsp_phys_rm_lock. A method push while the FE is not idle is refused
+ * because a mid-fetch push is the known FECS poison class.
+ */
+static int gsp_phys_gr_fecs_mailbox_push_locked(void __iomem *bar0, u32 md,
+					       u32 method, u32 clear,
+					       u32 ok_bit, u32 fail_bit,
+					       const char *tag)
+{
+	u32 mb = 0;
+	u32 i;
+	int ret = -ETIMEDOUT;
+
+	iowrite32(clear, bar0 + GSP_PHYS_PGRAPH_FECS_CTXSW_MAILBOX_CLEAR0);
+	iowrite32(md, bar0 + GSP_PHYS_PGRAPH_FECS_METHOD_DATA);
+	iowrite32(method, bar0 + GSP_PHYS_PGRAPH_FECS_METHOD_PUSH);
+	for (i = 0; i < GSP_PHYS_FECS_RESTORE_POLL_MS; i++) {
+		mb = ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_CTXSW_MAILBOX0);
+		if (mb & ok_bit) {
+			ret = 0;
+			break;
+		}
+		if (mb & fail_bit) {
+			ret = -EIO;
+			break;
+		}
+		usleep_range(500, 1000);
+	}
+	pr_warn("vgsp-gr: FECS-%s %s md=%08x mailbox=%08x fe0=%08x\n",
+		tag, ret ? (ret == -EIO ? "FAILED" : "TIMEOUT") : "OK",
+		md, mb, gsp_phys_gr_fecs_fe0(bar0));
+	return ret;
+}
+
+static int gsp_phys_gr_fecs_restore_locked(void __iomem *bar0)
+{
+	u32 cur, nw, idle, md;
+	u32 i;
+	int ret;
+
+	if (!bar0)
+		return -EINVAL;
+	idle = ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_CTXSW_IDLESTATE);
+	cur = ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_CURRENT_CTX);
+	nw = ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_NEW_CTX);
+	/*
+	 * r1808: the WFI_RESTORE pointer is the channel INSTANCE BLOCK in the
+	 * NV_PGRAPH_PRI_FECS_CURRENT_CTX format, never the promoted context
+	 * IMAGE PA (the image is reached through the instance block's
+	 * ramchain). vid40's fallback fabricated one from rmcall_ctx_pa and
+	 * the FECS mailbox never completed. If neither live register is
+	 * valid there is nothing to restore: refuse and let the caller
+	 * reschedule.
+	 */
+	if (cur & GSP_PHYS_FECS_CTX_VALID) {
+		md = cur;
+	} else if (nw & GSP_PHYS_FECS_CTX_VALID) {
+		md = nw;
+	} else {
+		pr_warn("vgsp-gr: FECS-RESTORE no valid CURRENT/NEW_CTX (cur=%08x new=%08x fe0=%08x) - no restore\n",
+			cur, nw, gsp_phys_gr_fecs_fe0(bar0));
+		return -EINVAL;
+	}
+	/*
+	 * The FECS only accepts METHOD_PUSH between switches; idle=0xf is
+	 * the fully-idle reading (r1802 FE-STATE). Wait briefly for the
+	 * switch to settle (bounded 50 ms), then refuse rather than push a
+	 * method mid-fetch (the known FECS poison class).
+	 */
+	for (i = 0; i < 50u && (idle & 0xfu) != 0xfu; i++) {
+		usleep_range(500, 1000);
+		idle = ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_CTXSW_IDLESTATE);
+	}
+	if ((idle & 0xfu) != 0xfu) {
+		pr_warn("vgsp-gr: FECS-RESTORE deferred: FE not idle (idle=%08x fe0=%08x cur=%08x)\n",
+			idle, gsp_phys_gr_fecs_fe0(bar0), cur);
+		return -EBUSY;
+	}
+	pr_warn("vgsp-gr: FECS-RESTORE start md=%08x idle=%08x cur=%08x new=%08x fe0=%08x\n",
+		md, idle, cur, nw, gsp_phys_gr_fecs_fe0(bar0));
+	/*
+	 * Step 1 - WFI_RESTORE loads the saved image (the exact reference
+	 * call). vid41/vid45: this returns mailbox bit2 (success) while
+	 * FE_0 keeps CONTEXT_PREEMPTED, so the restore alone does not
+	 * re-establish the parked context.
+	 */
+	ret = gsp_phys_gr_fecs_mailbox_push_locked(bar0, md,
+			GSP_PHYS_PGRAPH_FECS_METHOD_PUSH_WFI_RESTORE,
+			GSP_PHYS_FECS_CLEAR_WFI,
+			GSP_PHYS_FECS_MB_WFI_OK, GSP_PHYS_FECS_MB_WFI_FAIL,
+			"RESTORE/WFI");
+	if (ret)
+		return ret;
+	/*
+	 * Step 2 - BIND_POINTER (_grBindCtx): re-bind the same instance
+	 * block so the FECS re-establishes CURRENT_CTX. Success bit4 /
+	 * fail bit5, clear 0x30. vid45: it completes (0x10) but FE_0 keeps
+	 * 0x42 while the FE FIFO is still stuck - the load cannot become
+	 * current until the stream drains.
+	 */
+	ret = gsp_phys_gr_fecs_mailbox_push_locked(bar0, md,
+			GSP_PHYS_PGRAPH_FECS_METHOD_PUSH_BIND_POINTER,
+			GSP_PHYS_FECS_CLEAR_BIND,
+			GSP_PHYS_FECS_MB_BIND_OK, GSP_PHYS_FECS_MB_BIND_FAIL,
+			"RESTORE/BIND");
+	pr_warn("vgsp-gr: FECS-RESTORE done fe0=%08x (preempted=%u) after WFI+BIND\n",
+		gsp_phys_gr_fecs_fe0(bar0),
+		!!(gsp_phys_gr_fecs_fe0(bar0) &
+		   GSP_PHYS_FECS_FE0_CONTEXT_PREEMPTED));
+	return ret;
+}
+
+/*
  * r445 wedge hard re-arm: the outcome-retry's warm semaphore probe proves the
  * engine refused the channel's proven GR block (the sticky post-dispatch
  * no-store wedge). One bounded recovery attempt instead of an immediate
- * break: force a context save/unload with a bWait TSG preempt, re-run the
+ * break: force a context save/unload with a bWait TSG preempt, restore the
+ * parked context (r1807/r1808 FECS WFI_RESTORE + BIND_POINTER), re-run the
  * mode-35 lane-enable tail + schedules (the m155 extended re-arm), then
- * repeat the warm probe. Caller holds gsp_phys_rm_lock. Returns 0 when the
- * engine executed the probe after the re-arm.
+ * repeat the warm probe.
+ * Caller holds gsp_phys_rm_lock. Returns 0 when the engine executed the
+ * probe after the re-arm.
  */
 static int gsp_phys_gr_wedge_hard_rearm_locked(void __iomem *bar0)
 {
 	u32 pre[2] = { 1u, 0u };	/* bWait=1, bManualTimeout=0 */
 	u32 rpc_result = 0, status = 0;
+	u32 fe0_before = gsp_phys_gr_fecs_fe0(bar0);
 	int ret;
 
 	ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_tsg,
@@ -17387,14 +17642,69 @@ static int gsp_phys_gr_wedge_hard_rearm_locked(void __iomem *bar0)
 			pre, sizeof(pre), sizeof(pre), NULL, 0,
 			&rpc_result, &status,
 			"TSG PREEMPT bWait=1 (r445 wedge hard re-arm)");
-	pr_warn("vgsp-gr: WEDGE-REARM preempt status=0x%x rpc=0x%x ret=%d\n",
-		status, rpc_result, ret);
+	pr_warn("vgsp-gr: WEDGE-REARM preempt status=0x%x rpc=0x%x ret=%d fe0=%08x->%08x\n",
+		status, rpc_result, ret, fe0_before,
+		gsp_phys_gr_fecs_fe0(bar0));
+	/*
+	 * r1807: a bWait preempt parks the context (FE_0 CONTEXT_PREEMPTED)
+	 * and nothing in the ladder used to bring it back. Restore it before
+	 * the reschedule; otherwise every later window dispatches against a
+	 * preempted context and stalls at method 0 (vid39i grfifo=09091602).
+	 */
+	if (READ_ONCE(gsp_phys_gr_fecs_restore_en) && !ret) {
+		u32 fe0 = gsp_phys_gr_fecs_fe0(bar0);
+
+		/*
+		 * Only a CONTEXT_PREEMPTED latch is a parked context. An
+		 * invalid/zero context (fresh lane, or a priv-error reset
+		 * before the first promote) has nothing to restore; the
+		 * preempt+resched below already recovered vid40's poison
+		 * cases, and the fabricated-pointer restore only cost the
+		 * 250 ms mailbox timeout.
+		 */
+		if (fe0 & GSP_PHYS_FECS_FE0_CONTEXT_PREEMPTED) {
+			if (gsp_phys_gr_fecs_restore_locked(bar0))
+				pr_warn("vgsp-gr: WEDGE-REARM context restore failed; rescheduling the parked context anyway\n");
+		}
+	}
 	ret = gsp_phys_rmcall_gr_resched_locked(bar0);
-	pr_warn("vgsp-gr: WEDGE-REARM resched ret=%d\n", ret);
+	pr_warn("vgsp-gr: WEDGE-REARM resched ret=%d (fe0=%08x)\n", ret,
+		gsp_phys_gr_fecs_fe0(bar0));
 	ret = gsp_phys_rmcall_gr_sem_push_locked(bar0);
-	pr_warn("vgsp-gr: WEDGE-REARM probe rc=%d (engine %s after re-arm)\n",
-		ret, ret ? "still wedged" : "ALIVE");
+	pr_warn("vgsp-gr: WEDGE-REARM probe rc=%d (engine %s after re-arm, fe0=%08x)\n",
+		ret, ret ? "still wedged" : "ALIVE",
+		gsp_phys_gr_fecs_fe0(bar0));
 	return ret;
+}
+
+/*
+ * r1807 park recovery: a context the FECS already parked (FE_0
+ * CONTEXT_PREEMPTED) must be restored, not preempted again - the preempt
+ * cannot save a context the FE is stuck on and only re-asserts 0x42. Any
+ * other park class takes the hard preempt, which now restores the context
+ * before the reschedule. Bounded: one soft probe plus the hard re-arm.
+ */
+static int gsp_phys_gr_park_recover_locked(void __iomem *bar0)
+{
+	u32 fe0 = gsp_phys_gr_fecs_fe0(bar0);
+	int ret;
+
+	if (READ_ONCE(gsp_phys_gr_park_soft) &&
+	    (fe0 & GSP_PHYS_FECS_FE0_CONTEXT_PREEMPTED)) {
+		pr_warn("vgsp-gr: PARK-SOFT FE context preempted (fe0=%08x) - WFI_RESTORE, no preempt\n",
+			fe0);
+		if (!gsp_phys_gr_fecs_restore_locked(bar0)) {
+			ret = gsp_phys_rmcall_gr_resched_locked(bar0);
+			if (!ret) {
+				ret = gsp_phys_rmcall_gr_sem_push_locked(bar0);
+				pr_warn("vgsp-gr: PARK-SOFT probe rc=%d after restore+resched (fe0=%08x)\n",
+					ret, gsp_phys_gr_fecs_fe0(bar0));
+				if (!ret)
+					return 0;
+			}
+		}
+	}
+	return gsp_phys_gr_wedge_hard_rearm_locked(bar0);
 }
 
 static int gsp_phys_rmcall_gr_sem_push_locked(void __iomem *bar0)
@@ -17423,12 +17733,28 @@ static int gsp_phys_rmcall_gr_sem_push_locked(void __iomem *bar0)
 	 * own PTE-planted page (VA_GR_PROBE, small-PT slot 0x10a); when that
 	 * plant is unavailable the probe falls back to 0x800 as before.
 	 */
+	/*
+	 * r1808: no class object is ours to bind before the first 3D window
+	 * on a guest-driven ladder (mode 35 is object-less), so a compute
+	 * probe can only raise the 0xc5c0 class exception into the guest.
+	 * Skip it; the ladder's bounded fresh-entry retries still run.
+	 */
+	if (READ_ONCE(gsp_phys_gr_forward_seen) &&
+	    !READ_ONCE(gsp_phys_gr_3d_seen) &&
+	    READ_ONCE(gsp_phys_rmcall_gr_probe_skip_pre3d)) {
+		pr_info_ratelimited("vgsp-gr: WARM-SEM probe skipped (no 3D class bound yet)\n");
+		return -EOPNOTSUPP;
+	}
 	ret = gsp_phys_rmcall_ce_submit_off_locked(bar0,
 					       GSP_PHYS_RMCALL_VA_SRC,
 					       GSP_PHYS_RMCALL_VA_DST,
 					       GSP_PHYS_RMCALL_VA_SEM,
 					       GSP_PHYS_RMCALL_COPY_SIZE,
-					       GSP_PHYS_RMCALL_SEM_PAYLOAD, true,
+					       GSP_PHYS_RMCALL_SEM_PAYLOAD,
+					       (READ_ONCE(gsp_phys_rmcall_gr_probe_3d) &&
+						(READ_ONCE(gsp_phys_gr_last_launch_3d) ||
+						 READ_ONCE(gsp_phys_gr_3d_seen))) ?
+							2u : 1u,
 					       boot_stage.rmcall_gr_probe.pages ?
 						0u : 0x800u,
 					       boot_stage.rmcall_gr_probe.pages ?
@@ -25418,6 +25744,9 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 	int qmdvirt = gsp_phys_rmcall_gr_qmdvirt_value();
 	int two_step = gsp_phys_rmcall_gr_pcas_two_step_value();
 
+	/* r1808: from here on the ladder carries guest-driven launches. */
+	WRITE_ONCE(gsp_phys_gr_forward_seen, true);
+
 	/*
 	 * CONT.569: data-led window trim. The client's first GL push can
 	 * begin with its constant/vertex data block ahead of the method
@@ -25506,6 +25835,9 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 	 */
 	if (gsp_phys_rmcall_gr_3d && req && win3d && win3d_n &&
 	    win3d_n + 2u + 3u + 8u <= GSP_PHYS_RMCALL_GR_METHOD_WORDS) {
+		/* r1807/r1808: this launch binds TURING_A on subchannel 0. */
+		WRITE_ONCE(gsp_phys_gr_last_launch_3d, true);
+		WRITE_ONCE(gsp_phys_gr_3d_seen, true);
 		/*
 		 * SESSION 153-CONTINUED-53: MME context-setup prelude (see the
 		 * sema_gl_mme_prelude knob above). Preplay the captured client
@@ -29541,6 +29873,9 @@ clear_first_done:
 		}
 		return (u32)(p - pb);
 	}
+
+	/* r1807: the compute branch below keeps TURING_COMPUTE_A bound. */
+	WRITE_ONCE(gsp_phys_gr_last_launch_3d, false);
 
 	/*
 	 * r425 A/B: with gsp_phys_rmcall_gr_init_once the compute init preamble
@@ -41187,18 +41522,31 @@ draw_iab_done:
 				 * recovery (see the sema_gr_park_recover
 				 * knob). A wedged probe on a poison-free,
 				 * trap-free front-end is the r1311-r1313
-				 * park class: the context is gone and only a
-				 * context reload brings it back. One bounded
-				 * hard re-arm per launch; ALIVE afterwards
+				 * park class. r1807 runs the soft order
+				 * first (restore a parked context and/or
+				 * reschedule WITHOUT a preempt) because the
+				 * preempt itself parks a valid context and
+				 * left FE_0=0x42 (vid39i). One bounded
+				 * recovery per launch; ALIVE afterwards
 				 * resumes the fresh-entry retries.
 				 */
+				if (sp_ret == -EOPNOTSUPP) {
+					/*
+					 * r1808: no probe was sent (no 3D
+					 * class bound yet). Unknown is not
+					 * wedged: keep the bounded
+					 * fresh-entry retries, never preempt.
+					 */
+					pr_info("vgsp-gr: timeout ladder: warm sem probe skipped (no class bound) - continuing fresh-entry retries\n");
+					goto sem_gate_done;
+				}
 				if (sp_ret && bar0 &&
 				    READ_ONCE(gsp_phys_gr_park_recover)) {
 					static u32 park_rec_n;
 
 					mutex_lock(&gsp_phys_rm_lock);
 					sp_ret =
-						gsp_phys_gr_wedge_hard_rearm_locked(bar0);
+						gsp_phys_gr_park_recover_locked(bar0);
 					mutex_unlock(&gsp_phys_rm_lock);
 					park_rec_n++;
 					if (!sp_ret) {
@@ -41269,6 +41617,8 @@ draw_iab_done:
 					break;
 				}
 				pr_info("vgsp-gr: timeout ladder: warm sem ALIVE - continuing fresh-entry retries\n");
+sem_gate_done:
+				;
 			}
 			/*
 			 * The re-arm above only replays the schedule verbs; if the
@@ -44937,6 +45287,29 @@ static ssize_t gsp_phys_rm_call_write(struct file *file,
 		ret = gsp_phys_rmcall_gr_sem_rerun(bar0);
 		pr_info("vgsp-boot: gsp-phys-rm-call: trigger 9 returned %d (GR semaphore re-run; WPR2 untouched)\n",
 			ret);
+		return len;
+	}
+
+	/*
+	 * r1808 trigger 10: exercise the exact park recovery end to end on
+	 * the current ladder context - the same helper the launch timeout
+	 * ladder calls. Diagnostic only: on a healthy context it runs the
+	 * bWait TSG preempt, WFI_RESTORE, BIND_POINTER, reschedule and
+	 * warm probe, and logs FE_0 before/after so the 0x42 -> valid
+	 * transition is measurable without waiting for a stochastic stall.
+	 * Development-only bring-up tool: never call it under a live guest
+	 * workload (it preempts the shared TSG).
+	 */
+	if (value == 10) {
+		u32 fe0_before = gsp_phys_gr_fecs_fe0(bar0);
+
+		mutex_lock(&gsp_phys_rm_lock);
+		ret = gsp_phys_gr_park_recover_locked(bar0);
+		mutex_unlock(&gsp_phys_rm_lock);
+		pr_info("vgsp-boot: gsp-phys-rm-call: trigger 10 park-recover ret=%d fe0=%08x->%08x ctx=%08x/%08x (WPR2 untouched)\n",
+			ret, fe0_before, gsp_phys_gr_fecs_fe0(bar0),
+			ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_CURRENT_CTX),
+			ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_NEW_CTX));
 		return len;
 	}
 
