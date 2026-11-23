@@ -12374,7 +12374,8 @@ static void svc_gl_scan_window(u32 start, u32 end, const u8 *buf, u32 len,
 
 		memcpy(&hdr, buf + o, 4);
 		op = (hdr >> 29) & 0x7;
-		count = (hdr >> 16) & 0xfff;
+		/* r1798: 13-bit method count (see svc_gl_chunk_boundary). */
+		count = (hdr >> 16) & 0x1fff;
 		subch = (hdr >> 13) & 0x7;
 		addr = (hdr & 0x1fff) << 2;
 		if ((op == 1 || op == 3 || op == 5) && count &&
@@ -12964,14 +12965,27 @@ static u32 svc_gl_chunk_boundary(const u8 *buf, u32 len, u32 start,
 
 		memcpy(&hdr, buf + off, 4);
 		op = (hdr >> 29) & 0x7;
-		cnt = (hdr >> 16) & 0xfff;
+		/*
+		 * r1798: the pushbuffer method count is bits 28:16 (13 bits,
+		 * NVA06F_DMA_METHOD_COUNT); the old 12-bit mask truncated a
+		 * count >= 4096 to its low 12 bits, so a 4352-word data run
+		 * (the client's shader/data block) looked like a 256-word
+		 * method run. The chunk then ended *inside* that run, the
+		 * PBDMA consumed the rest of the emitted block as run data
+		 * and walked the following MME pack words as method headers
+		 * (vid35d 11:01:45 `trap=00001528`, `past[437]` = macro IR).
+		 * With the real 13-bit count the run cannot fit the window
+		 * and the boundary stops *before* it (safe truncation), so
+		 * every chunk ends on a complete FIFO run.
+		 */
+		cnt = (hdr >> 16) & 0x1fff;
 		if (op == 4 || op == 7 || !cnt)
 			nxt = off + 4;
-		else if ((op == 1 || op == 3 || op == 5) && cnt <= 0xfff &&
+		else if ((op == 1 || op == 3 || op == 5) &&
 			 off + 4 + cnt * 4u <= len &&
 			 off + 4 + cnt * 4u <= at_off)
 			nxt = off + 4 + cnt * 4u;
-		else if ((op == 1 || op == 3 || op == 5) && cnt <= 0xfff &&
+		else if ((op == 1 || op == 3 || op == 5) &&
 			 off + 4 + cnt * 4u > at_off)
 			/*
 			 * SESSION 153-CONTINUED-45: a run whose data the
@@ -13061,7 +13075,8 @@ static bool svc_gl_window_has_mme_upload(const u8 *buf, u32 start_off,
 
 		memcpy(&hdr, buf + off, 4);
 		op = (hdr >> 29) & 7u;
-		cnt = (hdr >> 16) & 0xfffu;
+		/* r1798: 13-bit method count (see svc_gl_chunk_boundary). */
+		cnt = (hdr >> 16) & 0x1fffu;
 		m0 = (hdr & 0xfffu) << 2;
 		if ((m0 == 0x114u || m0 == 0x118u) &&
 		    (op <= 3u || op == 5u))
