@@ -20237,16 +20237,49 @@ static bool gsp_phys_gr_draw_iab_author_vb(const struct gsp_phys_gr_submit *req,
 	u32 blen = words * 4u;
 	const struct gsp_phys_gr_page *pg = NULL;
 	u64 fam, dst;
-	u32 i, pi;
+	u32 i, pi, off = GSP_PHYS_DRAW_IAB_VB_OFF;
 
 	if (!req || !req->prog_va || !base_out || !size_out || !subst_out)
 		return false;
 	if (full)
 		blen += GSP_PHYS_DRAW_IAB_VB_PAD;
 	fam = req->prog_va & ~(u64)(GSP_PHYS_PAGE_SIZE - 1);
-	dst = fam + GSP_PHYS_DRAW_IAB_VB_OFF;
-	if (GSP_PHYS_DRAW_IAB_VB_OFF + blen > GSP_PHYS_PAGE_SIZE)
-		return false;
+	/*
+	 * r1792 VB-PLACE: slide the authored block past a client inline
+	 * record that covers the preferred +0x400 slot. The in-game GZDoom
+	 * program page carries a 640 B upload at family+0x200 (SPH + SASS)
+	 * that ends at +0x480, so +0x400 is legitimately occupied and the
+	 * old fail-closed path left the synthetic DRAW_IAB with no vertex
+	 * stream (MME-DRAW-IAB-NOVB) and the draw CALL held as a stub. The
+	 * first 16 B aligned free run of the same family page is just as
+	 * engine-visible and never clobbers the client's program; fail
+	 * closed only when no run fits.
+	 */
+	for (;;) {
+		u64 end = (u64)off + blen;
+		u32 adv = 0;
+
+		if (end > GSP_PHYS_PAGE_SIZE)
+			return false;
+		for (i = 0; i < req->n_inl; i++) {
+			const struct gsp_phys_gr_inline *inl = &req->inl[i];
+			u64 io, ie;
+
+			if ((inl->dst_va &
+			     ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) != fam)
+				continue;
+			io = inl->dst_va & (GSP_PHYS_PAGE_SIZE - 1);
+			ie = io + inl->len;
+			if (io < end && (u64)off < ie) {
+				adv = (u32)(ie + 15u) & ~15u;
+				break;
+			}
+		}
+		if (!adv)
+			break;
+		off = adv;
+	}
+	dst = fam + off;
 	for (i = 0; i < GSP_PHYS_VS_COUNT; i++) {
 		u32 v = i % 3u;
 		u32 x = (v == 1u) ? 0x40400000u : 0xbf800000u; /* +3.0 / -1.0 */
@@ -20279,21 +20312,9 @@ static bool gsp_phys_gr_draw_iab_author_vb(const struct gsp_phys_gr_submit *req,
 	}
 	if (!pg)
 		return false;
-	for (i = 0; i < req->n_inl; i++) {
-		const struct gsp_phys_gr_inline *inl = &req->inl[i];
-		u64 io, ie;
-
-		if ((inl->dst_va & ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) != fam)
-			continue;
-		io = inl->dst_va & (GSP_PHYS_PAGE_SIZE - 1);
-		ie = io + inl->len;
-		if (io < GSP_PHYS_DRAW_IAB_VB_OFF + blen &&
-		    GSP_PHYS_DRAW_IAB_VB_OFF < ie)
-			return false;
-	}
 	if (!pfn_valid((unsigned long)(pg->hpa >> PAGE_SHIFT)))
 		return false;
-	memcpy((u8 *)__va(pg->hpa) + GSP_PHYS_DRAW_IAB_VB_OFF, blk, blen);
+	memcpy((u8 *)__va(pg->hpa) + off, blk, blen);
 	dma_wmb();
 	*base_out = dst;
 	*size_out = blen;
@@ -24847,6 +24868,16 @@ MODULE_PARM_DESC(sema_gl_block_dump,
 	"Dump the next N emitted 3D STREAM replay blocks in full (default 0)");
 static unsigned gsp_phys_gr_block_dump_n;
 
+/*
+ * r1792 PACK-DEFER verdict: the r1786 pack gate dropped this launch's
+ * client 3D window (the pack was partial at entry or stayed partial after
+ * this launch's own emission). The launch still runs as the pack-advancing
+ * load-only carrier, but it must not be reported as the window's
+ * completion: the sema service re-arms the captured draw and retries it
+ * once the pack is resident. Reset per submit, published in the result.
+ */
+static bool gsp_phys_gr_last_window_deferred;
+
 static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 					   const struct gsp_phys_gr_submit *req,
 					   const u32 *qmd, u64 qmd_va,
@@ -27092,6 +27123,15 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 			if (!mme_load_only) {
 				static u32 pack_gate_log;
 
+				/*
+				 * r1792: a real client window was dropped (the
+				 * gate itself caused it). Publish the deferral
+				 * verdict so the sema service keeps the draw
+				 * and re-offers it after the pack is resident
+				 * instead of completing the client from this
+				 * windowless carrier.
+				 */
+				gsp_phys_gr_last_window_deferred = true;
 				pack_gate_log++;
 				if (pack_gate_log <= 16u)
 					pr_info("vgsp-gr: MME-PACK-GATE h=0x%x off=%u pack_done_gen=%u window=%u dropped (packed program partial; continuation/next launch) push=0x%llx\n",
@@ -34607,6 +34647,7 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	 * report read exactly this launch's set (single-inflight, statics).
 	 */
 	gsp_phys_gr_wit_reset();
+	WRITE_ONCE(gsp_phys_gr_last_window_deferred, false);
 	const u32 *win3d = NULL;
 	u32 win3d_n = 0;
 	/*
@@ -42076,6 +42117,8 @@ out:
 		out->qmd_rel_redirected = qmd_rel_redirected;
 		out->ddx_notify_owe = ddx_notify_owe;
 		out->ddx_rel_owe = ddx_rel_owe;
+		out->window_deferred =
+			READ_ONCE(gsp_phys_gr_last_window_deferred);
 	}
 	return ret;
 }

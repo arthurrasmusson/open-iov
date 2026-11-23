@@ -43512,6 +43512,15 @@ struct svc_fwd_req {
 	 * outcome/software-release paths never touch it.
 	 */
 	bool gr_release;
+	/*
+	 * r1792 PACK-DEFER: the backend ran this request as a pack-advancing
+	 * load-only carrier because the split MME pack was still partial, so
+	 * its 3D window did not execute. The outcome is NOT the client's
+	 * frame completion: the captured draw is re-armed and retried (the
+	 * existing MISS-RETRY machinery) and the releases stay unauthored
+	 * until the retried launch runs the window for real.
+	 */
+	bool gr_window_deferred;
 	bool gr_bridge_done;
 	bool gr_page_overflow;
 	/*
@@ -43661,6 +43670,13 @@ static struct svc_fwd_req svc_fwd_req;
  * never resolves cannot hang the client. Service-thread only.
  */
 #define SVC_GR_MISSRE_INT_MS	1500u
+/*
+ * r1792 PACK-DEFER: a window kept back only while the MME pack reloads has
+ * a much shorter natural latency than an unresolved pin page - each retry
+ * launches a pack-advancing carrier, so a 250 ms cadence walks the 2805-word
+ * pack to completion in well under a second instead of one part per 1.5 s.
+ */
+#define SVC_GR_PACKRE_INT_MS	250u
 #define SVC_GR_MISSRE_DEAD_MS	55000u
 #define SVC_GR_MISSRE_MAX_TRIES	64u
 static struct {
@@ -43668,6 +43684,7 @@ static struct {
 	u64 push_va;
 	u32 h_object;
 	u32 tries;
+	u32 int_ms;	/* retry cadence for this episode */
 	unsigned long first_at;
 	unsigned long last_try;
 } svc_gr_missre;
@@ -43720,6 +43737,8 @@ static bool svc_gr_missre_arm(const struct svc_fwd_rel *rel, u8 nrel)
 		svc_gr_missre.h_object = svc_fwd_req.gr_h_object;
 		svc_gr_missre.tries = 0;
 		svc_gr_missre.first_at = now;
+		svc_gr_missre.int_ms = svc_fwd_req.gr_window_deferred ?
+			SVC_GR_PACKRE_INT_MS : SVC_GR_MISSRE_INT_MS;
 	}
 	if (svc_gr_missre.tries >= SVC_GR_MISSRE_MAX_TRIES ||
 	    time_after(now, svc_gr_missre.first_at +
@@ -43820,7 +43839,7 @@ static void svc_gr_missre_tick(struct nv_vgpu_device *vgpu,
 	    svc_gr_missre.h_object != ch->h_object ||
 	    !gsp_phys_gr_forward_enabled() ||
 	    !time_after_eq(jiffies, svc_gr_missre.last_try +
-			   msecs_to_jiffies(SVC_GR_MISSRE_INT_MS)))
+			   msecs_to_jiffies(svc_gr_missre.int_ms)))
 		return;
 	if (svc_gr_missre.tries >= SVC_GR_MISSRE_MAX_TRIES ||
 	    time_after(jiffies, svc_gr_missre.first_at +
@@ -45647,6 +45666,23 @@ static void svc_fwd_outcome_check(struct nv_vgpu_device *vgpu)
 				svc_fwd_req.gr_push_va, (unsigned)pn);
 		}
 	}
+	/*
+	 * r1792 PACK-DEFER: the backend ran a pack-advancing load-only
+	 * carrier; this request's window never executed. Keep the captured
+	 * draw alive through the same re-arm/retry machinery the MISS-ABORT
+	 * path uses (the entry is consumed, the park table carries the
+	 * releases, the retry tick re-offers the draw). The retried launch
+	 * runs the window once the MME pack is resident and only then
+	 * completes the client. An expired episode falls through to the
+	 * historical software completion so the client can never hang on it.
+	 */
+	if (svc_fwd_req.gr_window_deferred) {
+		if (svc_gr_missre_arm(NULL, 0)) {
+			svc_fwd_req.gr_swrel_done = true;
+			return;
+		}
+		svc_fwd_req.gr_rel_unobserved = true;
+	}
 	if (svc_fwd_req.hw_rc == 0) {
 		svc_gr_missre_done();
 		if (!svc_fwd_req.gr_rel_unobserved &&
@@ -46021,7 +46057,8 @@ static void svc_fwd_hold_expire_check(struct nv_vgpu_device *vgpu,
 	 * below.
 	 */
 	if (done && svc_fwd_req.gr &&
-	    svc_fwd_req.hw_rc == GSP_PHYS_GR_RC_MISSABORT &&
+	    (svc_fwd_req.hw_rc == GSP_PHYS_GR_RC_MISSABORT ||
+	     svc_fwd_req.gr_window_deferred) &&
 	    svc_gr_missre_arm(svc_fwd_hold.rel, svc_fwd_hold.nrel)) {
 		svc_fwd_req.gr_swrel_done = true;
 		svc_fwd_hold_clear();
@@ -46124,7 +46161,8 @@ static bool svc_fwd_hold_poll(struct nv_vgpu_device *vgpu,
 
 	if (!done && !expired && !aborted)
 		return false;
-	if (done && svc_fwd_req.hw_rc == 0) {
+	if (done && svc_fwd_req.hw_rc == 0 &&
+	    !svc_fwd_req.gr_window_deferred) {
 		svc_gr_missre_done();
 		/*
 		 * CONT.408: a successful forwarded GR launch - including the
@@ -46188,7 +46226,8 @@ static bool svc_fwd_hold_poll(struct nv_vgpu_device *vgpu,
 			svc.fwd_rel_applied++;
 		}
 	} else if (done && svc_fwd_req.gr &&
-		   svc_fwd_req.hw_rc == GSP_PHYS_GR_RC_MISSABORT &&
+		   (svc_fwd_req.hw_rc == GSP_PHYS_GR_RC_MISSABORT ||
+		    svc_fwd_req.gr_window_deferred) &&
 		   svc_gr_missre_arm(svc_fwd_hold.rel, svc_fwd_hold.nrel)) {
 		/*
 		 * SESSION 153-CONTINUED-61: the launch aborted pre-doorbell
@@ -46262,7 +46301,8 @@ static bool svc_fwd_hold_poll(struct nv_vgpu_device *vgpu,
 	 * so author it forward-only here as well. No-op when the word already
 	 * carries the payload (success path with a resolved release page).
 	 */
-	if (done && svc_fwd_req.hw_rc == 0)
+	if (done && svc_fwd_req.hw_rc == 0 &&
+	    !svc_fwd_req.gr_window_deferred)
 		svc_fwd_hold_gr_release(hv, ch);
 	/* Mirror the normal consume tail for the held entry. */
 	svc_replay_note(ch, idx, put);
@@ -46857,6 +46897,18 @@ static void svc_fwd_gr_work(void)
 	hw_rc = gsp_phys_backend_guest_gr_submit(&gs, &cp);
 	svc_fwd_req.gr_ddx_notify = cp.ddx_notify_owe;
 	svc_fwd_req.gr_ddx_rel = cp.ddx_rel_owe;
+	svc_fwd_req.gr_window_deferred = cp.window_deferred;
+	if (cp.window_deferred && !svc_fwd_req.gr_synthetic) {
+		static u32 pack_defer_log;
+
+		if (pack_defer_log < 64u) {
+			pack_defer_log++;
+			pr_info("vgsp-work: GR WINDOW-DEFER h=0x%x push=0x%llx window=%u (MME pack still partial; draw kept for retry, releases held)\n",
+				svc_fwd_req.gr_h_object,
+				svc_fwd_req.gr_push_va,
+				svc_fwd_req.gr_stream_n);
+		}
+	}
 	/*
 	 * r420b: the backend redirected the launch's QMD release0 to the
 	 * module semaphore (rel_mod=1 or no targetable guest release page), so

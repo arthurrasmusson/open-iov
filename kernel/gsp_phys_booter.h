@@ -313,6 +313,15 @@ struct gsp_phys_backend_copy_result {
 	 * gsp_phys_gr_ddx_rel_auth.
 	 */
 	bool ddx_rel_owe;
+	/*
+	 * r1792 PACK-DEFER: the launch was a real client 3D window whose
+	 * window the r1786 pack gate dropped because the split MME pack was
+	 * still partial. The launch itself ran as a pack-advancing load-only
+	 * carrier; the caller must NOT complete the client from it - the
+	 * window still owes an engine execution once the pack is resident.
+	 * The sema service re-arms the same captured draw and retries.
+	 */
+	bool window_deferred;
 };
 
 int gsp_phys_backend_guest_ce_copy_ex(u64 src_hpa, u32 src_off, u64 dst_hpa,
