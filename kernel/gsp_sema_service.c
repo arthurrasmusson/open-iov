@@ -43963,8 +43963,74 @@ static bool svc_gr_missre_arm(const struct svc_fwd_rel *rel, u8 nrel)
 			break;
 		}
 	}
-	if (!c)
-		return false;	/* ring full: fall back historically */
+	/*
+	 * r1796 PACK-DEFER-RECLAIM: the r1792 deferral must never lose the
+	 * draw to a full candidate ring. Measured (vid33d, 01:35:17): the
+	 * draw window was deferred (`GR WINDOW-DEFER ... kept for retry`) and
+	 * this arm then found every one of the 128 slots valid-and-unoffered
+	 * (the DDX rebuild hold piles captures up), returned false WITHOUT
+	 * clearing the episode, and the caller's `hw_rc == 0` edge called
+	 * svc_gr_missre_done(): the log said `MISS-RETRY converged ... tries=0`
+	 * and the client's release was software-completed without the window
+	 * ever running. Reclaim the OLDEST consumed record (offered, i.e. the
+	 * entry was already walked and this slot is history; the capture path
+	 * reuses those slots too) so the deferred draw always has a slot. The
+	 * reclaim prefers a different push VA so a same-launch history record
+	 * is not the first choice. Bounded log on the first reclaim per boot.
+	 */
+	if (!c) {
+		u32 ri, best = SVC_GR_CAND_RING;
+		u64 best_order = ~0ull;
+		static u32 reclaim_log;
+
+		for (ri = 0; ri < SVC_GR_CAND_RING; ri++) {
+			struct svc_gr_cand_rec *cc = &svc_gr_cand_ring[ri];
+
+			if (!cc->valid || !cc->offered)
+				continue;
+			if (cc->push_va == svc_fwd_req.gr_push_va &&
+			    cc->h_object == svc_fwd_req.gr_h_object)
+				continue;
+			if (cc->order < best_order) {
+				best_order = cc->order;
+				best = ri;
+			}
+		}
+		if (best == SVC_GR_CAND_RING) {
+			/* Only same-launch history left: reuse the oldest. */
+			for (ri = 0; ri < SVC_GR_CAND_RING; ri++) {
+				struct svc_gr_cand_rec *cc =
+					&svc_gr_cand_ring[ri];
+
+				if (cc->valid && cc->offered &&
+				    cc->order < best_order) {
+					best_order = cc->order;
+					best = ri;
+				}
+			}
+		}
+		if (best < SVC_GR_CAND_RING) {
+			c = &svc_gr_cand_ring[best];
+			reclaim_log++;
+			if (reclaim_log <= 8u)
+				pr_info("vgsp-gr: MISS-RETRY reclaim slot=%u old_push=0x%llx (ring full; oldest consumed record reused for the deferred draw push=0x%llx)\n",
+					best, c->push_va,
+					svc_fwd_req.gr_push_va);
+		}
+	}
+	if (!c) {
+		/* No consumed history either: report and clear the episode so
+		 * no later success edge can declare a false convergence. */
+		svc_gr_missre_exp_n++;
+		if (svc_gr_missre_log < 96) {
+			svc_gr_missre_log++;
+			pr_warn("vgsp-gr: MISS-RETRY arm-fail push=0x%llx h=0x%x reason=ring-full-all-live (no free or consumed slot; falling back)\n",
+				svc_fwd_req.gr_push_va,
+				svc_fwd_req.gr_h_object);
+		}
+		svc_gr_missre.active = false;
+		return false;
+	}
 	memset(c, 0, sizeof(*c));
 	c->valid = true;
 	c->offered = false;
@@ -45870,7 +45936,15 @@ static void svc_fwd_outcome_check(struct nv_vgpu_device *vgpu)
 		}
 		svc_fwd_req.gr_rel_unobserved = true;
 	}
-	if (svc_fwd_req.hw_rc == 0) {
+	/*
+	 * r1796: a deferred request must never converge the retry episode on
+	 * its pack carrier's rc=0 - the window did not run. The r1792 arm
+	 * could fail (full ring) and leave the episode active; the success
+	 * edge then logged `MISS-RETRY converged ... tries=0` and completed
+	 * the client from a windowless carrier (vid33d 01:35:18). Only a
+	 * non-deferred success is a real launch of this request.
+	 */
+	if (svc_fwd_req.hw_rc == 0 && !svc_fwd_req.gr_window_deferred) {
 		svc_gr_missre_done();
 		if (!svc_fwd_req.gr_rel_unobserved &&
 		    !svc_fwd_req.gr_ddx_notify) {

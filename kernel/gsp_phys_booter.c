@@ -16910,6 +16910,28 @@ static int gsp_phys_rmcall_publish_lane_locked(void __iomem *bar0,
 	WRITE_ONCE(gsp_phys_fault_submit_epoch, READ_ONCE(gsp_phys_fault_epoch));
 	wmb();
 	writel(doorbell, bar0 + GSP_PHYS_RMCALL_DOORBELL_OFF);
+	/*
+	 * r1796 FETCH-MODEL receipt: the exact entry the model selected and
+	 * queued - slot chosen from the engine's USERD GP_GET (not the raw
+	 * client GP_PUT), the two entry words as written, the block VA/words
+	 * the PBDMA will walk, and the USERD control offset in force. Bounded;
+	 * this is the line to compare against WINPROBE's PB_FETCH.
+	 */
+	{
+		static u32 pub_log;
+
+		if (out && pub_log < 512u) {
+			pub_log++;
+			pr_info("vgsp-gr: GFX-PUB %s slot=%u usr_gpput=%u usr_gpget=%u ctl_off=0x%x e0=%08x e1=%08x block_va=0x%llx words=%u pb_dma=0x%llx db=0x%x ring=%08x %08x\n",
+				lane->tag, slot, gpput, gpget,
+				gsp_phys_rmcall_userd_ctl_off(), e0, e1,
+				pb_gpu_va, words,
+				(u64)gsp_phys_chunk_page_dma(lane->pb, 0),
+				doorbell,
+				get_unaligned_le32((u8 *)ring_va + slot * 8),
+				get_unaligned_le32((u8 *)ring_va + slot * 8 + 4));
+		}
+	}
 
 	if (out) {
 		out->words = words;
@@ -30952,6 +30974,46 @@ static bool gsp_phys_gr_entry_fetched(
 }
 
 /*
+ * r1796 FETCH-MODEL: one line with the ladder PBDMA's own progress
+ * registers beside the host USERD counter. NV_PPBDMA_GP_PUT 0x40000,
+ * GP_GET 0x40014, GP_FETCH 0x40050 (entry index the PBDMA fetched) and
+ * PB_FETCH 0x40054 (GPU VA of the next method word) name where the walk
+ * really is: PB_FETCH == 0x101000 + words*4 (or the 0x10a028 probe end)
+ * with GP_FETCH == the entry we published is the "fetched and idle"
+ * state, not a stall on the client push.
+ */
+static noinline void gsp_phys_gr_pbdma_p0_log(const char *tag, u32 h_object,
+					      u32 slot)
+{
+	void __iomem *bar0 = gsp_phys_gpu_bar0();
+	static u32 p0_log;
+	u64 fetch64;
+	u32 pbf, pbfhi;
+
+	if (!bar0 || p0_log >= 256u)
+		return;
+	p0_log++;
+	pbf = ioread32(bar0 + 0x00400054u);
+	pbfhi = ioread32(bar0 + 0x00400058u);
+	fetch64 = ((u64)(pbfhi & 0xffu) << 32) | (u64)(pbf & ~3u);
+	pr_info("vgsp-gr: GFX-FETCH %s h=0x%x slot=%u P0 gp_put=%u gp_get=%u gp_fetch=%u pbfetch=0x%llx block_va=0x%llx..0x%llx (%s)\n",
+		tag, h_object, slot,
+		ioread32(bar0 + 0x00400000u),
+		ioread32(bar0 + 0x00400014u),
+		ioread32(bar0 + 0x00400050u), fetch64,
+		(unsigned long long)GSP_PHYS_RMCALL_VA_PB,
+		(unsigned long long)GSP_PHYS_RMCALL_VA_PB +
+			(u64)gsp_phys_gr_last_words * 4u,
+		fetch64 == (u64)GSP_PHYS_RMCALL_VA_PB +
+				   (u64)gsp_phys_gr_last_words * 4u ?
+			"at-block-end (walked)" :
+			(fetch64 >= (u64)GSP_PHYS_RMCALL_VA_PB &&
+			 fetch64 < (u64)GSP_PHYS_RMCALL_VA_PB +
+				   (u64)gsp_phys_gr_last_words * 4u ?
+				"mid-block" : "outside-block"));
+}
+
+/*
  * F4-a: the first poll break, rendered from a noinline helper so its
  * addresses/counter scratch never grow the (already warning-bound) submit
  * frame. The USERD GP_GET/GP_PUT at the break discriminate an engine ack
@@ -31001,6 +31063,7 @@ gsp_phys_gr_poll_break_log(u32 w0, u32 want_qmd, u32 w1, u32 since_us,
 		h_object, sub->slot, sub->gpget, usr_gpget,
 		usr_gpget != sub->gpget ? "engine-fetched" :
 					  "GP_GET-frozen (software ack)");
+	gsp_phys_gr_pbdma_p0_log("break", h_object, sub->slot);
 	if (usr_gpget != sub->gpget &&
 	    READ_ONCE(gsp_phys_gr_mme_pending_gen)) {
 		WRITE_ONCE(gsp_phys_gr_mme_live_gen,
@@ -31033,6 +31096,7 @@ gsp_phys_gr_fetch_miss_log(u32 h_object,
 		tag, h_object, sub->slot, sub->gpget, usr_gpget,
 		usr_gpget != sub->gpget ? "engine-fetched" :
 		"GP_GET-frozen (NOT fetched: parked or over-cap block)");
+	gsp_phys_gr_pbdma_p0_log(tag, h_object, sub->slot);
 	/*
 	 * SESSION 153-CONTINUED-109: readback-free live promotion on the
 	 * timeout path. The poll-break path promotes the generation whose
@@ -40169,9 +40233,11 @@ draw_iab_done:
 			 */
 			if (winprobe_log < 2048) {
 				winprobe_log++;
-				pr_info("vgsp-gr: WINPROBE +%ums push=0x%llx words=%u block_dma=0x%llx grfifo=%08x trapped=%08x trapped_lo=%08x\n",
+				pr_info("vgsp-gr: WINPROBE +%ums push=0x%llx words=%u block_va=0x%llx block_dma=0x%llx grfifo=%08x trapped=%08x trapped_lo=%08x\n",
 					sked_tick * GSP_PHYS_RMCALL_POLL_MS,
-					req->push_va, words, sub.pb_dma,
+					req->push_va, words,
+					(unsigned long long)GSP_PHYS_RMCALL_VA_PB,
+					sub.pb_dma,
 					ioread32(bar0 + 0x00400504u),
 					ioread32(bar0 + 0x00400704u),
 					ioread32(bar0 + 0x00400708u));
@@ -40181,6 +40247,7 @@ draw_iab_done:
 					u32 gpf = ioread32(bar0 + b + 0x050u);
 					u32 pbf = ioread32(bar0 + b + 0x054u);
 					u32 pbfhi = ioread32(bar0 + b + 0x058u);
+					u32 gpg = ioread32(bar0 + b + 0x014u);
 					u32 hdrsh = ioread32(bar0 + b + 0x118u);
 					u32 wbh = ioread32(bar0 + b + 0x084u);
 					u32 wbcnt = ioread32(bar0 + b + 0x088u);
@@ -40192,17 +40259,26 @@ draw_iab_done:
 
 					if (!intr0 && !gpf && !pbf && !hdrsh)
 						continue;
-					if (gsp_phys_gr_last_pb_dma &&
-					    fetch64 >= gsp_phys_gr_last_pb_dma &&
+					/*
+					 * r1796: PB_FETCH is a GPU VA (the
+					 * channel address space), so the
+					 * block-relative offset is measured
+					 * against VA_PB, not the DMA. Also
+					 * decode the two PBDMA progress
+					 * registers properly: GP_FETCH (0x050)
+					 * is the entry index the PBDMA fetched,
+					 * GP_GET (0x014) the entry it consumed.
+					 */
+					if (fetch64 >= GSP_PHYS_RMCALL_VA_PB &&
 					    fetch64 <
-						    gsp_phys_gr_last_pb_dma +
-							    (u64)gsp_phys_gr_last_words *
-								    4u)
+						    GSP_PHYS_RMCALL_VA_PB +
+							    (u64)words * 4u)
 						woff = (s64)(fetch64 -
-							     gsp_phys_gr_last_pb_dma) /
+							     GSP_PHYS_RMCALL_VA_PB) /
 							4;
-					pr_info("vgsp-gr: WINPROBE P%u intr0=%08x gp_put=%u pbfetch=0x%llx off=%lld hdr=%08x(%s m=0x%x cnt=%u sub=%u) pbhd=%08x(type=%s) pbcnt=%08x pbd0=%08x\n",
-						pi, intr0, gpf, fetch64, woff, hdrsh,
+					pr_info("vgsp-gr: WINPROBE P%u intr0=%08x gp_fetch=%u gp_get=%u pbfetch=0x%llx voff=%lld/%u hdr=%08x(%s m=0x%x cnt=%u sub=%u) pbhd=%08x(type=%s) pbcnt=%08x pbd0=%08x\n",
+						pi, intr0, gpf, gpg, fetch64,
+						woff, words, hdrsh,
 						gsp_phys_pbdma_type_name(hdrsh >> 29),
 						(hdrsh & 0x1fffu) << 2,
 						(hdrsh >> 16) & 0xfffu,
