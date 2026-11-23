@@ -24247,13 +24247,27 @@ MODULE_PARM_DESC(sema_mme_prelude_cap_any,
  * (and attr) prelude capture, so the client's 0x114/0x118/0x11c/0x120 runs
  * become the replayed program.  Read-only capture: it records client-authored
  * setup runs; the GR launch builder's existing gates still decide replay.
- * Default 0 keeps the legacy feed bit-for-bit.
+ *
+ * r1793: default ON.  The r87 pilot was compile-tested only; the
+ * 2026-11-22 campaign proved the capture end-to-end on a live direct-GL
+ * boot: the sweep read the 59 KB context-setup push that the put-bounded
+ * main decode maps to its SASS payload (m114/m118/m11c/m120=0), parsed
+ * 26 setup runs from it and the prelude grew 8 -> 772 words with 712
+ * code words (MME-PRE-DUMP words=772 ir_end=0xe9 covered=13
+ * code_words=712).  With the client body resident the released
+ * CALL_MME_MACRO(0) resolves to SA[0]=0 (client-capture) and MME-CALL-SEL
+ * executes it: a direct-GL window retired in 68 ms (GR-PHASE retire_ms=10,
+ * ch_rel=0xc0ffee02) instead of the 8 s/1.5 s timeout ladder, and the
+ * guest reached MAP01 with sdl_cap frames for the first time.  The feed is
+ * read-only (it only records client-authored setup runs; every replay gate
+ * is unchanged), so enabling it cannot by itself execute anything.  0
+ * restores the legacy bit-for-bit feed for A/B.
  */
-static bool svc_mme_prelude_from_sweep;
+static bool svc_mme_prelude_from_sweep = true;
 module_param_named(sema_mme_prelude_from_sweep, svc_mme_prelude_from_sweep,
 		   bool, 0644);
 MODULE_PARM_DESC(sema_mme_prelude_from_sweep,
-	"Feed the util/CE sweep's parsed client method stream to the MME prelude capture (0x114/0x11c/0x120), capturing the GL client's macro program the main decode cannot read (default 0)");
+	"Feed the util/CE sweep's parsed client method stream to the MME prelude capture (0x114/0x11c/0x120), capturing the GL client's macro program the main decode cannot read (default 1; 0 = legacy feed)");
 
 /*
  * SESSION 153-CONTINUED-63: the MME START-ADDRESS RAM table (macro slot ->
@@ -27716,6 +27730,31 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 					ch->ddx_cache_va = va;
 					ch->ddx_cache_payload = st.rs_payload;
 					ch->ddx_cache_valid = true;
+					/*
+					 * r1793: publish the push's own
+					 * REPORT_SEMAPHORE release to the
+					 * GL section capture as well. The
+					 * direct-GL client ends its large
+					 * state/draw push with this run
+					 * (SET_REPORT_SEMAPHORE_A..D at
+					 * the push tail), but the section
+					 * flush that captured the window
+					 * already ran at the last class
+					 * bind - only svc_gl.rel_va reaches
+					 * the captured launch's operand set.
+					 * Without this the launch polls a
+					 * stale/draw-synth semaphore and the
+					 * client's own release is never
+					 * awaited or written, so the window
+					 * times out although the engine can
+					 * retire it. The value is the
+					 * client-authored release from the
+					 * same push (no synthesized data).
+					 */
+					if (gsp_sema_gl_xlate) {
+						svc_gl.rel_va = va;
+						svc_gl.rel_payload = st.rs_payload;
+					}
 					svc_wait_rel_va = va;
 					svc_wait_rel_payload = st.rs_payload;
 					svc_wait_rel_off = off;
