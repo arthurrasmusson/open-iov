@@ -19275,6 +19275,27 @@ static u32 gsp_phys_gr_mme_pack_done_gen;
 static u32 gsp_phys_gr_mme_pack_done_ch;
 
 /*
+ * r1797 REARM-CHANNEL: the post-completion call release (MME-PACK-REARM)
+ * used the eng42 "residency is an ENGINE property" shortcut, so a beef pack
+ * completion released the CALL runs of EVERY channel - including the X/DDX
+ * lane (0xbfef0002), whose GR context never received the load. vid35c is the
+ * receipt: the pack completed on 0xbeef0100 at 10:42:56, the X lane's next
+ * calls-released window hung the front-end (GP_GET frozen, WEDGE-REARM probe
+ * rc=-110), the lane stayed wedged for the rest of the boot and every
+ * in-game draw after it was submitted into the parked lane (CALL resolved
+ * and emitted, never fetched, frames stayed black). The IRAM image is loaded
+ * into the emitting context; releasing another context's calls against it is
+ * only safe when that context really shares the image. Default: release only
+ * the channel that holds the CONTIGUOUS load (pack_done_h). The A/B knob
+ * restores the engine-global shortcut.
+ */
+static bool gsp_phys_rmcall_gr_mme_rearm_any_ch;
+module_param_named(sema_gl_mme_rearm_any_ch,
+		   gsp_phys_rmcall_gr_mme_rearm_any_ch, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_rearm_any_ch,
+	"Release the held CALL runs on ANY channel when the packed MME program completes (eng42 engine-global shortcut, default 0 = only the channel whose context holds the contiguous load)");
+
+/*
  * c727 HOST-INITIATED PACK-CONTINUATION CARRIER (sema_gl_mme_pack_carry).
  *
  * The split packed emission only advances when a client launch carries the
@@ -19303,7 +19324,29 @@ struct gsp_phys_gr_mme_carry_state {
 	u64 origin_push;
 	unsigned long due_j;
 	u32 boot_n;
+	/*
+	 * r1797 PACK-PASS BUDGET: the pre-r1797 budget was two fires PER BOOT
+	 * (boot_n >= 2). The packed golden image is 2799 IR words and one
+	 * carrier advances the cursor by <= block_cap-96-window (~490 words
+	 * at the campaign's block_cap=1024), so two fires can never complete
+	 * it: after the budget was spent the only emissaries left were the
+	 * client's own windows, which arrive tens of seconds apart while the
+	 * client stalls on the black frame - and each client channel
+	 * re-registration cancels the armed carrier. vid34a shows the result:
+	 * the pack advanced 327 -> 816 (2 fires), the budget was gone, and the
+	 * pack never completed (mme_pc=513 poison when a later window ran a
+	 * CALL against the truncated IR). The budget is now per PASS (reset
+	 * when the cursor rewinds below the last armed offset, i.e. a genuine
+	 * context wipe re-emitted from word 0) and generous enough to drain a
+	 * whole pack: the pack cursor advances every fire, so a "pass" is
+	 * ~ceil(maxa/chunk) <= 8 fires; 16 leaves room for a starved fire and
+	 * the 64/boot cap still bounds a pathological generation loop.
+	 */
+	u32 last_off;
+	u32 pass_n;
 };
+#define GSP_PHYS_GR_MME_CARRY_MAX_PASS	16u
+#define GSP_PHYS_GR_MME_CARRY_MAX_BOOT	64u
 
 static struct gsp_phys_gr_mme_carry_state gsp_phys_gr_mme_carry;
 static DEFINE_SPINLOCK(gsp_phys_gr_mme_carry_lock);
@@ -19396,11 +19439,22 @@ static void gsp_phys_gr_mme_carry_arm(bool split, u32 poff, u32 maxa,
 		gsp_phys_gr_mme_carry.armed = false;
 		superseded = true;
 	}
-	if (gsp_phys_gr_mme_carry.boot_n >= 2u) {
+	/*
+	 * r1797: a new pass starts when the pack cursor rewinds (a genuine
+	 * engine-context wipe cleared it and the re-emission restarted at
+	 * word 0). The per-boot cap is only a runaway guard.
+	 */
+	if (poff < gsp_phys_gr_mme_carry.last_off)
+		gsp_phys_gr_mme_carry.pass_n = 0;
+	gsp_phys_gr_mme_carry.last_off = poff;
+	if (gsp_phys_gr_mme_carry.pass_n >= GSP_PHYS_GR_MME_CARRY_MAX_PASS ||
+	    gsp_phys_gr_mme_carry.boot_n >= GSP_PHYS_GR_MME_CARRY_MAX_BOOT) {
 		spin_unlock_irqrestore(&gsp_phys_gr_mme_carry_lock, flags);
 		if (superseded)
-			pr_warn("vgsp-gr: MME-CARRY-CANCEL reason=budget h=0x%x gen=%u off=%u/%u (no carrier left this boot)\n",
-				old.h_object, old.gen, old.off, old.maxa);
+			pr_warn("vgsp-gr: MME-CARRY-CANCEL reason=budget h=0x%x gen=%u off=%u/%u (no carrier left: pass=%u boot=%u)\n",
+				old.h_object, old.gen, old.off, old.maxa,
+				gsp_phys_gr_mme_carry.pass_n,
+				gsp_phys_gr_mme_carry.boot_n);
 		return;
 	}
 	gsp_phys_gr_mme_carry.armed = true;
@@ -19492,6 +19546,7 @@ bool gsp_phys_gr_mme_carry_take(u32 h_object, u32 *gen, u32 *off, u32 *maxa)
 	gsp_phys_gr_mme_carry.armed = false;
 	gsp_phys_gr_mme_carry.fired = true;
 	gsp_phys_gr_mme_carry.boot_n++;
+	gsp_phys_gr_mme_carry.pass_n++;
 	if (gen)
 		*gen = gsp_phys_gr_mme_carry.gen;
 	if (off)
@@ -24395,6 +24450,30 @@ static bool gsp_phys_gr_fe_idle(void)
 }
 
 /*
+ * r1797 FE-SETTLED witness for the IRAM-load gate.
+ *
+ * 0x400504 is the GR front-end FIFO status. The campaign's exact-1 predicate
+ * (gsp_phys_gr_fe_idle) was chosen from the r1373/r1447 release A/B, but the
+ * full value distribution in a live boot (vid35a, 1330 samples) shows the
+ * settled class is "low byte == 1" with a monotonically moving counter in
+ * bits 15:8: 0x00000001, 0x01010001, 0x02020001, ..., 0x15150001. The
+ * genuinely busy/draining states - every one that has preceded an MME
+ * 0xbadf1201 priv-error poison (vid34a 0x04071300, r1359 0x0d0d1602, vid35a
+ * 0x07071602/0x09091602/0x0e0b0300) - have low byte 0 or 2. The exact-1 test
+ * therefore classified almost every settled front-end as "busy", starved the
+ * pack carriers for the whole boot, and left the client windows as the only
+ * emissaries (the vid35a wall). The load gate uses this value-class witness;
+ * the call-release gate keeps the stricter exact-1 test it was validated
+ * with. Fail-open when BAR0 is unavailable.
+ */
+static bool gsp_phys_gr_fe_settled(void)
+{
+	void __iomem *bar0 = gsp_phys_gpu_bar0();
+
+	return !bar0 || ((ioread32(bar0 + 0x00400504u) & 0xffu) == 1u);
+}
+
+/*
  * r1447: raw GR_FIFO_STATUS word for the strict-grace log (0 when BAR0 is
  * unavailable). Read-only diagnostic; the release decision still uses
  * gsp_phys_gr_fe_idle().
@@ -24526,6 +24605,44 @@ void gsp_phys_gr_mme_chan_ctx_reset(u32 h)
 				pr_info("vgsp-gr: MME-LATCH-KEEP gen=%u h=0x%x (pack complete; keep done across recycle)\n",
 					pack_done_gen, h);
 			}
+		} else {
+			/*
+			 * r1797 CONTEXT-RESET SEMANTICS: the client
+			 * re-registers its channel family per fire. The GR
+			 * engine context a re-registration carries may or
+			 * may not be the same one the earlier part was
+			 * loaded into (eng43/c579 measured one complete
+			 * image surviving a recycle; vid34 measured the
+			 * 0x201-hole poison when a continuation landed in a
+			 * fresh context), but a PARTIAL image is never
+			 * usable either way: the prefix cannot be proven
+			 * resident, and resuming the cursor at off>0 either
+			 * re-loads a hole (the mme_pc=513/mac=0xf1 class,
+			 * golden SA slot 25 = IR 0x201 > off=327) or leaves
+			 * the client's CALL pointing past the loaded words.
+			 * A context reset therefore invalidates the IRAM
+			 * content: rewind the pack cursors so the next
+			 * carrier (or the client's own next window) reloads
+			 * the captured body from instruction 0 into THIS
+			 * incarnation. A complete pack is kept above (the
+			 * eng43/c579 shape).
+			 */
+			u32 poff = READ_ONCE(gsp_phys_gr_mme_pack_off);
+			static u32 ctx_rewind_log;
+
+			if (poff &&
+			    READ_ONCE(gsp_phys_gr_mme_pack_done_gen) == 0u) {
+				WRITE_ONCE(gsp_phys_gr_mme_pack_off, 0);
+				WRITE_ONCE(gsp_phys_gr_mme_pack_sa, false);
+				WRITE_ONCE(gsp_phys_gr_mme_pack_load_h, 0);
+				WRITE_ONCE(gsp_phys_gr_mme_pack_load_words, 0);
+				gsp_phys_gr_mme_carry_cancel("ctx-rewind");
+				if (ctx_rewind_log < 32u) {
+					ctx_rewind_log++;
+					pr_info("vgsp-gr: MME-PACK-REWIND reason=chan-ctx-reset h=0x%x off=%u (partial image invalid on the new context; reload from word 0)\n",
+						h, poff);
+				}
+			}
 		}
 	}
 	if (!keep_latch) {
@@ -24614,9 +24731,53 @@ module_param_named(sema_gl_mme_fe_defer,
 		   gsp_phys_rmcall_gr_mme_fe_defer, bool, 0644);
 MODULE_PARM_DESC(sema_gl_mme_fe_defer,
 	"Busy-defer a 3D launch that would be a load-only MME carrier while the GR front-end is not idle, so the packed program is not loaded mid-fetch (default 1; 0 = submit the carrier as before)");
+/*
+ * r1797 FE-LOAD WINDOW: the r1445 deferral gave up after 4 tries and
+ * submitted the IRAM load "anyway". The vid34a receipt is the cost: the pack
+ * chunk landed while the FE was mid-fetch (grfifo=0x04071300, trapped method
+ * 0x1528), the MME faulted at mme_pc=513 (the first golden SA entry past the
+ * loaded prefix) and the FECS priv-error sentinel (0xbadf1201) wedged the
+ * lane - i.e. the "loading anyway" path is exactly the poison the deferral
+ * exists to prevent. The wait is now time-bounded instead: keep deferring
+ * (nothing emitted, candidate survives) for sema_gl_mme_fe_wait_ms, then
+ * FAIL SAFE by proceeding WITHOUT the pack load (the builder suppresses the
+ * emission for this generation; see gsp_phys_gr_mme_fe_starved) so a
+ * never-idle FE cannot starve the client lane and cannot poison it either.
+ * The marker clears the moment 0x400504 reads idle again, which re-arms the
+ * pack load on the next launch.
+ */
+static u32 gsp_phys_rmcall_gr_mme_fe_wait_ms = 5000u;
+module_param_named(sema_gl_mme_fe_wait_ms,
+		   gsp_phys_rmcall_gr_mme_fe_wait_ms, uint, 0644);
+MODULE_PARM_DESC(sema_gl_mme_fe_wait_ms,
+	"How long a load-only MME carrier may be busy-deferred waiting for the FE idle witness (0x400504 == 1) before the pack load is suppressed for that generation (clamped 0..30000 ms; default 5000)");
 static u32 gsp_phys_gr_mme_fe_defer_gen;
 static u32 gsp_phys_gr_mme_fe_defer_n;
-static u32 gsp_phys_gr_mme_fe_defer_giveup_gen;
+static u32 gsp_phys_gr_mme_fe_wait_j;	/* jiffies deadline, 0 = unarmed */
+static u32 gsp_phys_gr_mme_fe_starve_gen;	/* generation whose load is suppressed */
+static bool gsp_phys_gr_mme_fe_starve_logged;
+
+bool gsp_phys_gr_mme_fe_starved(u32 gen)
+{
+	/*
+	 * r1797: the STARVE marker is an episode, not a per-generation
+	 * property. A new capture generation (every newly captured run bumps
+	 * it) must not escape the suppression - vid35a's 10:03:32 poison
+	 * loaded gen=5 while the marker stood for gen=4. Suppress until the
+	 * FE reads settled (cleared in gsp_phys_gr_mme_fe_defer_wanted).
+	 */
+	(void)gen;
+	return READ_ONCE(gsp_phys_gr_mme_fe_starve_gen) != 0u;
+}
+
+static u32 gsp_phys_gr_mme_fe_wait_ms_get(void)
+{
+	u32 ms = READ_ONCE(gsp_phys_rmcall_gr_mme_fe_wait_ms);
+
+	if (ms > 30000u)
+		ms = 30000u;
+	return ms;
+}
 
 bool gsp_phys_gr_mme_fe_defer_wanted(u32 h_object, u32 win3d_n)
 {
@@ -24640,6 +24801,15 @@ bool gsp_phys_gr_mme_fe_defer_wanted(u32 h_object, u32 win3d_n)
 	if (gsp_phys_gr_mme_fe_defer_gen != pl_gen) {
 		gsp_phys_gr_mme_fe_defer_gen = pl_gen;
 		gsp_phys_gr_mme_fe_defer_n = 0;
+		/*
+		 * r1797: do NOT restart the wait deadline on a generation
+		 * bump. A capture generation advances with every newly
+		 * captured run, so resetting the deadline here let a
+		 * sequence of gen bumps defeat the wait entirely and put the
+		 * load back on a busy front-end. The deadline belongs to the
+		 * starvation episode and clears only when the FE reads
+		 * settled.
+		 */
 	}
 	/*
 	 * Same (post-emission-equivalent) load-only predicate as
@@ -24652,21 +24822,65 @@ bool gsp_phys_gr_mme_fe_defer_wanted(u32 h_object, u32 win3d_n)
 		    gsp_phys_gr_mme_gen_resident(pl_gen));
 	if (latch_now && live_now) {
 		gsp_phys_gr_mme_fe_defer_n = 0;
+		gsp_phys_gr_mme_fe_wait_j = 0;
 		return false;	/* calls-bearing launch, no carrier */
 	}
-	if (gsp_phys_gr_fe_idle()) {
+	if (gsp_phys_gr_fe_settled()) {
 		gsp_phys_gr_mme_fe_defer_n = 0;
+		gsp_phys_gr_mme_fe_wait_j = 0;
+		/*
+		 * r1797: the FE settled - clear any starvation marker so the
+		 * pack load is retried on this launch.
+		 */
+		if (READ_ONCE(gsp_phys_gr_mme_fe_starve_gen)) {
+			WRITE_ONCE(gsp_phys_gr_mme_fe_starve_gen, 0);
+			gsp_phys_gr_mme_fe_starve_logged = false;
+		}
 		return false;	/* FE settled: the carrier may go out now */
 	}
 	if (gsp_phys_gr_mme_fe_defer_n >= GSP_PHYS_GR_MME_FE_DEFER_MAX) {
-		if (gsp_phys_gr_mme_fe_defer_giveup_gen != pl_gen) {
-			gsp_phys_gr_mme_fe_defer_giveup_gen = pl_gen;
-			pr_warn("vgsp-gr: MME-FE-DEFER-GIVEUP gen=%u h=0x%x n=%u (front-end still busy; loading anyway)\n",
-				pl_gen, h_object, gsp_phys_gr_mme_fe_defer_n);
+		/*
+		 * r1797: hold the load past the historical 4-try bound while
+		 * the wait deadline is open; the pack image is truncated and
+		 * loading it mid-fetch is the mme_pc=513 poison.
+		 */
+		u32 wait_ms = gsp_phys_gr_mme_fe_wait_ms_get();
+
+		if (!gsp_phys_gr_mme_fe_wait_j)
+			gsp_phys_gr_mme_fe_wait_j = jiffies +
+				msecs_to_jiffies(wait_ms ? wait_ms : 1u);
+		if (wait_ms && time_before(jiffies,
+					   gsp_phys_gr_mme_fe_wait_j)) {
+			gsp_phys_gr_mme_fe_defer_n++;
+			if ((gsp_phys_gr_mme_fe_defer_n &
+			     (GSP_PHYS_GR_MME_FE_DEFER_MAX - 1u)) == 0u)
+				pr_info_ratelimited("vgsp-gr: MME-FE-WAIT gen=%u h=0x%x n=%u (front-end busy; holding the IRAM load, grfifo=%08x)\n",
+						    pl_gen, h_object,
+						    gsp_phys_gr_mme_fe_defer_n,
+						    gsp_phys_gr_fe_status());
+			return true;
 		}
-		return false;	/* bounded: historical carrier stands */
+		/*
+		 * Deadline expired: do not load. Proceeding WITHOUT the
+		 * prelude keeps the client lane alive (the window is dropped
+		 * by the pack gate, calls stay held) and the builder skips
+		 * the emission while this marker stands.
+		 */
+		WRITE_ONCE(gsp_phys_gr_mme_fe_starve_gen, pl_gen);
+		if (!gsp_phys_gr_mme_fe_starve_logged) {
+			gsp_phys_gr_mme_fe_starve_logged = true;
+			pr_warn("vgsp-gr: MME-FE-STARVE gen=%u h=0x%x n=%u wait_ms=%u grfifo=%08x (front-end never read idle; pack load suppressed - never loaded mid-fetch)\n",
+				pl_gen, h_object,
+				gsp_phys_gr_mme_fe_defer_n, wait_ms,
+				gsp_phys_gr_fe_status());
+		}
+		return false;
 	}
 	gsp_phys_gr_mme_fe_defer_n++;
+	if (!gsp_phys_gr_mme_fe_wait_j)
+		gsp_phys_gr_mme_fe_wait_j = jiffies +
+			msecs_to_jiffies(gsp_phys_gr_mme_fe_wait_ms_get() ?
+					 gsp_phys_gr_mme_fe_wait_ms_get() : 1u);
 	pr_info_ratelimited("vgsp-gr: MME-FE-DEFER gen=%u h=%#x n=%u\n",
 			    pl_gen, h_object, gsp_phys_gr_mme_fe_defer_n);
 	return true;
@@ -25603,20 +25817,41 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				}
 			}
 		}
-		/*
-		 * Host-initiated carrier: it exists only to carry the next pack
-		 * part, so never let the latch/room heuristics defer the
-		 * emission (the arm-time checks already proved the pack is
-		 * partial for this channel and generation).
-		 */
-		if (carrier && pl && pl_gen)
-			emit_prelude = true;
-		/*
-		 * Saved-window release carrier: the packed program is already
-		 * resident, so never re-emit it - the window is the payload.
-		 */
-		if (release)
-			emit_prelude = false;
+	/*
+	 * Host-initiated carrier: it exists only to carry the next pack
+	 * part, so never let the latch/room heuristics defer the
+	 * emission (the arm-time checks already proved the pack is
+	 * partial for this channel and generation).
+	 */
+	if (carrier && pl && pl_gen)
+		emit_prelude = true;
+	/*
+	 * r1797 FE-STARVE: the FE never read idle inside the wait window, so
+	 * this launch must NOT write the MME IRAM (a mid-fetch load is the
+	 * mme_pc=513 / trap=0x1528 / 0xbadf1201 poison class - see
+	 * gsp_phys_gr_mme_fe_defer_wanted). Skip the emission for this
+	 * generation; the window is dropped by the pack gate below, calls
+	 * stay held, and the load is retried as soon as 0x400504 reads idle.
+	 */
+	if ((!release || carrier) && pl_gen &&
+	    gsp_phys_gr_mme_fe_starved(pl_gen)) {
+		static u32 fe_starve_skip_log;
+
+		if (emit_prelude && fe_starve_skip_log < 16u) {
+			fe_starve_skip_log++;
+			pr_info("vgsp-gr: MME-PACK-SUPPRESS gen=%u h=0x%x window=%u carrier=%u (FE never idle; no IRAM load this launch) push=0x%llx\n",
+				pl_gen, req->h_object, win3d_n,
+				carrier ? 1u : 0u,
+				(unsigned long long)req->push_va);
+		}
+		emit_prelude = false;
+	}
+	/*
+	 * Saved-window release carrier: the packed program is already
+	 * resident, so never re-emit it - the window is the payload.
+	 */
+	if (release)
+		emit_prelude = false;
 
 		*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM << 29) | (1u << 16) |
 		       (0u << 13) |
@@ -26415,12 +26650,30 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		 * window launch.
 		 */
 		pack_was_partial = gsp_phys_gr_mme_pack_partial();
+		/*
+		 * r1797 PACK-ONLY ROOM: a launch that starts with a partial pack
+		 * and carries an MME CALL run will be made windowless by the
+		 * r1786 pack gate below, so the window occupies no room in the
+		 * emitted block. The room computation used to reserve win3d_n
+		 * unconditionally, which capped a load-only carrier at
+		 * ~430-490 pack words on the beef lane (vid35a/b: 330/516/1245
+		 * steps) and forced the pack across 5-6 launches that the
+		 * client's per-fire channel re-registration always outran. When
+		 * the window is already known to be dropped, emit into the full
+		 * block budget instead: at the campaign's block_cap a 2799-word
+		 * program then completes in 2 launches.
+		 */
+		if (!carrier && !release && pack_was_partial &&
+		    gsp_phys_gr_window_has_mme_call(win3d, win3d_n))
+			mme_load_only = true;
 		if (emit_prelude) {
 			u32 g0 = pl_gen, g1 = 0, sdrop = 0, pwords = 0;
 			u32 doff = READ_ONCE(gsp_phys_gr_mme_pre_emit_off);
-			u32 room = (block_cap > (u32)(p - pb) + win3d_n + 8u +
+			u32 room = (block_cap > (u32)(p - pb) +
+				    (mme_load_only ? 0u : win3d_n) + 8u +
 				    sa_block) ?
-				   block_cap - (u32)(p - pb) - win3d_n - 8u -
+				   block_cap - (u32)(p - pb) -
+				    (mme_load_only ? 0u : win3d_n) - 8u -
 				    sa_block : 0u;
 
 			/*
@@ -27492,7 +27745,8 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		    READ_ONCE(gsp_phys_rmcall_gr_mme_pack_keep_gen) &&
 		    READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force) &&
 		    (READ_ONCE(gsp_phys_gr_mme_pack_done_h) == req->h_object ||
-		     READ_ONCE(gsp_phys_gr_mme_pack_done_gen) != 0u)) {
+		     (READ_ONCE(gsp_phys_rmcall_gr_mme_rearm_any_ch) &&
+		      READ_ONCE(gsp_phys_gr_mme_pack_done_gen) != 0u))) {
 			u32 pack_gen = READ_ONCE(gsp_phys_gr_mme_pack_done_gen);
 			bool pack_gen_match = (pack_gen == pl_gen);
 			bool pack_gen_later =
