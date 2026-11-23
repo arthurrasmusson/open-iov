@@ -5820,6 +5820,7 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 	u32 ms = ms_override ? ms_override : READ_ONCE(gsp_phys_mme_fast_ms);
 	u32 esr_p, ds_p, gf_p, tr_p, n = 0;
 	u32 fed0_p, fed1_p;
+	u32 cls_p, exc_p, intr_p, fintr_p;
 	u32 ds_log_n = 0;
 	ktime_t t_end;
 	bool poisoned = false;
@@ -5883,8 +5884,19 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 	 */
 	fed0_p = ioread32(bar0 + 0x0040a630u);
 	fed1_p = ioread32(bar0 + 0x0040a634u);
-	pr_info("vgsp-gr: MME-FAST begin %s h=0x%x esr=%08x ds=%08x grfifo=%08x trap=%08x fe0=%08x fe1=%08x (spin %u ms)\n",
-		tag, h_object, esr_p, ds_p, gf_p, tr_p, fed0_p, fed1_p, ms);
+	/*
+	 * r1800 diagnostic: the first-fault attribution needs the class
+	 * error/exception latches, not just the MME/GRFIFO set. They are
+	 * cleared by the FECS within ~ms, so sample them in the same
+	 * MMIO-rate spin and log them on the same transition.
+	 */
+	cls_p = ioread32(bar0 + 0x00400110u);
+	exc_p = ioread32(bar0 + 0x00400108u);
+	intr_p = ioread32(bar0 + 0x00400100u);
+	fintr_p = ioread32(bar0 + 0x00400144u);
+	pr_info("vgsp-gr: MME-FAST begin %s h=0x%x esr=%08x ds=%08x grfifo=%08x trap=%08x fe0=%08x fe1=%08x cls=%08x exc=%08x intr=%08x fintr=%08x (spin %u ms)\n",
+		tag, h_object, esr_p, ds_p, gf_p, tr_p, fed0_p, fed1_p,
+		cls_p, exc_p, intr_p, fintr_p, ms);
 	/*
 	 * SESSION 153-CONTINUED-107: IRAM chronology probe (see the
 	 * gsp_phys_mme_iram_probe comment). Bounded to the first 8 fast
@@ -5903,9 +5915,14 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 		u32 tr = ioread32(bar0 + 0x00400704u);
 		u32 fed0 = ioread32(bar0 + 0x0040a630u);
 		u32 fed1 = ioread32(bar0 + 0x0040a634u);
+		u32 cls = ioread32(bar0 + 0x00400110u);
+		u32 exc = ioread32(bar0 + 0x00400108u);
+		u32 intr = ioread32(bar0 + 0x00400100u);
+		u32 fintr = ioread32(bar0 + 0x00400144u);
 
 		if (esr != esr_p || ds != ds_p || gf != gf_p || tr != tr_p ||
-		    fed0 != fed0_p || fed1 != fed1_p) {
+		    fed0 != fed0_p || fed1 != fed1_p || cls != cls_p ||
+		    exc != exc_p || intr != intr_p || fintr != fintr_p) {
 			if (n < 12u) {
 				u32 info = ioread32(bar0 + 0x00404494u);
 				/*
@@ -5943,7 +5960,7 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 				 * the launch; slot 1 is the second
 				 * lane of the same record set.
 				 */
-				pr_warn("vgsp-gr: MME-FAST %s h=0x%x esr %08x->%08x info=%08x(pc_valid=%u pc=%u mac=0x%x) ir=%08x,%08x,%08x ds %08x->%08x grfifo %08x->%08x trap=%08x data=%08x fed=%08x,%08x (pc0=%u mac0=0x%x gen0=%u) fe1=%08x (pc1=%u mac1=0x%x gen1=%u)\n",
+				pr_warn("vgsp-gr: MME-FAST %s h=0x%x esr %08x->%08x info=%08x(pc_valid=%u pc=%u mac=0x%x) ir=%08x,%08x,%08x ds %08x->%08x grfifo %08x->%08x trap=%08x data=%08x fed=%08x,%08x (pc0=%u mac0=0x%x gen0=%u) fe1=%08x (pc1=%u mac1=0x%x gen1=%u) cls %08x->%08x exc %08x->%08x intr %08x->%08x fintr %08x->%08x\n",
 					tag, h_object, esr_p, esr,
 					info, (info >> 28) & 1u,
 					info & 0xfffu,
@@ -5957,7 +5974,9 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 					fed1,
 					fed1 & 0xfffu,
 					(fed1 >> 12) & 0x3ffu,
-					(fed1 >> 31) & 1u);
+					(fed1 >> 31) & 1u,
+					cls_p, cls, exc_p, exc,
+					intr_p, intr, fintr_p, fintr);
 				pr_warn("vgsp-gr: MME-FAST %s h=0x%x macro-status=%08x(mpc=%u mac=0x%x run=%u)\n",
 					tag, h_object, mmemac,
 					mmemac & 0xfffu,
@@ -6099,6 +6118,10 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 			tr_p = tr;
 			fed0_p = fed0;
 			fed1_p = fed1;
+			cls_p = cls;
+			exc_p = exc;
+			intr_p = intr;
+			fintr_p = fintr;
 			/*
 			 * The priv-error poison is the terminal state: the
 			 * FECS has already logged and the rest of the
@@ -16681,15 +16704,24 @@ static u32 gsp_phys_rmcall_build_methods(u32 *pb, u64 sem_va, u64 src_va,
 }
 
 /* H1 GR method header: the same immediate-pair shape as the CE helper but on
- * the compute subchannel (NVA06F_SUBCHANNEL_COMPUTE = 1). */
-static u32 *gsp_phys_rmcall_push_gr(u32 *p, u32 method, u32 data)
+ * the selected subchannel (NVA06F_SUBCHANNEL_COMPUTE = 1 by default). The
+ * 3D replay path binds C597 on subchannel 0, so its release tail must use
+ * the same subchannel (see the r1801 note at the 3D release site). */
+static u32 *gsp_phys_rmcall_push_gr_sub(u32 *p, u32 subch, u32 method,
+					u32 data)
 {
 	*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM << 29) |
 	       (1u << 16) |
-	       ((u32)GSP_PHYS_RMCALL_GR_SUBCHANNEL << 13) |
+	       (subch << 13) |
 	       (method >> 2);
 	*p++ = data;
 	return p;
+}
+
+static u32 *gsp_phys_rmcall_push_gr(u32 *p, u32 method, u32 data)
+{
+	return gsp_phys_rmcall_push_gr_sub(p, GSP_PHYS_RMCALL_GR_SUBCHANNEL,
+					   method, data);
 }
 
 /*
@@ -29153,16 +29185,26 @@ clear_first_done:
 		 * needs it cannot help that call, and the per-launch
 		 * prelude re-emission re-clobbers it before the next window.
 		 */
-		p = gsp_phys_rmcall_push_gr(p,
+		/*
+		 * r1801: the release tail must ride the subchannel whose class
+		 * this block just bound (SET_OBJECT C597 on subchannel 0). The
+		 * H1 helper's default subchannel 1 carries the compute class
+		 * from the ladder, but a fresh/re-registered client channel
+		 * context has no class bound there; a SET_REPORT_SEMAPHORE A..D
+		 * on an unbound subchannel raises PGRAPH_INTR_ILLEGAL_METHOD
+		 * (bit 4), the release is never written, and the launch times
+		 * out. Direct the 3D replay release to subchannel 0.
+		 */
+		p = gsp_phys_rmcall_push_gr_sub(p, 0u,
 					    GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_A,
 					    (u32)(sem_va >> 32));
-		p = gsp_phys_rmcall_push_gr(p,
+		p = gsp_phys_rmcall_push_gr_sub(p, 0u,
 					    GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_B,
 					    (u32)sem_va);
-		p = gsp_phys_rmcall_push_gr(p,
+		p = gsp_phys_rmcall_push_gr_sub(p, 0u,
 					    GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_C,
 					    sem_payload);
-		p = gsp_phys_rmcall_push_gr(p,
+		p = gsp_phys_rmcall_push_gr_sub(p, 0u,
 					    GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_D,
 					    GSP_PHYS_RMCALL_GR_SEM_RELEASE_D);
 		/*
@@ -29342,14 +29384,20 @@ clear_first_done:
 					2u);
 		}
 	}
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_A,
-				    (u32)(sem_va >> 32));
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_B,
-				    (u32)sem_va);
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_C,
-				    sem_payload);
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_D,
-				    GSP_PHYS_RMCALL_GR_SEM_RELEASE_D);
+	/* r1801: the fallback 3D window binds C597 on subchannel 0 (see
+	 * the verbatim replay release note above); keep the release there. */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u,
+					GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_A,
+					(u32)(sem_va >> 32));
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u,
+					GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_B,
+					(u32)sem_va);
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u,
+					GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_C,
+					sem_payload);
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u,
+					GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_D,
+					GSP_PHYS_RMCALL_GR_SEM_RELEASE_D);
 	return (u32)(p - pb);
 }
 

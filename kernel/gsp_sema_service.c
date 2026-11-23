@@ -22807,6 +22807,8 @@ static u32 svc_gl_cb_copy_h;
 static u32 svc_gl_cb_copy_val;
 static u32 svc_gl_cb_copy_hash;
 static u32 svc_gl_cb_copy_log;
+/* r1800 first-fault diagnostic: bounded per-candidate source receipts. */
+static u32 svc_gl_cb_chain_log;
 static u32 svc_gl_cb_seed_log;
 static u32 svc_gl_cover_n;
 /*
@@ -23429,8 +23431,15 @@ static bool svc_gl_cb_read_page(struct nv_vgpu_device *vgpu, u64 va, u8 *buf,
 	if (!resolved || !pa)
 		return false;
 	pa &= ~(u64)(SEMA_PAGE_SIZE - 1);
-	if (svc_ap_of(ap) == SVC_APERTURE_SYS &&
-	    !svc_read_ap(vgpu, pa, SVC_APERTURE_SYS, buf, SEMA_PAGE_SIZE)) {
+	/*
+	 * r1801: the client's published fixed-CB base can resolve to the
+	 * frame-buffer aperture (the 0x43e00000/0x44500000 family reads
+	 * pa=0x1080000/0x10f0000 ap=2 here). Rejecting every non-SYS answer
+	 * made the resolver report pa=0 even though the page is mapped. Read
+	 * the resolved aperture and let the caller's strict projection gate
+	 * decide the content: garbage still fails, a real transform is kept.
+	 */
+	if (!svc_read_ap(vgpu, pa, svc_ap_of(ap), buf, SEMA_PAGE_SIZE)) {
 		if (pa_out)
 			*pa_out = pa;
 		if (ap_out)
@@ -23495,12 +23504,38 @@ static void svc_gl_cb_copy(struct nv_vgpu_device *vgpu, u32 h_object)
 		cand[ncand++] = 0x0cd70000ULL;
 
 		for (ci = 0; ci < ncand; ci++) {
-			u64 cpa = 0;
-			u32 cap = 0;
+			u64 cpa = 0, vpa = 0, wpa = 0;
+			u32 cap = 0, vap = 0, wap = 0;
+			bool got, mvp = false;
+			int rv = -1, rw = -1;
 
-			if (!svc_gl_cb_read_page(vgpu, cand[ci], buf,
-						 &cpa, &cap) ||
-			    !cpa || !svc_gl_cb_mvp_ok(buf))
+			got = svc_gl_cb_read_page(vgpu, cand[ci], buf,
+						  &cpa, &cap);
+			if (got)
+				mvp = svc_gl_cb_mvp_ok(buf);
+			/*
+			 * r1800: name why a published fixed-CB base did not
+			 * resolve. A miss here is the difference between
+			 * "the client never mapped this VA in any VAS" and
+			 * "the page exists but is not a transform".
+			 */
+			if (svc_gl_cb_chain_log < 12u) {
+				rv = svc_chanvas_lookup(vgpu,
+							cand[ci] & ~0xfffULL,
+							&vpa, &vap);
+				rw = svc_walk_vaspaces(vgpu,
+						       cand[ci] & ~0xfffULL,
+						       &wpa, &wap);
+				svc_gl_cb_chain_log++;
+				pr_info("vgsp-sema: sema-gl: CB-SRC-CAND h=0x%x ci=%u va=0x%llx scratch18=%s val=0x%x read=%d pa=0x%llx ap=%u mvp=%d chanvas_rc=%d pa=0x%llx/%u vaswalk_rc=%d pa=0x%llx/%u\n",
+					h_object, ci, cand[ci],
+					svc_scratch18_seen ? "seen" : "none",
+					READ_ONCE(svc_scratch18_val),
+					got, cpa, cap, mvp, rv,
+					(unsigned long long)vpa, vap, rw,
+					(unsigned long long)wpa, wap);
+			}
+			if (!got || !cpa || !mvp)
 				continue;
 			src_va = cand[ci];
 			pa = cpa;
