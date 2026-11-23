@@ -24668,6 +24668,51 @@ static bool svc_mme_setup_run_addr(u32 addr)
 	       (addr >= 0x3400u && addr <= 0x34fcu);
 }
 
+/*
+ * r1810: count the MME context-setup runs in a buffer with the same
+ * op/count/address grammar as svc_mme_prelude_capture. The util sweep
+ * parses an entry WITH its next-entry tail (svc_ahead_parse), so a client
+ * setup push whose trailing data run is completed by the following GPFIFO
+ * entry is a genuine method stream while failing the tail-less
+ * svc_method_stream_plausible gate the sweep capture feed used. vid46a/b
+ * proved the cost: the 59 KB C597 setup push was read and tail-parsed on
+ * every pass (MME-SWEEP-SCAN rows at va=0x4001004/0x4250110), the feed
+ * gate rejected it, the prelude stayed at 13 scratch words (code_words=0)
+ * and every CALL(0) was held. This is the replacement gate: at least one
+ * setup-family run (and, separately, a 0x114 instruction upload) must be
+ * present, so a tail-parsed but unrelated image can never seed the
+ * replayed program.
+ */
+static u32 svc_mme_setup_runs(const u8 *buf, u32 len, u32 *ir_runs)
+{
+	u32 off = 0, runs = 0, ir = 0;
+
+	if (ir_runs)
+		*ir_runs = 0;
+	while (off + 4u <= len) {
+		u32 h, op, cnt, ad, span = 1u;
+
+		memcpy(&h, buf + off, 4);
+		op = (h >> 29) & 7u;
+		cnt = (h >> 16) & 0xfffu;
+		ad = (h & 0x1fffu) << 2;
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    (u64)off + 4u + (u64)cnt * 4u <= (u64)len)
+			span = 1u + cnt;
+		if (svc_mme_setup_run_addr(ad)) {
+			runs++;
+			if (ad == 0x114u && span > 1u)
+				ir++;
+		}
+		off += span * 4u;
+	}
+	if (ir_runs)
+		*ir_runs = ir;
+	return runs;
+}
+
+static u32 svc_sweep_tailfeed_log;
+
 static u64 svc_mme_run_sig(const u8 *p, u32 span, u32 hdr)
 {
 	u64 h = 1469598103934665603ULL ^ hdr;
@@ -54839,18 +54884,55 @@ static u32 svc_gr_util_sweep_n(struct nv_vgpu_device *vgpu,
 			 * capture dedups by exact-run signature and only
 			 * records the setup families.  Nothing is executed
 			 * here: the GR launch builder still owns replay.
+			 *
+			 * r1810: "strict parse" for the sweep must be the
+			 * TAIL-AWARE parse (parse_a/parse_b), because the
+			 * client's setup push ends in a data run completed by
+			 * the next GPFIFO entry. The old additional tail-less
+			 * svc_method_stream_plausible() gate rejected exactly
+			 * that shape (vid46a/b: 59 KB setup push tail-parsed
+			 * on every pass, never fed, prelude stayed 13 words
+			 * and CALL(0) was held). A big entry that is not
+			 * tail-less-plausible is fed only when it really
+			 * carries setup-family runs, so an unrelated parsed
+			 * image still cannot seed the replayed program.
 			 */
 			if (READ_ONCE(svc_mme_prelude_from_sweep) &&
-			    ch->engine_type == 0u && (parse_a || parse_b) &&
-			    svc_method_stream_plausible(pbuf, rlen)) {
-				u64 ckey = svc_push_hash(pbuf, rlen) ^
-					   ((u64)ch->h_object << 32) ^ va;
+			    ch->engine_type == 0u && (parse_a || parse_b)) {
+				bool plausible = svc_method_stream_plausible(pbuf,
+									    rlen);
+				bool feed = plausible;
+				u32 sruns = 0, sir = 0;
+				u64 ckey;
 				u32 ck;
 
-				for (ck = 0; ck < svc_sweep_cap_n; ck++)
+				if (!feed && rlen >= 8192u) {
+					sruns = svc_mme_setup_runs(pbuf, rlen,
+								   &sir);
+					feed = sruns && sir;
+					if (rlen >= 16384u &&
+					    svc_sweep_tailfeed_log < 16u) {
+						svc_sweep_tailfeed_log++;
+						pr_info("vgsp-sema: MME-SWEEP-FEEDGATE h=0x%x va=0x%llx len=%u plausible=%d pa=%u pb=%u tail=0x%x setup=%u ir=%u feed=%d first8=%08x %08x\n",
+							ch->h_object, va, rlen,
+							plausible ? 1 : 0,
+							parse_a, parse_b, tl_a,
+							sruns, sir,
+							feed ? 1 : 0,
+							rlen >= 4u ?
+							get_unaligned_le32(
+								pbuf) : 0,
+							rlen >= 8u ?
+							get_unaligned_le32(
+								pbuf + 4) : 0);
+					}
+				}
+				ckey = svc_push_hash(pbuf, rlen) ^
+				       ((u64)ch->h_object << 32) ^ va;
+				for (ck = 0; feed && ck < svc_sweep_cap_n; ck++)
 					if (svc_sweep_cap_keys[ck] == ckey)
 						break;
-				if (ck == svc_sweep_cap_n) {
+				if (feed && ck == svc_sweep_cap_n) {
 					u32 mn0, mg0, an0, ag0, mn1, mg1;
 					u32 so = 0, m114 = 0, m118 = 0;
 					u32 m11c = 0, m120 = 0;
