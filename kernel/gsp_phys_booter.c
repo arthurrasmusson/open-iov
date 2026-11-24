@@ -23310,6 +23310,20 @@ MODULE_PARM_DESC(sema_gl_mme_keep_partial_across_recycle,
 	"Keep the packed MME cursor and contiguous-load accounting for a PARTIAL pack across an owner channel re-register; the IRAM readback gate still rewinds on a hole (default 0 = r1797 rewind on every re-register)");
 
 /*
+ * r1813 LIVE-AT-COMPLETE A/B: the r1811 completion-time live_gen publication
+ * (see the MME-LIVE-COMPLETE site) can weaken the r1372 window ban: the
+ * completing launch sets live within itself, so a window riding that launch
+ * is no longer forced windowless by "latch_now && live_now". Default 0 =
+ * keep live_gen owned by the GP_GET poll / IRAM gate only; A/B with 1
+ * restores the completion-time publication.
+ */
+static bool gsp_phys_rmcall_gr_mme_live_at_complete;
+module_param_named(sema_gl_mme_live_at_complete,
+		   gsp_phys_rmcall_gr_mme_live_at_complete, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_live_at_complete,
+	"Publish live_gen at the packed-program completion (contiguous-load proof) instead of waiting for the GP_GET poll/IRAM gate (default 0; r1811 A/B)");
+
+/*
  * SESSION 153-CONTINUED-107: separate knob for the per-launch chronology
  * probe lines. They write the MME debug port DURING a live launch, and the
  * first three probe-bearing cycles (r1369..r1371) all parked the engine on
@@ -27997,7 +28011,8 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 							 * calls-bearing launch.
 							 */
 							if (done_h == req->h_object &&
-							    READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force)) {
+							    READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force) &&
+							    READ_ONCE(gsp_phys_rmcall_gr_mme_live_at_complete)) {
 								static u32 live_complete_log;
 
 								WRITE_ONCE(
