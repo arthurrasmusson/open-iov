@@ -23281,6 +23281,35 @@ MODULE_PARM_DESC(sema_gl_mme_keep_done_across_recycle,
 	"Keep the MME pack completion record (pack_done_h/gen/ch) and the packed cursor across an owner channel re-register (the client recycles beef channels per fire without wiping the GR context); genuine wipes still clear. Default 0 = legacy invalidate");
 
 /*
+ * r1811 PARTIAL-PACK RECYCLE: the client recycles its channel family per fire
+ * and re-publishes the 59 KB setup push after each re-register.  eng43 proved
+ * the GR context (and the MME IRAM program loaded into it) survives the
+ * handle recycle, yet the r1797 context-reset semantics still rewound a
+ * PARTIAL pack to word 0 on every re-register "because a partial image is
+ * never usable either way".  With the r1810 capture the client's program is
+ * the full 3282-word image (708 instructions / 55 SA slots), which at the
+ * 2048-word per-launch block cap needs two launches to load; the per-fire
+ * re-register therefore rewinds the cursor between the two parts and the pack
+ * NEVER completes after the first fire (vid48: 1611/3282 repeated, calls held
+ * every in-game launch, MP4 black).
+ *
+ * The replay can prove residency instead of assuming the worst: the IRAM
+ * readback gate (sema_gl_mme_iram_gate) compares every covered SA entry
+ * against the packed image and fails closed (iram_gate_fail rewinds the
+ * cursor and clears the latch) when the live context holds a hole.  With this
+ * knob on, a channel re-register keeps the pack cursor and the contiguous
+ * load accounting for a PARTIAL pack too, so the next launch continues the
+ * load; the gate is the referee.  Genuine wipes (WEDGE-RECOVER/CWD-CLEAR,
+ * park recovery, iram-gate failure) still rewind on their own paths.
+ * Default 0 = legacy r1797 rewind; A/B knob.
+ */
+static bool gsp_phys_rmcall_gr_mme_keep_partial_across_recycle;
+module_param_named(sema_gl_mme_keep_partial_across_recycle,
+		   gsp_phys_rmcall_gr_mme_keep_partial_across_recycle, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_keep_partial_across_recycle,
+	"Keep the packed MME cursor and contiguous-load accounting for a PARTIAL pack across an owner channel re-register; the IRAM readback gate still rewinds on a hole (default 0 = r1797 rewind on every re-register)");
+
+/*
  * SESSION 153-CONTINUED-107: separate knob for the per-launch chronology
  * probe lines. They write the MME debug port DURING a live launch, and the
  * first three probe-bearing cycles (r1369..r1371) all parked the engine on
@@ -25181,15 +25210,33 @@ void gsp_phys_gr_mme_chan_ctx_reset(u32 h)
 
 			if (poff &&
 			    READ_ONCE(gsp_phys_gr_mme_pack_done_gen) == 0u) {
-				WRITE_ONCE(gsp_phys_gr_mme_pack_off, 0);
-				WRITE_ONCE(gsp_phys_gr_mme_pack_sa, false);
-				WRITE_ONCE(gsp_phys_gr_mme_pack_load_h, 0);
-				WRITE_ONCE(gsp_phys_gr_mme_pack_load_words, 0);
-				gsp_phys_gr_mme_carry_cancel("ctx-rewind");
-				if (ctx_rewind_log < 32u) {
-					ctx_rewind_log++;
-					pr_info("vgsp-gr: MME-PACK-REWIND reason=chan-ctx-reset h=0x%x off=%u (partial image invalid on the new context; reload from word 0)\n",
-						h, poff);
+				if (READ_ONCE(gsp_phys_rmcall_gr_mme_keep_partial_across_recycle)) {
+					/*
+					 * r1811: the re-register recycles the
+					 * handle; the GR context (and the
+					 * IRAM prefix) survives (eng43). Keep
+					 * the cursor so the next launch
+					 * continues the load. The IRAM gate
+					 * fails closed on a real hole.
+					 */
+					static u32 ctx_keep_log;
+
+					if (ctx_keep_log < 32u) {
+						ctx_keep_log++;
+						pr_info("vgsp-gr: MME-PACK-KEEP reason=chan-ctx-reset h=0x%x off=%u (partial image kept; IRAM gate decides)\n",
+							h, poff);
+					}
+				} else {
+					WRITE_ONCE(gsp_phys_gr_mme_pack_off, 0);
+					WRITE_ONCE(gsp_phys_gr_mme_pack_sa, false);
+					WRITE_ONCE(gsp_phys_gr_mme_pack_load_h, 0);
+					WRITE_ONCE(gsp_phys_gr_mme_pack_load_words, 0);
+					gsp_phys_gr_mme_carry_cancel("ctx-rewind");
+					if (ctx_rewind_log < 32u) {
+						ctx_rewind_log++;
+						pr_info("vgsp-gr: MME-PACK-REWIND reason=chan-ctx-reset h=0x%x off=%u (partial image invalid on the new context; reload from word 0)\n",
+							h, poff);
+					}
 				}
 			}
 		}
@@ -25466,6 +25513,29 @@ static bool gsp_phys_gr_mme_pack_partial(void)
 	       READ_ONCE(gsp_phys_gr_mme_pack_off) > 0u &&
 	       READ_ONCE(gsp_phys_gr_mme_pack_done_gen) == 0u;
 }
+
+/*
+ * r1812 PARTIAL-PACK WINDOW BAN: while the split pack is partial, EVERY 3D
+ * window must be dropped, not only the ones whose own run set contains a
+ * detectable MME CALL. The r1786 gate keyed on
+ * gsp_phys_gr_window_has_mme_call(): a window without a detected CALL was
+ * replayed verbatim on a launch that also emitted a pack part. The engine
+ * then executes a programmed/state method against the truncated macro image
+ * and the FECS raises `trap=80000100 (NVC597_NO_OPERATION) exc=00000001`,
+ * followed by the priv-error sentinel 0xbadf1201 -> WEDGE-RECOVER -> the
+ * context (and the pack prefix) is wiped (vid53: five poisons, all on
+ * launches that emitted `MME-PRELUDE pack-part ...` and replayed a window;
+ * vid48 shows the identical shape pre-change). The saved-window release
+ * carrier replays the window after the pack completes, so dropping it here
+ * costs one deferred launch, never the draw.
+ *
+ * Default 0 = legacy r1786 gate (A/B); the campaign enables it.
+ */
+static bool gsp_phys_rmcall_gr_mme_load_only_any;
+module_param_named(sema_gl_mme_load_only_any,
+		   gsp_phys_rmcall_gr_mme_load_only_any, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_load_only_any,
+	"Drop every 3D window while the split MME pack is partial (not only windows with a detected CALL run), so no window executes against a truncated macro image (default 0 = r1786 gate)");
 
 /*
  * r1487 STREAM-DAMAGE: a client 3D section is sliced into method-aligned
@@ -27344,7 +27414,8 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		 * program then completes in 2 launches.
 		 */
 		if (!carrier && !release && pack_was_partial &&
-		    gsp_phys_gr_window_has_mme_call(win3d, win3d_n))
+		    (gsp_phys_gr_window_has_mme_call(win3d, win3d_n) ||
+		     READ_ONCE(gsp_phys_rmcall_gr_mme_load_only_any)))
 			mme_load_only = true;
 		if (emit_prelude) {
 			u32 g0 = pl_gen, g1 = 0, sdrop = 0, pwords = 0;
@@ -27897,10 +27968,51 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 						p = pp;
 						packed = true;
 						if (poff >= maxa) {
+							u32 done_h = READ_ONCE(
+								gsp_phys_gr_mme_pack_done_h);
+
 							doff = pl_n;
 							gsp_phys_gr_mme_carry_complete(
 								req->h_object,
 								pl_gen, maxa);
+							/*
+							 * r1811 LIVE-AT-COMPLETE: the
+							 * launch that carried the
+							 * final part is the residency
+							 * witness. Without publishing
+							 * it here, the next
+							 * calls-bearing launch is
+							 * built before this launch's
+							 * poll promotes pending_gen
+							 * (vid50b: the release
+							 * carrier's CALL was selected
+							 * from the client capture and
+							 * then elided
+							 * `MME-CALL-UNMAPPED ...
+							 * reason=not-resident` 8 s
+							 * before the GP_GET promote).
+							 * Contiguous-load proof only;
+							 * the IRAM readback gate still
+							 * fails closed on the next
+							 * calls-bearing launch.
+							 */
+							if (done_h == req->h_object &&
+							    READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force)) {
+								static u32 live_complete_log;
+
+								WRITE_ONCE(
+								 gsp_phys_gr_mme_live_gen,
+								 pl_gen);
+								WRITE_ONCE(
+								 gsp_phys_gr_mme_pending_gen,
+								 0);
+								if (live_complete_log < 16u) {
+									live_complete_log++;
+									pr_info("vgsp-gr: MME-LIVE-COMPLETE gen=%u h=0x%x (contiguous load; IRAM gate verifies on the next calls-bearing launch)\n",
+										pl_gen,
+										req->h_object);
+								}
+							}
 							/*
 							 * The pack is now
 							 * complete/resident:
