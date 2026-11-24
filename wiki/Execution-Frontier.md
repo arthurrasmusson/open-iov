@@ -14,7 +14,7 @@
 > [`../docs/04-implementation/03-execution-frontier.md`](../docs/04-implementation/03-execution-frontier.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-20, tree `master @ 3f34d58a`.
+Status: 2026-11-22, tree `vgpu/campaign/r76 @ 1c4c9bd2`.
 Tags: `[live]` observed; `[wip]` partial; `[wall]` current blocker; theories
 are labelled as such.
 
@@ -170,7 +170,7 @@ MME-SA-REARM` fires with the prelude latch kept across the channel recycle.
 The **late-11-16 wave crossed the guest submission gap**: an offscreen SDL
 EGL/GBM shim gives GZDoom a real NVIDIA GL context without Xorg/DDX
 (`GL_RENDERER: NVIDIA GeForce RTX 2080 SUPER/PCIe/SSE2`, `GL_VERSION: 4.6.0
-NVIDIA 570.144`; no llvmpipe), and the real draw window surfaced — 12068 B
+NVIDIA 570.144`), and the real draw window surfaced — 12068 B
 at push `0x402f9d8`, an op=4 IMMD `CALL(0)` to method `0x3800` (`imm=0xd48`)
 plus slots 44/57/58 (`0x3960/0x39c8/0x39d0`), with no `0x3910/0x3914` and no
 colour-target bind of its own. Recognition covers the real marker, admission
@@ -192,9 +192,7 @@ proof; the latest full run is red on the readback pin/copy race); the
 proof frame is `r23j-artifact/`. What remains is the **X/GLX frame rate**
 (0.255 FPS; the PBDMA fetch and release are proven, the draw still stores 0
 pages and faults `Illegal Instruction Encoding`, and X/GLX bring-up is a
-lottery). A GZDoom video was separately delivered
-through the guest's **software GL** path (Mesa llvmpipe) as a
-guaranteed-quality deliverable; it is not a vGPU rendering claim. The guest Vulkan
+lottery). The guest Vulkan
 pipeline's inline-to-memory upload arm is its gap. The full picture lives on
 [`Graphics-Execution.md`](Graphics-Execution.md).
 
@@ -279,10 +277,10 @@ stores 0 of 1024 pages). r73's beef read-only election cuts the retire wait
 (`3f34d58a`); the draw still stores 0 pages and faults `Illegal Instruction
 Encoding`. A parallel lottery remains in X/GLX bring-up: a hung GLX client
 blocks in `poll()` on an unsignalled dma-fence `sync_file`, and a DDX
-channel-idle timeout kills DMA init and Xorg. A GZDoom video was separately
-delivered through the guest's **software GL** path (Mesa llvmpipe) as a
-guaranteed-quality deliverable; it is not a vGPU rendering claim
-([`Graphics-Execution.md`](Graphics-Execution.md)).
+channel-idle timeout kills DMA init and Xorg. The current named wall is the
+second direct-GL window's partial MME pack
+([`Graphics-Execution.md`](Graphics-Execution.md),
+[`Virtual-Display.md`](Virtual-Display.md)).
 
 ## 6. Lines of investigation (live)
 

@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026 Open-IOV contributors
 # cycle-r1780.sh - durable vGPU cycle launcher for the r1780 campaign
-# (12 GiB file-backed guest RAM, kvmfr/kvmsr ivshmem, V31-class module).
+# (12 GiB file-backed guest RAM by default; GUEST_RAM_MB overrides the size,
+# e.g. 14336 for a 14 GiB guest when the driver's raw-page wave would OOM a
+# 12 GiB guest), kvmfr/kvmsr ivshmem, V31-class module).
 #
 # Usage: tools/guest-diag/cycle-r1780.sh [cycle-tag] [module.ko]
 # Env:   INSMOD_PARAMS override args file (default params-r1780.txt)
@@ -17,6 +19,7 @@ BACKUP="$REPO/backups/evidence-20261002-victory/r1780"
 DISK="${GUEST_DISK:-/home/rmcore/.local/libvf.io/kernel/linux.qcow2}"
 MDEV_PARENT="0000:01:00.0"
 MDEV_TYPE="${MDEV_TYPE:-}"
+RAM_MB="${GUEST_RAM_MB:-12288}"
 RUNDIR="$HERE/run"
 QEMU_SCRIPT="$HERE/launch_qemu_r1780.run.sh"
 mkdir -p "$RUNDIR" "$BACKUP"
@@ -137,10 +140,10 @@ exec /bin/qemu-system-x86_64 -D $QLOG -no-hpet \
   -object memory-backend-file,id=ivshmem_kvmfr,mem-path=/dev/shm/kvmfr-$U,size=128M,share=yes \
   -device ivshmem-plain,id=shmem1,memdev=ivshmem_kvmsr \
   -object memory-backend-file,id=ivshmem_kvmsr,mem-path=/dev/shm/kvmsr-$U,size=2M,share=yes \
-  -object memory-backend-file,id=pc.ram,size=12288M,mem-path=/dev/shm/vgpu-guest-ram,share=yes,prealloc=on \
+  -object memory-backend-file,id=pc.ram,size=${RAM_MB}M,mem-path=/dev/shm/vgpu-guest-ram,share=yes,prealloc=on \
   -uuid $U -machine pc-q35-4.2,accel=kvm,usb=off,vmport=off,dump-guest-core=off,memory-backend=pc.ram \
   -cpu host,ss=on,vmx=on,pcid=on,hypervisor=on,arat=on,tsc-adjust=on,umip=on,md-clear=on,stibp=on,arch-capabilities=on,ssbd=on,xsaveopt=on,pdpe1gb=on,ibpb=on,amd-stibp=on,amd-ssbd=on,skip-l1dfl-vmentry=on,pschange-mc-no=on,hv-vapic,hv_time,hv-spinlocks=0x1fff,hv-vendor-id=null,kvm=on,topoext=on \
-  -rtc clock=host,base=localtime -m 12288 -smp cores=4,threads=1,sockets=1 \
+  -rtc clock=host,base=localtime -m ${RAM_MB} -smp cores=4,threads=1,sockets=1 \
   -hda $DISK --enable-kvm \
   -device pcie-root-port,id=rp0,chassis=1,slot=30,bus=pcie.0 \
   -device vfio-pci,id=hostdev0,bus=rp0,sysfsdev=/sys/bus/mdev/devices/$U,display=off \
@@ -186,7 +189,17 @@ for i in $(seq 1 90); do
             sleep 4
         done
         sudo dmesg -T 2>/dev/null | grep -E "rm-call: (stage|ladder|REAL GR)|ladder at stage" | tail -10 >> "$LADDER_LOG" || true
-        sudo bash -c "echo '$U /dev/shm/vgpu-guest-ram 0x80000000 0x0 0x300000000' > /sys/kernel/debug/vgsp/gsp-phys-guest-ram" 2>>"$LADDER_LOG" || true
+        # r1794: map the guest-RAM file exactly like QEMU lays it out on
+        # pc-q35: low RAM 0..3 GiB at file offset 0, the 3..4 GiB PCI hole,
+        # then high RAM 4 GiB..N at file offset 3 GiB. The historical single
+        # range (gpa_base 2 GiB, offset 0) shifted every translation (and
+        # left low-memory rings untranslatable -> "zero-entry hold"), which
+        # is what poisoned or stalled the X/GLX lane before GZDoom could
+        # create its GL context. Two ranges cover the whole 12 GiB file.
+        LOW_SZ=$(printf '0x%x' $((3 * 1024 * 1024 * 1024)))
+        HIGH_SZ=$(printf '0x%x' $((RAM_MB * 1024 * 1024 - 3 * 1024 * 1024 * 1024)))
+        sudo bash -c "echo '$U /dev/shm/vgpu-guest-ram 0x0 0x0 $LOW_SZ' > /sys/kernel/debug/vgsp/gsp-phys-guest-ram" 2>>"$LADDER_LOG" || true
+        sudo bash -c "echo '$U /dev/shm/vgpu-guest-ram 0x100000000 $LOW_SZ $HIGH_SZ' > /sys/kernel/debug/vgsp/gsp-phys-guest-ram" 2>>"$LADDER_LOG" || true
         sleep 1
         sudo cat /sys/kernel/debug/vgsp/gsp-phys-state 2>/dev/null | grep -E "work_gr|guest_ram:" | cut -c1-220 >> "$LADDER_LOG" || true
         if grep -q "ladder at stage 4" "$LADDER_LOG"; then

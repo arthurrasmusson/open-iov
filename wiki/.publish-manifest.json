@@ -46,11 +46,11 @@
  },
  "Documentation": {
   "file": "Documentation.wiki",
-  "new_revid": 24031,
-  "old_revid": 24026,
-  "source_sha": "04de62980311a5e4",
-  "summary": "2026-10-30 wiki refresh: add Project Plan page (phases, gates, workstreams, next steps)",
-  "timestamp": "2026-10-30T17:12:05Z",
+  "new_revid": 24293,
+  "old_revid": 24031,
+  "source_sha": "84ba94b0154edb7e",
+  "summary": "2026-11-22: add Virtual Display to the Graphics index",
+  "timestamp": "2026-11-22T21:33:44Z",
   "title": "Documentation"
  },
  "Error Codes": {
@@ -64,11 +64,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24275,
-  "old_revid": 24263,
-  "source_sha": "050fb8c68ceca8c5",
-  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
-  "timestamp": "2026-11-20T20:42:39Z",
+  "new_revid": 24282,
+  "old_revid": 24275,
+  "source_sha": "9d349afe20469a3e",
+  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
+  "timestamp": "2026-11-22T21:33:32Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24271,
-  "old_revid": 24259,
-  "source_sha": "0e7c4c8e5ac1d280",
-  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
-  "timestamp": "2026-11-20T20:42:31Z",
+  "new_revid": 24283,
+  "old_revid": 24271,
+  "source_sha": "78d0b7f4b76f5222",
+  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
+  "timestamp": "2026-11-22T21:33:33Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -190,20 +190,20 @@
  },
  "Main Page": {
   "file": "Main-Page.wiki",
-  "new_revid": 24279,
-  "old_revid": 24267,
-  "source_sha": "b0144d42e0996683",
-  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
-  "timestamp": "2026-11-20T20:42:45Z",
+  "new_revid": 24292,
+  "old_revid": 24279,
+  "source_sha": "1e101ab36d199d4c",
+  "summary": "2026-11-22 status refresh: virtual-display route, deterministic mode parity and VBO gate green; r1783/r1784; current wall is the partial MME pack; Virtual Display page linked",
+  "timestamp": "2026-11-22T21:33:43Z",
   "title": "Main Page"
  },
  "MediaWiki:Sidebar": {
   "file": "MediaWiki-Sidebar.wiki",
-  "new_revid": 24032,
-  "old_revid": 24027,
-  "source_sha": "290bc8a24b8ab97c",
-  "summary": "2026-10-30 wiki refresh: add Project Plan to sidebar",
-  "timestamp": "2026-10-30T17:12:10Z",
+  "new_revid": 24294,
+  "old_revid": 24032,
+  "source_sha": "b2b22a5852a578e6",
+  "summary": "2026-11-22: add Virtual Display to the Graphics group",
+  "timestamp": "2026-11-22T21:33:46Z",
   "title": "MediaWiki:Sidebar"
  },
  "Migration Protocol": {
@@ -226,11 +226,11 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24272,
-  "old_revid": 24260,
-  "source_sha": "8cb49b3607985907",
-  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
-  "timestamp": "2026-11-20T20:42:32Z",
+  "new_revid": 24285,
+  "old_revid": 24272,
+  "source_sha": "7fe270f6d1b80ce9",
+  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
+  "timestamp": "2026-11-22T21:33:34Z",
   "title": "OpenGL"
  },
  "Performance": {
@@ -244,38 +244,38 @@
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 24278,
-  "old_revid": 24266,
-  "source_sha": "855efe9959cfed9e",
-  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
-  "timestamp": "2026-11-20T20:42:43Z",
+  "new_revid": 24286,
+  "old_revid": 24278,
+  "source_sha": "264c408b05260bf7",
+  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
+  "timestamp": "2026-11-22T21:33:34Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24269,
-  "old_revid": 24257,
-  "source_sha": "7880857883d82482",
-  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
-  "timestamp": "2026-11-20T20:42:28Z",
+  "new_revid": 24287,
+  "old_revid": 24269,
+  "source_sha": "1f1204afac277712",
+  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
+  "timestamp": "2026-11-22T21:33:35Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24270,
-  "old_revid": 24258,
-  "source_sha": "1e5f0117c3efb8f7",
-  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
-  "timestamp": "2026-11-20T20:42:29Z",
+  "new_revid": 24288,
+  "old_revid": 24270,
+  "source_sha": "9c156bb33a1a53bc",
+  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
+  "timestamp": "2026-11-22T21:33:35Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24268,
-  "old_revid": 24256,
-  "source_sha": "d46c01996308c927",
-  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
-  "timestamp": "2026-11-20T20:42:26Z",
+  "new_revid": 24289,
+  "old_revid": 24268,
+  "source_sha": "1733cd5803e571c5",
+  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
+  "timestamp": "2026-11-22T21:33:36Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -289,11 +289,11 @@
  },
  "System Overview": {
   "file": "System-Overview.wiki",
-  "new_revid": 24276,
-  "old_revid": 24264,
-  "source_sha": "c79bba1289ab9c40",
-  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
-  "timestamp": "2026-11-20T20:42:40Z",
+  "new_revid": 24290,
+  "old_revid": 24276,
+  "source_sha": "e1df469b82ff6d08",
+  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
+  "timestamp": "2026-11-22T21:33:36Z",
   "title": "System Overview"
  },
  "Template:About message": {
@@ -325,11 +325,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24273,
-  "old_revid": 24261,
-  "source_sha": "fc39f66442faafd1",
-  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
-  "timestamp": "2026-11-20T20:42:34Z",
+  "new_revid": 24280,
+  "old_revid": 24273,
+  "source_sha": "9281d00b392d6d6d",
+  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
+  "timestamp": "2026-11-22T21:33:31Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
@@ -343,20 +343,20 @@
  },
  "The Host Module (vgsp.ko)": {
   "file": "Host-Module.wiki",
-  "new_revid": 24277,
-  "old_revid": 24265,
-  "source_sha": "fb06afd9e9551d44",
-  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
-  "timestamp": "2026-11-20T20:42:42Z",
+  "new_revid": 24284,
+  "old_revid": 24277,
+  "source_sha": "3a36ecadae4e4d91",
+  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
+  "timestamp": "2026-11-22T21:33:33Z",
   "title": "The Host Module (vgsp.ko)"
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 24274,
-  "old_revid": 24262,
-  "source_sha": "48255a4c74be4fa8",
-  "summary": "2026-11-20 late status refresh: corrected beef-lane diagnosis (PBDMA fetch proven; host-side forensic spin/no-write retire was the floor); r73 beef election + r75 shadow-VTG; v1.0.0-rc1 retracted; latest acceptance red on known flake/race",
-  "timestamp": "2026-11-20T20:42:36Z",
+  "new_revid": 24281,
+  "old_revid": 24274,
+  "source_sha": "c42d11aae833d88e",
+  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
+  "timestamp": "2026-11-22T21:33:31Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {
@@ -376,6 +376,15 @@
   "summary": "2026-11-12 status refresh: X/GLX fully green, GPU-rendered captures, direct-GL command-stream delivery wall",
   "timestamp": "2026-10-12T04:41:03Z",
   "title": "VGPU-IO Integration Guide"
+ },
+ "Virtual Display": {
+  "file": "Virtual-Display.wiki",
+  "new_revid": 24296,
+  "old_revid": 24295,
+  "source_sha": "1ff923c22b718a12",
+  "summary": "2026-11-22: Virtual Display - clarify that the live cycle confirmed the class-list gate (host lane inert, no A08x control reached it)",
+  "timestamp": "2026-11-22T21:37:51Z",
+  "title": "Virtual Display"
  },
  "Vulkan": {
   "file": "Vulkan.wiki",

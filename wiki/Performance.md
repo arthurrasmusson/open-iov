@@ -105,7 +105,7 @@ rather than benchmark:
 * **Initialization is functional**: the backend's GSP boot reaches init-done
   in about a second on the reference hardware; `T_init` as a guest-visible
   measurement has not been taken.
-* **The software path is already cheap where it is work-shaped**: decoded
+* **The emulation path is already cheap where it is work-shaped**: decoded
   memory operations execute at host memory speed; control-plane replies are
   produced inline in the emulation thread; the expensive parts are the
   *control-heavy* structures (per-push passes, scanning, polling).

@@ -296,6 +296,32 @@ struct gsp_phys_backend_copy_result {
 	 * f0 cur=5 stall).
 	 */
 	bool qmd_rel_redirected;
+	/*
+	 * DDX no-write fence: the launch was a DDX-family no-write replay
+	 * whose QMD the engine proved it fetched and whose release took the
+	 * rel_mod module redirection, so the client's armed NvNotification
+	 * (the fence its IdleChannel polls) was never written by the real
+	 * method stream. The sema service completes only the client-armed
+	 * notification slots; see gsp_phys_gr_ddx_notif_auth.
+	 */
+	bool ddx_notify_owe;
+	/*
+	 * The backend proved the engine fetched this DDX launch and it took
+	 * the rel_mod QMD redirect; the client's captured tracker release
+	 * (rel_va/rel_payload) must be authored even when the push's section
+	 * is early-untrusted for window admission. See
+	 * gsp_phys_gr_ddx_rel_auth.
+	 */
+	bool ddx_rel_owe;
+	/*
+	 * r1792 PACK-DEFER: the launch was a real client 3D window whose
+	 * window the r1786 pack gate dropped because the split MME pack was
+	 * still partial. The launch itself ran as a pack-advancing load-only
+	 * carrier; the caller must NOT complete the client from it - the
+	 * window still owes an engine execution once the pack is resident.
+	 * The sema service re-arms the same captured draw and retries.
+	 */
+	bool window_deferred;
 };
 
 int gsp_phys_backend_guest_ce_copy_ex(u64 src_hpa, u32 src_off, u64 dst_hpa,
@@ -384,6 +410,10 @@ void gsp_phys_backend_relay_counters(u64 *requested, u64 *ok, u64 *verify_fail,
  * is returned by no other path on this interface.
  */
 #define GSP_PHYS_GR_RC_MISSABORT	(-ENOMSG)
+/* vid112: the DDX lane request was deliberately not submitted and must not
+ * be completed in software either (the client keeps waiting, the service slot
+ * stays free for the GL lane). */
+#define GSP_PHYS_GR_RC_SILENT_DROP	(-4097)
 /*
  * r929: grown 256 -> 512 dwords so a whole GL 3D section push (the observed
  * X server one-shot is 1524 B = 381 dwords) survives in the captured raw

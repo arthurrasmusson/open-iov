@@ -32,6 +32,13 @@
 - [CUDA Userspace Driver](CUDA-Userspace-Driver.md) — the `libcuda.so` deep dive
 - [The Execution Frontier](Execution-Frontier.md) — the GR compute-launch chain and its wall
 
+### Graphics
+- [Graphics Execution](Graphics-Execution.md) — how guest OpenGL/Vulkan work reaches the physical engines
+- [OpenGL](OpenGL.md) — the stock guest GL stack on the emulated vGPU
+- [Vulkan](Vulkan.md) — the guest Vulkan pipeline on the emulated vGPU
+- [DirectX](DirectX.md) — the Windows/DirectX target
+- [Virtual Display](Virtual-Display.md) — presenting guest-rendered frames without a physical head
+
 ### Firmware and reverse engineering
 - [GSP 570.144W Firmware Analysis](GSP-570.144W-Firmware-Analysis.md)
 - [Address Reference](Address-Reference.md)

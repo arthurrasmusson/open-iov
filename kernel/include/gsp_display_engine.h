@@ -39,10 +39,15 @@ struct nv_vgpu_device;
 #define GSP_DISP_CLASS_WINDOW_IMM	0xc57b	/* immediate-mode window */
 #define GSP_DISP_CLASS_CURSOR_PIO	0xc57a	/* PIO cursor (valid=0) */
 
-/* Channel was announced by NV2080_CTRL_CMD_INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER. */
+/*
+ * Channel was announced by NV2080_CTRL_CMD_INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER.
+ * @src_handle is the RM control's hObject (diagnostics only): the 0xa58
+ * control is sent by the kernel RM on channel alloc and on grab, i.e. every
+ * time the channel's push buffer is (re)programmed at offset 0.
+ */
 void gsp_disp_engine_channel_add(struct nv_vgpu_device *vgpu, u32 hclass,
 				 u32 instance, u64 pb_pa, u64 limit,
-				 u32 address_space, bool valid);
+				 u32 address_space, bool valid, u32 src_handle);
 
 /*
  * A display channel object was allocated (RM handle).  The push buffer's
@@ -74,6 +79,36 @@ void gsp_disp_engine_pump(struct nv_vgpu_device *vgpu);
  */
 void gsp_disp_engine_inst_mem(struct nv_vgpu_device *vgpu, u64 pa, u64 size,
 			      u32 addr_space);
+
+/*
+ * vGPU virtual-display scanout surface (NVA080 VGPU_DISPLAY_SET_SURFACE_
+ * PROPERTIES).  The X driver's virtual display HAL hands its scanout
+ * surface to us instead of programming a physical head; we record the
+ * surface and, when the backing guest memory is resolvable, present it
+ * through the emulated BAR1 scanout window (the same window the DDX's 2D
+ * engine draws into on the physical path).
+ */
+struct gsp_disp_surface {
+	u32 head;
+	u32 is_primary;
+	u32 h_memory;
+	u32 offset;
+	u32 layout;		/* 0 = blocklinear, 1 = pitch */
+	u32 block_height;
+	u32 pitch;
+	u32 format;
+	u32 width;
+	u32 height;
+	u32 rect_width;
+	u32 rect_height;
+	u32 size;
+	u64 gpa;		/* resolved guest physical base, 0 = unknown */
+};
+
+bool gsp_disp_engine_vgpu_enabled(void);
+void gsp_disp_engine_surface_set(struct nv_vgpu_device *vgpu,
+				 const struct gsp_disp_surface *s);
+void gsp_disp_engine_surface_cleanup(struct nv_vgpu_device *vgpu, u32 head);
 
 /* Drop all display channels of one guest (mdev cleanup). */
 void gsp_disp_engine_vgpu_cleanup(struct nv_vgpu_device *vgpu);

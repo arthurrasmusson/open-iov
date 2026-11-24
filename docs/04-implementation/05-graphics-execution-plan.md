@@ -719,3 +719,115 @@ split (640x440 per guest) matches the two delivered videos.
    0xC597 class object can be constructed on V7 after the accepted promote
    (same helper, `:8936`) without the wired-golden deadlock class
    (`:816-822`), before any stream replay work.
+
+---
+
+## G. Native GZDoom GL object blockers (2026-11-21)
+
+This is live evidence from the `campaign/r76` native-only video attempt at
+`5207de2b` (Xorg `:1`, stock NVIDIA 570.144 GLX, no software renderer,
+no Xvfb, no `gz_es`/shim, no X screen capture). GZDoom 4.14.2 never reaches
+a draw: the guest GL driver cannot create the objects its hardware renderer
+needs.
+
+1. **`glMapBufferRange` fails for every size.** A native GLX probe creates
+   buffers with `glBufferData`/`glBufferStorage` successfully, then maps
+   1, 4, 16, 32, 64 and 128 MiB: every map returns `NULL` with
+   `GL_OUT_OF_MEMORY` (`0x505`). GZDoom's `FFlatVertexBuffer` maps a 64 MiB
+   buffer and crashes at the null mapping (signal 11 at `0x20`). The driver
+   has no CPU-accessible mapping for these buffer objects on the vGPU.
+2. **Every FBO is `GL_FRAMEBUFFER_UNSUPPORTED`.** Twelve combinations of
+   color renderbuffer/texture and depth renderbuffer/texture/depth24/
+   depth-stencil at 320x240 and 1536x864 all return
+   `GL_FRAMEBUFFER_UNSUPPORTED` (`0x8cdd`) with `glGetError()==0`. A
+   color-only 320x240 RGBA8 renderbuffer is enough to fail, so this is not a
+   size/OOM problem.
+3. **The native pixel path is still black.** Native 4.6/3.3 core and ES 3.2
+   contexts clear/draw and `glReadPixels`: the default framebuffer is
+   `nonblack=0/1327104` at 1536x864 and `733/76800` (noise) at 320x240; the
+   FBO path is `61/65536` (noise). The clear/readback path is not yet
+   producing visible pixels.
+4. **The beef lane is never reached.** The host journal for the final stack
+   has 8392 `GR LAUNCH submitted`, all on the X/DDX channel
+   (`h=0xbfef0002`), and **zero** `h=0xbeef0100` (GL draw ring) launches.
+   GZDoom dies before any 3D window, so the r80/r83 beef/DRAW_IAB/MME A/Bs
+   are unreachable until the GL objects work.
+5. **UVM can block GL init before the object tests.** The default GZDoom
+   backend probes Vulkan (only a Mesa software ICD is present), falls back to
+   GLES, and spins in `uvm_api_register_gpu` ->
+   `uvm_push_end_and_wait` -> `uvm_spin_loop` before `GL_VENDOR`. A clean
+   desktop GL run requires the guest's UVM registration to complete (or the
+   CUDA interop library to be kept out of the GL path); this is the same
+   counter-publication/UVM-wait class as the CUDA stale-wedge fix, but it is
+   a separate gate from the GL object failures above.
+6. **Next implementation target.** Fix the host vGPU memory/render-target
+   capability, not a GZDoom or MME parameter: back GL buffer objects with a
+   CPU-mappable sysmem shadow (or force sysmem allocation when local memory
+   is not backed), and make the GR surface-format/completeness path accept
+   the basic color+depth FBO attachments. Instrument the guest's buffer/FBO
+   RM allocations against a physical GPU and compare the format/capability
+   bits. Only after `glMapBufferRange` and a color+depth FBO succeed should
+   the beef launch/real-draw work be re-tested; only then can a native
+   `glReadPixels`/GZDoom screenshot become nonblack.
+
+### G.1 Root cause: nvClip modeNum state, not memory placement (2026-11-21)
+
+The follow-up live A/B isolates the buffer OOM to the guest GL client's
+mode-switch state. Memory placement does not move it: baseline, local-memory
+off, the `0x9096` size/address variants, full BAR1 and display-event knobs all
+give the same `glBufferData(data)` `GL_OUT_OF_MEMORY` (`0x505`) and
+`glMapBufferRange` `NULL` for 1-128 MiB, with all 12 FBO variants still
+`GL_FRAMEBUFFER_UNSUPPORTED` (`0x8cdd`).
+
+- `gdb catch syscall ioctl` shows **no NVIDIA RM ioctl** between the GL
+  version print and the OOM; the failure is client-side. A debug-context
+  callback reports `GL_OUT_OF_MEMORY ... Failed to allocate memory for
+  buffer object.`
+- The shared nvClip `screens[0].modeNum` is **3 (odd)**.
+  `__glNVStateInit` tests its low bit, `__glNVStateReset` clears
+  `state->initBits`, and `BufferObjectExpandLocations` returns no locations.
+- Decisive proof: clearing the LSB to 2 makes `glBufferData(data,64)` return
+  `err=0` and `glMapBufferRange` return a valid pointer.
+- A tty-owned Xorg (`-keeptty`, own VT) once produced `modeNum=2` and
+  `DATA_64 err=0` without a debugger poke, but a repeat with VT=3 produced 3;
+  the launch is not yet deterministic.
+- The FBO/pixel criteria were not re-tested in the modeNum=2 state; the
+  cycle then hit a host cleanup oops (`svc_page_nonzero`,
+  `svc_ring_entry_dead`, `gsp-sema-svc ... irqs disabled`) and left `vgsp`
+  stuck `Unloading`, requiring a supervised reboot.
+
+The next experiment is deterministic nvClip state at Xorg start
+(tty-owned VT / no VT switch, instrumentation of the GLS DISABLE-ENABLE
+pair), then FBO/pixel probes and the native GZDoom capture. The guest
+driver is not patched; the gdb LSB write is proof only, not a deliverable.
+
+### G.2 Two-path deadlock and the vGPU virtual-display route (2026-11-22)
+
+With one vGPU pDevice the two requirements for a native X11 GL client are
+mutually exclusive on the physical-display path:
+
+- The **buffer-location path** needs a real-mode primary surface plus a
+  bound GPU-screen/`GPUDevice` association. Binding it closes/regenerates
+  the master during ScreenInit; the screen-close path performs the raw
+  `modeNum++`, so the shared `screens[0].modeNum` flips 2->3 about 0.5 s
+  after X start, before any client can connect.
+- **Even parity without the association** is reachable (NoScanout, or
+  `AutoAddGPU`/`AutoBindGPU` disabled) but the GLS adapter set has no
+  render device, so buffer locations are absent: `glBufferData` `0x505`,
+  `glMapBufferRange` `NULL`, FBO `0x8cdd`, and the client fails at
+  `glXMakeCurrent` or in the first buffer write.
+- The DDX refuses a GPU screen on a pDevice that already has a protocol
+  screen, so the single-pDevice NVIDIA master cannot have a real GPU
+  screen of its own. VT switches only increment the counter further.
+
+The vGPU display interface provides a separate path: the X driver's
+virtual-display HAL uses the vGPU display controls (`NVA080`
+`VGPU_DISPLAY_SET_SURFACE_PROPERTIES` / cleanup, and the `NVA083`
+virtual-display head queries) to hand the guest's scanout surface to the
+host compositor instead of binding a physical GPU screen. Activating this
+path on the emulated vGPU is the next implementation target: it can supply
+the display/scanout surface without the screen-close modeNum increment, so
+the GLS buffer path and even parity are no longer mutually exclusive. The
+guest driver is not patched; the control path is exercised through the
+normal RM interface.
+

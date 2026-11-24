@@ -1036,6 +1036,21 @@ struct tu104_gr_static_info {
 #define TU104_CTRL_STATIC_KGR_GET_FLOORSWEEPING_MASKS	0x20800a26
 
 /* Missing RM_CONTROL commands observed in guest driver (570.144) */
+#define TU104_CTRL_INTERNAL_MEMSYS_GET_STATIC_CONFIG	0x20800a1c
+
+/* TU104 memory-system static config (NV2080_CTRL_INTERNAL_MEMSYS_GET_STATIC_CONFIG,
+ * 40-byte NV2080_CTRL_INTERNAL_MEMSYS_GET_STATIC_CONFIG_PARAMS). The guest's
+ * memmgrAllocDetermineAlignment reads comprPageSize for every compressed 4KB
+ * surface; an all-zero generic reply makes comprPageSize-1 == 0xFFFFFFFF and
+ * rounds a 48 KB client surface up to exactly 4 GiB (the V_Init sysmem wave).
+ * 128 KiB is the Turing comptag page covering one compression page. */
+#define TU104_MEMSYS_COMPR_PAGE_SIZE	0x20000u
+#define TU104_MEMSYS_COMPR_PAGE_SHIFT	17u
+#define TU104_MEMSYS_L2_CACHE_SIZE	0x400000ull
+#define TU104_MEMSYS_RAM_TYPE_GDDR6	0x11u
+#define TU104_MEMSYS_LTC_COUNT		8u
+#define TU104_MEMSYS_LTS_PER_LTC	2u
+
 #define TU104_CTRL_INTERNAL_MEMSYS_L2_INVALIDATE_EVICT	0x20800a6c
 #define TU104_CTRL_INTERNAL_GR_GET_FECS_TRACE_HW_ENABLE	0x20800a38
 

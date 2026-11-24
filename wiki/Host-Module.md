@@ -6,7 +6,7 @@
 > source: [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md);
 > the docs tree wins on disagreement with this page.
 >
-> Status: 2026-11-20, tree `master @ 3f34d58a`. Tags: `[live]` observed with
+> Status: 2026-11-22, tree `vgpu/campaign/r76 @ 1c4c9bd2`. Tags: `[live]` observed with
 > the stock guest driver; `[wip]` demonstrated live, being productized;
 > `[gated]` implemented default-off behind supervised gates; `[wall]` known
 > blocking limit; `[target]` designed, not built; `[planned]` roadmap.
@@ -170,10 +170,9 @@ X/GLX frame rate (0.255 FPS): r72b proved the PBDMA fetch and the engine
 release, the floor was the debug-only forensic MME spin plus the host
 no-write retirement wait, r73's beef election cuts the retire wait, and r75
 (`3f34d58a`) mirrors the VTG program image into the win0 shadow; the draw
-still stores 0 pages and faults `Illegal Instruction Encoding`. A GZDoom
-video was separately delivered through the guest's
-**software GL** path (Mesa llvmpipe) as a guaranteed-quality deliverable; it
-is not a vGPU rendering claim.
+still stores 0 pages and faults `Illegal Instruction Encoding`; the
+current named wall is the second direct-GL window's partial MME pack
+([`Virtual-Display.md`](Virtual-Display.md)).
 
 ## 6. Debug parameters
 

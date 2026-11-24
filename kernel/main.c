@@ -36,6 +36,19 @@
 
 #define NV_VERSION_STRING "550.163.01"
 
+/*
+ * r1790 diagnostic/knob: override the mdev type's emulated FB size.  The
+ * guest RM sizes its vidmem/sysmem heaps and the VAS page-table geometry
+ * from the FB size; the mdev type's 2 GiB default is larger than this
+ * workload needs and a smaller FB keeps the guest's transient heap
+ * allocations bounded.  0 = use the type's vram_mb (legacy behaviour).
+ */
+static unsigned int gsp_fb_emul_mb;
+module_param_named(gsp_fb_emul_mb, gsp_fb_emul_mb, uint, 0644);
+MODULE_PARM_DESC(gsp_fb_emul_mb,
+		 "Override the emulated FB size in MiB (0 = use the mdev type's vram_mb)");
+
+
 /* ============================================================
  * Forward declarations
  * ============================================================ */
@@ -578,6 +591,8 @@ static int nv_vgpu_mdev_create(struct mdev_device *mdev)
 		tinfo = tname ? nv_vgpu_find_type_info(tname) : NULL;
 		vgpu->fb_emul_size = (tinfo && tinfo->vram_mb) ?
 			(u64)tinfo->vram_mb << 20 : NV_VGPU_EMUL_FB_SIZE;
+		if (gsp_fb_emul_mb)
+			vgpu->fb_emul_size = (u64)gsp_fb_emul_mb << 20;
 		pr_info("vgsp: mdev create: type=%s fb_emul_size=%llu MiB\n",
 			tname ? tname : "(none)",
 			(unsigned long long)(vgpu->fb_emul_size >> 20));

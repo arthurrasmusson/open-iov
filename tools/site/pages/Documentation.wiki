@@ -33,6 +33,7 @@ This is the index of the Open-IOV wiki. If you are new, read '''[[Project Status
 * [[OpenGL]] — the stock guest GL stack on the emulated vGPU
 * [[Vulkan]] — the guest Vulkan pipeline on the emulated vGPU
 * [[DirectX]] — the Windows/DirectX target
+* [[Virtual Display]] — presenting guest-rendered frames without a physical head
 
 == Firmware interoperability ==
 * [[GSP 570.144W Firmware Analysis]] — how the 28.5 MB image was decompiled and mapped

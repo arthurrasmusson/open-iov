@@ -8,7 +8,7 @@
 > when the two disagree, the docs tree wins. Front door:
 > [`../docs/README.md`](../docs/README.md).
 
-Status: 2026-11-20, tree `master @ 3f34d58a`. Tags: `[live]` proven with the
+Status: 2026-11-22, tree `vgpu/campaign/r76 @ 1c4c9bd2`. Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented, default-off or parameter-gated;
 `[wip]` partial; `[wall]` current blocker; `[target]` named success latch;
 `[planned]` designed, not built.
@@ -210,10 +210,10 @@ guest: push + QMD + GPFIFO entry + doorbell (BAR0 0x88704)
   (`3f34d58a`); the remaining blockers are the draw's zero stores plus the
   engine `Illegal Instruction Encoding` fault, and the X/GLX bring-up lottery
   (a hung GLX client blocks in `poll()` on an unsignalled dma-fence
-  `sync_file`; a DDX channel-idle timeout kills DMA init). A GZDoom video was
-  separately delivered through the guest's **software GL** path (Mesa
-  llvmpipe) as a guaranteed-quality deliverable; it is not a vGPU rendering
-  claim. Those are the named blockers. The lanes and the ladder are on
+  `sync_file`; a DDX channel-idle timeout kills DMA init). The current named
+  wall is the second direct-GL window's partial MME pack, which poisons the
+  lane before a swap ([`Virtual-Display.md`](Virtual-Display.md)). Those are
+  the named blockers. The lanes and the ladder are on
   [`Graphics-Execution.md`](Graphics-Execution.md).
 
 ## 6. Portability

@@ -1,5 +1,88 @@
 # Open-IOV Current State
 
+> **Snapshot: 2026-11-22 ~16:40 (SESSION 157 continued; HEAD `1c4c9bd2` ==
+> `vgpu/campaign/r76`; the working tree carries only this docs refresh; no
+> master merge until the video gate is green; supersedes the 2026-11-20 ~15:45
+> entry below).**
+> The virtual-display route is implemented and the mode-parity and VBO gates
+> are green; the remaining wall is MME pack residency on the second direct-GL
+> window. No vGPU-rendered video exists yet.
+>
+> - **Correction to the 2026-11-20 morning entry (r72b).** `GR-FETCH-EDGE
+>   ... gpget 6->7 at +1ms` proves the PBDMA does fetch the `0xbeef0100`
+>   launch and the engine writes the channel release; r71's "GP_GET frozen"
+>   reading was wrong. The 0.255 FPS floor was host-side: the synchronous
+>   forensic MME spin (2.8 s, enabled only by debug params) plus the ~2.45 s
+>   no-write retirement wait when the GL window stores 0 of 1024 tracked
+>   pages. r73's beef `GR-FAST-RO` election cuts `retire_ms` 1337 -> 12 and
+>   `post_ms` 1118 -> 52; the beef lane still wrote 0 pages and raised
+>   `SHADER-EXC 0x1528` / `Illegal Instruction Encoding`.
+> - **r74/r75 (`3f34d58a`).** The `+0xb00` QMD entry is inside the VTG
+>   SPH+SASS image; the known-good VTG image is mirrored into the win0
+>   program shadow on the GL draw ring (`gsp_phys_gr_shadow_vtg`, default 1).
+>   r75a: 11 `SHADOW-VTG` mirrors, 0 `Illegal Instruction` on the X/DDX lane,
+>   DDX launches 109-131 ms; the beef lane has no measurement yet.
+> - **11-21/11-22: native GL objects root-caused to nvClip mode parity.**
+>   The r84-r84f family fixed the DDX tracker/notifier path; the display
+>   engine re-baselines the EVO control page on every `0xa58` (`ea07f8e1`).
+>   A one-pDevice structural deadlock was proven and recorded (`0ba6b534`):
+>   the buffer-location path needs a GPU-screen association whose
+>   `ScreenInit` flips `screens[0].modeNum` odd, while even parity without the
+>   association leaves no GLS render device.
+> - **Guest virtual display (owner directive: one mdev, guest program
+>   allowed).** The host vGPU display lane is implemented and merged
+>   (`36dcc2dc`, merge `4c5f72ba`): `0xA083` head queries and `0xA080`
+>   config/set-surface/cleanup controls, a per-vgpu surface record, and a
+>   pitch-linear present into the emulated BAR1 scanout window. The guest
+>   package `tools/guest-diag/vdisp/` (`7f70995b`) provides the
+>   LD_PRELOAD `glXSwapBuffers` sink (`glFinish` + `glReadPixels(GL_BACK)` ->
+>   FIFO -> `ffmpeg`), the NoScanout X config, `mode-even-gate.sh`,
+>   `globjprobe`, `glburn`, the upload sink and the host/guest drivers.
+>   Decisive negative: the stock DDX's built-in virtual HAL requires
+>   `0xA083` in the guest kernel's class list, and the stock TU104 list does
+>   not advertise it, so that HAL cannot be selected; the guest-side program
+>   is the supported route.
+> - **Deterministic mode parity + VBO gate (`61043b10`).** The first X of a
+>   boot flips the shared word 2->3 ~0.7-0.9 s after GLS enable; a restarted
+>   X starts at 2 and stays even (15,458/15,458 `MODE 2` samples in `vid1`).
+>   With the campaign module and the gate: `glBufferData(data)` `err=0`,
+>   `glMapBufferRange` non-NULL, content `0xa5`; FBO remains `0x8cdd`.
+> - **r1783/r1784/r1785.** `3b7310e1` (r1783) walks the emitted 3D window
+>   with the FIFO run grammar and cuts it at the last complete run boundary:
+>   zero `Ch 00000001 ... Off 0x1654/0x1b34/...` data faults, zero
+>   `ILLEGAL_OPCODE`, launches complete. `841b51b5` (r1784) clamps seven
+>   `NV_U32_MAX` entries in the physical KGR context-buffer snapshot,
+>   removing the 4 GiB/OOM class. `1c4c9bd2` (r1785) adds BLOCKVAL with the
+>   hardware's 13-bit count plus the emitted-block dump.
+> - **Current wall (named).** GZDoom stops at `V_Init: allocate screen`; the
+>   guest GL thread spins in `libnvidia-glcore` (`sched_yield`) for a GPU
+>   completion. The second direct-GL `0xbeef0100` window runs against a
+>   partial MME pack (`ir_words=1608/2805`, `pack_done_gen=0`); the missing
+>   continuation is never emitted, the MME latches `esr=badf1201 pc=513`, and
+>   the lane is poisoned. A/Bs: prelude off = 0 poison but `has_draw=0`;
+>   partial-keep-window off = 19 timeouts; block cap 3968/split off = same
+>   poison. Zero captured frames (`sdl_cap frame=0`, `mp4=0`) in every cycle.
+> - **Release plan.** v1.0.0-rc1 was retracted; v1.0.0 only after CUDA,
+>   Chrome, GZDoom, the GL draw-store and the X/DDX FPS gates are green and
+>   the acceptance suite passes. No master merge until then (owner rule).
+> - **Commits since the 11-20 snapshot:** `ea07f8e1`, `c7500398`,
+>   `0ba6b534`, `36dcc2dc`, `4c5f72ba`, `7f70995b`, `3b7310e1`, `61043b10`,
+>   `cfa58bf5`, `841b51b5`, `1c4c9bd2` (r84-r84f precede `c7500398`); HEAD
+>   `1c4c9bd2` == `vgpu/campaign/r76`, pushed. `vgpu/master` stays the docs
+>   line at `a10d6561`.
+> - **Wiki round:** `open-iov/wiki/` refreshed on 12 pages plus the site-only
+>   Main Page, Documentation and Sidebar; a new **Virtual Display** page
+>   documents the guest sink, the deterministic mode-parity gate, the host
+>   `NVA080`/`NVA083` lane, the A/Bs and the named next step. Published to
+>   open-iov.org (revs 24280-24295; `check_site.py`: **69 pages, 0
+>   problems**). Software-rendering/llvmpipe references were removed from
+>   the wiki: software rendering is not a deliverable.
+>
+> Live at check (read-only): host uptime 4 h 58 m (boot 2026-11-22 ~11:38);
+> `vgsp` not loaded; no mdev; no QEMU; `/dev/shm` empty; `nvidia` loaded for
+> the host's own GPU; pstore empty; no Xid/Oops; no module action, no guest
+> command, no reboot initiated during the check.
+
 > **Snapshot: 2026-11-20 ~15:45 (SESSION 157 continued; HEAD `3f34d58a` ==
 > `vgpu/master`; working tree clean; the host is clean (no QEMU, no mdev,
 > `vgsp` unloaded); supersedes the 2026-11-20 ~11:40 entry below).**

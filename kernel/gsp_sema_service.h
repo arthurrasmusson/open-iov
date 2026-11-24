@@ -39,10 +39,26 @@ struct sema_channel_desc {
 	u64 instance_pa;
 	u64 notifier_pa;
 	u32 notifier_as;	/* NV_ADDR_SYSMEM(1) / NV_ADDR_FBMEM(2) */
+	/*
+	 * r82: the nvPush notifier block is a separate NV01_MEMORY_SYSTEM
+	 * allocation, not the channel errorNotifierMem. The RM emulation
+	 * supplies the recent class-0x3e pages for this client so the
+	 * service can find the armed logical-8 NvNotification.
+	 */
+	u64 notifier_cand_pa[4];
+	u32 notifier_cand_size[4];
+	u8 notifier_cand_n;
 };
 
 void gsp_sema_service_channel_add(const struct sema_channel_desc *desc);
 void gsp_sema_service_channel_del(struct nv_vgpu_device *vgpu, u32 h_object);
+/*
+ * r75c: deterministic direct-GL bring-up edge. Called when a beef (GL kernel
+ * channel) or bfef (GL kick channel) registers: re-arm the completion hint
+ * window and have the service thread re-apply the handle's held release and
+ * post the channel event, so a fence armed after the completion still wakes.
+ */
+void gsp_sema_service_gl_bringup(struct nv_vgpu_device *vgpu, u32 h_object);
 
 /*
  * r616 diag: manually write a channel's error notifier (engine-exception
@@ -189,6 +205,7 @@ int  gsp_sema_service_xw_mirror(u64 cnt_pa, u64 mem_pa);
 int  gsp_sema_service_xw_comp(u64 comp_pa);
 int  gsp_sema_service_find_vidmem(u64 pattern, u64 max_hits);
 int  gsp_sema_service_vidmem_hash_snapshot(void);
+int  gsp_sema_service_vidmem_read(u64 off, void *dst, size_t len);
 int  gsp_sema_service_vidmem_hash_diff(const char *tag,
 				       unsigned int max_pages);
 int  gsp_sema_service_pdb_discover(u64 ring_va, u64 ring_pa);

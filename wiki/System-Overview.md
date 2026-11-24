@@ -7,7 +7,7 @@
 > and [`../docs/03-architecture/10-interaction-and-scheduling.md`](../docs/03-architecture/10-interaction-and-scheduling.md)
 > for the full picture); the docs tree wins on disagreement.
 
-Status: 2026-11-20, tree `master @ 3f34d58a`. Tags: `[live]` proven with the
+Status: 2026-11-22, tree `vgpu/campaign/r76 @ 1c4c9bd2`. Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented default-off; `[wip]` partial;
 `[wall]` current blocker; `[target]` designed end state.
 
@@ -190,11 +190,10 @@ RPC from the guest to "firmware":
    beef election cuts the retire wait and r75 mirrors the VTG program image,
    but the draw still stores 0 pages and faults `Illegal Instruction
    Encoding`, and X/GLX bring-up is a lottery) and the
-   window/screen present; the per-draw MME macro body is a research path. A
-   GZDoom video was separately delivered
-   through the guest's **software GL** path (Mesa llvmpipe) as a
-   guaranteed-quality deliverable; it is not a vGPU rendering claim
-   ([`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md)).
+   window/screen present; the per-draw MME macro body is a research path, and
+   the current named wall is the second direct-GL window's partial MME pack
+   ([`Virtual-Display.md`](Virtual-Display.md),
+   [`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md)).
 
 ## 6. Where the detail lives
 

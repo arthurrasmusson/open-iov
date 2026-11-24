@@ -68,6 +68,7 @@
  * (the full-capture profile becomes a per-boot lottery otherwise).
  */
 #include "golden-mme-tu104.h"
+#include "gsp_rm_tu104.h"
 #include "gsp_phys_registry_img_srvctx.h"
 
 static bool gsp_phys_boot_param;
@@ -312,6 +313,36 @@ MODULE_PARM_DESC(gsp_phys_gr_ro_beef,
 	"Extend the read-only first-scan-zero retirement-wait election to the beef GL draw ring (0xbeef*) after >=1 confirmed zero-write launch on the handle (default 1; bounds the ~2.45 s zero-write retire wait)");
 
 /*
+ * r1795 (GPFIFO fetch): the beef GL draw lane is published on the same
+ * ladder channel/ring/doorbell as the X/DDX lane, and it freezes the same
+ * way once the channel has been idle long enough for the TSG timeslice to
+ * expire: the first in-game 3D window after the DDX/setup train shows
+ * GP_GET frozen for the whole first poll window (WINPROBE pbfetch pointing
+ * at the end of the PREVIOUS block, PB_HEADER the previous block's last
+ * method), and the timeout's extended re-arm schedules the channel after
+ * which the PBDMA fetches the very same entry in ~57 ms. The X/DDX family
+ * already has the early kick + re-arm for exactly this class; extend that
+ * proven pair to the GL draw ring so an in-game window is fetched in tens
+ * of ms instead of after the 2.5 s first window (which then defers the
+ * draw and poisons the lane). Both are bounded one-shots per launch and
+ * only run while this launch's entry is still unfetched (USERD GP_GET at
+ * the published slot) and the releases are unset, so a long-running
+ * fetched block is never preempted. Rollback:
+ * gsp_phys_gr_beef_kick_ms=0 gsp_phys_gr_beef_rearm_ms=0.
+ */
+static u32 gsp_phys_gr_beef_kick_ms = 3;
+module_param_named(gsp_phys_gr_beef_kick_ms, gsp_phys_gr_beef_kick_ms, uint,
+		   0644);
+MODULE_PARM_DESC(gsp_phys_gr_beef_kick_ms,
+	"Re-ring the work-submit doorbell once this many ms after a beef GL draw launch (0xbeef*) is published if its GPFIFO entry is still unfetched and the releases are unset (default 3; 0 = off)");
+
+static u32 gsp_phys_gr_beef_rearm_ms = 15;
+module_param_named(gsp_phys_gr_beef_rearm_ms, gsp_phys_gr_beef_rearm_ms, uint,
+		   0644);
+MODULE_PARM_DESC(gsp_phys_gr_beef_rearm_ms,
+	"Run the proven extended re-arm (lane-enable + GPFIFO/TSG schedules + doorbell) once this many ms after a beef GL draw launch if the kick did not get its GPFIFO entry fetched (default 15; 0 = off)");
+
+/*
  * r75: mirror the known-good VTG image into the win0 program shadow on the
  * GL draw ring. The +0x900 SPH author runs after the shadow copy and the
  * QMD entry (+0xb00) lies inside that image's SASS; without the mirror the
@@ -325,6 +356,20 @@ module_param_named(gsp_phys_gr_shadow_vtg, gsp_phys_gr_shadow_vtg, bool, 0644);
 MODULE_PARM_DESC(gsp_phys_gr_shadow_vtg,
 	"Mirror the VTG image into the win0 program shadow on the GL draw ring (0xbeef0100) so the QMD entry inside +0x900 holds SASS (default 1)");
 
+/*
+ * r82: the X/DDX draw-synth lane hits the same +0xb00 program-page fault
+ * as the GL draw ring before r75: FAULT-CAP prog_va=0x1e0b00 code_src=win0
+ * code64=82140a00 (PS image/zeros) and 329 "Illegal Instruction Encoding"
+ * SM exceptions. The r75 VTG mirror is restricted to 0xbeef0100; extend
+ * the same class fix to the DDX family (0x1000013 / 0xbfef00xx) under this
+ * separate knob so the GL path is byte-for-byte unchanged. Default 0.
+ */
+static bool gsp_phys_gr_shadow_vtg_ddx;
+module_param_named(gsp_phys_gr_shadow_vtg_ddx, gsp_phys_gr_shadow_vtg_ddx,
+		   bool, 0644);
+MODULE_PARM_DESC(gsp_phys_gr_shadow_vtg_ddx,
+	"Mirror the VTG image into the win0 program shadow on the X/DDX lane (0x1000013/0xbfef00xx) too (default 0 = GL ring only)");
+
 static u32 gsp_phys_gr_ro_h;	/* handle of the current read-only streak */
 static u32 gsp_phys_gr_ro_n;	/* consecutive zero-write launches on it */
 static u32 gsp_phys_gr_ro_fast_log;
@@ -332,6 +377,12 @@ static u32 gsp_phys_gr_ro_fast_log;
 static inline bool gsp_phys_gr_ro_family(u32 h)
 {
 	return h == 0x1000013u || (h & 0xffff0000u) == 0xbfef0000u;
+}
+
+/* r1795: the GL draw ring (beef lane) shares the ladder channel/ring. */
+static inline bool gsp_phys_gr_beef_lane(u32 h)
+{
+	return (h & 0xffff0000u) == 0xbeef0000u;
 }
 
 static inline bool gsp_phys_gr_ro_elect_family(u32 h)
@@ -369,6 +420,73 @@ module_param_named(gsp_phys_gr_ddx_rearm_ms, gsp_phys_gr_ddx_rearm_ms, uint,
 		   0644);
 MODULE_PARM_DESC(gsp_phys_gr_ddx_rearm_ms,
 	"Run the proven extended re-arm (lane-enable + GPFIFO/TSG schedules + doorbell) once this many ms after an X/DDX launch is published if the kick did not complete it (default 40; 0 = off)");
+
+/*
+ * vid110 DDX-GR-SKIP: the X/DDX lane's raw GR kick carries an MME CALL run
+ * whose macro body is not resident in the engine IRAM for that context (the
+ * IRAM currently holds the GL lane's golden/image pack). The MME enters a
+ * normal wait state at the entry (esr=0x80000000 enable only, no fault bits)
+ * and never retires; the FE then cannot fetch the next entry, so every
+ * later launch on every lane is starved (vid105-107: 10.4 s per DDX kick,
+ * no beef launch at all, black frames). The lane's purpose is the nvPush
+ * progress-tracker kick, not pixel work: the host already completes it in
+ * software on the timeout edge and the guest continues (X comes up, GLX
+ * returns the NVIDIA renderer). Do not hand the kick to the engine at all:
+ * return -EBADMSG (the service's "zero window skipped" edge), which authors
+ * the tracker release in software without a synthetic fault. The engine
+ * stays healthy for the GL draw ring. Rollback: sema_gr_skip_ddx=0.
+ */
+static bool gsp_phys_gr_skip_ddx = true;
+module_param_named(sema_gr_skip_ddx, gsp_phys_gr_skip_ddx, bool, 0644);
+MODULE_PARM_DESC(sema_gr_skip_ddx,
+	"Skip engine submission of X/DDX GR kicks (prefix 0xbfef) and let the service author their release in software; keeps the engine's MME free for the GL lane (default 1; 0 = legacy submit)");
+
+static bool gsp_phys_gr_ddx_silent;
+module_param_named(sema_gr_ddx_silent, gsp_phys_gr_ddx_silent, bool, 0644);
+MODULE_PARM_DESC(sema_gr_ddx_silent,
+	"With sema_gr_skip_ddx, do not submit AND do not complete the X/DDX kick; the client waits (no retry storm) and the service slot stays free for the GL lane (default 0)");
+
+static u32 gsp_phys_gr_skip_ddx_wait_ms;
+module_param_named(sema_gr_skip_ddx_wait_ms, gsp_phys_gr_skip_ddx_wait_ms, uint,
+		   0644);
+MODULE_PARM_DESC(sema_gr_skip_ddx_wait_ms,
+	"Pace skipped X/DDX kicks by sleeping this many ms in the work item before returning (default 0; e.g. 2000 keeps the client retry rate near the old timeout cadence without parking the engine)");
+
+/*
+ * DDX no-write completion witness. A DDX-family launch whose synthesized
+ * window is read-only by construction (the draw-synth replay carries no
+ * client stores) can still be fetched and consumed by the engine while the
+ * client's armed NvNotification - the fence its IdleChannel polls - is never
+ * written: the real method stream that carried the NOTIFY was replaced by
+ * the replay. No retry can fix that (re-executing a window that writes
+ * nothing cannot author the fence), so the service completes the armed
+ * client notification once the hardware fetch is proven. Gated on the DDX
+ * family, the module QMD release value the rel_mod redirect uses
+ * (0x600df00d) and the engine-fetch witness; default off (0) because the
+ * wake is only correct for a launch the engine demonstrably fetched.
+ */
+static bool gsp_phys_gr_ddx_notif_auth;
+module_param_named(gsp_phys_gr_ddx_notif_auth, gsp_phys_gr_ddx_notif_auth,
+		   bool, 0644);
+MODULE_PARM_DESC(gsp_phys_gr_ddx_notif_auth,
+	"Author the DDX client's armed NvNotification after an engine-fetched no-write DDX launch with the rel_mod QMD release value (default 0 = off)");
+
+/*
+ * DDX release author (r80b). Independent of the notification knob and of
+ * the push's section trust: once the engine has fetched this DDX launch
+ * (QMD sentinel overwritten) and the launch took the rel_mod QMD release
+ * redirect (0x600df00d), the client's own captured tracker release
+ * (rel_va/rel_payload) is authored forward-only through the sema service's
+ * channel-VAS-proven page. The r80 DDX push is classified early-untrusted
+ * for window admission, but the release record itself is still the
+ * client's own data; this knob does not execute the push's writes.
+ * Default 0 = off.
+ */
+static bool gsp_phys_gr_ddx_rel_auth;
+module_param_named(gsp_phys_gr_ddx_rel_auth, gsp_phys_gr_ddx_rel_auth,
+		   bool, 0644);
+MODULE_PARM_DESC(gsp_phys_gr_ddx_rel_auth,
+	"Author the DDX tracker release (rel_va/rel_payload) after an engine-fetched DDX launch with the rel_mod QMD release value, independent of section trust (default 0 = off)");
 
 /*
  * COPYWIT fail4 r224 follow-up: the r224 OUT-PAGE-WIT dumps proved the
@@ -2052,6 +2170,49 @@ static inline void gsp_phys_rmcall_wait_quantum(void)
 #define GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_C	0x1b08u
 #define GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_D	0x1b0cu
 #define GSP_PHYS_RMCALL_GR_SEM_RELEASE_D		0x10100000u
+
+/*
+ * r1803 3D window release FLUSH_DISABLE.
+ *
+ * The FE semaphore state (r1802: 0x40413c..0x404148) shows a 3D window's
+ * module-semaphore release stuck in the FE's FLUSH_PENDING_WRITES state with
+ * pipeline location WORLD while the context is VALID and the MME is idle:
+ * the release method waits for the world pipeline to flush, the GR FIFO
+ * stays full (0x02021602), and every following window on the engine cannot
+ * decode. The module semaphore is only the host's "this block was walked"
+ * witness - the guest's own release is a separate method - so the release
+ * does not need the pipeline flush at all. Emit the client's FLUSH_DISABLE
+ * bit (clc597.h SET_REPORT_SEMAPHORE_D_FLUSH_DISABLE, bit 2) on the 3D
+ * window release tails so the semaphore write cannot be held by a pending
+ * world-pipeline write. A/B with sema_gl_rel_flush_disable=0 (legacy
+ * 0x10100000 release word).
+ */
+static bool gsp_phys_rmcall_gr_rel_flush_disable = true;
+module_param_named(sema_gl_rel_flush_disable,
+		   gsp_phys_rmcall_gr_rel_flush_disable, bool, 0644);
+MODULE_PARM_DESC(sema_gl_rel_flush_disable,
+	"Emit the 3D window release tail with FLUSH_DISABLE set (client bit 2) so the module completion semaphore is not held by the FE world-pipeline flush (default 1; 0 = legacy 0x10100000 release word)");
+
+static u32 gsp_phys_rmcall_gr_3d_release_d(void)
+{
+	u32 d = GSP_PHYS_RMCALL_GR_SEM_RELEASE_D;
+
+	if (READ_ONCE(gsp_phys_rmcall_gr_rel_flush_disable))
+		d |= 0x4u;	/* NVC597_SET_REPORT_SEMAPHORE_D_FLUSH_DISABLE */
+	return d;
+}
+
+/*
+ * r1805 SELF-CONTAINED WINDOW (see the MME-RELOAD-WIN site): re-emit the
+ * packed MME program from word 0 on a client 3D window launch after a
+ * completed pack, so the window-only replay keeps the block shape that
+ * always drains (pack load + window). Diagnostic A/B.
+ */
+static bool gsp_phys_rmcall_gr_mme_reload_win = true;
+module_param_named(sema_gl_mme_reload_win,
+		   gsp_phys_rmcall_gr_mme_reload_win, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_reload_win,
+	"Re-emit the packed MME program from word 0 on a client 3D window launch / saved-window release after pack completion so the window keeps the prelude+window block shape that drains (default 1; 0 = legacy window-only replay)");
 
 /* LAUNCH_DMA: PIPELINED 1:0=1, FLUSH_ENABLE bit2, SEMAPHORE_TYPE 4:3=
  * RELEASE_ONE_WORD_SEMAPHORE, SRC/DST PITCH bits7/8, SRC/DST TYPE VIRTUAL
@@ -5726,6 +5887,118 @@ static void gsp_phys_fecs_fast_sample(void __iomem *bar0, const char *tag,
 		tag, h_object, samples, lines);
 }
 
+/*
+ * r1802 FE-DRAIN STATE probe. The in-game window that arrives after a pack
+ * carrier starts with a full GR FIFO (0x400504 count=22, read==write) that
+ * never drains while PGRAPH latches stay clean. The GR FIFO status alone
+ * cannot tell WHY the front end stopped consuming: FIFO access disabled,
+ * FE decode parked on one method, an FE semaphore/pipeline wait, or a
+ * context-preempted FE. Read the FE's own state registers so the frozen
+ * stream is attributed from hardware, not guessed:
+ *
+ *  0x400500 GRFIFO_CONTROL     (ACCESS / SEMAPHORE_ACCESS enabled?)
+ *  0x409c00 FECS_CTXSW_STATUS_FE_0 (CTXSW_REQ/VLD/ACK/STALL/PREEMPTED)
+ *  0x409c08 FECS_CTXSW_INTERFACE_CTL
+ *  0x409400 FECS_CTXSW_STATUS_1
+ *  0x409420 FECS_CTXSW_IDLESTATE
+ *  0x409b00/04 FECS_CURRENT/NEW_CTX
+ *  0x404024 PRI_FE_METHOD_STATE  (current subch/veid, WFI filter)
+ *  0x40a620 PRI_FE_DECODE_STATE(0)      (current MTHD + FSM)
+ *  0x40a640 PRI_FE_DECODE_STATE_DATA(0)
+ *  0x40a630..3c PRI_FE_DECODE_STATE_EX(0..3) (MME-generated witness)
+ *  0x40413c..48 PRI_FE_SEMAPHORE_STATE_A..D (pending semaphore op/location)
+ *  0x404154 PRI_FE_GO_IDLE_TIMEOUT
+ *  0x4044b4 MME macro status (PC/MACRO/RUNNING)
+ *  0x40013c/40 PGRAPH_INTR_EN/ROUTE
+ *
+ * Read-only; default on (a handful of MMIO reads per diagnostic sample). A/B
+ * with sema_gl_fe_state_probe=0.
+ */
+static bool gsp_phys_gr_fe_state_probe = true;
+module_param_named(sema_gl_fe_state_probe, gsp_phys_gr_fe_state_probe, bool,
+		   0644);
+MODULE_PARM_DESC(sema_gl_fe_state_probe,
+	"Read the FE drain state (GRFIFO control, FECS ctxsw FE0/1, FE decode/method state, FE semaphore state, MME macro status) at the launch begin/end samples (default 1; read-only)");
+
+/*
+ * r1803 GR FIFO resync. The stalled window's GRFIFO_STATUS reads a state
+ * the pointers cannot explain (full=1, count=22, read_ptr==write_ptr) while
+ * the FE reports a valid context and no decode: the PBDMA stops fetching at
+ * the full threshold and the FE never consumes. That is the signature of a
+ * front-end method FIFO whose read credit was left behind by a context
+ * switch. Pulse NV_PGRAPH_GRFIFO_CONTROL.ACCESS disabled->enabled (the RM's
+ * own idiom around a context unload, grContext*_GK104) before publishing a
+ * 3D window, while this lane owns the only in-flight slot, so the FIFO
+ * restarts in a clean empty state. Off by default; diagnostic A/B.
+ */
+static bool gsp_phys_rmcall_gr_fifo_resync;
+module_param_named(sema_gl_grfifo_resync, gsp_phys_rmcall_gr_fifo_resync,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_grfifo_resync,
+	"Pulse GRFIFO_CONTROL access disabled->enabled before a 3D window launch so a FIFO left with mismatched read/write credit by a context switch restarts clean (default 0; diagnostic A/B)");
+
+static void gsp_phys_gr_fifo_resync_locked(void __iomem *bar0, u32 h_object,
+					   u64 push_va)
+{
+	u32 ctl, before, after;
+
+	if (!bar0 || !READ_ONCE(gsp_phys_rmcall_gr_fifo_resync))
+		return;
+	ctl = ioread32(bar0 + 0x00400500u);
+	before = ioread32(bar0 + 0x00400504u);
+	iowrite32(ctl & ~0x00000001u, bar0 + 0x00400500u);
+	udelay(5);
+	iowrite32(ctl | 0x00000001u, bar0 + 0x00400500u);
+	udelay(5);
+	after = ioread32(bar0 + 0x00400504u);
+	pr_info("vgsp-gr: GRFIFO-RESYNC h=0x%x push=0x%llx ctl=%08x grf %08x->%08x\n",
+		h_object, (unsigned long long)push_va, ctl, before, after);
+}
+
+static void gsp_phys_fe_state_log(void __iomem *bar0, const char *tag,
+				  u32 h_object)
+{
+	u32 grfctl, gf, fecs0, fecs0b, ifctl, fecs1, idle, curctx, newctx;
+	u32 femthd, fedec0, fedata0, sema, semb, semc, semd, semr, fego;
+	u32 intren, route, mmemac;
+
+	if (!bar0 || !READ_ONCE(gsp_phys_gr_fe_state_probe))
+		return;
+	grfctl = ioread32(bar0 + 0x00400500u);
+	gf = ioread32(bar0 + 0x00400504u);
+	fecs0 = ioread32(bar0 + 0x00409c00u);
+	fecs0b = ioread32(bar0 + 0x00409c04u);
+	ifctl = ioread32(bar0 + 0x00409c08u);
+	fecs1 = ioread32(bar0 + 0x00409400u);
+	idle = ioread32(bar0 + 0x00409420u);
+	curctx = ioread32(bar0 + 0x00409b00u);
+	newctx = ioread32(bar0 + 0x00409b04u);
+	femthd = ioread32(bar0 + 0x00404024u);
+	fedec0 = ioread32(bar0 + 0x0040a620u);
+	fedata0 = ioread32(bar0 + 0x0040a640u);
+	sema = ioread32(bar0 + 0x0040413cu);
+	semb = ioread32(bar0 + 0x00404140u);
+	semc = ioread32(bar0 + 0x00404144u);
+	semd = ioread32(bar0 + 0x00404148u);
+	semr = ioread32(bar0 + 0x0040414cu);
+	fego = ioread32(bar0 + 0x00404154u);
+	intren = ioread32(bar0 + 0x0040013cu);
+	route = ioread32(bar0 + 0x00400140u);
+	mmemac = ioread32(bar0 + 0x004044b4u);
+	pr_info("vgsp-gr: FE-STATE %s h=0x%x grfctl=%08x grf=%08x fecs0=%08x(fe_preempt=%u) fecs0b=%08x ifctl=%08x fecs1=%08x idle=%08x ctx=%08x/%08x femthd=%08x(subch=%u veid=%u wfi=%u) fedec0=%08x(mthd=%03x fsm=%u vld=%u) fedata0=%08x sema/b/c/d/r=%08x/%08x/%08x/%08x/p%08x loc=%u op=%u go=%08x intren=%08x route=%08x mme=%08x(mpc=%u mac=%03x run=%u)\n",
+		tag, h_object, grfctl, gf, fecs0,
+		(fecs0 >> 6) & 1u, fecs0b, ifctl, fecs1, idle, curctx, newctx,
+		femthd,
+		(femthd >> 13) & 7u, (femthd >> 20) & 0x3fu,
+		(femthd >> 3) & 1u, fedec0,
+		(fedec0 & 0xfffu) << 2, (fedec0 >> 16) & 0x1fu,
+		(fedec0 >> 31) & 1u, fedata0, sema, semb, semc,
+		semd & 0xffffffu, semr, (semd >> 4) & 0xfu, semd & 0xfu,
+		fego, intren, route, mmemac,
+		mmemac & 0xfffu, (mmemac >> 12) & 0xffu,
+		(mmemac >> 20) & 1u);
+}
+
 static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 				     u32 h_object, u32 ms_override)
 {
@@ -5733,6 +6006,7 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 	u32 ms = ms_override ? ms_override : READ_ONCE(gsp_phys_mme_fast_ms);
 	u32 esr_p, ds_p, gf_p, tr_p, n = 0;
 	u32 fed0_p, fed1_p;
+	u32 cls_p, exc_p, intr_p, fintr_p;
 	u32 ds_log_n = 0;
 	ktime_t t_end;
 	bool poisoned = false;
@@ -5796,8 +6070,21 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 	 */
 	fed0_p = ioread32(bar0 + 0x0040a630u);
 	fed1_p = ioread32(bar0 + 0x0040a634u);
-	pr_info("vgsp-gr: MME-FAST begin %s h=0x%x esr=%08x ds=%08x grfifo=%08x trap=%08x fe0=%08x fe1=%08x (spin %u ms)\n",
-		tag, h_object, esr_p, ds_p, gf_p, tr_p, fed0_p, fed1_p, ms);
+	/*
+	 * r1800 diagnostic: the first-fault attribution needs the class
+	 * error/exception latches, not just the MME/GRFIFO set. They are
+	 * cleared by the FECS within ~ms, so sample them in the same
+	 * MMIO-rate spin and log them on the same transition.
+	 */
+	cls_p = ioread32(bar0 + 0x00400110u);
+	exc_p = ioread32(bar0 + 0x00400108u);
+	intr_p = ioread32(bar0 + 0x00400100u);
+	fintr_p = ioread32(bar0 + 0x00400144u);
+	pr_info("vgsp-gr: MME-FAST begin %s h=0x%x esr=%08x ds=%08x grfifo=%08x trap=%08x fe0=%08x fe1=%08x cls=%08x exc=%08x intr=%08x fintr=%08x (spin %u ms)\n",
+		tag, h_object, esr_p, ds_p, gf_p, tr_p, fed0_p, fed1_p,
+		cls_p, exc_p, intr_p, fintr_p, ms);
+	if (fast_boot_n <= 40u)
+		gsp_phys_fe_state_log(bar0, tag, h_object);
 	/*
 	 * SESSION 153-CONTINUED-107: IRAM chronology probe (see the
 	 * gsp_phys_mme_iram_probe comment). Bounded to the first 8 fast
@@ -5816,9 +6103,14 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 		u32 tr = ioread32(bar0 + 0x00400704u);
 		u32 fed0 = ioread32(bar0 + 0x0040a630u);
 		u32 fed1 = ioread32(bar0 + 0x0040a634u);
+		u32 cls = ioread32(bar0 + 0x00400110u);
+		u32 exc = ioread32(bar0 + 0x00400108u);
+		u32 intr = ioread32(bar0 + 0x00400100u);
+		u32 fintr = ioread32(bar0 + 0x00400144u);
 
 		if (esr != esr_p || ds != ds_p || gf != gf_p || tr != tr_p ||
-		    fed0 != fed0_p || fed1 != fed1_p) {
+		    fed0 != fed0_p || fed1 != fed1_p || cls != cls_p ||
+		    exc != exc_p || intr != intr_p || fintr != fintr_p) {
 			if (n < 12u) {
 				u32 info = ioread32(bar0 + 0x00404494u);
 				/*
@@ -5856,7 +6148,7 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 				 * the launch; slot 1 is the second
 				 * lane of the same record set.
 				 */
-				pr_warn("vgsp-gr: MME-FAST %s h=0x%x esr %08x->%08x info=%08x(pc_valid=%u pc=%u mac=0x%x) ir=%08x,%08x,%08x ds %08x->%08x grfifo %08x->%08x trap=%08x data=%08x fed=%08x,%08x (pc0=%u mac0=0x%x gen0=%u) fe1=%08x (pc1=%u mac1=0x%x gen1=%u)\n",
+				pr_warn("vgsp-gr: MME-FAST %s h=0x%x esr %08x->%08x info=%08x(pc_valid=%u pc=%u mac=0x%x) ir=%08x,%08x,%08x ds %08x->%08x grfifo %08x->%08x trap=%08x data=%08x fed=%08x,%08x (pc0=%u mac0=0x%x gen0=%u) fe1=%08x (pc1=%u mac1=0x%x gen1=%u) cls %08x->%08x exc %08x->%08x intr %08x->%08x fintr %08x->%08x\n",
 					tag, h_object, esr_p, esr,
 					info, (info >> 28) & 1u,
 					info & 0xfffu,
@@ -5870,7 +6162,9 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 					fed1,
 					fed1 & 0xfffu,
 					(fed1 >> 12) & 0x3ffu,
-					(fed1 >> 31) & 1u);
+					(fed1 >> 31) & 1u,
+					cls_p, cls, exc_p, exc,
+					intr_p, intr, fintr_p, fintr);
 				pr_warn("vgsp-gr: MME-FAST %s h=0x%x macro-status=%08x(mpc=%u mac=0x%x run=%u)\n",
 					tag, h_object, mmemac,
 					mmemac & 0xfffu,
@@ -6012,6 +6306,10 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 			tr_p = tr;
 			fed0_p = fed0;
 			fed1_p = fed1;
+			cls_p = cls;
+			exc_p = exc;
+			intr_p = intr;
+			fintr_p = fintr;
 			/*
 			 * The priv-error poison is the terminal state: the
 			 * FECS has already logged and the rest of the
@@ -6028,6 +6326,8 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 	}
 	pr_info("vgsp-gr: MME-FAST end %s h=0x%x events=%u%s\n",
 		tag, h_object, n, poisoned ? " (poison)" : "");
+	if (fast_boot_n <= 40u)
+		gsp_phys_fe_state_log(bar0, "end", h_object);
 	/*
 	 * r1497: clear the DS HWW ESR latch (0x405840, W1C) after the
 	 * launch as well as before it. The pre-clear makes each window's
@@ -8311,6 +8611,95 @@ int gsp_phys_kgr_snap_get(u32 cmd, void *dst, u32 dst_len, u32 *out_len)
 	return -ENODATA;
 }
 EXPORT_SYMBOL_GPL(gsp_phys_kgr_snap_get);
+
+/*
+ * r1791: read-only dump of the mode-35 KGR snapshot table.
+ *
+ * The guest's V_Init 4 GiB sysmem wave arrives while the ctxbuf snapshot is
+ * not yet captured (the guest queries KGR before stage 3 finishes), so this
+ * dump is the record of what the live GSP actually answered for every
+ * captured query. Rows carry the raw bytes; decode offline. Also decodes the
+ * KGR_GET_CONTEXT_BUFFERS_INFO table (engine x buffer size/alignment) because
+ * the mode-35 capture stores the *unsanitised* physical table (the r1784
+ * clamp only applies when the snapshot is served to the guest).
+ */
+static int gsp_phys_kgr_dump_show(struct seq_file *m, void *v)
+{
+	static const u32 cmds[] = {
+		0x20800a1fu, 0x20800a2au, 0x20800a2cu, 0x20800a2eu,
+		0x20800a30u, 0x20800a32u, 0x20800a34u, 0x20800a3du,
+		0x20800a3fu, 0x20800a48u,
+	};
+	unsigned int i, e, b;
+
+	if (gsp_phys_backend_state() != GSP_PHYS_BACKEND_READY)
+		seq_printf(m, "kgr-dump: backend not READY (state=%d)\n",
+			   gsp_phys_backend_state());
+
+	for (i = 0; i < ARRAY_SIZE(gsp_phys_kgr_snaps); i++) {
+		struct gsp_phys_kgr_snap *s = &gsp_phys_kgr_snaps[i];
+		u32 w;
+
+		if (!s->valid)
+			continue;
+		seq_printf(m, "kgr cmd=0x%08x size=%u generation=%u\n",
+			   s->cmd, s->size, s->generation);
+		for (w = 0; w + 4 <= s->size; w += 16) {
+			u32 k, n = min_t(u32, 16, s->size - w);
+
+			seq_printf(m, "  +0x%03x:", w);
+			for (k = 0; k + 4 <= n; k += 4) {
+				u32 val;
+
+				memcpy(&val, s->data + w + k, sizeof(val));
+				seq_printf(m, " %08x", val);
+			}
+			seq_puts(m, "\n");
+		}
+	}
+
+	/* Decoded ctxbuf table: 8 engines x 26 {size, alignment}. */
+	for (i = 0; i < ARRAY_SIZE(gsp_phys_kgr_snaps); i++) {
+		struct gsp_phys_kgr_snap *s = &gsp_phys_kgr_snaps[i];
+		struct tu104_gr_get_context_buffers_info_params *info;
+
+		if (!s->valid || s->cmd != 0x20800a32u)
+			continue;
+		if (s->size < sizeof(*info)) {
+			seq_printf(m, "kgr-ctxbuf: short snapshot %u bytes\n",
+				   s->size);
+			break;
+		}
+		info = (struct tu104_gr_get_context_buffers_info_params *)s->data;
+		seq_puts(m, "kgr-ctxbuf rows: engine:buf size align\n");
+		for (e = 0; e < TU104_CTX_GPU_MAX_ENGINES; e++) {
+			for (b = 0; b < TU104_CTX_ENGINE_ID_COUNT; b++) {
+				struct tu104_ctx_buffer_info *c =
+					&info->engineContextBuffersInfo[e].engine[b];
+
+				if (!c->size && !c->alignment)
+					continue;
+				seq_printf(m, "  e%u:b%u %08x %08x\n",
+					   e, b, c->size, c->alignment);
+			}
+		}
+		break;
+	}
+	return 0;
+}
+
+static int gsp_phys_kgr_dump_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, gsp_phys_kgr_dump_show, NULL);
+}
+
+static const struct file_operations gsp_phys_kgr_dump_fops = {
+	.owner = THIS_MODULE,
+	.open = gsp_phys_kgr_dump_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
 
 /*
  * Record one mode-35 KGR query reply. Called under the boot thread only
@@ -16505,15 +16894,24 @@ static u32 gsp_phys_rmcall_build_methods(u32 *pb, u64 sem_va, u64 src_va,
 }
 
 /* H1 GR method header: the same immediate-pair shape as the CE helper but on
- * the compute subchannel (NVA06F_SUBCHANNEL_COMPUTE = 1). */
-static u32 *gsp_phys_rmcall_push_gr(u32 *p, u32 method, u32 data)
+ * the selected subchannel (NVA06F_SUBCHANNEL_COMPUTE = 1 by default). The
+ * 3D replay path binds C597 on subchannel 0, so its release tail must use
+ * the same subchannel (see the r1801 note at the 3D release site). */
+static u32 *gsp_phys_rmcall_push_gr_sub(u32 *p, u32 subch, u32 method,
+					u32 data)
 {
 	*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM << 29) |
 	       (1u << 16) |
-	       ((u32)GSP_PHYS_RMCALL_GR_SUBCHANNEL << 13) |
+	       (subch << 13) |
 	       (method >> 2);
 	*p++ = data;
 	return p;
+}
+
+static u32 *gsp_phys_rmcall_push_gr(u32 *p, u32 method, u32 data)
+{
+	return gsp_phys_rmcall_push_gr_sub(p, GSP_PHYS_RMCALL_GR_SUBCHANNEL,
+					   method, data);
 }
 
 /*
@@ -16524,22 +16922,37 @@ static u32 *gsp_phys_rmcall_push_gr(u32 *p, u32 method, u32 data)
  * ladder armed, so the release lands in the module semaphore page. Used by
  * stage 4's GR verify and by the debugfs GR re-run trigger; only called when
  * the stage-3 snapshot selected GR0.
+ *
+ * r1807: gr3d=true emits the same release on TURING_A (0xc597)/subchannel 0,
+ * the pair the forwarded 3D window replay binds. Sending the compute class
+ * to a channel that now carries C597 raises the 0xc5c0 illegal-method class
+ * exception instead of executing the probe.
  */
 static u32 gsp_phys_rmcall_build_gr_methods(u32 *pb, u64 sem_va,
-					    u32 sem_payload)
+					    u32 sem_payload, bool gr3d)
 {
 	u32 *p = pb;
+	u32 subch = gr3d ? 0u : GSP_PHYS_RMCALL_GR_SUBCHANNEL;
+	u32 cls = gr3d ? GSP_PHYS_RMCALL_CLASS_GR_3D :
+			 GSP_PHYS_RMCALL_CLASS_COMPUTE;
 
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_SET_OBJECT,
-				    GSP_PHYS_RMCALL_CLASS_COMPUTE);
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_A,
-				    (u32)(sem_va >> 32));
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_B,
-				    (u32)sem_va);
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_C,
-				    sem_payload);
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_D,
-				    GSP_PHYS_RMCALL_GR_SEM_RELEASE_D);
+	p = gsp_phys_rmcall_push_gr_sub(p, subch,
+					GSP_PHYS_RMCALL_GR_SET_OBJECT, cls);
+	p = gsp_phys_rmcall_push_gr_sub(p, subch,
+					GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_A,
+					(u32)(sem_va >> 32));
+	p = gsp_phys_rmcall_push_gr_sub(p, subch,
+					GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_B,
+					(u32)sem_va);
+	p = gsp_phys_rmcall_push_gr_sub(p, subch,
+					GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_C,
+					sem_payload);
+	p = gsp_phys_rmcall_push_gr_sub(p, subch,
+					GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_D,
+					gr3d ? gsp_phys_rmcall_gr_3d_release_d() :
+					       GSP_PHYS_RMCALL_GR_SEM_RELEASE_D);
+	if (gr3d)
+		*p++ = 0xE0000000u;	/* DMA_SEC_OP_END_PB_SEGMENT */
 	return (u32)(p - pb);
 }
 
@@ -16734,6 +17147,28 @@ static int gsp_phys_rmcall_publish_lane_locked(void __iomem *bar0,
 	WRITE_ONCE(gsp_phys_fault_submit_epoch, READ_ONCE(gsp_phys_fault_epoch));
 	wmb();
 	writel(doorbell, bar0 + GSP_PHYS_RMCALL_DOORBELL_OFF);
+	/*
+	 * r1796 FETCH-MODEL receipt: the exact entry the model selected and
+	 * queued - slot chosen from the engine's USERD GP_GET (not the raw
+	 * client GP_PUT), the two entry words as written, the block VA/words
+	 * the PBDMA will walk, and the USERD control offset in force. Bounded;
+	 * this is the line to compare against WINPROBE's PB_FETCH.
+	 */
+	{
+		static u32 pub_log;
+
+		if (out && pub_log < 512u) {
+			pub_log++;
+			pr_info("vgsp-gr: GFX-PUB %s slot=%u usr_gpput=%u usr_gpget=%u ctl_off=0x%x e0=%08x e1=%08x block_va=0x%llx words=%u pb_dma=0x%llx db=0x%x ring=%08x %08x\n",
+				lane->tag, slot, gpput, gpget,
+				gsp_phys_rmcall_userd_ctl_off(), e0, e1,
+				pb_gpu_va, words,
+				(u64)gsp_phys_chunk_page_dma(lane->pb, 0),
+				doorbell,
+				get_unaligned_le32((u8 *)ring_va + slot * 8),
+				get_unaligned_le32((u8 *)ring_va + slot * 8 + 4));
+		}
+	}
 
 	if (out) {
 		out->words = words;
@@ -16812,7 +17247,7 @@ static int gsp_phys_rmcall_publish_locked(void __iomem *bar0, u64 pb_gpu_va,
 static int gsp_phys_rmcall_ce_submit_off_locked(void __iomem *bar0,
 						u64 src_va, u64 dst_va,
 						u64 sem_va, u32 bytes,
-						u32 sem_payload, bool gr,
+						u32 sem_payload, u32 gr_kind,
 						u32 pb_off,
 						struct gsp_phys_boot_chunk *pb_alt,
 						u64 pb_alt_va,
@@ -16879,9 +17314,10 @@ static int gsp_phys_rmcall_ce_submit_off_locked(void __iomem *bar0,
 	WRITE_ONCE(*(u32 *)gsp_phys_chunk_page_va(sem, 0), 0);
 	wmb();
 
-	if (gr)
+	if (gr_kind)
 		words = gsp_phys_rmcall_build_gr_methods(pb_va, sem_va,
-							 sem_payload);
+							 sem_payload,
+							 gr_kind == 2u);
 	else
 		words = gsp_phys_rmcall_build_methods(pb_va, sem_va, src_va,
 						      dst_va, bytes,
@@ -16900,7 +17336,8 @@ static int gsp_phys_rmcall_ce_submit_locked(void __iomem *bar0, u64 src_va,
 {
 	return gsp_phys_rmcall_ce_submit_off_locked(bar0, src_va, dst_va,
 						    sem_va, bytes, sem_payload,
-						    gr, 0u, NULL, 0, out);
+						    gr ? 1u : 0u, 0u, NULL, 0,
+						    out);
 }
 
 /*
@@ -16979,18 +17416,256 @@ static int gsp_phys_rmcall_gr_resched_locked(void __iomem *bar0);
 static int gsp_phys_rmcall_gr_sem_push_locked(void __iomem *bar0);
 
 /*
+ * r1807 CLASS-AWARE WARM-SEM PROBE + FECS CONTEXT RESTORE.
+ *
+ * Two independent failures kept the r76 3D lane from surviving past the
+ * first stalled draw:
+ *
+ *  1. The warm-sem liveness probe always emitted the TURING_COMPUTE_A
+ *     (0xc5c0) SET_OBJECT on the compute subchannel. Once the forwarded 3D
+ *     windows bind TURING_A (0xc597) on this channel, the compute class
+ *     object is not valid there and the probe itself raises
+ *     "Graphics Exception: Class 0000c5c0, Offset 00000000, Data 0" and
+ *     times out. The probe then declared a live engine wedged, and the
+ *     recovery ladder preempted a perfectly good context.
+ *  2. The park recovery preempted the TSG without ever restoring the
+ *     context it had just parked: FECS_CTXSW_STATUS_FE_0 latched
+ *     CONTEXT_PREEMPTED (0x42) and every later window stalled at method 0.
+ *     The reference flow (gr_context_gk104.c _grForceCtxImageRestore) is
+ *     FECS_CTXSW_MAILBOX_CLEAR(0)=0xc, METHOD_DATA=CURRENT_CTX,
+ *     METHOD_PUSH=WFI_RESTORE (0x2), then poll the mailbox for the 0x4
+ *     success / 0x8 fail bits. vid41 proved that the WFI_RESTORE completes
+ *     (mailbox=0x4) but FE_0 keeps CONTEXT_PREEMPTED, so the ladder now
+ *     follows it with the _grBindCtx BIND_POINTER (0x3, clear 0x30,
+ *     success 0x10 / fail 0x20) to re-establish CURRENT_CTX.
+ *
+ * The probe now rides the class the last forwarded launch bound (C597 on
+ * subchannel 0 for a 3D window, C5C0 subchannel 1 otherwise), and every
+ * bWait preempt is followed by WFI_RESTORE + BIND_POINTER while the FE is
+ * idle. Both have A/B knobs and are bounded (250 ms mailbox per step).
+ *
+ * r1808 measured result (vid45, live parked context, FE_0=0x42):
+ *   FECS-RESTORE/WFI  OK mailbox=0x4   fe0=00000042
+ *   FECS-RESTORE/BIND OK mailbox=0x10  fe0=00000042
+ * Both reference methods complete, but CONTEXT_PREEMPTED is NOT cleared
+ * and the FE FIFO stays stuck (grfifo=14141602). The parked latch is a
+ * consequence of an un-drainable window, not a missing restore: no
+ * context load can become current while the FE cannot retire the stream.
+ * The restore is kept (it is the correct reference recovery and costs
+ * nothing when the FIFO can drain), and the trigger-10 diagnostic
+ * reproduces the measurement on demand. The un-drainable-window wedge
+ * itself is the remaining wall and is NOT addressed here.
+ */
+#define GSP_PHYS_PGRAPH_FECS_METHOD_DATA		0x00409500u
+#define GSP_PHYS_PGRAPH_FECS_METHOD_PUSH		0x00409504u
+#define GSP_PHYS_PGRAPH_FECS_METHOD_PUSH_WFI_RESTORE	0x002u
+#define GSP_PHYS_PGRAPH_FECS_METHOD_PUSH_BIND_POINTER	0x003u
+#define GSP_PHYS_PGRAPH_FECS_CTXSW_MAILBOX0		0x00409800u
+#define GSP_PHYS_PGRAPH_FECS_CTXSW_MAILBOX_CLEAR0	0x00409840u
+#define GSP_PHYS_PGRAPH_FECS_CURRENT_CTX		0x00409b00u
+#define GSP_PHYS_PGRAPH_FECS_NEW_CTX			0x00409b04u
+#define GSP_PHYS_PGRAPH_FECS_CTXSW_STATUS_FE_0		0x00409c00u
+#define GSP_PHYS_PGRAPH_FECS_CTXSW_IDLESTATE		0x00409420u
+#define GSP_PHYS_FECS_FE0_CTXSW_VLD			0x00000002u
+#define GSP_PHYS_FECS_FE0_CONTEXT_PREEMPTED		0x00000040u
+#define GSP_PHYS_FECS_CTX_VALID				0x80000000u
+/*
+ * FECS mailbox completion bits differ per method (gr_context_gk104.c):
+ *   WFI_RESTORE / WFI_SAVE: success bit2 (0x4) / fail bit3 (0x8),
+ *   BIND_POINTER:           success bit4 (0x10) / fail bit5 (0x20),
+ * and the corresponding MAILBOX_CLEAR values are 0xc and 0x30.
+ */
+#define GSP_PHYS_FECS_MB_WFI_OK				0x00000004u
+#define GSP_PHYS_FECS_MB_WFI_FAIL			0x00000008u
+#define GSP_PHYS_FECS_MB_BIND_OK			0x00000010u
+#define GSP_PHYS_FECS_MB_BIND_FAIL			0x00000020u
+#define GSP_PHYS_FECS_CLEAR_WFI				0x0cu
+#define GSP_PHYS_FECS_CLEAR_BIND			0x30u
+#define GSP_PHYS_FECS_RESTORE_POLL_MS			250u
+
+/*
+ * Class of the last forwarded GR launch on the ladder channel. The 3D
+ * window replay emits SET_OBJECT TURING_A on subchannel 0; the compute
+ * lane keeps TURING_COMPUTE_A on subchannel 1. The warm-sem probe must use
+ * the same (subchannel, class) pair or the FE raises an illegal-method
+ * class error instead of executing the release.
+ */
+static bool gsp_phys_gr_last_launch_3d;
+static bool gsp_phys_gr_3d_seen;	/* sticky: a 3D class was ever bound */
+static bool gsp_phys_gr_forward_seen;	/* sticky: a guest launch was built */
+static bool gsp_phys_rmcall_gr_probe_3d = true;
+module_param_named(sema_gr_probe_3d, gsp_phys_rmcall_gr_probe_3d, bool,
+		   0644);
+MODULE_PARM_DESC(sema_gr_probe_3d,
+	"Bind the class of the last forwarded launch for the warm-sem liveness probe (TURING_A 0xc597/subchannel 0 after a 3D window, TURING_COMPUTE_A 0xc5c0/subchannel 1 otherwise; default 1; 0 = legacy compute probe)");
+
+/*
+ * r1808: before the first forwarded 3D window this ladder channel has no
+ * proven TURING_COMPUTE_A class object (mode 35 runs the golden lane
+ * object-less), yet the guest's own QMD launches make the ladder probe
+ * bind 0xc5c0 - every such probe raised "Class 0000c5c0, Offset 00000000,
+ * Data 0" into the guest fault relay (36 of them in vid40) and could only
+ * hurt the guest driver. With this knob (default 1 = skip) the ladder
+ * liveness probe is not spent before a 3D window has bound C597; the
+ * launch ladder simply continues its bounded fresh-entry retries. Stage-4
+ * boot verification and the debugfs trigger still probe normally (they
+ * run before any forwarded launch).
+ */
+static bool gsp_phys_rmcall_gr_probe_skip_pre3d = true;
+module_param_named(sema_gr_probe_skip_pre3d,
+		   gsp_phys_rmcall_gr_probe_skip_pre3d, bool, 0644);
+MODULE_PARM_DESC(sema_gr_probe_skip_pre3d,
+	"Skip the warm-sem liveness probe in the launch ladder until a forwarded 3D window has bound TURING_A (default 1; 0 = probe with TURING_COMPUTE_A as before)");
+
+static bool gsp_phys_gr_fecs_restore_en = true;
+module_param_named(sema_gr_fecs_restore, gsp_phys_gr_fecs_restore_en, bool,
+		   0644);
+MODULE_PARM_DESC(sema_gr_fecs_restore,
+	"After a bWait TSG preempt, issue the FECS WFI_RESTORE + BIND_POINTER for the parked context when FE_0 reads CONTEXT_PREEMPTED (default 1; see the r1808 measurement: both complete but FE_0 stays 0x42 while the FE FIFO is stuck)");
+
+static bool gsp_phys_gr_park_soft = true;
+module_param_named(sema_gr_park_soft, gsp_phys_gr_park_soft, bool, 0644);
+MODULE_PARM_DESC(sema_gr_park_soft,
+	"Park recovery restores an already-preempted context (FE_0 CONTEXT_PREEMPTED) without preempting it again (default 1; 0 = always preempt as before)");
+
+static inline u32 gsp_phys_gr_fecs_fe0(void __iomem *bar0)
+{
+	return bar0 ? ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_CTXSW_STATUS_FE_0) :
+		      0u;
+}
+
+/*
+ * WFI_RESTORE the context the FECS last parked. methodData uses the exact
+ * NV_PGRAPH_PRI_FECS_CURRENT_CTX format (PTR 27:0 in 4 KB units, TARGET
+ * 29:28, VALID 31), so the live CURRENT_CTX value is reused verbatim (the
+ * instance block, not the promoted context image PA). Caller holds
+ * gsp_phys_rm_lock. A method push while the FE is not idle is refused
+ * because a mid-fetch push is the known FECS poison class.
+ */
+static int gsp_phys_gr_fecs_mailbox_push_locked(void __iomem *bar0, u32 md,
+					       u32 method, u32 clear,
+					       u32 ok_bit, u32 fail_bit,
+					       const char *tag)
+{
+	u32 mb = 0;
+	u32 i;
+	int ret = -ETIMEDOUT;
+
+	iowrite32(clear, bar0 + GSP_PHYS_PGRAPH_FECS_CTXSW_MAILBOX_CLEAR0);
+	iowrite32(md, bar0 + GSP_PHYS_PGRAPH_FECS_METHOD_DATA);
+	iowrite32(method, bar0 + GSP_PHYS_PGRAPH_FECS_METHOD_PUSH);
+	for (i = 0; i < GSP_PHYS_FECS_RESTORE_POLL_MS; i++) {
+		mb = ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_CTXSW_MAILBOX0);
+		if (mb & ok_bit) {
+			ret = 0;
+			break;
+		}
+		if (mb & fail_bit) {
+			ret = -EIO;
+			break;
+		}
+		usleep_range(500, 1000);
+	}
+	pr_warn("vgsp-gr: FECS-%s %s md=%08x mailbox=%08x fe0=%08x\n",
+		tag, ret ? (ret == -EIO ? "FAILED" : "TIMEOUT") : "OK",
+		md, mb, gsp_phys_gr_fecs_fe0(bar0));
+	return ret;
+}
+
+static int gsp_phys_gr_fecs_restore_locked(void __iomem *bar0)
+{
+	u32 cur, nw, idle, md;
+	u32 i;
+	int ret;
+
+	if (!bar0)
+		return -EINVAL;
+	idle = ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_CTXSW_IDLESTATE);
+	cur = ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_CURRENT_CTX);
+	nw = ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_NEW_CTX);
+	/*
+	 * r1808: the WFI_RESTORE pointer is the channel INSTANCE BLOCK in the
+	 * NV_PGRAPH_PRI_FECS_CURRENT_CTX format, never the promoted context
+	 * IMAGE PA (the image is reached through the instance block's
+	 * ramchain). vid40's fallback fabricated one from rmcall_ctx_pa and
+	 * the FECS mailbox never completed. If neither live register is
+	 * valid there is nothing to restore: refuse and let the caller
+	 * reschedule.
+	 */
+	if (cur & GSP_PHYS_FECS_CTX_VALID) {
+		md = cur;
+	} else if (nw & GSP_PHYS_FECS_CTX_VALID) {
+		md = nw;
+	} else {
+		pr_warn("vgsp-gr: FECS-RESTORE no valid CURRENT/NEW_CTX (cur=%08x new=%08x fe0=%08x) - no restore\n",
+			cur, nw, gsp_phys_gr_fecs_fe0(bar0));
+		return -EINVAL;
+	}
+	/*
+	 * The FECS only accepts METHOD_PUSH between switches; idle=0xf is
+	 * the fully-idle reading (r1802 FE-STATE). Wait briefly for the
+	 * switch to settle (bounded 50 ms), then refuse rather than push a
+	 * method mid-fetch (the known FECS poison class).
+	 */
+	for (i = 0; i < 50u && (idle & 0xfu) != 0xfu; i++) {
+		usleep_range(500, 1000);
+		idle = ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_CTXSW_IDLESTATE);
+	}
+	if ((idle & 0xfu) != 0xfu) {
+		pr_warn("vgsp-gr: FECS-RESTORE deferred: FE not idle (idle=%08x fe0=%08x cur=%08x)\n",
+			idle, gsp_phys_gr_fecs_fe0(bar0), cur);
+		return -EBUSY;
+	}
+	pr_warn("vgsp-gr: FECS-RESTORE start md=%08x idle=%08x cur=%08x new=%08x fe0=%08x\n",
+		md, idle, cur, nw, gsp_phys_gr_fecs_fe0(bar0));
+	/*
+	 * Step 1 - WFI_RESTORE loads the saved image (the exact reference
+	 * call). vid41/vid45: this returns mailbox bit2 (success) while
+	 * FE_0 keeps CONTEXT_PREEMPTED, so the restore alone does not
+	 * re-establish the parked context.
+	 */
+	ret = gsp_phys_gr_fecs_mailbox_push_locked(bar0, md,
+			GSP_PHYS_PGRAPH_FECS_METHOD_PUSH_WFI_RESTORE,
+			GSP_PHYS_FECS_CLEAR_WFI,
+			GSP_PHYS_FECS_MB_WFI_OK, GSP_PHYS_FECS_MB_WFI_FAIL,
+			"RESTORE/WFI");
+	if (ret)
+		return ret;
+	/*
+	 * Step 2 - BIND_POINTER (_grBindCtx): re-bind the same instance
+	 * block so the FECS re-establishes CURRENT_CTX. Success bit4 /
+	 * fail bit5, clear 0x30. vid45: it completes (0x10) but FE_0 keeps
+	 * 0x42 while the FE FIFO is still stuck - the load cannot become
+	 * current until the stream drains.
+	 */
+	ret = gsp_phys_gr_fecs_mailbox_push_locked(bar0, md,
+			GSP_PHYS_PGRAPH_FECS_METHOD_PUSH_BIND_POINTER,
+			GSP_PHYS_FECS_CLEAR_BIND,
+			GSP_PHYS_FECS_MB_BIND_OK, GSP_PHYS_FECS_MB_BIND_FAIL,
+			"RESTORE/BIND");
+	pr_warn("vgsp-gr: FECS-RESTORE done fe0=%08x (preempted=%u) after WFI+BIND\n",
+		gsp_phys_gr_fecs_fe0(bar0),
+		!!(gsp_phys_gr_fecs_fe0(bar0) &
+		   GSP_PHYS_FECS_FE0_CONTEXT_PREEMPTED));
+	return ret;
+}
+
+/*
  * r445 wedge hard re-arm: the outcome-retry's warm semaphore probe proves the
  * engine refused the channel's proven GR block (the sticky post-dispatch
  * no-store wedge). One bounded recovery attempt instead of an immediate
- * break: force a context save/unload with a bWait TSG preempt, re-run the
+ * break: force a context save/unload with a bWait TSG preempt, restore the
+ * parked context (r1807/r1808 FECS WFI_RESTORE + BIND_POINTER), re-run the
  * mode-35 lane-enable tail + schedules (the m155 extended re-arm), then
- * repeat the warm probe. Caller holds gsp_phys_rm_lock. Returns 0 when the
- * engine executed the probe after the re-arm.
+ * repeat the warm probe.
+ * Caller holds gsp_phys_rm_lock. Returns 0 when the engine executed the
+ * probe after the re-arm.
  */
 static int gsp_phys_gr_wedge_hard_rearm_locked(void __iomem *bar0)
 {
 	u32 pre[2] = { 1u, 0u };	/* bWait=1, bManualTimeout=0 */
 	u32 rpc_result = 0, status = 0;
+	u32 fe0_before = gsp_phys_gr_fecs_fe0(bar0);
 	int ret;
 
 	ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_tsg,
@@ -16998,14 +17673,69 @@ static int gsp_phys_gr_wedge_hard_rearm_locked(void __iomem *bar0)
 			pre, sizeof(pre), sizeof(pre), NULL, 0,
 			&rpc_result, &status,
 			"TSG PREEMPT bWait=1 (r445 wedge hard re-arm)");
-	pr_warn("vgsp-gr: WEDGE-REARM preempt status=0x%x rpc=0x%x ret=%d\n",
-		status, rpc_result, ret);
+	pr_warn("vgsp-gr: WEDGE-REARM preempt status=0x%x rpc=0x%x ret=%d fe0=%08x->%08x\n",
+		status, rpc_result, ret, fe0_before,
+		gsp_phys_gr_fecs_fe0(bar0));
+	/*
+	 * r1807: a bWait preempt parks the context (FE_0 CONTEXT_PREEMPTED)
+	 * and nothing in the ladder used to bring it back. Restore it before
+	 * the reschedule; otherwise every later window dispatches against a
+	 * preempted context and stalls at method 0 (vid39i grfifo=09091602).
+	 */
+	if (READ_ONCE(gsp_phys_gr_fecs_restore_en) && !ret) {
+		u32 fe0 = gsp_phys_gr_fecs_fe0(bar0);
+
+		/*
+		 * Only a CONTEXT_PREEMPTED latch is a parked context. An
+		 * invalid/zero context (fresh lane, or a priv-error reset
+		 * before the first promote) has nothing to restore; the
+		 * preempt+resched below already recovered vid40's poison
+		 * cases, and the fabricated-pointer restore only cost the
+		 * 250 ms mailbox timeout.
+		 */
+		if (fe0 & GSP_PHYS_FECS_FE0_CONTEXT_PREEMPTED) {
+			if (gsp_phys_gr_fecs_restore_locked(bar0))
+				pr_warn("vgsp-gr: WEDGE-REARM context restore failed; rescheduling the parked context anyway\n");
+		}
+	}
 	ret = gsp_phys_rmcall_gr_resched_locked(bar0);
-	pr_warn("vgsp-gr: WEDGE-REARM resched ret=%d\n", ret);
+	pr_warn("vgsp-gr: WEDGE-REARM resched ret=%d (fe0=%08x)\n", ret,
+		gsp_phys_gr_fecs_fe0(bar0));
 	ret = gsp_phys_rmcall_gr_sem_push_locked(bar0);
-	pr_warn("vgsp-gr: WEDGE-REARM probe rc=%d (engine %s after re-arm)\n",
-		ret, ret ? "still wedged" : "ALIVE");
+	pr_warn("vgsp-gr: WEDGE-REARM probe rc=%d (engine %s after re-arm, fe0=%08x)\n",
+		ret, ret ? "still wedged" : "ALIVE",
+		gsp_phys_gr_fecs_fe0(bar0));
 	return ret;
+}
+
+/*
+ * r1807 park recovery: a context the FECS already parked (FE_0
+ * CONTEXT_PREEMPTED) must be restored, not preempted again - the preempt
+ * cannot save a context the FE is stuck on and only re-asserts 0x42. Any
+ * other park class takes the hard preempt, which now restores the context
+ * before the reschedule. Bounded: one soft probe plus the hard re-arm.
+ */
+static int gsp_phys_gr_park_recover_locked(void __iomem *bar0)
+{
+	u32 fe0 = gsp_phys_gr_fecs_fe0(bar0);
+	int ret;
+
+	if (READ_ONCE(gsp_phys_gr_park_soft) &&
+	    (fe0 & GSP_PHYS_FECS_FE0_CONTEXT_PREEMPTED)) {
+		pr_warn("vgsp-gr: PARK-SOFT FE context preempted (fe0=%08x) - WFI_RESTORE, no preempt\n",
+			fe0);
+		if (!gsp_phys_gr_fecs_restore_locked(bar0)) {
+			ret = gsp_phys_rmcall_gr_resched_locked(bar0);
+			if (!ret) {
+				ret = gsp_phys_rmcall_gr_sem_push_locked(bar0);
+				pr_warn("vgsp-gr: PARK-SOFT probe rc=%d after restore+resched (fe0=%08x)\n",
+					ret, gsp_phys_gr_fecs_fe0(bar0));
+				if (!ret)
+					return 0;
+			}
+		}
+	}
+	return gsp_phys_gr_wedge_hard_rearm_locked(bar0);
 }
 
 static int gsp_phys_rmcall_gr_sem_push_locked(void __iomem *bar0)
@@ -17034,12 +17764,28 @@ static int gsp_phys_rmcall_gr_sem_push_locked(void __iomem *bar0)
 	 * own PTE-planted page (VA_GR_PROBE, small-PT slot 0x10a); when that
 	 * plant is unavailable the probe falls back to 0x800 as before.
 	 */
+	/*
+	 * r1808: no class object is ours to bind before the first 3D window
+	 * on a guest-driven ladder (mode 35 is object-less), so a compute
+	 * probe can only raise the 0xc5c0 class exception into the guest.
+	 * Skip it; the ladder's bounded fresh-entry retries still run.
+	 */
+	if (READ_ONCE(gsp_phys_gr_forward_seen) &&
+	    !READ_ONCE(gsp_phys_gr_3d_seen) &&
+	    READ_ONCE(gsp_phys_rmcall_gr_probe_skip_pre3d)) {
+		pr_info_ratelimited("vgsp-gr: WARM-SEM probe skipped (no 3D class bound yet)\n");
+		return -EOPNOTSUPP;
+	}
 	ret = gsp_phys_rmcall_ce_submit_off_locked(bar0,
 					       GSP_PHYS_RMCALL_VA_SRC,
 					       GSP_PHYS_RMCALL_VA_DST,
 					       GSP_PHYS_RMCALL_VA_SEM,
 					       GSP_PHYS_RMCALL_COPY_SIZE,
-					       GSP_PHYS_RMCALL_SEM_PAYLOAD, true,
+					       GSP_PHYS_RMCALL_SEM_PAYLOAD,
+					       (READ_ONCE(gsp_phys_rmcall_gr_probe_3d) &&
+						(READ_ONCE(gsp_phys_gr_last_launch_3d) ||
+						 READ_ONCE(gsp_phys_gr_3d_seen))) ?
+							2u : 1u,
 					       boot_stage.rmcall_gr_probe.pages ?
 						0u : 0x800u,
 					       boot_stage.rmcall_gr_probe.pages ?
@@ -18828,6 +19574,41 @@ module_param_named(sema_gl_mme_golden_only, gsp_phys_rmcall_gr_mme_golden_only,
 MODULE_PARM_DESC(sema_gl_mme_golden_only,
 	"Golden-only completion: with golden_force on, blank the packed body and stub/drop CALL runs of every slot the golden library cannot serve (default 1; 0 = current behavior)");
 
+/*
+ * vid67 GOLDEN-SLOT-BOUND: keep a golden overlay body inside its own slot.
+ *
+ * The golden library concatenates its generated macros, so a golden slot's
+ * word count runs up to the NEXT GOLDEN entry. A live client's SA table can
+ * place one of its own macro entries inside that range: the GZDoom capture
+ * puts client slot 58 at IR 0x36c, eight instructions into golden slot 57
+ * (LOAD_CONSTANT_BUFFER_BUG2548370, 0x364..0x3a2), and a forced overlay then
+ * overwrites the client's slot-58 body with mid-macro golden words. The
+ * window calls slot 58 after slot 57, lands on that mid-body instruction and
+ * wedges the MME (vid63: every MME-REGS timeout at pc=0x36c, wrote=0).
+ *
+ * With this bound on, a golden body never writes past the nearest captured
+ * client SA entry above its own entry - the same "clamp the tail at the next
+ * SA entry in INSTRUCTIONS" rule the capture fill already applies - so a
+ * client slot body the window calls stays intact.
+ *
+ * vid67 measurement: the clamp restored the client's slot-58 body at 0x36c
+ * (`MME-GOLDEN-BOUND slot=57 ... 189->24`, wedge IR = the client's
+ * 1c34238f/18c0034a/71cc0301 words), but the engine still parks at pc=0x36c.
+ * Slot 57 itself is also caller-visible (the window's op5 run writes
+ * MACRO(57), DATA(57), MACRO(58), DATA(58)), so overwriting the client's
+ * 8-instruction slot-57 body with the golden 189-word prefix is still a
+ * body substitution. Mode 2 is the stronger form: when a golden body would
+ * cross any captured client SA entry, do not overlay that slot at all - the
+ * capture fill already wrote the client's own body and the SA pair stays
+ * the client's. Mode 1 clamps (previous behaviour), 0 is legacy.
+ */
+static unsigned int gsp_phys_rmcall_gr_mme_golden_slot_bound = 2u;
+module_param_named(sema_gl_mme_golden_slot_bound,
+		   gsp_phys_rmcall_gr_mme_golden_slot_bound, uint, 0644);
+MODULE_PARM_DESC(sema_gl_mme_golden_slot_bound,
+	"Golden body preservation: 0 = legacy full-length overlay; 1 = clamp the body at the nearest captured client SA entry; 2 = skip the golden overlay for a slot whose body would cross a captured client SA entry (default 2)");
+static u32 gsp_phys_gr_golden_bound_log;
+
 static u32 gsp_phys_gr_golden_log;
 static u32 gsp_phys_gr_golden0_log;
 
@@ -19077,6 +19858,27 @@ static u32 gsp_phys_gr_mme_pack_done_gen;
 static u32 gsp_phys_gr_mme_pack_done_ch;
 
 /*
+ * r1797 REARM-CHANNEL: the post-completion call release (MME-PACK-REARM)
+ * used the eng42 "residency is an ENGINE property" shortcut, so a beef pack
+ * completion released the CALL runs of EVERY channel - including the X/DDX
+ * lane (0xbfef0002), whose GR context never received the load. vid35c is the
+ * receipt: the pack completed on 0xbeef0100 at 10:42:56, the X lane's next
+ * calls-released window hung the front-end (GP_GET frozen, WEDGE-REARM probe
+ * rc=-110), the lane stayed wedged for the rest of the boot and every
+ * in-game draw after it was submitted into the parked lane (CALL resolved
+ * and emitted, never fetched, frames stayed black). The IRAM image is loaded
+ * into the emitting context; releasing another context's calls against it is
+ * only safe when that context really shares the image. Default: release only
+ * the channel that holds the CONTIGUOUS load (pack_done_h). The A/B knob
+ * restores the engine-global shortcut.
+ */
+static bool gsp_phys_rmcall_gr_mme_rearm_any_ch;
+module_param_named(sema_gl_mme_rearm_any_ch,
+		   gsp_phys_rmcall_gr_mme_rearm_any_ch, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_rearm_any_ch,
+	"Release the held CALL runs on ANY channel when the packed MME program completes (eng42 engine-global shortcut, default 0 = only the channel whose context holds the contiguous load)");
+
+/*
  * c727 HOST-INITIATED PACK-CONTINUATION CARRIER (sema_gl_mme_pack_carry).
  *
  * The split packed emission only advances when a client launch carries the
@@ -19105,7 +19907,29 @@ struct gsp_phys_gr_mme_carry_state {
 	u64 origin_push;
 	unsigned long due_j;
 	u32 boot_n;
+	/*
+	 * r1797 PACK-PASS BUDGET: the pre-r1797 budget was two fires PER BOOT
+	 * (boot_n >= 2). The packed golden image is 2799 IR words and one
+	 * carrier advances the cursor by <= block_cap-96-window (~490 words
+	 * at the campaign's block_cap=1024), so two fires can never complete
+	 * it: after the budget was spent the only emissaries left were the
+	 * client's own windows, which arrive tens of seconds apart while the
+	 * client stalls on the black frame - and each client channel
+	 * re-registration cancels the armed carrier. vid34a shows the result:
+	 * the pack advanced 327 -> 816 (2 fires), the budget was gone, and the
+	 * pack never completed (mme_pc=513 poison when a later window ran a
+	 * CALL against the truncated IR). The budget is now per PASS (reset
+	 * when the cursor rewinds below the last armed offset, i.e. a genuine
+	 * context wipe re-emitted from word 0) and generous enough to drain a
+	 * whole pack: the pack cursor advances every fire, so a "pass" is
+	 * ~ceil(maxa/chunk) <= 8 fires; 16 leaves room for a starved fire and
+	 * the 64/boot cap still bounds a pathological generation loop.
+	 */
+	u32 last_off;
+	u32 pass_n;
 };
+#define GSP_PHYS_GR_MME_CARRY_MAX_PASS	16u
+#define GSP_PHYS_GR_MME_CARRY_MAX_BOOT	64u
 
 static struct gsp_phys_gr_mme_carry_state gsp_phys_gr_mme_carry;
 static DEFINE_SPINLOCK(gsp_phys_gr_mme_carry_lock);
@@ -19198,11 +20022,22 @@ static void gsp_phys_gr_mme_carry_arm(bool split, u32 poff, u32 maxa,
 		gsp_phys_gr_mme_carry.armed = false;
 		superseded = true;
 	}
-	if (gsp_phys_gr_mme_carry.boot_n >= 2u) {
+	/*
+	 * r1797: a new pass starts when the pack cursor rewinds (a genuine
+	 * engine-context wipe cleared it and the re-emission restarted at
+	 * word 0). The per-boot cap is only a runaway guard.
+	 */
+	if (poff < gsp_phys_gr_mme_carry.last_off)
+		gsp_phys_gr_mme_carry.pass_n = 0;
+	gsp_phys_gr_mme_carry.last_off = poff;
+	if (gsp_phys_gr_mme_carry.pass_n >= GSP_PHYS_GR_MME_CARRY_MAX_PASS ||
+	    gsp_phys_gr_mme_carry.boot_n >= GSP_PHYS_GR_MME_CARRY_MAX_BOOT) {
 		spin_unlock_irqrestore(&gsp_phys_gr_mme_carry_lock, flags);
 		if (superseded)
-			pr_warn("vgsp-gr: MME-CARRY-CANCEL reason=budget h=0x%x gen=%u off=%u/%u (no carrier left this boot)\n",
-				old.h_object, old.gen, old.off, old.maxa);
+			pr_warn("vgsp-gr: MME-CARRY-CANCEL reason=budget h=0x%x gen=%u off=%u/%u (no carrier left: pass=%u boot=%u)\n",
+				old.h_object, old.gen, old.off, old.maxa,
+				gsp_phys_gr_mme_carry.pass_n,
+				gsp_phys_gr_mme_carry.boot_n);
 		return;
 	}
 	gsp_phys_gr_mme_carry.armed = true;
@@ -19294,6 +20129,7 @@ bool gsp_phys_gr_mme_carry_take(u32 h_object, u32 *gen, u32 *off, u32 *maxa)
 	gsp_phys_gr_mme_carry.armed = false;
 	gsp_phys_gr_mme_carry.fired = true;
 	gsp_phys_gr_mme_carry.boot_n++;
+	gsp_phys_gr_mme_carry.pass_n++;
 	if (gen)
 		*gen = gsp_phys_gr_mme_carry.gen;
 	if (off)
@@ -19565,6 +20401,17 @@ static bool gsp_phys_gr_mme_draw_method(u32 m)
 	       m == 0x3960u || m == 0x39c8u || m == 0x39d0u;
 }
 
+/*
+ * r86 CALL-SEL: a CALL run is a method-bearing op (0/1/3/4/5).  Op 2/6/7
+ * words in shader/data windows are not calls; the v6 phantom
+ * MME-CALL-HOLD came from an op-7 data word whose low method bits read
+ * 0x3800.  This predicate is the common gate for every call walker.
+ */
+static bool gsp_phys_gr_mme_call_op(u32 op)
+{
+	return op == 0u || op == 1u || op == 3u || op == 4u || op == 5u;
+}
+
 static bool gsp_phys_gr_mme_window_has_draw_ia(const u32 *win, u32 n)
 {
 	u32 r = 0;
@@ -19591,6 +20438,9 @@ static bool gsp_phys_gr_mme_window_has_draw_ia(const u32 *win, u32 n)
 		for (k = 0; k < span; k++) {
 			u32 m = ((h & 0xfffu) << 2) + 4u * k;
 
+			/* r86 CALL-SEL: data ops are not CALLs. */
+			if (!gsp_phys_gr_mme_call_op(op))
+				break;
 			if (k && op != 1u && op != 3u)
 				break;
 			if (!gsp_phys_gr_mme_draw_method(m))
@@ -19705,6 +20555,96 @@ module_param_named(sema_gl_mme_draw_iab, gsp_phys_rmcall_gr_mme_draw_iab,
 		   uint, 0644);
 MODULE_PARM_DESC(sema_gl_mme_draw_iab,
 	"Emit the c788 DRAW_IAB CALL(34) (ONE_INCR 0x3910, args 4/8/3/6/9/12/15/18/21/24) at an admitted beef 3D window's CALL(0) site after prepending the stream-0 bind; value = max synthetic draws per boot (0 = off; needs sema_gl_mme_golden_force/sa_golden_fill for slot 34)");
+
+/*
+ * r79 DRAW-EXEC: the synthetic DRAW_IAB slot-34 call (0x3910) is a real
+ * call run, so the generic MME-CALL-HOLD drops it with the client's calls
+ * while the split pack is not resident.  By the time the pack completes the
+ * held window is replayed, but the synthetic slot-34 call was never in the
+ * saved window and MME-EXEC-CALL only ever names slot 0 (the client's
+ * setup body).  This knob keeps the synthetic slot-34 call in the emitted
+ * window once the pack is complete (pack_done_gen <= this launch's gen),
+ * and selects it in the final-window MME-CALL-RESOLVE/EXEC-CALL pass.
+ * Default 1; 0 restores the pre-r79 hold-only behaviour.
+ */
+static bool gsp_phys_rmcall_gr_mme_draw_exec = true;
+module_param_named(sema_gl_mme_draw_exec, gsp_phys_rmcall_gr_mme_draw_exec,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_draw_exec,
+	"Keep the synthetic DRAW_IAB slot-34 call in the emitted window and select it in the EXEC-CALL pass once the pack is complete (default 1; 0 = legacy hold-only)");
+
+/*
+ * r79 REARM-LATER: the packed MME program is engine-global; a later client
+ * generation whose pack cursor is already at maxa cannot re-emit it, but
+ * the resident image is unchanged.  The strict pack_gen == pl_gen check
+ * (r9f4 safety for a generation whose prelude never loaded) then leaves
+ * every later draw window's calls held forever (r78: pack_done_gen=2, draw
+ * windows gen=4 -> MME-PACK-REARM-SKIP).  Accept a completed EARLIER pack
+ * generation for a later launch (pack_gen < pl_gen); the r9f4 same-launch
+ * prelude guard is unchanged.  Default 1; 0 = strict equality.
+ */
+static bool gsp_phys_rmcall_gr_mme_rearm_later = true;
+module_param_named(sema_gl_mme_rearm_later, gsp_phys_rmcall_gr_mme_rearm_later,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_rearm_later,
+	"MME-PACK-REARM accepts an earlier completed pack generation for a later client generation (default 1; 0 = strict gen match)");
+
+/*
+ * r79 DRAW-RES diagnostic: log the slot-34 DRAW_IAB resolution decision
+ * once per launch with a PASS/FAIL line naming the SA entry, the pack
+ * generation, the IRAM gate (live_gen) and the hold state, so a missing
+ * mac=0x22 can be attributed without a live MME probe.
+ */
+static bool gsp_phys_rmcall_gr_mme_draw_res = true;
+module_param_named(sema_gl_mme_draw_res, gsp_phys_rmcall_gr_mme_draw_res,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_draw_res,
+	"Log the slot-34 DRAW_IAB resolution decision (selected/resident and why) with a PASS/FAIL line (default 1)");
+
+/*
+ * r86 CALL-SEL: released CALL body selection.
+ *
+ * The v6 GZDoom trace (MME-PACK-EMIT hash 0x0b1cdccdba529745) proves the
+ * failure mode this knob addresses: the pack completes with a golden-only
+ * 2805-word image (the client's 0x114 upload was never captured -
+ * MME-PRE-DUMP words=0 ir_end=0 covered=0), sema_gl_mme_stub_body_only
+ * repoints SA[0] at the packed two-NOP end-noop, and the released window's
+ * client CALL word 0x8d480e00 (op 4, method 0x3800, imm 0xd48) therefore
+ * executes the stub.  MME-CALL-RESOLVE only ever resolves slot 0
+ * (gsp_phys_gr_mme_call_resolve0), so the client's draw-class calls
+ * (slots 34/44/57/58) are selected only when the synthetic 0x3910 run made
+ * it into the window; when the E4 emitter fails closed (NVB) the released
+ * call is the wrong body and the FE later latches the 0xbadf1201 FECS
+ * priv-error sentinel.
+ *
+ * This knob makes the final-window selector pick the CLIENT's own resumed
+ * CALL state instead of the stub:
+ *   0 = legacy (execute whatever SA[0] resolves to, stubs included).
+ *   1 = safe default: execute a CALL(0) only when the captured client
+ *       body covers its SA[0] entry; otherwise elide the run
+ *       (MME-CALL-SEL-HELD) so no stub or uncovered golden body reaches
+ *       the FE.  Client draw-class CALL runs (0x3910/0x3960/0x39c8/
+ *       0x39d0) are kept in the emitted window once the pack is resident.
+ *   2 = diagnostic: additionally allow the packed golden slot-0 body
+ *       (SETUP_FIXED_CONST) to execute - still never the stub - for the
+ *       keyed GZDoom CALL word so the released call runs a real body.
+ *
+ * Keying: the selection is keyed on the client-authored CALL word and the
+ * START-ADDRESS RAM entry (client 0x11c/0x120 capture), never on a
+ * synthesized method stream.  The pack hash is carried in the receipt as
+ * the one-shot diagnostic key for the v6 trace.
+ */
+static unsigned int gsp_phys_rmcall_gr_mme_call_sel = 1;
+module_param_named(sema_gl_mme_call_sel, gsp_phys_rmcall_gr_mme_call_sel,
+		   uint, 0644);
+MODULE_PARM_DESC(sema_gl_mme_call_sel,
+	"Released CALL body selection: 0 = legacy, 1 = execute only a captured client body and never the packed end-noop stub (default), 2 = also allow the packed golden slot-0 body (diagnostic)");
+#define GSP_PHYS_GR_MME_GZDOOM_CALL0	0x8d480e00u
+#define GSP_PHYS_GR_MME_GZDOOM_CALL0_IMM	0xd48u
+static u32 gsp_phys_gr_mme_call_sel_log;
+/* Last MME-PACK-EMIT hash (r81 receipt); the v6 pack key is 0x0b1c... */
+static u64 gsp_phys_gr_mme_pack_hash;
+
 static bool gsp_phys_rmcall_gr_mme_draw_iab_vb;
 module_param_named(sema_gl_mme_draw_iab_vb, gsp_phys_rmcall_gr_mme_draw_iab_vb,
 		   bool, 0644);
@@ -19993,16 +20933,49 @@ static bool gsp_phys_gr_draw_iab_author_vb(const struct gsp_phys_gr_submit *req,
 	u32 blen = words * 4u;
 	const struct gsp_phys_gr_page *pg = NULL;
 	u64 fam, dst;
-	u32 i, pi;
+	u32 i, pi, off = GSP_PHYS_DRAW_IAB_VB_OFF;
 
 	if (!req || !req->prog_va || !base_out || !size_out || !subst_out)
 		return false;
 	if (full)
 		blen += GSP_PHYS_DRAW_IAB_VB_PAD;
 	fam = req->prog_va & ~(u64)(GSP_PHYS_PAGE_SIZE - 1);
-	dst = fam + GSP_PHYS_DRAW_IAB_VB_OFF;
-	if (GSP_PHYS_DRAW_IAB_VB_OFF + blen > GSP_PHYS_PAGE_SIZE)
-		return false;
+	/*
+	 * r1792 VB-PLACE: slide the authored block past a client inline
+	 * record that covers the preferred +0x400 slot. The in-game GZDoom
+	 * program page carries a 640 B upload at family+0x200 (SPH + SASS)
+	 * that ends at +0x480, so +0x400 is legitimately occupied and the
+	 * old fail-closed path left the synthetic DRAW_IAB with no vertex
+	 * stream (MME-DRAW-IAB-NOVB) and the draw CALL held as a stub. The
+	 * first 16 B aligned free run of the same family page is just as
+	 * engine-visible and never clobbers the client's program; fail
+	 * closed only when no run fits.
+	 */
+	for (;;) {
+		u64 end = (u64)off + blen;
+		u32 adv = 0;
+
+		if (end > GSP_PHYS_PAGE_SIZE)
+			return false;
+		for (i = 0; i < req->n_inl; i++) {
+			const struct gsp_phys_gr_inline *inl = &req->inl[i];
+			u64 io, ie;
+
+			if ((inl->dst_va &
+			     ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) != fam)
+				continue;
+			io = inl->dst_va & (GSP_PHYS_PAGE_SIZE - 1);
+			ie = io + inl->len;
+			if (io < end && (u64)off < ie) {
+				adv = (u32)(ie + 15u) & ~15u;
+				break;
+			}
+		}
+		if (!adv)
+			break;
+		off = adv;
+	}
+	dst = fam + off;
 	for (i = 0; i < GSP_PHYS_VS_COUNT; i++) {
 		u32 v = i % 3u;
 		u32 x = (v == 1u) ? 0x40400000u : 0xbf800000u; /* +3.0 / -1.0 */
@@ -20035,21 +21008,9 @@ static bool gsp_phys_gr_draw_iab_author_vb(const struct gsp_phys_gr_submit *req,
 	}
 	if (!pg)
 		return false;
-	for (i = 0; i < req->n_inl; i++) {
-		const struct gsp_phys_gr_inline *inl = &req->inl[i];
-		u64 io, ie;
-
-		if ((inl->dst_va & ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) != fam)
-			continue;
-		io = inl->dst_va & (GSP_PHYS_PAGE_SIZE - 1);
-		ie = io + inl->len;
-		if (io < GSP_PHYS_DRAW_IAB_VB_OFF + blen &&
-		    GSP_PHYS_DRAW_IAB_VB_OFF < ie)
-			return false;
-	}
 	if (!pfn_valid((unsigned long)(pg->hpa >> PAGE_SHIFT)))
 		return false;
-	memcpy((u8 *)__va(pg->hpa) + GSP_PHYS_DRAW_IAB_VB_OFF, blk, blen);
+	memcpy((u8 *)__va(pg->hpa) + off, blk, blen);
 	dma_wmb();
 	*base_out = dst;
 	*size_out = blen;
@@ -20071,6 +21032,11 @@ static bool gsp_phys_gr_mme_window_has_call2(const u32 *win, u32 n)
 		if ((op == 1u || op == 3u || op == 5u) && cnt &&
 		    r + 1u + cnt <= n)
 			span = 1u + cnt;
+		/* r86 CALL-SEL: only method-bearing ops carry CALL(2). */
+		if (!gsp_phys_gr_mme_call_op(op)) {
+			r += span;
+			continue;
+		}
 		if (m0 == 0x3810u)
 			return true;
 		r += span;
@@ -20134,6 +21100,21 @@ static u32 gsp_phys_gr_mme_release_due_ms(void)
  * walk turns that (and a non-resident program) into a MME-CALL-UNMAPPED
  * elision instead of letting the FE trap on a macro that is not there.
  */
+/*
+ * r1806 CALL(0) target policy: prefer the client's own captured START-ADDRESS
+ * entry over the call's immediate.
+ *
+ * The GZDoom draw encodes CALL_MME_MACRO(0) as an IMMD whose immediate is a
+ * *macro parameter* (0xd48/0x10a4 in the setup window, 0xc8/0xd0 in the
+ * 531-word draw window), not an instruction address. The r1799 imm-ir rule
+ * accepted any immediate the packed image "covered", so these small
+ * parameters resolved to unrelated IR instructions (MME-CALL-RESOLVE
+ * slot=0 imm=0xd0 -> addr=0xd0 src=imm-ir) and the macro executed a random
+ * body that read VA 0 (GPCCLIENT_PE_0 FAULT_PTE) and poisoned the lane.
+ * The client capture always supplies SA[0] = the client's own macro body
+ * (entry 0 is valid); use it first. The immediate remains a fallback only
+ * when the capture has no SA[0] for this incarnation.
+ */
 static bool gsp_phys_gr_mme_call_resolve0(u32 imm, u32 *addr,
 					  const char **src)
 {
@@ -20142,14 +21123,14 @@ static bool gsp_phys_gr_mme_call_resolve0(u32 imm, u32 *addr,
 	const u32 *gw;
 	u32 gent, gn;
 
-	if (imm && gsp_sema_mme_ir_covered(imm)) {
-		*addr = imm;
-		*src = "imm-ir";
-		return true;
-	}
 	if (sa_mask & 1ull) {
 		*addr = sa_ent[0];
 		*src = "sa-client";
+		return true;
+	}
+	if (imm && gsp_sema_mme_ir_covered(imm)) {
+		*addr = imm;
+		*src = "imm-ir";
 		return true;
 	}
 	if (gsp_phys_gr_golden_slot(0u, &gent, &gw, &gn)) {
@@ -20193,6 +21174,11 @@ static void gsp_phys_gr_mme_call_census(const struct gsp_phys_gr_submit *req,
 		if ((op == 1u || op == 3u || op == 5u) && cnt &&
 		    r + 1u + cnt <= req->stream_n)
 			span = 1u + cnt;
+		/* r86 CALL-SEL: reject data-word phantoms (v6 op 7). */
+		if (!gsp_phys_gr_mme_call_op(op)) {
+			r += span;
+			continue;
+		}
 		if (op == 1u || op == 3u)
 			nk = span - 1u;
 		else if (op == 4u || op == 5u)
@@ -21157,6 +22143,32 @@ MODULE_PARM_DESC(sema_gl_mme_prelude_live_skip,
 	"Skip the forced per-launch prelude re-emission once the generation's final part has been carried by a launch the engine executed (default 1; 0 = always re-emit, pre-CONT-103 behavior)");
 
 /*
+ * r1788 GOLDEN-GEN: under the forced golden overlay the packed MME
+ * program is the driver's own deterministic macro image, and the client
+ * "generation" is a capture counter, not a code identity. The IRAM gate
+ * promotes the GOLDEN generation (live_gen == pack_done_gen), so a later
+ * client capture generation's CALL runs execute against that resident
+ * image even though live_gen != pl_gen. Without this every later
+ * generation is classified not-resident: MME-PACK-REARM-SKIP keeps the
+ * CALL runs held, MME-DRAW-IAB-RES reason=not-resident elides the draw,
+ * and the client semaphore is never released (vid6: pl_gen=1,
+ * live_gen=pack_gen=1196248389 -> draw elided -> 0xbadf1201 poison).
+ * Gated on the forced golden overlay, which is what makes the image
+ * generation-independent.
+ */
+static bool gsp_phys_gr_mme_gen_resident(u32 pl_gen)
+{
+	u32 live = READ_ONCE(gsp_phys_gr_mme_live_gen);
+	u32 pack = READ_ONCE(gsp_phys_gr_mme_pack_done_gen);
+
+	if (pl_gen && live == pl_gen)
+		return true;
+	return READ_ONCE(gsp_phys_rmcall_gr_mme_golden) &&
+	       READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force) &&
+	       live && pack && live == pack;
+}
+
+/*
  * CONT-103: elide the program-address pair runs (method space
  * [0x2054, 0x2158]) from a calls-kept window. With the prelude-live skip the
  * calls-kept launch starts, and the engine then traps 0x80002058 on the
@@ -21455,6 +22467,75 @@ module_param_named(sema_gl_clear_pin, gsp_phys_rmcall_gr_clear_pin,
 		   bool, 0644);
 MODULE_PARM_DESC(sema_gl_clear_pin,
 	"Pin the client's colour-clear runs (0xd80..0xd8c + 0x19d0) into a window-dropped release/LOAD-ONLY carrier so the RT stores still happen (default 1; 0 = legacy windowless carrier)");
+
+/*
+ * r77 CLEAR-FIRST (A/B): the client's clear (SET_COLOR_CLEAR_VALUE
+ * 0xd80..0xd8c + CLEAR_SURFACE 0x19d0) sits after the SPH/attribute binds
+ * in the captured window. A clear needs no vertex/VS/PS state; if the SPH
+ * binds poison the DS first, the only store the window can make never
+ * retires (the r77 admitted clear window: tracked=300, wrote=0). Re-emit
+ * the client's own clear runs immediately after the first 0x800 target
+ * run, before the SPH/attribute block. The runs are the client's own
+ * values; nothing is synthesized. Default 0 = byte-identical to the
+ * legacy window (A/B probe for the engine's clear path).
+ */
+static bool gsp_phys_rmcall_gr_clear_first;
+module_param_named(sema_gl_clear_first, gsp_phys_rmcall_gr_clear_first,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_clear_first,
+	"Re-emit the client's clear runs (0xd80..0xd8c + 0x19d0) immediately after the first 0x800 target run in replayed beef 3D windows (default 0; A/B)");
+
+static u32 gsp_phys_gr_clear_first_emit(u32 *dst, const u32 *win, u32 n,
+					u32 room)
+{
+	u32 r, pre = 0, cfn = 0, cf[64];
+
+	for (r = 0; r < n;) {
+		u32 h = win[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0xfffu;
+		u32 span = 1u, m0, mend;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		m0 = (h & 0xfffu) << 2;
+		mend = m0 + 4u * (span - 1u);
+		if (m0 <= 0x800u && mend >= 0x800u) {
+			pre = r + span;
+			break;
+		}
+		r += span;
+	}
+	if (!pre)
+		return 0;
+	for (r = 0; r < n;) {
+		u32 h = win[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0xfffu;
+		u32 span = 1u, m0, mend;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		m0 = (h & 0xfffu) << 2;
+		mend = m0 + 4u * (span - 1u);
+		if ((op == 1u || op == 3u) &&
+		    ((m0 >= 0xd80u && mend <= 0xd8cu) ||
+		     (m0 == 0x19d0u && mend == 0x19d0u)) &&
+		    cfn + span <= ARRAY_SIZE(cf)) {
+			memcpy(&cf[cfn], &win[r], (size_t)span * 4u);
+			cfn += span;
+		}
+		r += span;
+	}
+	if (!cfn || n + cfn > room)
+		return 0;
+	memcpy(dst, win, (size_t)pre * 4u);
+	memcpy(&dst[pre], cf, (size_t)cfn * 4u);
+	memcpy(&dst[pre + cfn], &win[pre], (size_t)(n - pre) * 4u);
+	return n + cfn;
+}
 
 bool gsp_phys_rmcall_gr_raster_pre_value(void)
 {
@@ -21997,6 +23078,95 @@ MODULE_PARM_DESC(sema_gl_mme_prelude_pack,
 static u32 gsp_phys_gr_mme_ir_pack[4096];
 
 /*
+ * r86 CALL-SEL helpers.  The client's CALL runs are the only thing the host
+ * may execute; these predicates identify them from the client-authored
+ * bytes (CALL word / START-ADDRESS RAM capture) and reject the packed
+ * two-NOP stub, so a released call can never run a body the client did not
+ * author.
+ */
+static bool gsp_phys_gr_mme_body_is_stub(u32 entry)
+{
+	u32 w;
+
+	if (entry >= ARRAY_SIZE(gsp_phys_gr_mme_ir_pack) / 3u)
+		return false;
+	w = entry * 3u;
+	if (w + ARRAY_SIZE(gsp_phys_gr_mme_stub_code) >
+	    ARRAY_SIZE(gsp_phys_gr_mme_ir_pack))
+		return false;
+	return !memcmp(&gsp_phys_gr_mme_ir_pack[w],
+		       gsp_phys_gr_mme_stub_code,
+		       sizeof(gsp_phys_gr_mme_stub_code));
+}
+
+/*
+ * The client's own slot-0 body: the capture published SA[0] (0x11c/0x120)
+ * AND its 0x114 code upload covers the entry.  Entry 0 is valid (the
+ * client's draw macro starts at IR 0); only coverage decides.
+ */
+static bool gsp_phys_gr_mme_client_slot0(u32 *entry)
+{
+	u32 sa_ent[64];
+	u64 sa_mask = gsp_sema_mme_sa_get(sa_ent, 64);
+
+	if (!(sa_mask & 1ull))
+		return false;
+	if (!gsp_sema_mme_ir_covered(sa_ent[0]))
+		return false;
+	if (gsp_phys_gr_mme_body_is_stub(sa_ent[0]))
+		return false;
+	if (entry)
+		*entry = sa_ent[0];
+	return true;
+}
+
+/* The GZDoom draw dispatch: op 4 CALL_MME_MACRO(0), imm 0xd48. */
+static bool gsp_phys_gr_mme_window_has_gzdoom_call0(const u32 *win, u32 n)
+{
+	u32 r = 0;
+
+	if (!win)
+		return false;
+	while (r < n) {
+		u32 h = win[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0x1fffu;
+		u32 span = 1u;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if (op == 4u && ((h & 0xfffu) << 2) == 0x3800u &&
+		    (h == GSP_PHYS_GR_MME_GZDOOM_CALL0 ||
+		     cnt == GSP_PHYS_GR_MME_GZDOOM_CALL0_IMM))
+			return true;
+		r += span;
+	}
+	return false;
+}
+
+/* A client draw-class CALL method: slot 34 / 44 / 57 / 58. */
+static bool gsp_phys_gr_mme_call_is_draw_class(u32 m)
+{
+	return m == 0x3910u || m == 0x3960u || m == 0x39c8u ||
+	       m == 0x39d0u;
+}
+
+/* The client capture covers this draw-class slot's SA entry. */
+static bool gsp_phys_gr_mme_slot_covered(u32 m)
+{
+	u32 j, sa_ent[64];
+	u64 sa_mask;
+
+	if (!gsp_phys_gr_mme_call_is_draw_class(m))
+		return false;
+	j = (m - 0x3800u) / 8u;
+	sa_mask = gsp_sema_mme_sa_get(sa_ent, 64);
+	return (sa_mask & (1ull << j)) &&
+	       gsp_sema_mme_ir_covered(sa_ent[j]);
+}
+
+/*
  * CONT-112: A/B IR-word override for the packed MME program. The offline
  * replay of the captured SA stream (mmeref/, sim_run.py) shows slot 34 (the
  * draw macro) emitting `0x1618<-0x61000008, 0xd74<-0, 0xd78<-count(0x3c),
@@ -22175,6 +23345,49 @@ module_param_named(sema_gl_mme_keep_done_across_recycle,
 		   gsp_phys_rmcall_gr_mme_keep_done_across_recycle, bool, 0644);
 MODULE_PARM_DESC(sema_gl_mme_keep_done_across_recycle,
 	"Keep the MME pack completion record (pack_done_h/gen/ch) and the packed cursor across an owner channel re-register (the client recycles beef channels per fire without wiping the GR context); genuine wipes still clear. Default 0 = legacy invalidate");
+
+/*
+ * r1811 PARTIAL-PACK RECYCLE: the client recycles its channel family per fire
+ * and re-publishes the 59 KB setup push after each re-register.  eng43 proved
+ * the GR context (and the MME IRAM program loaded into it) survives the
+ * handle recycle, yet the r1797 context-reset semantics still rewound a
+ * PARTIAL pack to word 0 on every re-register "because a partial image is
+ * never usable either way".  With the r1810 capture the client's program is
+ * the full 3282-word image (708 instructions / 55 SA slots), which at the
+ * 2048-word per-launch block cap needs two launches to load; the per-fire
+ * re-register therefore rewinds the cursor between the two parts and the pack
+ * NEVER completes after the first fire (vid48: 1611/3282 repeated, calls held
+ * every in-game launch, MP4 black).
+ *
+ * The replay can prove residency instead of assuming the worst: the IRAM
+ * readback gate (sema_gl_mme_iram_gate) compares every covered SA entry
+ * against the packed image and fails closed (iram_gate_fail rewinds the
+ * cursor and clears the latch) when the live context holds a hole.  With this
+ * knob on, a channel re-register keeps the pack cursor and the contiguous
+ * load accounting for a PARTIAL pack too, so the next launch continues the
+ * load; the gate is the referee.  Genuine wipes (WEDGE-RECOVER/CWD-CLEAR,
+ * park recovery, iram-gate failure) still rewind on their own paths.
+ * Default 0 = legacy r1797 rewind; A/B knob.
+ */
+static bool gsp_phys_rmcall_gr_mme_keep_partial_across_recycle;
+module_param_named(sema_gl_mme_keep_partial_across_recycle,
+		   gsp_phys_rmcall_gr_mme_keep_partial_across_recycle, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_keep_partial_across_recycle,
+	"Keep the packed MME cursor and contiguous-load accounting for a PARTIAL pack across an owner channel re-register; the IRAM readback gate still rewinds on a hole (default 0 = r1797 rewind on every re-register)");
+
+/*
+ * r1813 LIVE-AT-COMPLETE A/B: the r1811 completion-time live_gen publication
+ * (see the MME-LIVE-COMPLETE site) can weaken the r1372 window ban: the
+ * completing launch sets live within itself, so a window riding that launch
+ * is no longer forced windowless by "latch_now && live_now". Default 0 =
+ * keep live_gen owned by the GP_GET poll / IRAM gate only; A/B with 1
+ * restores the completion-time publication.
+ */
+static bool gsp_phys_rmcall_gr_mme_live_at_complete;
+module_param_named(sema_gl_mme_live_at_complete,
+		   gsp_phys_rmcall_gr_mme_live_at_complete, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_live_at_complete,
+	"Publish live_gen at the packed-program completion (contiguous-load proof) instead of waiting for the GP_GET poll/IRAM gate (default 0; r1811 A/B)");
 
 /*
  * SESSION 153-CONTINUED-107: separate knob for the per-launch chronology
@@ -22395,6 +23608,23 @@ module_param_named(sema_gl_shader_exc_skip,
 		   gsp_phys_rmcall_gr_shader_exc_skip, bool, 0644);
 MODULE_PARM_DESC(sema_gl_shader_exc_skip,
 	"Skip the emitted SET_SHADER_EXCEPTIONS when the captured window already carries a 0x1528 write (default 1)");
+
+/*
+ * r1806 ONE-SHOT SET_SHADER_EXCEPTIONS. The method is a SW method whose
+ * handler writes the TPC report masks; the masks persist across launches
+ * and context switches, so re-emitting 0x1528 on every replay only asks
+ * the FE to run the SW method again. Live vid39g: the repeated emission
+ * raised `Graphics Exception: Class 0000c597, Offset 00001528, Data 0`
+ * every few windows (each costing a WEDGE-RECOVER) until one poisoned the
+ * context and killed the guest X server. Emit it once per (channel, pack
+ * generation); the captured window's own 0x1528 run is still handled by
+ * the skip rule above. A/B with sema_gl_shader_exc_once=0.
+ */
+static bool gsp_phys_rmcall_gr_shader_exc_once = true;
+module_param_named(sema_gl_shader_exc_once,
+		   gsp_phys_rmcall_gr_shader_exc_once, bool, 0644);
+MODULE_PARM_DESC(sema_gl_shader_exc_once,
+	"Emit SET_SHADER_EXCEPTIONS (0x1528) only once per channel+pack generation instead of on every replayed window (default 1; 0 = legacy every-launch emission)");
 
 /*
  * SESSION 153-CONTINUED-91: clear DS_HWW_REPORT_MASK/_2 (0x405844/0x40584c)
@@ -22951,6 +24181,19 @@ static u32 gsp_phys_gr_vp_insert_off(const u32 *win, u32 n, int pos)
 		u32 cnt = (h >> 16) & 0x1fffu;
 		u32 span = 1u, k;
 
+		/*
+		 * r1787: op 6 (reserved) and op 7 (END_PB_SEGMENT) are not
+		 * method headers; their low 12 bits are data, not an address.
+		 * A vertex/constant data word such as 0xfffffe50 decodes
+		 * with method field 0x3940 and was mistaken for CALL(40), so
+		 * the RT0 synth got inserted in the middle of the data and
+		 * orphaned its tail (the engine then stopped at the segment
+		 * end before the release).  Never match them.
+		 */
+		if (op == 6u || op == 7u) {
+			r += span;
+			continue;
+		}
 		if ((op == 1u || op == 3u || op == 5u) && cnt &&
 		    r + 1u + cnt <= n)
 			span = 1u + cnt;
@@ -23093,6 +24336,25 @@ static bool gsp_phys_gr_rt0_td = true;
 module_param_named(sema_gl_rt0_td, gsp_phys_gr_rt0_td, bool, 0644);
 MODULE_PARM_DESC(sema_gl_rt0_td,
 	"Emit the 8-method RT0 group (0x818 THIRD_DIMENSION=1, 0x81c ARRAY_PITCH=0) instead of the 6-method form (default 1)");
+
+/*
+ * rt0-design admission helper (see gsp_phys_gpu.h): true only when the
+ * explicit synth can actually emit a group.  The admission side uses this
+ * to accept a beef draw-synth window that carries no bind of its own, so
+ * the same push is admitted on every boot instead of depending on whether
+ * one of its data words happened to decode as a bind.
+ */
+bool gsp_phys_gr_rt0_synth_ready(void)
+{
+	u32 w, h;
+
+	if (!READ_ONCE(gsp_phys_rmcall_gr_rt0_synth))
+		return false;
+	w = READ_ONCE(gsp_phys_gr_rt0_w);
+	h = READ_ONCE(gsp_phys_gr_rt0_h);
+	return READ_ONCE(gsp_phys_gr_rt0_target) != 0 &&
+	       w != 0 && h != 0 && w <= 0x4000u && h <= 0x4000u;
+}
 
 
 static int gsp_phys_rmcall_gr_rt0_bind;
@@ -23481,6 +24743,7 @@ static u32 gsp_phys_gr_mme_drop_calls(u32 *win, u32 n, u64 sa_mask,
 static u32 gsp_phys_gr_mme_prelude_gen;
 static u32 gsp_phys_gr_mme_prelude_h;
 static u32 gsp_phys_gr_mme_pre_full_dump;
+static u32 gsp_phys_gr_mme_pack_emit_log;
 
 /*
  * CONT-118: one-launch-delay release for the real CALL runs. The known
@@ -23845,6 +25108,30 @@ static bool gsp_phys_gr_fe_idle(void)
 }
 
 /*
+ * r1797 FE-SETTLED witness for the IRAM-load gate.
+ *
+ * 0x400504 is the GR front-end FIFO status. The campaign's exact-1 predicate
+ * (gsp_phys_gr_fe_idle) was chosen from the r1373/r1447 release A/B, but the
+ * full value distribution in a live boot (vid35a, 1330 samples) shows the
+ * settled class is "low byte == 1" with a monotonically moving counter in
+ * bits 15:8: 0x00000001, 0x01010001, 0x02020001, ..., 0x15150001. The
+ * genuinely busy/draining states - every one that has preceded an MME
+ * 0xbadf1201 priv-error poison (vid34a 0x04071300, r1359 0x0d0d1602, vid35a
+ * 0x07071602/0x09091602/0x0e0b0300) - have low byte 0 or 2. The exact-1 test
+ * therefore classified almost every settled front-end as "busy", starved the
+ * pack carriers for the whole boot, and left the client windows as the only
+ * emissaries (the vid35a wall). The load gate uses this value-class witness;
+ * the call-release gate keeps the stricter exact-1 test it was validated
+ * with. Fail-open when BAR0 is unavailable.
+ */
+static bool gsp_phys_gr_fe_settled(void)
+{
+	void __iomem *bar0 = gsp_phys_gpu_bar0();
+
+	return !bar0 || ((ioread32(bar0 + 0x00400504u) & 0xffu) == 1u);
+}
+
+/*
  * r1447: raw GR_FIFO_STATUS word for the strict-grace log (0 when BAR0 is
  * unavailable). Read-only diagnostic; the release decision still uses
  * gsp_phys_gr_fe_idle().
@@ -23976,6 +25263,62 @@ void gsp_phys_gr_mme_chan_ctx_reset(u32 h)
 				pr_info("vgsp-gr: MME-LATCH-KEEP gen=%u h=0x%x (pack complete; keep done across recycle)\n",
 					pack_done_gen, h);
 			}
+		} else {
+			/*
+			 * r1797 CONTEXT-RESET SEMANTICS: the client
+			 * re-registers its channel family per fire. The GR
+			 * engine context a re-registration carries may or
+			 * may not be the same one the earlier part was
+			 * loaded into (eng43/c579 measured one complete
+			 * image surviving a recycle; vid34 measured the
+			 * 0x201-hole poison when a continuation landed in a
+			 * fresh context), but a PARTIAL image is never
+			 * usable either way: the prefix cannot be proven
+			 * resident, and resuming the cursor at off>0 either
+			 * re-loads a hole (the mme_pc=513/mac=0xf1 class,
+			 * golden SA slot 25 = IR 0x201 > off=327) or leaves
+			 * the client's CALL pointing past the loaded words.
+			 * A context reset therefore invalidates the IRAM
+			 * content: rewind the pack cursors so the next
+			 * carrier (or the client's own next window) reloads
+			 * the captured body from instruction 0 into THIS
+			 * incarnation. A complete pack is kept above (the
+			 * eng43/c579 shape).
+			 */
+			u32 poff = READ_ONCE(gsp_phys_gr_mme_pack_off);
+			static u32 ctx_rewind_log;
+
+			if (poff &&
+			    READ_ONCE(gsp_phys_gr_mme_pack_done_gen) == 0u) {
+				if (READ_ONCE(gsp_phys_rmcall_gr_mme_keep_partial_across_recycle)) {
+					/*
+					 * r1811: the re-register recycles the
+					 * handle; the GR context (and the
+					 * IRAM prefix) survives (eng43). Keep
+					 * the cursor so the next launch
+					 * continues the load. The IRAM gate
+					 * fails closed on a real hole.
+					 */
+					static u32 ctx_keep_log;
+
+					if (ctx_keep_log < 32u) {
+						ctx_keep_log++;
+						pr_info("vgsp-gr: MME-PACK-KEEP reason=chan-ctx-reset h=0x%x off=%u (partial image kept; IRAM gate decides)\n",
+							h, poff);
+					}
+				} else {
+					WRITE_ONCE(gsp_phys_gr_mme_pack_off, 0);
+					WRITE_ONCE(gsp_phys_gr_mme_pack_sa, false);
+					WRITE_ONCE(gsp_phys_gr_mme_pack_load_h, 0);
+					WRITE_ONCE(gsp_phys_gr_mme_pack_load_words, 0);
+					gsp_phys_gr_mme_carry_cancel("ctx-rewind");
+					if (ctx_rewind_log < 32u) {
+						ctx_rewind_log++;
+						pr_info("vgsp-gr: MME-PACK-REWIND reason=chan-ctx-reset h=0x%x off=%u (partial image invalid on the new context; reload from word 0)\n",
+							h, poff);
+					}
+				}
+			}
 		}
 	}
 	if (!keep_latch) {
@@ -24064,9 +25407,53 @@ module_param_named(sema_gl_mme_fe_defer,
 		   gsp_phys_rmcall_gr_mme_fe_defer, bool, 0644);
 MODULE_PARM_DESC(sema_gl_mme_fe_defer,
 	"Busy-defer a 3D launch that would be a load-only MME carrier while the GR front-end is not idle, so the packed program is not loaded mid-fetch (default 1; 0 = submit the carrier as before)");
+/*
+ * r1797 FE-LOAD WINDOW: the r1445 deferral gave up after 4 tries and
+ * submitted the IRAM load "anyway". The vid34a receipt is the cost: the pack
+ * chunk landed while the FE was mid-fetch (grfifo=0x04071300, trapped method
+ * 0x1528), the MME faulted at mme_pc=513 (the first golden SA entry past the
+ * loaded prefix) and the FECS priv-error sentinel (0xbadf1201) wedged the
+ * lane - i.e. the "loading anyway" path is exactly the poison the deferral
+ * exists to prevent. The wait is now time-bounded instead: keep deferring
+ * (nothing emitted, candidate survives) for sema_gl_mme_fe_wait_ms, then
+ * FAIL SAFE by proceeding WITHOUT the pack load (the builder suppresses the
+ * emission for this generation; see gsp_phys_gr_mme_fe_starved) so a
+ * never-idle FE cannot starve the client lane and cannot poison it either.
+ * The marker clears the moment 0x400504 reads idle again, which re-arms the
+ * pack load on the next launch.
+ */
+static u32 gsp_phys_rmcall_gr_mme_fe_wait_ms = 5000u;
+module_param_named(sema_gl_mme_fe_wait_ms,
+		   gsp_phys_rmcall_gr_mme_fe_wait_ms, uint, 0644);
+MODULE_PARM_DESC(sema_gl_mme_fe_wait_ms,
+	"How long a load-only MME carrier may be busy-deferred waiting for the FE idle witness (0x400504 == 1) before the pack load is suppressed for that generation (clamped 0..30000 ms; default 5000)");
 static u32 gsp_phys_gr_mme_fe_defer_gen;
 static u32 gsp_phys_gr_mme_fe_defer_n;
-static u32 gsp_phys_gr_mme_fe_defer_giveup_gen;
+static u32 gsp_phys_gr_mme_fe_wait_j;	/* jiffies deadline, 0 = unarmed */
+static u32 gsp_phys_gr_mme_fe_starve_gen;	/* generation whose load is suppressed */
+static bool gsp_phys_gr_mme_fe_starve_logged;
+
+bool gsp_phys_gr_mme_fe_starved(u32 gen)
+{
+	/*
+	 * r1797: the STARVE marker is an episode, not a per-generation
+	 * property. A new capture generation (every newly captured run bumps
+	 * it) must not escape the suppression - vid35a's 10:03:32 poison
+	 * loaded gen=5 while the marker stood for gen=4. Suppress until the
+	 * FE reads settled (cleared in gsp_phys_gr_mme_fe_defer_wanted).
+	 */
+	(void)gen;
+	return READ_ONCE(gsp_phys_gr_mme_fe_starve_gen) != 0u;
+}
+
+static u32 gsp_phys_gr_mme_fe_wait_ms_get(void)
+{
+	u32 ms = READ_ONCE(gsp_phys_rmcall_gr_mme_fe_wait_ms);
+
+	if (ms > 30000u)
+		ms = 30000u;
+	return ms;
+}
 
 bool gsp_phys_gr_mme_fe_defer_wanted(u32 h_object, u32 win3d_n)
 {
@@ -24090,6 +25477,15 @@ bool gsp_phys_gr_mme_fe_defer_wanted(u32 h_object, u32 win3d_n)
 	if (gsp_phys_gr_mme_fe_defer_gen != pl_gen) {
 		gsp_phys_gr_mme_fe_defer_gen = pl_gen;
 		gsp_phys_gr_mme_fe_defer_n = 0;
+		/*
+		 * r1797: do NOT restart the wait deadline on a generation
+		 * bump. A capture generation advances with every newly
+		 * captured run, so resetting the deadline here let a
+		 * sequence of gen bumps defeat the wait entirely and put the
+		 * load back on a busy front-end. The deadline belongs to the
+		 * starvation episode and clears only when the FE reads
+		 * settled.
+		 */
 	}
 	/*
 	 * Same (post-emission-equivalent) load-only predicate as
@@ -24099,28 +25495,127 @@ bool gsp_phys_gr_mme_fe_defer_wanted(u32 h_object, u32 win3d_n)
 	latch_now = (pl_gen == READ_ONCE(gsp_phys_gr_mme_prelude_gen) &&
 		     h_object == READ_ONCE(gsp_phys_gr_mme_prelude_h));
 	live_now = (READ_ONCE(gsp_phys_rmcall_gr_mme_live_skip) &&
-		    READ_ONCE(gsp_phys_gr_mme_live_gen) == pl_gen);
+		    gsp_phys_gr_mme_gen_resident(pl_gen));
 	if (latch_now && live_now) {
 		gsp_phys_gr_mme_fe_defer_n = 0;
+		gsp_phys_gr_mme_fe_wait_j = 0;
 		return false;	/* calls-bearing launch, no carrier */
 	}
-	if (gsp_phys_gr_fe_idle()) {
+	if (gsp_phys_gr_fe_settled()) {
 		gsp_phys_gr_mme_fe_defer_n = 0;
+		gsp_phys_gr_mme_fe_wait_j = 0;
+		/*
+		 * r1797: the FE settled - clear any starvation marker so the
+		 * pack load is retried on this launch.
+		 */
+		if (READ_ONCE(gsp_phys_gr_mme_fe_starve_gen)) {
+			WRITE_ONCE(gsp_phys_gr_mme_fe_starve_gen, 0);
+			gsp_phys_gr_mme_fe_starve_logged = false;
+		}
 		return false;	/* FE settled: the carrier may go out now */
 	}
 	if (gsp_phys_gr_mme_fe_defer_n >= GSP_PHYS_GR_MME_FE_DEFER_MAX) {
-		if (gsp_phys_gr_mme_fe_defer_giveup_gen != pl_gen) {
-			gsp_phys_gr_mme_fe_defer_giveup_gen = pl_gen;
-			pr_warn("vgsp-gr: MME-FE-DEFER-GIVEUP gen=%u h=0x%x n=%u (front-end still busy; loading anyway)\n",
-				pl_gen, h_object, gsp_phys_gr_mme_fe_defer_n);
+		/*
+		 * r1797: hold the load past the historical 4-try bound while
+		 * the wait deadline is open; the pack image is truncated and
+		 * loading it mid-fetch is the mme_pc=513 poison.
+		 */
+		u32 wait_ms = gsp_phys_gr_mme_fe_wait_ms_get();
+
+		if (!gsp_phys_gr_mme_fe_wait_j)
+			gsp_phys_gr_mme_fe_wait_j = jiffies +
+				msecs_to_jiffies(wait_ms ? wait_ms : 1u);
+		if (wait_ms && time_before(jiffies,
+					   gsp_phys_gr_mme_fe_wait_j)) {
+			gsp_phys_gr_mme_fe_defer_n++;
+			if ((gsp_phys_gr_mme_fe_defer_n &
+			     (GSP_PHYS_GR_MME_FE_DEFER_MAX - 1u)) == 0u)
+				pr_info_ratelimited("vgsp-gr: MME-FE-WAIT gen=%u h=0x%x n=%u (front-end busy; holding the IRAM load, grfifo=%08x)\n",
+						    pl_gen, h_object,
+						    gsp_phys_gr_mme_fe_defer_n,
+						    gsp_phys_gr_fe_status());
+			return true;
 		}
-		return false;	/* bounded: historical carrier stands */
+		/*
+		 * Deadline expired: do not load. Proceeding WITHOUT the
+		 * prelude keeps the client lane alive (the window is dropped
+		 * by the pack gate, calls stay held) and the builder skips
+		 * the emission while this marker stands.
+		 */
+		WRITE_ONCE(gsp_phys_gr_mme_fe_starve_gen, pl_gen);
+		if (!gsp_phys_gr_mme_fe_starve_logged) {
+			gsp_phys_gr_mme_fe_starve_logged = true;
+			pr_warn("vgsp-gr: MME-FE-STARVE gen=%u h=0x%x n=%u wait_ms=%u grfifo=%08x (front-end never read idle; pack load suppressed - never loaded mid-fetch)\n",
+				pl_gen, h_object,
+				gsp_phys_gr_mme_fe_defer_n, wait_ms,
+				gsp_phys_gr_fe_status());
+		}
+		return false;
 	}
 	gsp_phys_gr_mme_fe_defer_n++;
+	if (!gsp_phys_gr_mme_fe_wait_j)
+		gsp_phys_gr_mme_fe_wait_j = jiffies +
+			msecs_to_jiffies(gsp_phys_gr_mme_fe_wait_ms_get() ?
+					 gsp_phys_gr_mme_fe_wait_ms_get() : 1u);
 	pr_info_ratelimited("vgsp-gr: MME-FE-DEFER gen=%u h=%#x n=%u\n",
 			    pl_gen, h_object, gsp_phys_gr_mme_fe_defer_n);
 	return true;
 }
+
+/*
+ * r1786 PACK-GATE: is the SPLIT packed MME prelude still only PARTIALLY
+ * resident?
+ *
+ * The split pack (sema_gl_mme_pack_split) drains SA once + whole-
+ * instruction IR chunks across consecutive launches (see the
+ * gsp_phys_gr_mme_pack_off comment). The completion record
+ * (gsp_phys_gr_mme_pack_done_gen) is set only when the final chunk goes
+ * out. While it is 0 and a chunk has already gone out (pack_off > 0) the
+ * engine holds a TRUNCATED macro image: a later window's CALL/DS state
+ * runs against instructions that were never loaded and the FECS priv-error
+ * sentinel (0xbadf1201) poisons the lane (vid2c: part 1 1608/2805, then a
+ * window launch with no IR continuation -> MME-REGS wedge-poison
+ * esr=badf1201 pc=513 macro_addr=0xf1 -> 0x40000 channel exception ->
+ * WEDGE-RECOVER/PARK-RECOVER, the guest waits on a completion that never
+ * comes).
+ *
+ * Both the emission decision (keep draining the pack on later launches)
+ * and the window gate (drop the window while the pack is partial) key on
+ * this predicate. It is a no-op when the pack is off, the cursor has not
+ * started, or the pack already completed. Callers evaluate it AFTER the
+ * launch's own emission step so a launch that completes the pack is not
+ * treated as a partial carrier.
+ */
+static bool gsp_phys_gr_mme_pack_partial(void)
+{
+	return READ_ONCE(gsp_phys_rmcall_gr_mme_prelude_pack) &&
+	       READ_ONCE(gsp_phys_rmcall_gr_mme_pack_split) &&
+	       READ_ONCE(gsp_phys_gr_mme_pack_off) > 0u &&
+	       READ_ONCE(gsp_phys_gr_mme_pack_done_gen) == 0u;
+}
+
+/*
+ * r1812 PARTIAL-PACK WINDOW BAN: while the split pack is partial, EVERY 3D
+ * window must be dropped, not only the ones whose own run set contains a
+ * detectable MME CALL. The r1786 gate keyed on
+ * gsp_phys_gr_window_has_mme_call(): a window without a detected CALL was
+ * replayed verbatim on a launch that also emitted a pack part. The engine
+ * then executes a programmed/state method against the truncated macro image
+ * and the FECS raises `trap=80000100 (NVC597_NO_OPERATION) exc=00000001`,
+ * followed by the priv-error sentinel 0xbadf1201 -> WEDGE-RECOVER -> the
+ * context (and the pack prefix) is wiped (vid53: five poisons, all on
+ * launches that emitted `MME-PRELUDE pack-part ...` and replayed a window;
+ * vid48 shows the identical shape pre-change). The saved-window release
+ * carrier replays the window after the pack completes, so dropping it here
+ * costs one deferred launch, never the draw.
+ *
+ * Default 0 = legacy r1786 gate (A/B); the campaign enables it.
+ */
+static bool gsp_phys_rmcall_gr_mme_load_only_any;
+module_param_named(sema_gl_mme_load_only_any,
+		   gsp_phys_rmcall_gr_mme_load_only_any, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_load_only_any,
+	"Drop every 3D window while the split MME pack is partial (not only windows with a detected CALL run), so no window executes against a truncated macro image (default 0 = r1786 gate)");
 
 /*
  * r1487 STREAM-DAMAGE: a client 3D section is sliced into method-aligned
@@ -24235,6 +25730,45 @@ module_param_named(sema_gl_report_sem_scratch,
 MODULE_PARM_DESC(sema_gl_report_sem_scratch,
 	"Redirect client SET_REPORT_SEMAPHORE/SET_NOTIFY targets in replayed 3D windows to the mapped module scratch slot (prevents the FE MMU FAULT_PTE poison; default 1)");
 
+/*
+ * r1809 CLIENT WINDOW RELEASE FLUSH_DISABLE (hardening + probe).
+ *
+ * The vid45 3D window stream wedges the FE (grfifo=0x14141602, not-empty
+ * + FULL, COUNT=22, READ_PTR==WRITE_PTR) while the context is VALID, the
+ * FECS is idle, the decode state carries no current method and the
+ * class/exception latches are clean.  r1803 made the module's own 0x1b00
+ * release tail carry FLUSH_DISABLE; the client's own 0x1b00..0x1b0c
+ * report semaphore is the other release in the replayed window, and a
+ * client release without the same bit would ask the FE to hold the
+ * world-pipeline flush for a draw it may never complete - a plausible
+ * FIFO-fill path that no r1803 change reached.  This appends the same
+ * class bit (SET_REPORT_SEMAPHORE_D bit 2) to the client's bundle while
+ * keeping A/B/C, so the guest's own target still receives the write.
+ *
+ * MEASURED (vid45/vid46): the wedge's FE latch is the MODULE's tail
+ * (`sem b=0x0010c004`) or a client VA with the FE OPERATION decode = 4.
+ * 4 is what the FE records for a release whose class word has
+ * FLUSH_DISABLE set, so the latch does NOT prove a pending flush; the
+ * bit-2 change alone does not clear the wall (vid46b still wedges).  The
+ * one-shot probe below records the client's authored operation word so
+ * the next capture can close that question without a rebuild.  Default 1
+ * (a client release should never carry a flush the host does not own);
+ * knob sema_gl_win_rel_flush_disable=0 restores the verbatim bundle.
+ *
+ * Only the class's own report-semaphore run is matched (method base
+ * 0x1b00, one INC/NONINC/IMMD run of at least four data words).  Method
+ * 0x1b0 is a DIFFERENT 4-word geometry/SASS block in this stream and
+ * must never be patched.
+ */
+static bool gsp_phys_rmcall_gr_win_rel_flush_disable = true;
+module_param_named(sema_gl_win_rel_flush_disable,
+		   gsp_phys_rmcall_gr_win_rel_flush_disable, bool, 0644);
+MODULE_PARM_DESC(sema_gl_win_rel_flush_disable,
+	"Add FLUSH_DISABLE (bit 2) to the CLIENT report-semaphore operation word in a replayed 3D window so the FE cannot hold the method FIFO in a world-pipeline flush (default 1; 0 = verbatim)");
+
+static u32 gsp_phys_gr_win_rel_flush_off;
+static u32 gsp_phys_gr_win_rel_d_probe;
+
 static u32 gsp_phys_gr_reportsem_scratch(u32 *w, u32 n, u32 h_object,
 					 u64 push_va)
 {
@@ -24269,10 +25803,49 @@ static u32 gsp_phys_gr_reportsem_scratch(u32 *w, u32 n, u32 h_object,
 				}
 			}
 		}
+		/*
+		 * r1809: the CLIENT's own report-semaphore bundle, at the
+		 * class method 0x1b00..0x1b0c only.  The operation word is
+		 * the fourth data word (base+0xc).  Keep A/B/C; only add
+		 * FLUSH_DISABLE.  0x1b0 is a different 4-word block and is
+		 * deliberately excluded.
+		 *
+		 * A one-shot probe logs the word the client authored even
+		 * when FLUSH_DISABLE is already set, so the vid45 FE latch
+		 * (`sem b=client VA op=4`) can be attributed to the class
+		 * word (flush bit present or not) in the next capture.
+		 */
+		if (READ_ONCE(gsp_phys_rmcall_gr_win_rel_flush_disable) &&
+		    (op == 1u || op == 3u || op == 5u) && span >= 5u &&
+		    m0 == 0x1b00u) {
+			u32 *d = &w[r + 4u];
+
+			if (gsp_phys_gr_win_rel_d_probe < 8u) {
+				gsp_phys_gr_win_rel_d_probe++;
+				pr_info("vgsp-gr: WIN-REL-D-PROBE h=0x%x push=0x%llx m0=0x%x op=%u A=%08x B=%08x C=%08x D=%08x flush_disable=%u\n",
+					h_object,
+					(unsigned long long)push_va, m0, op,
+					w[r + 1u], w[r + 2u], w[r + 3u],
+					*d, (*d & 0x4u) ? 1u : 0u);
+			}
+			if (!(*d & 0x4u)) {
+				u32 old = *d;
+
+				*d |= 0x4u;
+				fixed++;
+				if (gsp_phys_gr_win_rel_flush_off < 16u) {
+					gsp_phys_gr_win_rel_flush_off++;
+					pr_info("vgsp-gr: WIN-REL-FLUSH-DISABLE h=0x%x push=0x%llx m0=0x%x op=%u d %08x->%08x (client world-flush release cannot hold the FE FIFO)\n",
+						h_object,
+						(unsigned long long)push_va,
+						m0, op, old, *d);
+				}
+			}
+		}
 		r += span;
 	}
 	if (fixed)
-		pr_info_ratelimited("vgsp-gr: REPORT-SEM-SCRATCH %u word(s) redirected to VA=0x%llx (h=0x%x push=0x%llx)\n",
+		pr_info_ratelimited("vgsp-gr: REPORT-SEM-SCRATCH %u word(s) rewritten to VA=0x%llx (h=0x%x push=0x%llx)\n",
 			fixed, (unsigned long long)
 			GSP_PHYS_RMCALL_VA_REPORT_SCRATCH,
 			h_object, push_va);
@@ -24298,6 +25871,94 @@ static bool gsp_phys_gr_hdr_plausible(const u32 *w, u32 n)
 
 static bool gsp_phys_gr_surf_alias_ready(void);
 
+
+/*
+ * r1783: tail-run trim for the 3D window.  The captured window end can
+ * fall inside a method run (the slice is bounded by the section/push, not
+ * by the FIFO run grammar).  The engine then walks the truncated run's
+ * remaining data words as method headers: undefined NVC597 offsets
+ * (0x1654, 0x1b34, 0x2024, ...) raise the ChID/Class/Offset/Data graphics
+ * exception and park the front-end.  Walk the window with the same FIFO
+ * grammar as BLOCKVAL and cut it at the last complete run boundary; the
+ * dropped tail is data/state, never the release (emitted separately).
+ *
+ * r1787: an op 7 header is DMA_SEC_OP_END_PB_SEGMENT, not a method.  The
+ * captured window can end with vertex/constant data whose first word
+ * happens to decode as op 7 (vid3: 0xfffffe50, method field 0x3940).  The
+ * PBDMA stops the pushbuffer segment there, so the release tail emitted
+ * after the window is never executed and the launch times out.  Treat op 7
+ * as a run boundary exactly like the reserved op 6: cut the window before
+ * it so the release stays reachable.
+ * Default 1; A/B with 0 = legacy bytes.
+ */
+static bool gsp_phys_gr_win_tail_trim = true;
+module_param_named(sema_gl_win_tail_trim, gsp_phys_gr_win_tail_trim, bool,
+		   0644);
+MODULE_PARM_DESC(sema_gl_win_tail_trim,
+	"Trim the emitted 3D window at the last complete FIFO run boundary (default 1; 0 = legacy bytes)");
+
+/*
+ * r1785 diagnostics for the first-3D-window PBDMA PBENTRY wedge:
+ *  - sema_gl_blockval_max raises the BLOCKVAL budget (the per-boot 48 was
+ *    consumed long before the direct-GL client starts). The validator now
+ *    decodes the count field with the hardware's 13 bits (bits 28:16), so a
+ *    run whose data is not fully present is reported at its real offset.
+ *  - sema_gl_block_dump=N dumps the next N emitted 3D STREAM replay blocks
+ *    (full dwords with the window offset), the exact bytes the PBDMA walks.
+ */
+static unsigned gsp_phys_gr_blockval_max = 48u;
+module_param_named(sema_gl_blockval_max, gsp_phys_gr_blockval_max, uint, 0644);
+MODULE_PARM_DESC(sema_gl_blockval_max,
+	"Number of emitted method blocks validated by BLOCKVAL (default 48)");
+
+static unsigned gsp_phys_gr_block_dump = 0u;
+module_param_named(sema_gl_block_dump, gsp_phys_gr_block_dump, uint, 0644);
+MODULE_PARM_DESC(sema_gl_block_dump,
+	"Dump the next N emitted 3D STREAM replay blocks in full (default 0)");
+static unsigned gsp_phys_gr_block_dump_n;
+
+/*
+ * r1794: does this 3D window actually dispatch an MME macro (CALL_MME_MACRO/
+ * DATA, methods 0x3800..0x39fc)? The r1786 pack gate must only defer windows
+ * whose execution depends on the packed MME program. The X server's GLX
+ * windows carry plain 3D state with no macro call (vid32: push=0x4010000
+ * DRAW-SCAN found=0), so dropping them against a not-yet-captured game
+ * program stalls X/GLX context creation - and the game's own 59 KB program
+ * upload can never arrive. Windows with a real macro call keep the proven
+ * load-only carrier shape until the pack is resident.
+ */
+static bool gsp_phys_gr_window_has_mme_call(const u32 *win, u32 n)
+{
+	u32 r = 0;
+
+	if (!win)
+		return false;
+	while (r < n) {
+		u32 h = win[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0x1fffu;
+		u32 m0 = (h & 0xfffu) << 2;
+		u32 span = 1u;
+
+		if ((op <= 3u || op == 5u) && cnt && r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if (op <= 5u && m0 >= 0x3800u && m0 < 0x3a00u)
+			return true;
+		r += span;
+	}
+	return false;
+}
+
+/*
+ * r1792 PACK-DEFER verdict: the r1786 pack gate dropped this launch's
+ * client 3D window (the pack was partial at entry or stayed partial after
+ * this launch's own emission). The launch still runs as the pack-advancing
+ * load-only carrier, but it must not be reported as the window's
+ * completion: the sema service re-arms the captured draw and retries it
+ * once the pack is resident. Reset per submit, published in the result.
+ */
+static bool gsp_phys_gr_last_window_deferred;
+
 static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 					   const struct gsp_phys_gr_submit *req,
 					   const u32 *qmd, u64 qmd_va,
@@ -24310,6 +25971,9 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 	int prelude = gsp_phys_rmcall_gr_prelude_value();
 	int qmdvirt = gsp_phys_rmcall_gr_qmdvirt_value();
 	int two_step = gsp_phys_rmcall_gr_pcas_two_step_value();
+
+	/* r1808: from here on the ladder carries guest-driven launches. */
+	WRITE_ONCE(gsp_phys_gr_forward_seen, true);
 
 	/*
 	 * CONT.569: data-led window trim. The client's first GL push can
@@ -24346,6 +26010,45 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 		}
 	}
 
+
+	/*
+	 * r1783: tail-run trim (see the knob above). Applied after the head
+	 * trim and before every prepend, so the emitted stream always ends
+	 * on a complete FIFO run.
+	 */
+	if (win3d && win3d_n > 1u && READ_ONCE(gsp_phys_gr_win_tail_trim)) {
+		u32 i = 0, safe = 0;
+
+		while (i < win3d_n) {
+			u32 h = win3d[i];
+			u32 op = (h >> 29) & 7u;
+			u32 cnt = (h >> 16) & 0x1fffu;
+			u32 span = 1u;
+
+			if (op == 6u || op == 7u)
+				break;	/* reserved encoding / end of segment */
+			if (op == 1u || op == 3u || op == 5u) {
+				if ((u64)i + 1u + (u64)cnt > (u64)win3d_n)
+					break;	/* truncated run */
+				span = 1u + cnt;
+			}
+			i += span;
+			safe = i;
+		}
+		if (safe && safe < win3d_n) {
+			static u32 tt_log;
+
+			if (tt_log < 16u) {
+				tt_log++;
+				pr_info("vgsp-gr: WIN-TAIL-TRIM h=0x%x push=0x%llx old=%u new=%u\n",
+					req->h_object,
+					(unsigned long long)req->push_va,
+					win3d_n, safe);
+			}
+			win3d_n = safe;
+		}
+	}
+
 	/*
 	 * r929 (Path A): a captured 3D method window replays verbatim. Bind
 	 * TURING_A (0xC597) on the channel subchannel (the same bind the
@@ -24360,6 +26063,9 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 	 */
 	if (gsp_phys_rmcall_gr_3d && req && win3d && win3d_n &&
 	    win3d_n + 2u + 3u + 8u <= GSP_PHYS_RMCALL_GR_METHOD_WORDS) {
+		/* r1807/r1808: this launch binds TURING_A on subchannel 0. */
+		WRITE_ONCE(gsp_phys_gr_last_launch_3d, true);
+		WRITE_ONCE(gsp_phys_gr_3d_seen, true);
 		/*
 		 * SESSION 153-CONTINUED-53: MME context-setup prelude (see the
 		 * sema_gl_mme_prelude knob above). Preplay the captured client
@@ -24378,9 +26084,11 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 		bool mme_hold_window = false;
 		bool mme_cb_state_ok = false;
 		bool mme_hold_fe_busy = false;
+		bool mme_reload_win = false;
 		bool mme_load_only = false;
 		bool latch_before = false;
 		bool stream_damaged = false;
+		bool pack_was_partial = false;
 		bool carrier = req && req->mme_carrier;
 		bool release = req && req->mme_release;
 		u32 pre_words_out = 0;
@@ -24790,8 +26498,8 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				     ((READ_ONCE(gsp_phys_rmcall_gr_keep_mask) &&
 				       !(READ_ONCE(
 						 gsp_phys_rmcall_gr_mme_live_skip) &&
-					 READ_ONCE(gsp_phys_gr_mme_live_gen) ==
-					 pl_gen)) ||
+					 gsp_phys_gr_mme_gen_resident(
+						 pl_gen))) ||
 				      pl_gen != READ_ONCE(
 						gsp_phys_gr_mme_prelude_gen)))) {
 					/*
@@ -24856,6 +26564,21 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				 * Emit whenever the WHOLE prelude fits too.
 				 */
 				if (pl_room >= 24u || pl_room == pl_n) {
+					/*
+					 * r1786 PACK-GATE: a partial split
+					 * pack must keep draining on later
+					 * launches. The latch/off test above
+					 * only covers the RAW prelude drain
+					 * (pre_emit_off), which is already
+					 * complete for the synthetic golden
+					 * generation (pl_n==0), so the pack
+					 * continuation was never emitted and
+					 * the next window ran against a
+					 * truncated program (vid2c poison).
+					 * Keep emitting while the packed
+					 * image is partial (cursor > 0,
+					 * completion not recorded).
+					 */
 					emit_prelude =
 						(pl_gen != READ_ONCE(
 							gsp_phys_gr_mme_prelude_gen) ||
@@ -24863,7 +26586,8 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 							gsp_phys_gr_mme_prelude_h) ||
 						 READ_ONCE(
 							gsp_phys_gr_mme_pre_emit_off) <
-							pl_n);
+							pl_n ||
+						 gsp_phys_gr_mme_pack_partial());
 				} else {
 					static u32 pre_defer_log;
 
@@ -24877,20 +26601,73 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				}
 			}
 		}
-		/*
-		 * Host-initiated carrier: it exists only to carry the next pack
-		 * part, so never let the latch/room heuristics defer the
-		 * emission (the arm-time checks already proved the pack is
-		 * partial for this channel and generation).
-		 */
-		if (carrier && pl && pl_gen)
-			emit_prelude = true;
-		/*
-		 * Saved-window release carrier: the packed program is already
-		 * resident, so never re-emit it - the window is the payload.
-		 */
-		if (release)
-			emit_prelude = false;
+	/*
+	 * Host-initiated carrier: it exists only to carry the next pack
+	 * part, so never let the latch/room heuristics defer the
+	 * emission (the arm-time checks already proved the pack is
+	 * partial for this channel and generation).
+	 */
+	if (carrier && pl && pl_gen)
+		emit_prelude = true;
+	/*
+	 * r1805 SELF-CONTAINED WINDOW: the first window-only replay after a
+	 * completed pack is submitted without the prelude and the FE stalls
+	 * on it (r1802 FE state: valid context, frozen GR FIFO, no decode)
+	 * while the *same* window preceded by the pack load always drains
+	 * (#1/#2). Re-emit the pack from word 0 on a client 3D window after
+	 * completion so the block keeps the working self-contained shape.
+	 * The load is idempotent (same IR words) and does not touch the
+	 * completion record; the block cap still splits it if needed.
+	 * Diagnostic A/B until the FE-state cause is narrowed further.
+	 */
+	if (READ_ONCE(gsp_phys_rmcall_gr_mme_reload_win) &&
+	    !carrier && gsp_phys_rmcall_gr_3d &&
+	    req->stream_n && win3d && win3d_n &&
+	    !emit_prelude && pl && pl_gen &&
+	    READ_ONCE(gsp_phys_gr_mme_pack_done_gen) != 0u) {
+		static u32 reload_win_log;
+
+		WRITE_ONCE(gsp_phys_gr_mme_pack_off, 0);
+		WRITE_ONCE(gsp_phys_gr_mme_pack_sa, false);
+		WRITE_ONCE(gsp_phys_gr_mme_pack_load_h, 0);
+		WRITE_ONCE(gsp_phys_gr_mme_pack_load_words, 0);
+		emit_prelude = true;
+		mme_reload_win = true;
+		if (reload_win_log < 16u) {
+			reload_win_log++;
+			pr_info("vgsp-gr: MME-RELOAD-WIN gen=%u window=%u release=%u h=0x%x push=0x%llx (window-only replay carries the pack from word 0)\n",
+				pl_gen, win3d_n, release ? 1u : 0u,
+				req->h_object,
+				(unsigned long long)req->push_va);
+		}
+	}
+	/*
+	 * r1797 FE-STARVE: the FE never read idle inside the wait window, so
+	 * this launch must NOT write the MME IRAM (a mid-fetch load is the
+	 * mme_pc=513 / trap=0x1528 / 0xbadf1201 poison class - see
+	 * gsp_phys_gr_mme_fe_defer_wanted). Skip the emission for this
+	 * generation; the window is dropped by the pack gate below, calls
+	 * stay held, and the load is retried as soon as 0x400504 reads idle.
+	 */
+	if ((!release || carrier) && pl_gen &&
+	    gsp_phys_gr_mme_fe_starved(pl_gen)) {
+		static u32 fe_starve_skip_log;
+
+		if (emit_prelude && fe_starve_skip_log < 16u) {
+			fe_starve_skip_log++;
+			pr_info("vgsp-gr: MME-PACK-SUPPRESS gen=%u h=0x%x window=%u carrier=%u (FE never idle; no IRAM load this launch) push=0x%llx\n",
+				pl_gen, req->h_object, win3d_n,
+				carrier ? 1u : 0u,
+				(unsigned long long)req->push_va);
+		}
+		emit_prelude = false;
+	}
+	/*
+	 * Saved-window release carrier: the packed program is already
+	 * resident, so never re-emit it - the window is the payload.
+	 */
+	if (release && !mme_reload_win)
+		emit_prelude = false;
 
 		*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM << 29) | (1u << 16) |
 		       (0u << 13) |
@@ -24907,16 +26684,28 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		 */
 		if (READ_ONCE(gsp_phys_rmcall_gr_shader_exc)) {
 			static u32 shader_exc_log;
+			static u32 shader_exc_h, shader_exc_gen;
 			bool in_window =
 				READ_ONCE(gsp_phys_rmcall_gr_shader_exc_skip) &&
 				gsp_phys_gr_method_present(win3d, win3d_n,
 							   0x1528u);
+			bool exc_once =
+				READ_ONCE(gsp_phys_rmcall_gr_shader_exc_once) &&
+				shader_exc_h == req->h_object &&
+				shader_exc_gen == pl_gen;
 
 			if (in_window) {
 				if (shader_exc_log < 8u) {
 					shader_exc_log++;
 					pr_info("vgsp-gr: SHADER-EXC skipped (window carries 0x1528) h=0x%x push=0x%llx\n",
 						req->h_object,
+						req->push_va);
+				}
+			} else if (exc_once) {
+				if (shader_exc_log < 16u) {
+					shader_exc_log++;
+					pr_info("vgsp-gr: SHADER-EXC once-skip (h=0x%x gen=%u already set) push=0x%llx\n",
+						req->h_object, pl_gen,
 						req->push_va);
 				}
 			} else if (READ_ONCE(
@@ -24948,6 +26737,8 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 						req->push_va);
 				}
 			}
+			shader_exc_h = req->h_object;
+			shader_exc_gen = pl_gen;
 		}
 		/*
 		 * SESSION 153-CONTINUED-91: DS HWW report suppression.
@@ -25681,12 +27472,39 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 			       (0x234u >> 2);
 			*p++ = 1u;
 		}
+		/*
+		 * r1786 PACK-GATE: remember whether the packed program was
+		 * already partial BEFORE this launch's emission step (see
+		 * gsp_phys_gr_mme_pack_partial). A launch that starts or
+		 * ends with a partial pack is a load carrier, never a
+		 * window launch.
+		 */
+		pack_was_partial = gsp_phys_gr_mme_pack_partial();
+		/*
+		 * r1797 PACK-ONLY ROOM: a launch that starts with a partial pack
+		 * and carries an MME CALL run will be made windowless by the
+		 * r1786 pack gate below, so the window occupies no room in the
+		 * emitted block. The room computation used to reserve win3d_n
+		 * unconditionally, which capped a load-only carrier at
+		 * ~430-490 pack words on the beef lane (vid35a/b: 330/516/1245
+		 * steps) and forced the pack across 5-6 launches that the
+		 * client's per-fire channel re-registration always outran. When
+		 * the window is already known to be dropped, emit into the full
+		 * block budget instead: at the campaign's block_cap a 2799-word
+		 * program then completes in 2 launches.
+		 */
+		if (!carrier && !release && pack_was_partial &&
+		    (gsp_phys_gr_window_has_mme_call(win3d, win3d_n) ||
+		     READ_ONCE(gsp_phys_rmcall_gr_mme_load_only_any)))
+			mme_load_only = true;
 		if (emit_prelude) {
 			u32 g0 = pl_gen, g1 = 0, sdrop = 0, pwords = 0;
 			u32 doff = READ_ONCE(gsp_phys_gr_mme_pre_emit_off);
-			u32 room = (block_cap > (u32)(p - pb) + win3d_n + 8u +
+			u32 room = (block_cap > (u32)(p - pb) +
+				    (mme_load_only ? 0u : win3d_n) + 8u +
 				    sa_block) ?
-				   block_cap - (u32)(p - pb) - win3d_n - 8u -
+				   block_cap - (u32)(p - pb) -
+				    (mme_load_only ? 0u : win3d_n) - 8u -
 				    sa_block : 0u;
 
 			/*
@@ -25779,6 +27597,18 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				if (READ_ONCE(gsp_phys_rmcall_gr_mme_golden)) {
 					u32 gj, goldn = 0, ginsp = 0;
 					u32 gblank = 0;
+					/*
+					 * vid67: snapshot the CLIENT capture's
+					 * SA pairs before the overlay mutates
+					 * them. The golden body bound below is
+					 * a client-slot boundary, so golden
+					 * entries added by this loop must not
+					 * influence it.
+					 */
+					u32 cap_ent[64];
+					u64 cap_mask = sa_mask;
+
+					memcpy(cap_ent, sa_ent, sizeof(cap_ent));
 
 					/*
 					 * r1625: complete the host SA table
@@ -25824,14 +27654,104 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 								    sa_ent[gj]))
 								continue;
 						}
-						for (q = 0;
-						     q < gn &&
-						     gent * 3u + q < 4096u;
-						     q++)
-							gsp_phys_gr_mme_ir_pack[gent * 3u + q] =
-								gw[q];
-						if (gent * 3u + gn > maxa)
-							maxa = gent * 3u + gn;
+						/*
+						 * r86 CALL-SEL: the captured
+						 * client slot-0 body is the
+						 * client's own resumed CALL
+						 * state (the v6 GZDoom CALL
+						 * word 0x8d480e00 resolves
+						 * here).  Force mode must not
+						 * overwrite it with the golden
+						 * SETUP_FIXED_CONST body: the
+						 * release then executes the
+						 * captured draw macro instead
+						 * of a golden setup or the
+						 * packed stub.
+						 */
+						if (READ_ONCE(
+						     gsp_phys_rmcall_gr_mme_call_sel) &&
+						    gj == 0u &&
+						    (sa_mask & 1ull) &&
+						    gsp_sema_mme_ir_covered(
+							    sa_ent[0]) &&
+						    gsp_phys_gr_mme_window_has_gzdoom_call0(
+							    win3d, win3d_n)) {
+							if (gsp_phys_gr_mme_call_sel_log <
+							    32u) {
+								gsp_phys_gr_mme_call_sel_log++;
+								pr_info("vgsp-gr: MME-CALL-SEL-KEEP slot=0 entry=0x%x (client capture preserved over the golden overlay) h=0x%x push=0x%llx\n",
+									sa_ent[0],
+									req->h_object,
+									(unsigned long long)req->push_va);
+							}
+							continue;
+						}
+						/*
+						 * vid67 GOLDEN-SLOT-BOUND: a
+						 * golden body may only occupy
+						 * IR up to the next captured
+						 * client slot entry. Without
+						 * this the 189-word slot-57
+						 * body overwrites the client's
+						 * slot-58 body at 0x36c (the
+						 * window's post-57 call) and
+						 * the MME wedges on a
+						 * mid-macro golden word.
+						 *
+						 * Mode 2 also refuses to
+						 * replace the client's own
+						 * slot-57 body (the window
+						 * calls 57 and 58 back to
+						 * back): leave the capture
+						 * fill's words and SA pair in
+						 * place.
+						 */
+						{
+							u32 gc = gn, gk;
+							u32 gb = READ_ONCE(
+							     gsp_phys_rmcall_gr_mme_golden_slot_bound);
+
+							if (gb) {
+								for (gk = 0; gk < 64u; gk++) {
+									u32 dist;
+
+									if (!(cap_mask & (1ull << gk)) ||
+									    !cap_ent[gk] ||
+									    gk == gj ||
+									    cap_ent[gk] <= gent)
+										continue;
+									dist = 3u * (cap_ent[gk] - gent);
+									if (dist < gc)
+										gc = dist;
+								}
+							}
+							if (gc != gn && gb >= 2u) {
+								if (gsp_phys_gr_golden_bound_log < 16u) {
+									gsp_phys_gr_golden_bound_log++;
+									pr_info("vgsp-gr: MME-GOLDEN-SKIP slot=%u entry=0x%x words=%u (crosses a captured client slot body; client capture kept) h=0x%x push=0x%llx\n",
+										gj, gent, gn,
+										req->h_object,
+										(unsigned long long)req->push_va);
+								}
+								continue;
+							}
+							if (gc != gn &&
+							    gsp_phys_gr_golden_bound_log < 16u) {
+								gsp_phys_gr_golden_bound_log++;
+								pr_info("vgsp-gr: MME-GOLDEN-BOUND slot=%u entry=0x%x words=%u->%u (client slot body preserved) h=0x%x push=0x%llx\n",
+									gj, gent, gn, gc,
+									req->h_object,
+									(unsigned long long)req->push_va);
+							}
+							for (q = 0;
+							     q < gc &&
+							     gent * 3u + q < 4096u;
+							     q++)
+								gsp_phys_gr_mme_ir_pack[gent * 3u + q] =
+									gw[q];
+							if (gent * 3u + gc > maxa)
+								maxa = gent * 3u + gc;
+						}
 						sa_mask |= 1ull << gj;
 						sa_ent[gj] = gent;
 						goldn++;
@@ -25942,8 +27862,44 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				if (READ_ONCE(gsp_phys_rmcall_gr_mme_stub_body_only)) {
 					static u32 stub_body_log;
 					u32 sw = (maxa + 2u) / 3u * 3u;
-
-					if (sw + 6u <=
+					u32 sel = READ_ONCE(
+						gsp_phys_rmcall_gr_mme_call_sel);
+					u32 cli0 = 0;
+					bool keep_client =
+						sel == 1u &&
+						gsp_phys_gr_mme_client_slot0(
+							&cli0) &&
+						gsp_phys_gr_mme_window_has_gzdoom_call0(
+							win3d, win3d_n);
+					/*
+					 * r86 CALL-SEL: do not repoint SA[0]
+					 * at the end-noop when the client's
+					 * captured slot-0 body is resident
+					 * (mode 1/2) or when mode 2 asks for
+					 * the packed golden body.  The CALL(0)
+					 * run stays in the window as the E4
+					 * anchor, but the body it resolves to
+					 * is a real one: the client's own
+					 * resumed macro or (diagnostic mode)
+					 * the golden SETUP_FIXED_CONST.  In
+					 * the golden-only v6 boot (no 0x114
+					 * capture) mode 1 still installs the
+					 * stub and the final-window selector
+					 * elides the released CALL instead of
+					 * executing it.
+					 */
+					if (sel >= 2u || keep_client) {
+						if (stub_body_log < 8u) {
+							stub_body_log++;
+							pr_info("vgsp-gr: MME-CALL-SEL-STUB-SKIP slot=0 mode=%u client=0x%x reason=%s h=0x%x push=0x%llx\n",
+								sel, cli0,
+								keep_client ?
+								"client-body" :
+								"golden-body",
+								req->h_object,
+								(unsigned long long)req->push_va);
+						}
+					} else if (sw + 6u <=
 					    ARRAY_SIZE(gsp_phys_gr_mme_ir_pack)) {
 						u32 q, old0 = (sa_mask & 1ull) ?
 							      sa_ent[0] : 0u;
@@ -26162,10 +28118,52 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 						p = pp;
 						packed = true;
 						if (poff >= maxa) {
+							u32 done_h = READ_ONCE(
+								gsp_phys_gr_mme_pack_done_h);
+
 							doff = pl_n;
 							gsp_phys_gr_mme_carry_complete(
 								req->h_object,
 								pl_gen, maxa);
+							/*
+							 * r1811 LIVE-AT-COMPLETE: the
+							 * launch that carried the
+							 * final part is the residency
+							 * witness. Without publishing
+							 * it here, the next
+							 * calls-bearing launch is
+							 * built before this launch's
+							 * poll promotes pending_gen
+							 * (vid50b: the release
+							 * carrier's CALL was selected
+							 * from the client capture and
+							 * then elided
+							 * `MME-CALL-UNMAPPED ...
+							 * reason=not-resident` 8 s
+							 * before the GP_GET promote).
+							 * Contiguous-load proof only;
+							 * the IRAM readback gate still
+							 * fails closed on the next
+							 * calls-bearing launch.
+							 */
+							if (done_h == req->h_object &&
+							    READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force) &&
+							    READ_ONCE(gsp_phys_rmcall_gr_mme_live_at_complete)) {
+								static u32 live_complete_log;
+
+								WRITE_ONCE(
+								 gsp_phys_gr_mme_live_gen,
+								 pl_gen);
+								WRITE_ONCE(
+								 gsp_phys_gr_mme_pending_gen,
+								 0);
+								if (live_complete_log < 16u) {
+									live_complete_log++;
+									pr_info("vgsp-gr: MME-LIVE-COMPLETE gen=%u h=0x%x (contiguous load; IRAM gate verifies on the next calls-bearing launch)\n",
+										pl_gen,
+										req->h_object);
+								}
+							}
 							/*
 							 * The pack is now
 							 * complete/resident:
@@ -26291,6 +28289,62 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 					g0, pl_n, win3d_n, req->h_object,
 					req->push_va, sdrop, block_cap);
 				/*
+				 * r81 PACK-EMIT: the PRE-DUMP below prints the
+				 * 13-word prelude list (`pl`), not the emitted
+				 * pack (`p`).  r80 showed PRE-DUMP words=13,
+				 * ir_end=0, covered=0, code_words=0 while the
+				 * pack reported ir_words=2805: that is the
+				 * prelude list, not proof the 2805 golden words
+				 * reached the launch.  Dump the EMITTED block
+				 * (p - pwords .. p) with the pack size, cursor,
+				 * completion and first/last words, and a
+				 * PASS/FAIL line so a non-resident pack is
+				 * unambiguous.
+				 */
+				if (READ_ONCE(gsp_phys_gr_mme_pre_full_dump) == 0u ||
+				    gsp_phys_gr_mme_pack_emit_log < 32u) {
+					u32 *eb = p - pwords;
+					u32 el = pwords;
+					u64 eh = 0;
+					u32 ek;
+
+					for (ek = 0; ek < el; ek++)
+						eh = (eh ^ eb[ek]) *
+						     0x100000001b3ull;
+					/*
+					 * r86 CALL-SEL: keep the pack hash
+					 * for the released-CALL receipt.
+					 * The v6 GZDoom pack key is
+					 * 0x0b1cdccdba529745; the selector
+					 * logs it on every decision so an
+					 * A/B run can be tied to the exact
+					 * emitted image.
+					 */
+					WRITE_ONCE(gsp_phys_gr_mme_pack_hash, eh);
+					gsp_phys_gr_mme_pack_emit_log++;
+					pr_info("vgsp-gr: MME-PACK-EMIT h=0x%x push=0x%llx pwords=%u pl_n=%u poff=%u doff=%u pack_done_gen=%u pack_done_h=0x%x first=%08x %08x %08x %08x last=%08x %08x %08x %08x hash=0x%016llx decision=%s reason=%s\n",
+						req->h_object,
+						(unsigned long long)req->push_va,
+						pwords, pl_n,
+						READ_ONCE(gsp_phys_gr_mme_pack_off),
+						doff,
+						READ_ONCE(gsp_phys_gr_mme_pack_done_gen),
+						READ_ONCE(gsp_phys_gr_mme_pack_done_h),
+						el >= 4u ? eb[0] : 0u,
+						el >= 4u ? eb[1] : 0u,
+						el >= 4u ? eb[2] : 0u,
+						el >= 4u ? eb[3] : 0u,
+						el >= 4u ? eb[el - 4u] : 0u,
+						el >= 4u ? eb[el - 3u] : 0u,
+						el >= 4u ? eb[el - 2u] : 0u,
+						el >= 4u ? eb[el - 1u] : 0u,
+						(unsigned long long)eh,
+						(pwords > pl_n) ? "PASS" : "FAIL",
+						(pwords > pl_n) ?
+							"pack-in-emitted-block" :
+							"only-prelude-list");
+				}
+				/*
 				 * SESSION 153-CONTINUED-70: one full dump of the
 				 * replayed MME context-setup program per boot
 				 * (the offline MME64 sim needs the same words the
@@ -26337,6 +28391,46 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 			}
 		}
 		/*
+		 * r1786 PACK-GATE: never execute a real 3D window against a
+		 * partially resident packed MME program. While the split pack
+		 * is still incomplete after this launch's own emission step
+		 * (or was already incomplete before it), force the proven
+		 * windowless LOAD-ONLY carrier shape: this launch keeps
+		 * draining the pack (emit_prelude above), the completion
+		 * record/release arm on the final part, and the next launch -
+		 * which starts with a complete pack - runs the window with its
+		 * CALL runs released. The r1783 tail trim is untouched (the
+		 * window is dropped whole, never re-cut). The host-initiated
+		 * and saved-window release carriers are already windowless /
+		 * pack-complete and are left alone.
+		 */
+		if (!carrier && !release &&
+		    (pack_was_partial || gsp_phys_gr_mme_pack_partial()) &&
+		    gsp_phys_gr_window_has_mme_call(win3d, win3d_n)) {
+			if (!mme_load_only) {
+				static u32 pack_gate_log;
+
+				/*
+				 * r1792: a real client window was dropped (the
+				 * gate itself caused it). Publish the deferral
+				 * verdict so the sema service keeps the draw
+				 * and re-offers it after the pack is resident
+				 * instead of completing the client from this
+				 * windowless carrier.
+				 */
+				gsp_phys_gr_last_window_deferred = true;
+				pack_gate_log++;
+				if (pack_gate_log <= 16u)
+					pr_info("vgsp-gr: MME-PACK-GATE h=0x%x off=%u pack_done_gen=%u window=%u dropped (packed program partial; continuation/next launch) push=0x%llx\n",
+						req->h_object,
+						READ_ONCE(gsp_phys_gr_mme_pack_off),
+						READ_ONCE(gsp_phys_gr_mme_pack_done_gen),
+						win3d_n,
+						(unsigned long long)req->push_va);
+			}
+			mme_load_only = true;
+		}
+		/*
 		 * SESSION 153-CONTINUED-107: prelude-only LOAD carriers while
 		 * the IRAM gate has not verified the packed program.
 		 *
@@ -26368,7 +28462,7 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				 READ_ONCE(gsp_phys_gr_mme_prelude_h));
 			bool live_now =
 				(READ_ONCE(gsp_phys_rmcall_gr_mme_live_skip) &&
-				 READ_ONCE(gsp_phys_gr_mme_live_gen) == pl_gen);
+				 gsp_phys_gr_mme_gen_resident(pl_gen));
 
 			/*
 			 * eng36: a launch that emits only a PART of the
@@ -26442,9 +28536,8 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 					 gsp_phys_rmcall_gr_mme_strict_grace));
 				bool strict_ok = (!strict ||
 						  (pre_words_out == 0 &&
-						   READ_ONCE(
-						    gsp_phys_gr_mme_live_gen) ==
-						    pl_gen &&
+						   gsp_phys_gr_mme_gen_resident(
+						    pl_gen) &&
 						   (fe_idle_now || grace_used)));
 
 				/*
@@ -26595,9 +28688,18 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		    READ_ONCE(gsp_phys_rmcall_gr_mme_pack_keep_gen) &&
 		    READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force) &&
 		    (READ_ONCE(gsp_phys_gr_mme_pack_done_h) == req->h_object ||
-		     READ_ONCE(gsp_phys_gr_mme_pack_done_gen) != 0u)) {
+		     (READ_ONCE(gsp_phys_rmcall_gr_mme_rearm_any_ch) &&
+		      READ_ONCE(gsp_phys_gr_mme_pack_done_gen) != 0u))) {
 			u32 pack_gen = READ_ONCE(gsp_phys_gr_mme_pack_done_gen);
 			bool pack_gen_match = (pack_gen == pl_gen);
+			bool pack_gen_later =
+				READ_ONCE(gsp_phys_rmcall_gr_mme_rearm_later) &&
+				pack_gen && pl_gen && pack_gen < pl_gen;
+			bool pack_gen_golden =
+				READ_ONCE(gsp_phys_rmcall_gr_mme_golden) &&
+				READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force) &&
+				pack_gen &&
+				READ_ONCE(gsp_phys_gr_mme_live_gen) == pack_gen;
 			static u32 pack_rearm_log;
 
 			/*
@@ -26606,8 +28708,12 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 			 * against a generation whose prelude never loaded
 			 * (r9f4 gen=4: MME-PRELUDE part 0/649, then REARM,
 			 * then the FE park). Calls stay held (fail closed).
+			 * r1788: the forced golden pack is generation-
+			 * independent - accept it when the IRAM gate promoted
+			 * that same golden generation.
 			 */
-			if (!pack_gen_match) {
+			if (!pack_gen_match && !pack_gen_later &&
+			    !pack_gen_golden) {
 				if (pack_rearm_log < 8u) {
 					pack_rearm_log++;
 					pr_info("vgsp-gr: MME-PACK-REARM-SKIP reason=gen-mismatch gen=%u done=%u h=0x%x push=0x%llx (calls stay held)\n",
@@ -26628,8 +28734,10 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				gsp_phys_gr_mme_release_cancel("released");
 			if (pack_rearm_log < 8u) {
 				pack_rearm_log++;
-				pr_info("vgsp-gr: MME-PACK-REARM h=0x%x gen=%u (pack complete%s; calls released) push=0x%llx\n",
-					req->h_object, pl_gen,
+				pr_info("vgsp-gr: MME-PACK-REARM h=0x%x gen=%u pack_gen=%u later=%u golden=%u (pack complete%s; calls released) push=0x%llx\n",
+					req->h_object, pl_gen, pack_gen,
+					pack_gen_later ? 1u : 0u,
+					pack_gen_golden ? 1u : 0u,
 					READ_ONCE(gsp_phys_gr_mme_pack_done_h) ==
 						req->h_object ?
 						" + contiguous load" :
@@ -27320,6 +29428,10 @@ pack_rearm_done:
 			 * opt-in, so the default held shape is unchanged.
 			 */
 			u32 r = 0, w = 0, held = 0, pelided = 0;
+			static u32 held_log;
+			u32 pack_done = READ_ONCE(gsp_phys_gr_mme_pack_done_gen);
+			bool draw_keep_ok = READ_ONCE(gsp_phys_rmcall_gr_mme_draw_exec) &&
+				pack_done && pl_gen && pack_done <= pl_gen;
 			bool pair_installed =
 				READ_ONCE(gsp_phys_rmcall_gr_mme_nop_pair) &&
 				READ_ONCE(gsp_phys_rmcall_gr_pair_chain) &&
@@ -27348,12 +29460,72 @@ pack_rearm_done:
 					u32 m = ((h & 0xfffu) << 2) +
 						4u * k;
 
+					/*
+					 * r86 CALL-SEL: only a
+					 * method-bearing op is a CALL;
+					 * an op 2/6/7 data word (the v6
+					 * shader chunks) must never be
+					 * held/released as one.
+					 */
+					if (!gsp_phys_gr_mme_call_op(op))
+						break;
 					if (k && op != 1u && op != 3u)
 						break;
 					if (m >= 0x3800u && m <= 0x39fcu) {
 						iscall = true;
 						break;
 					}
+				}
+				/*
+				 * r79 DRAW-EXEC: the E4 synthetic DRAW_IAB is
+				 * a call run too (op=5, m0=0x3910, 11 words).
+				 * Once the pack is complete for this or an
+				 * earlier generation the synthetic draw is
+				 * safe to execute; keep it in the emitted
+				 * window so MME-EXEC-CALL can select slot 34
+				 * and the FE can run DRAW_IAB (mac=0x22).
+				 */
+				if (iscall && draw_keep_ok && m0 == 0x3910u &&
+				    READ_ONCE(gsp_phys_gr_mme_draw_owed) &&
+				    READ_ONCE(gsp_phys_gr_mme_draw_last_h) ==
+						req->h_object &&
+				    READ_ONCE(gsp_phys_gr_mme_draw_last_push) ==
+						req->push_va) {
+					if (held_log < 8u) {
+						held_log++;
+						pr_info("vgsp-gr: MME-CALL-HOLD-DRAW-KEEP h=0x%x push=0x%llx slot=34 method=0x3910 (pack gen=%u <= pl_gen=%u; synthetic DRAW_IAB kept for execution)\n",
+							req->h_object,
+							(unsigned long long)req->push_va,
+							pack_done, pl_gen);
+					}
+					iscall = false;
+				}
+				/*
+				 * r86 CALL-SEL: the CLIENT'S own
+				 * draw-class call runs (slots 34/44/57/
+				 * 58) are the resumed CALL state this
+				 * change exists to execute.  Once the
+				 * pack is resident and the client
+				 * capture covers the slot's SA entry,
+				 * keep the run in the emitted window
+				 * instead of holding it with the
+				 * prelude-hold batch; the final-window
+				 * selector then logs it as the selected
+				 * client draw.  Uncovered slots stay
+				 * held (the stub/drop decision below
+				 * still owns them).
+				 */
+				if (iscall && draw_keep_ok &&
+				    READ_ONCE(gsp_phys_rmcall_gr_mme_call_sel) &&
+				    gsp_phys_gr_mme_slot_covered(m0)) {
+					if (held_log < 8u) {
+						held_log++;
+						pr_info("vgsp-gr: MME-CALL-HOLD-CLIENT-KEEP h=0x%x push=0x%llx method=0x%x (client SA entry covered; pack gen=%u <= pl_gen=%u)\n",
+							req->h_object,
+							(unsigned long long)req->push_va,
+							m0, pack_done, pl_gen);
+					}
+					iscall = false;
 				}
 				if (iscall || ispair) {
 					if (iscall)
@@ -27488,8 +29660,26 @@ pack_rearm_done:
 					mme_draw_src * 4u, mme_draw_dst * 4u,
 					mme_draw_span, win3d_n, req->h_object,
 					req->push_va);
+			if (READ_ONCE(gsp_phys_rmcall_gr_clear_first) &&
+			    win3d_n &&
+			    (req->h_object & 0xfffff000u) == 0xbeef0000u) {
+				u32 room = GSP_PHYS_RMCALL_GR_METHOD_WORDS -
+					   (u32)(p - pb);
+				u32 cf = gsp_phys_gr_clear_first_emit(
+					p, win3d, win3d_n, room);
+
+				if (cf) {
+					pr_info("vgsp-gr: CLEAR-FIRST emitted %u word(s) after the 0x800 target (window=%u->%u) h=0x%x push=0x%llx\n",
+						cf - win3d_n, win3d_n, cf,
+						req->h_object, req->push_va);
+					p += cf;
+					goto clear_first_done;
+				}
+			}
 			memcpy(p, win3d, (size_t)win3d_n * 4);
 			p += win3d_n;
+clear_first_done:
+			;
 		}
 		/*
 		 * r1454 PAIR-CHAIN-ENTRY-ELIDE: a window that ENTERS with a
@@ -27574,6 +29764,7 @@ pack_rearm_done:
 		    (req->h_object & 0xfffff000u) == 0xbeef0000u) {
 			static u32 mme_exec_log;
 			static u32 mme_unmap_log;
+			static u32 mme_draw_res_log;
 			u32 ew = win_emit_off, en = (u32)(p - pb);
 
 			while (ew < en && mme_exec_log < 32u) {
@@ -27606,10 +29797,8 @@ pack_rearm_done:
 					 */
 					bool resident =
 						pre_words_out == 0u &&
-						pl_gen &&
-						READ_ONCE(
-						 gsp_phys_gr_mme_live_gen) ==
-						pl_gen;
+						gsp_phys_gr_mme_gen_resident(
+							pl_gen);
 
 					mme_exec_log++;
 					pr_info("vgsp-gr: MME-CALL-RESOLVE slot=0 imm=0x%x -> addr=0x%x src=%s h=0x%x rel=%u op=%u\n",
@@ -27662,6 +29851,126 @@ pack_rearm_done:
 								req->push_va);
 						}
 					}
+					/*
+					 * r86 CALL-SEL: select the
+					 * CLIENT's resumed CALL body for
+					 * the released GZDoom draw.
+					 *
+					 * The v6 trace (pack hash
+					 * 0x0b1cdccdba529745) released
+					 * the client's CALL word
+					 * 0x8d480e00 (op 4, method
+					 * 0x3800, imm 0xd48) with SA[0]
+					 * pointing at the packed two-NOP
+					 * stub: the engine ran the stub
+					 * (macro-status 000393a2) and the
+					 * lane later latched the
+					 * 0xbadf1201 FECS priv-error.
+					 * Mode 1 executes a CALL(0) only
+					 * when the captured client body
+					 * covers its SA entry; a stub or
+					 * an uncovered golden body is
+					 * elided (fail closed), never
+					 * executed.  Mode 2 is the
+					 * diagnostic that also allows
+					 * the packed golden slot-0 body
+					 * (still never the stub) so the
+					 * released call runs a real
+					 * driver-generated body.
+					 */
+					if (op == 4u &&
+					    READ_ONCE(
+					     gsp_phys_rmcall_gr_mme_call_sel)) {
+						u32 sel = READ_ONCE(
+							gsp_phys_rmcall_gr_mme_call_sel);
+						u32 cli0 = 0;
+						bool have_cli =
+							gsp_phys_gr_mme_client_slot0(
+								&cli0);
+						bool client_body = have_cli &&
+							addr == cli0;
+						bool stub =
+							gsp_phys_gr_mme_body_is_stub(
+								addr);
+						bool gz =
+							gsp_phys_gr_mme_window_has_gzdoom_call0(
+								&pb[win_emit_off],
+								en - win_emit_off);
+						/*
+						 * r1794 mode 3: hold every
+						 * CALL(0) body. The in-game
+						 * state window's partial
+						 * client body (r1793: 712
+						 * code words, IR 0..0xe9)
+						 * is executed against the
+						 * window's DS/CB state and
+						 * wedges the engine
+						 * irrecoverably (vid32:
+						 * MME-CALL-SEL-EXEC draw=1
+						 * -> PARK-RECOVER rc=-110
+						 * for the rest of the boot).
+						 * With the CALLs elided the
+						 * window's real state runs,
+						 * retires, and the following
+						 * DRAW_VERTEX_ARRAY push can
+						 * execute on a live engine.
+						 */
+						bool elide = stub || sel >= 3u ||
+							(sel < 2u &&
+							 !client_body);
+						u64 hash = READ_ONCE(
+							gsp_phys_gr_mme_pack_hash);
+
+						if (hash ==
+						    0x0b1cdccdba529745ULL &&
+						    gsp_phys_gr_mme_call_sel_log <
+						    32u) {
+							gsp_phys_gr_mme_call_sel_log++;
+							pr_info("vgsp-gr: MME-CALL-SEL-DIAG hash=0x%016llx call=%08x imm=0x%x sa0=0x%x stub=%u cov=%u client=%u sel=%u gz=%u h=0x%x push=0x%llx\n",
+								(unsigned long long)hash,
+								pb[ew], imm, cli0,
+								stub ? 1u : 0u,
+								gsp_sema_mme_ir_covered(
+									addr) ? 1u : 0u,
+								client_body ? 1u : 0u,
+								sel, gz ? 1u : 0u,
+								req->h_object,
+								(unsigned long long)req->push_va);
+						}
+						if (elide) {
+							if (gsp_phys_gr_mme_call_sel_log <
+							    32u) {
+								gsp_phys_gr_mme_call_sel_log++;
+								pr_info("vgsp-gr: MME-CALL-SEL-HELD slot=0 addr=0x%x reason=%s hash=0x%016llx h=0x%x push=0x%llx rel=%u\n",
+									addr,
+									sel >= 3u ?
+									"mode3-hold-all" :
+									(stub ?
+									"stub-body" :
+									"client-body-absent"),
+									(unsigned long long)hash,
+									req->h_object,
+									(unsigned long long)req->push_va,
+									req->stream_rel);
+							}
+							pb[ew] = 0u;
+							ew += span;
+							continue;
+						}
+						pr_info("vgsp-gr: MME-CALL-SEL-EXEC slot=0 addr=0x%x src=%s draw=%u hash=0x%016llx h=0x%x push=0x%llx rel=%u\n",
+							addr,
+							client_body ?
+							"client-capture" :
+							"golden-body",
+							gsp_phys_gr_mme_window_has_draw_ia(
+								&pb[win_emit_off],
+								en - win_emit_off) ?
+								1u : 0u,
+							(unsigned long long)hash,
+							req->h_object,
+							(unsigned long long)req->push_va,
+							req->stream_rel);
+					}
 					if (op == 4u &&
 					    READ_ONCE(
 					     gsp_phys_rmcall_gr_call0_unmapped_drop) &&
@@ -27687,6 +29996,70 @@ pack_rearm_done:
 						addr, req->h_object,
 						req->push_va, req->stream_rel,
 						op, imm);
+				}
+				/*
+				 * r79 DRAW-EXEC: select the synthetic DRAW_IAB
+				 * slot-34 call (ONE_INCR 0x3910) in the FINAL
+				 * emitted window.  This is the call the FE
+				 * resolves through START-ADDRESS RAM slot 34
+				 * (golden IR 0x265, macro 0x22).  A resident
+				 * pack + a non-zero SA[34] is a PASS; a
+				 * missing entry or an unpromoted generation
+				 * elides the call and logs the reason so a
+				 * missing mac=0x22 is never ambiguous.
+				 */
+				if (m0 == 0x3910u &&
+				    (op == 4u || op == 0u || op == 1u ||
+				     op == 3u || op == 5u) &&
+				    READ_ONCE(gsp_phys_rmcall_gr_mme_draw_exec)) {
+					u32 sa_ent[64];
+					u64 sa_mask = gsp_sema_mme_sa_get(sa_ent, 64);
+					u32 addr = (sa_mask & (1ull << 34)) ?
+						   sa_ent[34] : 0u;
+					u32 pack_gen = READ_ONCE(gsp_phys_gr_mme_pack_done_gen);
+					u32 live_gen = READ_ONCE(gsp_phys_gr_mme_live_gen);
+					u32 held = READ_ONCE(gsp_phys_gr_mme_release.held);
+					bool resident = pre_words_out == 0u &&
+							gsp_phys_gr_mme_gen_resident(
+								pl_gen);
+					const char *why = !addr ?
+						"no-sa34" :
+						(!resident ? "not-resident" :
+						 "ok");
+
+					if (READ_ONCE(gsp_phys_rmcall_gr_mme_draw_res) &&
+					    mme_draw_res_log < 16u) {
+						mme_draw_res_log++;
+						pr_info("vgsp-gr: MME-DRAW-IAB-RES h=0x%x push=0x%llx slot=34 method=0x%x addr=0x%x mac=0x22 selected=1 resident=%u pack_gen=%u pl_gen=%u live_gen=%u held=%u decision=%s reason=%s\n",
+							req->h_object,
+							(unsigned long long)req->push_va,
+							m0, addr,
+							resident ? 1u : 0u,
+							pack_gen, pl_gen,
+							live_gen, held,
+							(addr && resident) ?
+								"PASS" : "FAIL",
+							why);
+					}
+					if (addr && resident) {
+						mme_exec_log++;
+						pr_info("vgsp-gr: MME-EXEC-CALL slot=34 addr=0x%x mac=0x22 h=0x%x push=0x%llx rel=%u op=%u\n",
+							addr, req->h_object,
+							req->push_va,
+							req->stream_rel, op);
+					} else {
+						if (mme_unmap_log < 32u) {
+							mme_unmap_log++;
+							pr_info("vgsp-gr: MME-CALL-UNMAPPED slot=34 addr=0x%x reason=%s (run elided; ladder continues) h=0x%x push=0x%llx rel=%u\n",
+								addr, why,
+								req->h_object,
+								req->push_va,
+								req->stream_rel);
+						}
+						pb[ew] = 0u;
+						ew += span;
+						continue;
+					}
 				}
 				ew += span;
 			}
@@ -27723,18 +30096,58 @@ pack_rearm_done:
 		 * needs it cannot help that call, and the per-launch
 		 * prelude re-emission re-clobbers it before the next window.
 		 */
-		p = gsp_phys_rmcall_push_gr(p,
+		/*
+		 * r1801: the release tail must ride the subchannel whose class
+		 * this block just bound (SET_OBJECT C597 on subchannel 0). The
+		 * H1 helper's default subchannel 1 carries the compute class
+		 * from the ladder, but a fresh/re-registered client channel
+		 * context has no class bound there; a SET_REPORT_SEMAPHORE A..D
+		 * on an unbound subchannel raises PGRAPH_INTR_ILLEGAL_METHOD
+		 * (bit 4), the release is never written, and the launch times
+		 * out. Direct the 3D replay release to subchannel 0.
+		 */
+		p = gsp_phys_rmcall_push_gr_sub(p, 0u,
 					    GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_A,
 					    (u32)(sem_va >> 32));
-		p = gsp_phys_rmcall_push_gr(p,
+		p = gsp_phys_rmcall_push_gr_sub(p, 0u,
 					    GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_B,
 					    (u32)sem_va);
-		p = gsp_phys_rmcall_push_gr(p,
+		p = gsp_phys_rmcall_push_gr_sub(p, 0u,
 					    GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_C,
 					    sem_payload);
-		p = gsp_phys_rmcall_push_gr(p,
+		p = gsp_phys_rmcall_push_gr_sub(p, 0u,
 					    GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_D,
-					    GSP_PHYS_RMCALL_GR_SEM_RELEASE_D);
+					    gsp_phys_rmcall_gr_3d_release_d());
+		{
+			static u32 rel_d_log;
+
+			if (rel_d_log < 8u) {
+				rel_d_log++;
+				pr_info("vgsp-gr: 3D-REL-D h=0x%x push=0x%llx d=%08x flush_disable=%u sem_va=0x%llx payload=%08x\n",
+					req->h_object,
+					(unsigned long long)req->push_va,
+					gsp_phys_rmcall_gr_3d_release_d(),
+					READ_ONCE(gsp_phys_rmcall_gr_rel_flush_disable) ? 1u : 0u,
+					(unsigned long long)sem_va,
+					sem_payload);
+			}
+		}
+		/*
+		 * r1787: terminate the pushbuffer segment explicitly.
+		 *
+		 * The PBDMA honours DMA_SEC_OP_END_PB_SEGMENT (op 7) as a
+		 * hard segment end: when the captured window still carried
+		 * an op-7 data word (vid3: 0xfffffe50 at window word 117)
+		 * the engine stopped there and never executed this release
+		 * tail, so the launch timed out. The r1787 window trim now
+		 * cuts such a window before that word, which removes the
+		 * accidental terminator; the PBDMA then ran past the block
+		 * end (vid4: pbfetch voff 576/177) into stale shadow words
+		 * and poisoned the lane. Emit the canonical END_PB_SEGMENT
+		 * AFTER the release so the segment ends deterministically
+		 * once the semaphore has been written.
+		 */
+		*p++ = 0xE0000000u;
 		{
 			static u32 gr3d_log;
 
@@ -27764,9 +30177,46 @@ pack_rearm_done:
 					pr_cont("%08x ", win3d[wi]);
 				pr_cont("\n");
 			}
+			/*
+			 * r1785: full emitted-block dump for the PBENTRY
+			 * wedge. win_emit_off marks the first window word;
+			 * the dwords before it are the host prepends and
+			 * the dwords after the window are the release tail.
+			 */
+			if (READ_ONCE(gsp_phys_gr_block_dump) &&
+			    gsp_phys_gr_block_dump_n <
+				    READ_ONCE(gsp_phys_gr_block_dump) &&
+			    (u32)(p - pb) <= GSP_PHYS_RMCALL_GR_METHOD_WORDS) {
+				u32 dn = (u32)(p - pb), di;
+
+				gsp_phys_gr_block_dump_n++;
+				pr_info("vgsp-gr: BLOCK-DUMP #%u h=0x%x push=0x%llx words=%u win_off=%u win_words=%u\n",
+					gsp_phys_gr_block_dump_n,
+					req->h_object, req->push_va, dn,
+					win_emit_off, win3d_n);
+				for (di = 0; di < dn; di += 8) {
+					u32 lim = min_t(u32, 8u, dn - di);
+
+					pr_info("vgsp-gr: BLK[%3u]%s %08x %08x %08x %08x %08x %08x %08x %08x\n",
+						di,
+						(di == 0 || di >= win_emit_off) ?
+							" " : ">",
+						pb[di + 0],
+						lim > 1 ? pb[di + 1] : 0,
+						lim > 2 ? pb[di + 2] : 0,
+						lim > 3 ? pb[di + 3] : 0,
+						lim > 4 ? pb[di + 4] : 0,
+						lim > 5 ? pb[di + 5] : 0,
+						lim > 6 ? pb[di + 6] : 0,
+						lim > 7 ? pb[di + 7] : 0);
+				}
+			}
 		}
 		return (u32)(p - pb);
 	}
+
+	/* r1807: the compute branch below keeps TURING_COMPUTE_A bound. */
+	WRITE_ONCE(gsp_phys_gr_last_launch_3d, false);
 
 	/*
 	 * r425 A/B: with gsp_phys_rmcall_gr_init_once the compute init preamble
@@ -27862,14 +30312,22 @@ pack_rearm_done:
 					2u);
 		}
 	}
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_A,
-				    (u32)(sem_va >> 32));
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_B,
-				    (u32)sem_va);
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_C,
-				    sem_payload);
-	p = gsp_phys_rmcall_push_gr(p, GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_D,
-				    GSP_PHYS_RMCALL_GR_SEM_RELEASE_D);
+	/* r1801: the fallback 3D window binds C597 on subchannel 0 (see
+	 * the verbatim replay release note above); keep the release there. */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u,
+					GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_A,
+					(u32)(sem_va >> 32));
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u,
+					GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_B,
+					(u32)sem_va);
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u,
+					GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_C,
+					sem_payload);
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u,
+					GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_D,
+					(win3d && win3d_n) ?
+						gsp_phys_rmcall_gr_3d_release_d() :
+						GSP_PHYS_RMCALL_GR_SEM_RELEASE_D);
 	return (u32)(p - pb);
 }
 
@@ -29727,6 +32185,67 @@ static bool gsp_phys_gr_win0_retry_rearm(u32 *qmd,
 }
 
 /*
+ * r1795: has the PBDMA consumed this launch's GPFIFO entry yet? The USERD
+ * GP_GET advancing past the published slot is the engine-fetch witness (the
+ * same read the poll-break log reports); a frozen GP_GET is the parked/
+ * off-runlist class the early kick + re-arm exists for.
+ */
+static bool gsp_phys_gr_entry_fetched(
+	const struct gsp_phys_rmcall_ce_submit *sub)
+{
+	struct gsp_phys_boot_chunk *ud_c =
+		&boot_stage.rmcall_chunks[GSP_PHYS_RMCALL_BUF_USERD];
+	u8 *ud = ud_c->pages ? gsp_phys_chunk_page_va(ud_c, 0) : NULL;
+	u32 usr_gpget;
+
+	if (!ud)
+		return false;
+	usr_gpget = get_unaligned_le32(ud + gsp_phys_rmcall_userd_ctl_off() +
+				       GSP_PHYS_RMCALL_USERD_GPGET_OFF);
+	return usr_gpget != sub->gpget;
+}
+
+/*
+ * r1796 FETCH-MODEL: one line with the ladder PBDMA's own progress
+ * registers beside the host USERD counter. NV_PPBDMA_GP_PUT 0x40000,
+ * GP_GET 0x40014, GP_FETCH 0x40050 (entry index the PBDMA fetched) and
+ * PB_FETCH 0x40054 (GPU VA of the next method word) name where the walk
+ * really is: PB_FETCH == 0x101000 + words*4 (or the 0x10a028 probe end)
+ * with GP_FETCH == the entry we published is the "fetched and idle"
+ * state, not a stall on the client push.
+ */
+static noinline void gsp_phys_gr_pbdma_p0_log(const char *tag, u32 h_object,
+					      u32 slot)
+{
+	void __iomem *bar0 = gsp_phys_gpu_bar0();
+	static u32 p0_log;
+	u64 fetch64;
+	u32 pbf, pbfhi;
+
+	if (!bar0 || p0_log >= 256u)
+		return;
+	p0_log++;
+	pbf = ioread32(bar0 + 0x00400054u);
+	pbfhi = ioread32(bar0 + 0x00400058u);
+	fetch64 = ((u64)(pbfhi & 0xffu) << 32) | (u64)(pbf & ~3u);
+	pr_info("vgsp-gr: GFX-FETCH %s h=0x%x slot=%u P0 gp_put=%u gp_get=%u gp_fetch=%u pbfetch=0x%llx block_va=0x%llx..0x%llx (%s)\n",
+		tag, h_object, slot,
+		ioread32(bar0 + 0x00400000u),
+		ioread32(bar0 + 0x00400014u),
+		ioread32(bar0 + 0x00400050u), fetch64,
+		(unsigned long long)GSP_PHYS_RMCALL_VA_PB,
+		(unsigned long long)GSP_PHYS_RMCALL_VA_PB +
+			(u64)gsp_phys_gr_last_words * 4u,
+		fetch64 == (u64)GSP_PHYS_RMCALL_VA_PB +
+				   (u64)gsp_phys_gr_last_words * 4u ?
+			"at-block-end (walked)" :
+			(fetch64 >= (u64)GSP_PHYS_RMCALL_VA_PB &&
+			 fetch64 < (u64)GSP_PHYS_RMCALL_VA_PB +
+				   (u64)gsp_phys_gr_last_words * 4u ?
+				"mid-block" : "outside-block"));
+}
+
+/*
  * F4-a: the first poll break, rendered from a noinline helper so its
  * addresses/counter scratch never grow the (already warning-bound) submit
  * frame. The USERD GP_GET/GP_PUT at the break discriminate an engine ack
@@ -29776,6 +32295,7 @@ gsp_phys_gr_poll_break_log(u32 w0, u32 want_qmd, u32 w1, u32 since_us,
 		h_object, sub->slot, sub->gpget, usr_gpget,
 		usr_gpget != sub->gpget ? "engine-fetched" :
 					  "GP_GET-frozen (software ack)");
+	gsp_phys_gr_pbdma_p0_log("break", h_object, sub->slot);
 	if (usr_gpget != sub->gpget &&
 	    READ_ONCE(gsp_phys_gr_mme_pending_gen)) {
 		WRITE_ONCE(gsp_phys_gr_mme_live_gen,
@@ -29808,6 +32328,7 @@ gsp_phys_gr_fetch_miss_log(u32 h_object,
 		tag, h_object, sub->slot, sub->gpget, usr_gpget,
 		usr_gpget != sub->gpget ? "engine-fetched" :
 		"GP_GET-frozen (NOT fetched: parked or over-cap block)");
+	gsp_phys_gr_pbdma_p0_log(tag, h_object, sub->slot);
 	/*
 	 * SESSION 153-CONTINUED-109: readback-free live promotion on the
 	 * timeout path. The poll-break path promotes the generation whose
@@ -31702,6 +34223,28 @@ MODULE_PARM_DESC(sema_gr_wedge_recover,
 	"On the 0xbadf priv-error poison in the GR FIFO status, run one bounded TSG-preempt+resched hard re-arm per launch (default 1)");
 
 /*
+ * vid105 MME-PARK-FORCE: the GZDoom client's slot-58 LOAD_CONSTANT_BUFFER_
+ * OFFSET macro parks the MME (esr=0x80000000, pc_valid=1, no illegal/miss/
+ * extra) and the launch times out without a poison. The poison-gated
+ * WEDGE-RECOVER above never sees it, so the FE/channel stays parked and a
+ * later glReadPixels of the scene FBO (GL FBO 1) never completes. On the
+ * launch timeout, for the beef lane, run one bounded hard re-arm and clear
+ * the MME prelude latches; the existing failure edge then software-applies
+ * the guest release (svc_gr_sw_release). This force-completes a state-only
+ * parked macro so the guest swap/readback can proceed; it is a host
+ * emulation workaround for capture, not software rendering. Default 1;
+ * A/B with 0. Bounded per boot by GSP_PHYS_GR_MME_PARK_FORCE_MAX.
+ */
+static bool gsp_phys_gr_mme_park_recover = true;
+module_param_named(sema_gr_mme_park_recover, gsp_phys_gr_mme_park_recover,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gr_mme_park_recover,
+	"On a beef-lane launch timeout with the MME parked (esr=0x80000000, pc_valid=1, no fault bits), run one bounded hard re-arm + prelude latch wipe so the guest swap/readback can return (default 1; host emulation workaround)");
+#define GSP_PHYS_GR_MME_PARK_FORCE_MAX 64u
+static u32 gsp_phys_gr_mme_park_force_n;
+static u32 gsp_phys_gr_any_park_force_n;
+
+/*
  * SESSION 153-CONTINUED-93: parked-engine recovery on the warm-sem ladder
  * gate. The r1311-r1313 class: after the first few DS-validated draws the
  * front-end stops fetching (grfifo=0x00000001, no poison, no trap) and the
@@ -33444,6 +35987,41 @@ MODULE_PARM_DESC(gr_rel_pair_author,
 	"Author the missing module-semaphore release word when the engine retired only one of the two GR completion edges (default 1)");
 static u32 gsp_phys_gr_rel_pair_log;
 
+/*
+ * r80 LAUNCH-GATE: the beef channel can forward a ring/compute push that
+ * carries no 3D window and no MME prelude (r79: push=0x4000000, n_data=
+ * 1024, tracked=1024, ro=0, win3d_n=0, total_ms=54215, ch_rel=0, pbfetch=
+ * 0x10a028 hdr=31000205). Such a launch publishes a compute PB the engine
+ * never fetches (its PBDMA sits in the guest ring push), the MME stays at
+ * pc=0/ir=0 and the MME-REGS watchdog fires twice. It also burns the
+ * single forwarding slot for ~54 s. The MME DRAW_IAB path only exists in
+ * a 3D window build (MME-DRAW-IAB-SYNTH/MME-PRELUDE/MME-CALL-HOLD), so
+ * refuse the launch until a 3D window or a resident MME prelude exists.
+ * Default 1; 0 restores the unconditional legacy submit.
+ */
+static bool gsp_phys_gr_launch_gate = true;
+module_param_named(sema_gl_launch_gate, gsp_phys_gr_launch_gate, bool, 0644);
+MODULE_PARM_DESC(sema_gl_launch_gate,
+	"Refuse a beef launch with no 3D window and no resident MME prelude (default 1; 0 = legacy unconditional submit)");
+
+/*
+ * vid114 STRICT-GATE: the r80 gate only refused a non-3D beef launch while
+ * no MME prelude/pack existed. Once the pack is resident it forwards the
+ * client's small startup/compute-shaped pushes too; those carry an MME CALL
+ * but not the 3D window's data, so the engine's MME enters the golden
+ * slot-57 body at IR 0x364 and parks (vid114 16:25:32: pc=868, no fault
+ * bits, hard re-arm rc=-110, FE_0=0x42). The r80 intent was to wait for a
+ * real 3D window; carriers (mme_carrier/mme_release) are host-built and must
+ * still run. With this strict mode a beef push with no 3D window and no
+ * carrier is always skipped, so the MME is never handed a data-less CALL.
+ * Default 1; A/B with 0 restores the prelude-gated behaviour.
+ */
+static bool gsp_phys_gr_launch_gate_strict = true;
+module_param_named(sema_gl_launch_gate_strict, gsp_phys_gr_launch_gate_strict,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_launch_gate_strict,
+	"Skip every beef push without a 3D window or host carrier, even when an MME prelude is resident (default 1; 0 = r80 prelude-gated gate)");
+
 int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 				     struct gsp_phys_backend_copy_result *out)
 {
@@ -33488,6 +36066,80 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	bool qmd_rel_mod_sem = false;
 	bool beef_lane = req && (req->h_object & 0xfffff000u) == 0xbeef0000u;
 	/*
+	 * vid117: the guest's GLX/Tracker clients can land on 0xbeed0xxx (the
+	 * second direct-GL family) instead of 0xbeef0xxx. A 227-word tracker
+	 * kick on that lane carries the same MME CALL and poisons the FECS
+	 * (badf1201/pc=513) when sent to the engine, exactly like the DDX
+	 * kick. Treat the beed family as a GL-family lane for the strict
+	 * non-3D skip; the 3D replay/beef paths stay 0xbeef-only.
+	 */
+	bool gl_family = beef_lane || (req &&
+		(req->h_object & 0xfffff000u) == 0xbeed0000u);
+	/*
+	 * vid110 DDX-GR-SKIP: see the knob comment. The X/DDX kick is a
+	 * tracker push whose MME call cannot execute against the GL lane's
+	 * resident IRAM; submitting it parks the engine permanently and
+	 * starves every later launch. The service's -EBADMSG edge authors
+	 * the guest release in software with no synthetic fault (it is the
+	 * proven ZEROWIN-SKIP path), and X/GLX bring-up already succeeds on
+	 * that completion. Nothing is copied in, nothing is submitted.
+	 */
+	if (READ_ONCE(gsp_phys_gr_skip_ddx) && req && !beef_lane &&
+	    gsp_phys_gr_ro_family(req->h_object)) {
+		static u32 ddx_skip_n;
+
+		ddx_skip_n++;
+		if (ddx_skip_n <= 16u || !(ddx_skip_n & 255u))
+			pr_info("vgsp-gr: GR-DDX-SKIP h=0x%x push=0x%llx words=%u n=%u (kick not submitted; service authors the release)\n",
+				req->h_object,
+				(unsigned long long)req->push_va,
+				req->raw_words, ddx_skip_n);
+		if (ddx_skip_n <= 2u && req->raw && req->raw_words) {
+			u32 q, lim = min_t(u32, req->raw_words, 288u);
+
+			pr_info("vgsp-gr: GR-DDX-PUSH h=0x%x va=0x%llx words=%u\n",
+				req->h_object,
+				(unsigned long long)req->push_va, req->raw_words);
+			for (q = 0; q < lim; q += 8u) {
+				u32 e = min_t(u32, lim, q + 8u);
+
+				pr_info("vgsp-gr: DDXW %03x: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+					q,
+					q + 0 < e ? req->raw[q + 0] : 0,
+					q + 1 < e ? req->raw[q + 1] : 0,
+					q + 2 < e ? req->raw[q + 2] : 0,
+					q + 3 < e ? req->raw[q + 3] : 0,
+					q + 4 < e ? req->raw[q + 4] : 0,
+					q + 5 < e ? req->raw[q + 5] : 0,
+					q + 6 < e ? req->raw[q + 6] : 0,
+					q + 7 < e ? req->raw[q + 7] : 0);
+			}
+		}
+		if (READ_ONCE(gsp_phys_gr_skip_ddx_wait_ms))
+			msleep_interruptible(READ_ONCE(gsp_phys_gr_skip_ddx_wait_ms));
+		if (READ_ONCE(gsp_phys_gr_ddx_silent)) {
+			if (out) {
+				memset(out, 0, sizeof(*out));
+				out->elapsed_ms =
+					jiffies_to_msecs(jiffies - start);
+				out->rc = GSP_PHYS_GR_RC_SILENT_DROP;
+			}
+			return GSP_PHYS_GR_RC_SILENT_DROP;
+		}
+		if (out) {
+			memset(out, 0, sizeof(*out));
+			out->elapsed_ms = jiffies_to_msecs(jiffies - start);
+			out->rc = 0;
+			out->ddx_rel_owe = true;
+			/* hw_rc==0 + ddx_notify_owe makes the service author
+			 * BOTH the tracker release and the armed client
+			 * NvNotification (the fence its IdleChannel polls),
+			 * so the DDX stops retrying the kick immediately. */
+			out->ddx_notify_owe = true;
+		}
+		return 0;
+	}
+	/*
 	 * r929 (Path A): this submission is a raw 3D method window. The QMD
 	 * machinery (qmdwin relocation, QMD prewrite, release0 redirect,
 	 * PCAS) does not apply: the block is SET_OBJECT C597 + the window +
@@ -33516,6 +36168,7 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	 * report read exactly this launch's set (single-inflight, statics).
 	 */
 	gsp_phys_gr_wit_reset();
+	WRITE_ONCE(gsp_phys_gr_last_window_deferred, false);
 	const u32 *win3d = NULL;
 	u32 win3d_n = 0;
 	/*
@@ -33581,6 +36234,9 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	char qmdwin_note[32] = "";
 	bool rearmed = false;
 	bool ddx_kicked = false, ddx_rearmed = false;
+	bool beef_kicked = false, beef_rearmed = false;
+	bool ddx_notify_owe = false;
+	bool ddx_rel_owe = false;
 	u32 attempts = 0;
 	/*
 	 * SESSION 153-CONTINUED-48: one bounded priv-error recovery attempt
@@ -33589,6 +36245,11 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	 * ordered work item is the only caller.
 	 */
 	bool wedge_recover_done = false;
+	/*
+	 * vid105 MME-PARK-FORCE: one bounded parked-MME recovery per launch
+	 * (the poison-gated WEDGE-RECOVER never sees the esr=0x80000000 park).
+	 */
+	bool mme_park_force_done = false;
 	/*
 	 * CONT.474 CWD-CLEAR: one pre-replay priv-error clear attempt per
 	 * launch (gsp_phys_gr_cwd_clear_locked; stream3d lane only).
@@ -33625,6 +36286,48 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	static u32 reloc_gap;
 	static u64 reloc_gap_first;
 	int ret = 0;
+
+	/*
+	 * r80 LAUNCH-GATE (see sema_gl_launch_gate): a beef submit with no
+	 * 3D window and no MME prelude is the ring/compute lane, not the
+	 * DRAW_IAB lane. Refuse it before the build so the engine never
+	 * sees a compute PB with pc=0/ir=0 (r79: 54 s, MME-REGS timeout
+	 * twice) and the one forwarding slot stays free for the real 3D
+	 * window.
+	 */
+	if (gl_family &&
+	    READ_ONCE(gsp_phys_gr_launch_gate) &&
+	    !stream3d && !req->mme_carrier && !req->mme_release &&
+	    (READ_ONCE(gsp_phys_gr_launch_gate_strict) ||
+	     (!READ_ONCE(gsp_phys_gr_mme_prelude_gen) &&
+	      !READ_ONCE(gsp_phys_gr_mme_pack_done_gen)))) {
+		static u32 gate_log;
+
+		if (gate_log < 16u) {
+			gate_log++;
+			pr_info("vgsp-gr: GR-LAUNCH-GATE h=0x%x push=0x%llx len=%u n_data=%u stream_n=%u stream3d=%u mme_prelude_gen=%u pack_done_gen=%u decision=SKIP reason=no-3d-window-no-mme (ring/compute lane not launched; waiting for the 3D window)\n",
+				req->h_object, (unsigned long long)req->push_va,
+				req->push_len, req->n_data, req->stream_n,
+				stream3d ? 1u : 0u,
+				READ_ONCE(gsp_phys_gr_mme_prelude_gen),
+				READ_ONCE(gsp_phys_gr_mme_pack_done_gen));
+		}
+		ret = 0;
+		goto out;
+	}
+	if (req && (req->h_object & 0xfffff000u) == 0xbeef0000u &&
+	    READ_ONCE(gsp_phys_gr_launch_gate) && stream3d) {
+		static u32 gate_ok_log;
+
+		if (gate_ok_log < 16u) {
+			gate_ok_log++;
+			pr_info("vgsp-gr: GR-LAUNCH-GATE h=0x%x push=0x%llx stream_n=%u stream3d=1 mme_prelude_gen=%u pack_done_gen=%u decision=LAUNCH reason=3d-window\n",
+				req->h_object, (unsigned long long)req->push_va,
+				req->stream_n,
+				READ_ONCE(gsp_phys_gr_mme_prelude_gen),
+				READ_ONCE(gsp_phys_gr_mme_pack_done_gen));
+		}
+	}
 
 	fast_rearmed = false;
 	deposit_rb_done = false;
@@ -34857,9 +37560,14 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 						 * (r73/r74: code64=82140a00,
 						 * every beef window wrote=0).
 						 */
+						bool vtg_lane =
+							(req->h_object & 0xffffff00u) == 0xbeef0100u ||
+							(READ_ONCE(gsp_phys_gr_shadow_vtg_ddx) &&
+							 gsp_phys_gr_ro_family(req->h_object));
+
 						if (pg->qmd_word == 48u &&
 						    READ_ONCE(gsp_phys_gr_shadow_vtg) &&
-						    (req->h_object & 0xffffff00u) == 0xbeef0100u) {
+						    vtg_lane) {
 							u32 spo = qmd[48] &
 								(GSP_PHYS_PAGE_SIZE - 1);
 							u32 svlen = 0;
@@ -34874,10 +37582,12 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 							    spo < 0x900u + vcp) {
 								memcpy(dst + 0x900u,
 								       svimg, vcp);
-								pr_info("vgsp-gr: SHADOW-VTG page +0x900 <- %u B (QMD entry +0x%x now SASS) h=0x%x push=0x%llx\n",
+								pr_info("vgsp-gr: SHADOW-VTG page +0x900 <- %u B (QMD entry +0x%x now SASS) h=0x%x push=0x%llx lane=%s\n",
 									vcp, spo,
 									req->h_object,
-									req->push_va);
+									req->push_va,
+									(req->h_object & 0xffffff00u) == 0xbeef0100u ?
+										"gl" : "ddx");
 							}
 						}
 						sh_va =
@@ -35419,11 +38129,12 @@ gr_page_unmapped:
 					}
 				} else {
 					bool voverlap = false;
+					bool valready = false;
 
 					for (vj2 = 0; vj2 < req->n_inl; vj2++) {
 						const struct gsp_phys_gr_inline *inl =
 							&req->inl[vj2];
-						u64 io, ie;
+						u64 io, ie, coff;
 
 						if ((inl->dst_va &
 						     ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) !=
@@ -35433,10 +38144,45 @@ gr_page_unmapped:
 						     (GSP_PHYS_PAGE_SIZE - 1);
 						ie = io + inl->len;
 						if (io < 0x900u + vlen &&
-						    0x900u < ie)
+						    0x900u < ie) {
 							voverlap = true;
+							/*
+							 * r1789: an
+							 * overlapping inline
+							 * record that already
+							 * carries the same VTG
+							 * image at +0x900 (the
+							 * shadow mirror wrote
+							 * it) means the bind
+							 * page is already
+							 * authored. Binding
+							 * j1 there is safe and
+							 * required: an
+							 * unbound j1 makes the
+							 * synthetic DRAW_IAB
+							 * hit the DS poison
+							 * (vid8: j1=none ->
+							 * grfifo=0xbadf1201).
+							 */
+							coff = 0x900u - io;
+							if (coff + 16u <= inl->len &&
+							    vlen >= 16u &&
+							    !memcmp(inl->data + coff,
+								    vsrc, 16u))
+								valready = true;
+						}
 					}
-					if (voverlap) {
+					if (voverlap && valready) {
+						vtg_auth = true;
+						if (sph_auth_log < 64u) {
+							sph_auth_log++;
+							pr_info("vgsp-gr: SPH-AUTHOR already-authored fam=0x%llx dst=0x%llx len=%u src=overlap h=0x%x push=0x%llx\n",
+								fam, fam + 0x900u,
+								vlen,
+								req->h_object,
+								req->push_va);
+						}
+					} else if (voverlap) {
 						if (sph_auth_log < 64u) {
 							sph_auth_log++;
 							pr_info("vgsp-gr: SPH-AUTHOR skip=%s fam=0x%llx dst=0x%llx len=%u h=0x%x push=0x%llx\n",
@@ -37106,6 +39852,39 @@ gr_page_unmapped:
 					GSP_PHYS_GR_RT0_BIND_EXT_WORDS :
 					GSP_PHYS_GR_RT0_BIND_WORDS;
 
+				/*
+				 * draw-path3 store proof: when the SURF
+				 * prelude for this launch is already known
+				 * (persistent patched buffer from a previous
+				 * window), bind the synthetic DRAW_IAB to the
+				 * SAME tracked target rather than the
+				 * boot-constant rt0_target. The target is the
+				 * contiguous surface alias the prelude and
+				 * RT0-BIND use; the pair offset is dynamic
+				 * (legacy raw run pair=1, flattened form
+				 * pair=3), so read geometry relative to it.
+				 * The prelude is emitted later in this same
+				 * build; the first synth attempt may still use
+				 * the module params, and later ones follow the
+				 * real target.
+				 */
+				{
+					u32 po = READ_ONCE(gsp_phys_gr_surf_pre_pair);
+
+					if (po && gsp_phys_gr_surf_pre_n >= po + 6u) {
+						tva = ((u64)(gsp_phys_gr_surf_pre[po] &
+							     0xffu) << 32) |
+						      (u64)(gsp_phys_gr_surf_pre[po + 1u] &
+							    0xfffffffcU);
+						tw = gsp_phys_gr_surf_pre[po + 2u];
+						th = gsp_phys_gr_surf_pre[po + 3u];
+						tf = gsp_phys_gr_surf_pre[po + 4u];
+						tm = gsp_phys_gr_surf_pre[po + 5u];
+						ttd = false;
+						sn = GSP_PHYS_GR_RT0_BIND_WORDS;
+					}
+				}
+
 				if (!tva || !tw || !th || tw > 0x4000u ||
 				    th > 0x4000u ||
 				    dn + sn > (u32)ARRAY_SIZE(din)) {
@@ -38134,11 +40913,11 @@ draw_iab_done:
 		const u32 *bv = methods;
 		u32 bo = 0, nbad = 0;
 
-		if (blkval_log < 48) {
+		if (blkval_log < READ_ONCE(gsp_phys_gr_blockval_max)) {
 			while (bo < words && nbad < 4) {
 				u32 h = bv[bo];
 				u32 bop = (h >> 29) & 7u;
-				u32 bcnt = (h >> 16) & 0xfffu;
+				u32 bcnt = (h >> 16) & 0x1fffu;
 				u32 bspan = 1u;
 
 				if (bop == 1u || bop == 3u || bop == 5u)
@@ -38361,6 +41140,10 @@ draw_iab_done:
 	 * run, so the retire re-scan measures the ENGINE's stores alone.
 	 */
 	gsp_phys_gr_wit_capture(req);
+
+	if (stream3d && bar0)
+		gsp_phys_gr_fifo_resync_locked(bar0, req->h_object,
+					      req->push_va);
 
 	if (gsp_phys_gr_vidmem_bracket) {
 		int hret = gsp_sema_service_vidmem_hash_snapshot();
@@ -38839,9 +41622,11 @@ draw_iab_done:
 			 */
 			if (winprobe_log < 2048) {
 				winprobe_log++;
-				pr_info("vgsp-gr: WINPROBE +%ums push=0x%llx words=%u block_dma=0x%llx grfifo=%08x trapped=%08x trapped_lo=%08x\n",
+				pr_info("vgsp-gr: WINPROBE +%ums push=0x%llx words=%u block_va=0x%llx block_dma=0x%llx grfifo=%08x trapped=%08x trapped_lo=%08x\n",
 					sked_tick * GSP_PHYS_RMCALL_POLL_MS,
-					req->push_va, words, sub.pb_dma,
+					req->push_va, words,
+					(unsigned long long)GSP_PHYS_RMCALL_VA_PB,
+					sub.pb_dma,
 					ioread32(bar0 + 0x00400504u),
 					ioread32(bar0 + 0x00400704u),
 					ioread32(bar0 + 0x00400708u));
@@ -38851,6 +41636,7 @@ draw_iab_done:
 					u32 gpf = ioread32(bar0 + b + 0x050u);
 					u32 pbf = ioread32(bar0 + b + 0x054u);
 					u32 pbfhi = ioread32(bar0 + b + 0x058u);
+					u32 gpg = ioread32(bar0 + b + 0x014u);
 					u32 hdrsh = ioread32(bar0 + b + 0x118u);
 					u32 wbh = ioread32(bar0 + b + 0x084u);
 					u32 wbcnt = ioread32(bar0 + b + 0x088u);
@@ -38862,17 +41648,26 @@ draw_iab_done:
 
 					if (!intr0 && !gpf && !pbf && !hdrsh)
 						continue;
-					if (gsp_phys_gr_last_pb_dma &&
-					    fetch64 >= gsp_phys_gr_last_pb_dma &&
+					/*
+					 * r1796: PB_FETCH is a GPU VA (the
+					 * channel address space), so the
+					 * block-relative offset is measured
+					 * against VA_PB, not the DMA. Also
+					 * decode the two PBDMA progress
+					 * registers properly: GP_FETCH (0x050)
+					 * is the entry index the PBDMA fetched,
+					 * GP_GET (0x014) the entry it consumed.
+					 */
+					if (fetch64 >= GSP_PHYS_RMCALL_VA_PB &&
 					    fetch64 <
-						    gsp_phys_gr_last_pb_dma +
-							    (u64)gsp_phys_gr_last_words *
-								    4u)
+						    GSP_PHYS_RMCALL_VA_PB +
+							    (u64)words * 4u)
 						woff = (s64)(fetch64 -
-							     gsp_phys_gr_last_pb_dma) /
+							     GSP_PHYS_RMCALL_VA_PB) /
 							4;
-					pr_info("vgsp-gr: WINPROBE P%u intr0=%08x gp_put=%u pbfetch=0x%llx off=%lld hdr=%08x(%s m=0x%x cnt=%u sub=%u) pbhd=%08x(type=%s) pbcnt=%08x pbd0=%08x\n",
-						pi, intr0, gpf, fetch64, woff, hdrsh,
+					pr_info("vgsp-gr: WINPROBE P%u intr0=%08x gp_fetch=%u gp_get=%u pbfetch=0x%llx voff=%lld/%u hdr=%08x(%s m=0x%x cnt=%u sub=%u) pbhd=%08x(type=%s) pbcnt=%08x pbd0=%08x\n",
+						pi, intr0, gpf, gpg, fetch64,
+						woff, words, hdrsh,
 						gsp_phys_pbdma_type_name(hdrsh >> 29),
 						(hdrsh & 0x1fffu) << 2,
 						(hdrsh >> 16) & 0xfffu,
@@ -39026,6 +41821,47 @@ draw_iab_done:
 			}
 		}
 		/*
+		 * r1795: the GL draw ring's copy of the X/DDX early kick +
+		 * extended re-arm (see the gsp_phys_gr_beef_kick_ms comment).
+		 * Measured on the in-game 3D windows: the entry is published
+		 * with a correct e0/e1 into the same ladder ring the DDX train
+		 * just retired from, yet the PBDMA's GP_GET stays frozen and
+		 * pbfetch/PB_HEADER still name the previous block's end; the
+		 * timeout re-arm schedules the channel and the identical entry
+		 * is fetched ~57 ms later. Gate on the engine-fetch witness so
+		 * a fetched block is never preempted mid-execution.
+		 */
+		if (bar0 && gsp_phys_gr_beef_lane(req->h_object) &&
+		    w1 != want_ch && !gsp_phys_gr_entry_fetched(&sub)) {
+			u32 now_us = (u32)ktime_to_us(ktime_get());
+			u32 el_ms = (now_us - poll_start_us) / 1000u;
+
+			if (!beef_kicked && gsp_phys_gr_beef_kick_ms &&
+			    el_ms >= READ_ONCE(gsp_phys_gr_beef_kick_ms)) {
+				u32 rl = (boot_stage.rmcall_token >> 16) & 0x7fu;
+				u32 chid = boot_stage.rmcall_token & 0xfffu;
+				u32 db = ((rl << 16) & 0x7f00000u) |
+					 (chid & 0xfffu);
+
+				beef_kicked = true;
+				wmb();
+				writel(db, bar0 + GSP_PHYS_RMCALL_DOORBELL_OFF);
+				pr_info("vgsp-gr: GR-GL-KICK h=0x%x push=0x%llx at +%ums (doorbell re-rung; entry unfetched, releases unset)\n",
+					req->h_object, req->push_va, el_ms);
+			}
+			if (!beef_rearmed && gsp_phys_gr_beef_rearm_ms &&
+			    el_ms >= READ_ONCE(gsp_phys_gr_beef_rearm_ms)) {
+				int dr;
+
+				beef_rearmed = true;
+				mutex_lock(&gsp_phys_rm_lock);
+				dr = gsp_phys_rmcall_gr_resched_locked(bar0);
+				mutex_unlock(&gsp_phys_rm_lock);
+				pr_info("vgsp-gr: GR-GL-REARM h=0x%x push=0x%llx at +%ums rc=%d (lane-enable + schedules + doorbell; entry still unfetched)\n",
+					req->h_object, req->push_va, el_ms, dr);
+			}
+		}
+		/*
 		 * STALLFREE: the whole-launch budget. Checked after the release
 		 * acks (a completed launch always wins) and before any further
 		 * ladder work; on expiry the submit fails out now and the sema
@@ -39055,6 +41891,75 @@ draw_iab_done:
 			       poll_ms, w0, want_qmd, w1,
 			       want_ch, req->h_object, req->push_va);
 			gsp_phys_mme_regs_log(bar0, "timeout");
+			/*
+			 * vid105 MME-PARK-FORCE: the GZDoom lane's
+			 * LOAD_CONSTANT_BUFFER_OFFSET macro parks with
+			 * esr=0x80000000/pc_valid=1 and no fault bits; the
+			 * poison-gated recovery above never fires, so the
+			 * FE/channel stays parked and the guest's scene-FBO
+			 * readback never completes. Force-complete the
+			 * state-only park here (bounded): hard re-arm +
+			 * clear the MME prelude latches; the fail-out below
+			 * software-applies the guest release as usual.
+			 */
+			if (READ_ONCE(gsp_phys_gr_mme_park_recover) && bar0 &&
+			    !mme_park_force_done &&
+			    gsp_phys_gr_mme_park_force_n <
+				    GSP_PHYS_GR_MME_PARK_FORCE_MAX &&
+			    gsp_phys_gr_beef_lane(req->h_object)) {
+				u32 pesr = ioread32(bar0 + 0x00404490u);
+				u32 pinfo = ioread32(bar0 + 0x00404494u);
+
+				if (pesr == 0x80000000u &&
+				    ((pinfo >> 28) & 1u) &&
+				    !((pesr >> 2) & 1u) &&
+				    !(pesr & 0x3u)) {
+					int rr;
+
+					mme_park_force_done = true;
+					gsp_phys_gr_mme_park_force_n++;
+					pr_warn("vgsp-gr: MME-PARK-FORCE h=0x%x push=0x%llx pc=%u esr=%08x (state-only park; bounded force-complete: hard re-arm + prelude latch wipe; failure edge releases the guest) #%u\n",
+						req->h_object,
+						(unsigned long long)req->push_va,
+						pinfo & 0xfffu, pesr,
+						gsp_phys_gr_mme_park_force_n);
+					mutex_lock(&gsp_phys_rm_lock);
+					rr = gsp_phys_gr_wedge_hard_rearm_locked(bar0);
+					mutex_unlock(&gsp_phys_rm_lock);
+					gsp_phys_gr_ctx_wipe_latches();
+					pr_warn("vgsp-gr: MME-PARK-FORCE done rc=%d fe0=%08x (park force-completed; guest release software-applied by the failure edge)\n",
+						rr, gsp_phys_gr_fecs_fe0(bar0));
+				}
+			}
+			/*
+			 * vid105 MME-PARK-FORCE (any lane): the X/GLX lane
+			 * (0xbfef0002) can time out with the MME idle
+			 * (pc_valid=0) because the forwarded block was never
+			 * fetched; the beef-gated MME park above cannot see
+			 * it, and GZDoom's GL init waits forever. On the
+			 * first few non-beef timeouts, run one bounded hard
+			 * re-arm + latch wipe (same mechanism, same failure
+			 * edge software release).
+			 */
+			if (READ_ONCE(gsp_phys_gr_mme_park_recover) && bar0 &&
+			    !mme_park_force_done &&
+			    !gsp_phys_gr_beef_lane(req->h_object) &&
+			    gsp_phys_gr_any_park_force_n < 4u) {
+				int rr;
+
+				mme_park_force_done = true;
+				gsp_phys_gr_any_park_force_n++;
+				pr_warn("vgsp-gr: GR-FORCE-ANY h=0x%x push=0x%llx (non-beef fetch park; bounded hard re-arm + latch wipe) #%u\n",
+					req->h_object,
+					(unsigned long long)req->push_va,
+					gsp_phys_gr_any_park_force_n);
+				mutex_lock(&gsp_phys_rm_lock);
+				rr = gsp_phys_gr_wedge_hard_rearm_locked(bar0);
+				mutex_unlock(&gsp_phys_rm_lock);
+				gsp_phys_gr_ctx_wipe_latches();
+				pr_warn("vgsp-gr: GR-FORCE-ANY done rc=%d fe0=%08x\n",
+					rr, gsp_phys_gr_fecs_fe0(bar0));
+			}
 			gsp_phys_gr_fetch_miss_log(req->h_object, &sub,
 						   "timeout");
 			/*
@@ -39180,18 +42085,31 @@ draw_iab_done:
 				 * recovery (see the sema_gr_park_recover
 				 * knob). A wedged probe on a poison-free,
 				 * trap-free front-end is the r1311-r1313
-				 * park class: the context is gone and only a
-				 * context reload brings it back. One bounded
-				 * hard re-arm per launch; ALIVE afterwards
+				 * park class. r1807 runs the soft order
+				 * first (restore a parked context and/or
+				 * reschedule WITHOUT a preempt) because the
+				 * preempt itself parks a valid context and
+				 * left FE_0=0x42 (vid39i). One bounded
+				 * recovery per launch; ALIVE afterwards
 				 * resumes the fresh-entry retries.
 				 */
+				if (sp_ret == -EOPNOTSUPP) {
+					/*
+					 * r1808: no probe was sent (no 3D
+					 * class bound yet). Unknown is not
+					 * wedged: keep the bounded
+					 * fresh-entry retries, never preempt.
+					 */
+					pr_info("vgsp-gr: timeout ladder: warm sem probe skipped (no class bound) - continuing fresh-entry retries\n");
+					goto sem_gate_done;
+				}
 				if (sp_ret && bar0 &&
 				    READ_ONCE(gsp_phys_gr_park_recover)) {
 					static u32 park_rec_n;
 
 					mutex_lock(&gsp_phys_rm_lock);
 					sp_ret =
-						gsp_phys_gr_wedge_hard_rearm_locked(bar0);
+						gsp_phys_gr_park_recover_locked(bar0);
 					mutex_unlock(&gsp_phys_rm_lock);
 					park_rec_n++;
 					if (!sp_ret) {
@@ -39262,6 +42180,8 @@ draw_iab_done:
 					break;
 				}
 				pr_info("vgsp-gr: timeout ladder: warm sem ALIVE - continuing fresh-entry retries\n");
+sem_gate_done:
+				;
 			}
 			/*
 			 * The re-arm above only replays the schedule verbs; if the
@@ -40120,6 +43040,37 @@ draw_iab_done:
 			bool fetched = gsp_phys_gr_qmd_fetched(qmd_dst_mem);
 
 			/*
+			 * DDX no-write fence: the replay window stores nothing
+			 * by construction, so a page retry cannot author the
+			 * client's fence. Only when the engine proves it fetched
+			 * this QMD (sentinel overwritten) and the launch took
+			 * the rel_mod module-release redirect (the magic
+			 * 0x600df00d payload) is the client's armed
+			 * NvNotification completed in the sema service. The
+			 * family check keeps the GL/compute lanes out.
+			 */
+			if (gsp_phys_gr_ro_family(req->h_object) &&
+			    req->rel_va && req->rel_payload &&
+			    qmd_rel_mod_sem && fetched &&
+			    want_qmd ==
+				    GSP_PHYS_RMCALL_GR_QMD_REL_MOD_PAYLOAD) {
+				if (READ_ONCE(gsp_phys_gr_ddx_rel_auth))
+					ddx_rel_owe = true;
+				if (READ_ONCE(gsp_phys_gr_ddx_notif_auth) ||
+				    READ_ONCE(gsp_phys_gr_ddx_rel_auth)) {
+					ddx_notify_owe =
+						READ_ONCE(gsp_phys_gr_ddx_notif_auth);
+					pr_warn("vgsp-gr: DDX-REL-GATE h=0x%x push=0x%llx rel_va=0x%llx pay=0x%x qmd_rel=0x%08x fetched=1 wrote=0 tracked=%u rel_auth=%u notif_auth=%u fe_esr=0x%08x (engine-fetch witness + magic QMD release + DDX family)\n",
+						req->h_object, req->push_va,
+						req->rel_va, req->rel_payload,
+						want_qmd, n_tracked,
+						ddx_rel_owe ? 1u : 0u,
+						ddx_notify_owe ? 1u : 0u,
+						bar0 ? readl(bar0 + 0x00404000u) : 0);
+				}
+			}
+
+			/*
 			 * m179: the no-write accept is the last resort after
 			 * the dedicated re-execution budget
 			 * (gsp_phys_gr_nowrite_retries). It stays
@@ -40866,6 +43817,10 @@ out:
 		out->rc = ret;
 		out->fault = fault;
 		out->qmd_rel_redirected = qmd_rel_redirected;
+		out->ddx_notify_owe = ddx_notify_owe;
+		out->ddx_rel_owe = ddx_rel_owe;
+		out->window_deferred =
+			READ_ONCE(gsp_phys_gr_last_window_deferred);
 	}
 	return ret;
 }
@@ -42898,6 +45853,29 @@ static ssize_t gsp_phys_rm_call_write(struct file *file,
 		return len;
 	}
 
+	/*
+	 * r1808 trigger 10: exercise the exact park recovery end to end on
+	 * the current ladder context - the same helper the launch timeout
+	 * ladder calls. Diagnostic only: on a healthy context it runs the
+	 * bWait TSG preempt, WFI_RESTORE, BIND_POINTER, reschedule and
+	 * warm probe, and logs FE_0 before/after so the 0x42 -> valid
+	 * transition is measurable without waiting for a stochastic stall.
+	 * Development-only bring-up tool: never call it under a live guest
+	 * workload (it preempts the shared TSG).
+	 */
+	if (value == 10) {
+		u32 fe0_before = gsp_phys_gr_fecs_fe0(bar0);
+
+		mutex_lock(&gsp_phys_rm_lock);
+		ret = gsp_phys_gr_park_recover_locked(bar0);
+		mutex_unlock(&gsp_phys_rm_lock);
+		pr_info("vgsp-boot: gsp-phys-rm-call: trigger 10 park-recover ret=%d fe0=%08x->%08x ctx=%08x/%08x (WPR2 untouched)\n",
+			ret, fe0_before, gsp_phys_gr_fecs_fe0(bar0),
+			ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_CURRENT_CTX),
+			ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_NEW_CTX));
+		return len;
+	}
+
 	if (value >= 6) {
 		/*
 		 * P6a guest-memory directions and self-test: strictly opt-in,
@@ -43770,6 +46748,48 @@ static const struct file_operations gsp_phys_init_push_fops = {
 };
 
 /*
+ * vid120 host capture: gsp-phys-bar1 - read the emulated VRAM (BAR1) at the
+ * file position. A sampler can pread a rendered surface's contiguous shadow
+ * run (e.g. the SURFACE alias target 0x15a0000, 1552x991 RGBA) without any
+ * guest or GPU readback, so the parked MME/present path cannot block the
+ * capture. Read-only, bounded to 16 MiB per call.
+ */
+static ssize_t gsp_phys_bar1_dbg_read(struct file *file, char __user *ubuf,
+				      size_t count, loff_t *ppos)
+{
+	u8 *tmp;
+	int ret;
+
+	if (*ppos < 0)
+		return -EINVAL;
+	if (count == 0)
+		return 0;
+	if (count > 16u * 1024u * 1024u)
+		count = 16u * 1024u * 1024u;
+	tmp = kmalloc(count, GFP_KERNEL);
+	if (!tmp)
+		return -ENOMEM;
+	ret = gsp_sema_service_vidmem_read((u64)*ppos, tmp, count);
+	if (ret < 0) {
+		kfree(tmp);
+		return ret;
+	}
+	if (copy_to_user(ubuf, tmp, ret)) {
+		kfree(tmp);
+		return -EFAULT;
+	}
+	*ppos += ret;
+	kfree(tmp);
+	return ret;
+}
+
+static const struct file_operations gsp_phys_bar1_dbg_fops = {
+	.owner = THIS_MODULE,
+	.read = gsp_phys_bar1_dbg_read,
+	.llseek = default_llseek,
+};
+
+/*
  * eng51 (CONT.512): gsp-phys-last-push - the most recent >=4 KiB beef push
  * (the direct-GL draw stream; c714: 0x4250110). Same text format as the
  * init-push dump so the RT bind / draw methods can be decoded offline after
@@ -43872,7 +46892,9 @@ int gsp_phys_boot_debugfs_init(void)
 			err);
 		return (int)err;
 	}
-	file = debugfs_create_file("gsp-phys-unload-rpc", 0200,
+	file = debugfs_create_file("gsp-phys-bar1", 0444, gsp_phys_debugfs_root,
+				   NULL, &gsp_phys_bar1_dbg_fops);
+	debugfs_create_file("gsp-phys-unload-rpc", 0200,
 				   gsp_phys_debugfs_root, NULL,
 				   &gsp_phys_unload_rpc_fops);
 	if (IS_ERR_OR_NULL(file)) {
@@ -44085,6 +47107,15 @@ int gsp_phys_boot_debugfs_init(void)
 				   &gsp_phys_mme_dump_fops);
 	if (IS_ERR_OR_NULL(file))
 		pr_warn("vgsp-boot: debugfs file gsp-phys-mme-dump creation failed (MME state dump unavailable)\n");
+	/*
+	 * r1791: mode-35 KGR snapshot table (raw + decoded ctxbuf rows).
+	 * Diagnostic only; failure must not fail the init.
+	 */
+	file = debugfs_create_file("gsp-phys-kgr-dump", 0444,
+				   gsp_phys_debugfs_root, NULL,
+				   &gsp_phys_kgr_dump_fops);
+	if (IS_ERR_OR_NULL(file))
+		pr_warn("vgsp-boot: debugfs file gsp-phys-kgr-dump creation failed (KGR snapshot dump unavailable)\n");
 	pr_info("vgsp-boot: debugfs files /sys/kernel/debug/vgsp/{gsp-phys-state read-only, gsp-phys-log-dump read-only, gsp-phys-status-drain read-only, gsp-phys-reg-probe read-only, gsp-phys-ds-spy read-only, gsp-phys-ctx-dump read-only, gsp-phys-ctx-read write-only, gsp-phys-unload-rpc write-only, gsp-phys-rm-probe write-only, gsp-phys-rm-call write-only, gsp-phys-guest-gpa write-only, gsp-phys-guest-ram write-only} ready\n");
 	return 0;
 }

@@ -5,7 +5,7 @@
 > [`../docs/09-reference/glossary-and-faq.md`](../docs/09-reference/glossary-and-faq.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-20, tree `master @ 3f34d58a`.
+Status: 2026-11-22, tree `vgpu/campaign/r76 @ 1c4c9bd2`.
 
 ## Project and positioning
 
@@ -75,7 +75,7 @@ MME-SA-REARM` fires with the prelude latch kept across the channel recycle.
 The **late-11-16 wave crossed the guest submission gap**: an offscreen SDL
 EGL/GBM shim gives GZDoom a real NVIDIA GL context without Xorg/DDX
 (`GL_RENDERER: NVIDIA GeForce RTX 2080 SUPER/PCIe/SSE2`, `GL_VERSION: 4.6.0
-NVIDIA 570.144`; no llvmpipe), and the real draw window surfaced — 12068 B
+NVIDIA 570.144`), and the real draw window surfaced — 12068 B
 at push `0x402f9d8`, an op=4 `CALL(0)` to method `0x3800` (`imm=0xd48`) plus
 slots 44/57/58 — and is admitted, chunked and replayed verbatim. `CALL(0)`
 no longer wedges: eng89t resolves the immediate through client SA[0] (then
@@ -99,10 +99,7 @@ mirrors the VTG program image into the win0 shadow (`3f34d58a`); the remaining
 blockers are the draw's zero stores plus the engine `Illegal Instruction
 Encoding` fault, and the X/GLX bring-up lottery (a hung GLX client blocks in
 `poll()` on an unsignalled dma-fence `sync_file`; a DDX channel-idle timeout
-kills DMA init). A GZDoom video was separately
-delivered
-through the guest's **software GL** path (Mesa llvmpipe) as a
-guaranteed-quality deliverable — it is not a vGPU rendering claim. The
+kills DMA init). The
 guest Vulkan pipeline runs end to end (device
 → command buffer → fence → readback) but frames are black. See
 [`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md) and
