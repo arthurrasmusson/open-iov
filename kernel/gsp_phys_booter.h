@@ -410,6 +410,10 @@ void gsp_phys_backend_relay_counters(u64 *requested, u64 *ok, u64 *verify_fail,
  * is returned by no other path on this interface.
  */
 #define GSP_PHYS_GR_RC_MISSABORT	(-ENOMSG)
+/* vid112: the DDX lane request was deliberately not submitted and must not
+ * be completed in software either (the client keeps waiting, the service slot
+ * stays free for the GL lane). */
+#define GSP_PHYS_GR_RC_SILENT_DROP	(-4097)
 /*
  * r929: grown 256 -> 512 dwords so a whole GL 3D section push (the observed
  * X server one-shot is 1524 B = 381 dwords) survives in the captured raw

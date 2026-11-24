@@ -205,6 +205,7 @@ int  gsp_sema_service_xw_mirror(u64 cnt_pa, u64 mem_pa);
 int  gsp_sema_service_xw_comp(u64 comp_pa);
 int  gsp_sema_service_find_vidmem(u64 pattern, u64 max_hits);
 int  gsp_sema_service_vidmem_hash_snapshot(void);
+int  gsp_sema_service_vidmem_read(u64 off, void *dst, size_t len);
 int  gsp_sema_service_vidmem_hash_diff(const char *tag,
 				       unsigned int max_pages);
 int  gsp_sema_service_pdb_discover(u64 ring_va, u64 ring_pa);

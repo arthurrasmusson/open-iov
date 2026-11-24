@@ -422,6 +422,37 @@ MODULE_PARM_DESC(gsp_phys_gr_ddx_rearm_ms,
 	"Run the proven extended re-arm (lane-enable + GPFIFO/TSG schedules + doorbell) once this many ms after an X/DDX launch is published if the kick did not complete it (default 40; 0 = off)");
 
 /*
+ * vid110 DDX-GR-SKIP: the X/DDX lane's raw GR kick carries an MME CALL run
+ * whose macro body is not resident in the engine IRAM for that context (the
+ * IRAM currently holds the GL lane's golden/image pack). The MME enters a
+ * normal wait state at the entry (esr=0x80000000 enable only, no fault bits)
+ * and never retires; the FE then cannot fetch the next entry, so every
+ * later launch on every lane is starved (vid105-107: 10.4 s per DDX kick,
+ * no beef launch at all, black frames). The lane's purpose is the nvPush
+ * progress-tracker kick, not pixel work: the host already completes it in
+ * software on the timeout edge and the guest continues (X comes up, GLX
+ * returns the NVIDIA renderer). Do not hand the kick to the engine at all:
+ * return -EBADMSG (the service's "zero window skipped" edge), which authors
+ * the tracker release in software without a synthetic fault. The engine
+ * stays healthy for the GL draw ring. Rollback: sema_gr_skip_ddx=0.
+ */
+static bool gsp_phys_gr_skip_ddx = true;
+module_param_named(sema_gr_skip_ddx, gsp_phys_gr_skip_ddx, bool, 0644);
+MODULE_PARM_DESC(sema_gr_skip_ddx,
+	"Skip engine submission of X/DDX GR kicks (prefix 0xbfef) and let the service author their release in software; keeps the engine's MME free for the GL lane (default 1; 0 = legacy submit)");
+
+static bool gsp_phys_gr_ddx_silent;
+module_param_named(sema_gr_ddx_silent, gsp_phys_gr_ddx_silent, bool, 0644);
+MODULE_PARM_DESC(sema_gr_ddx_silent,
+	"With sema_gr_skip_ddx, do not submit AND do not complete the X/DDX kick; the client waits (no retry storm) and the service slot stays free for the GL lane (default 0)");
+
+static u32 gsp_phys_gr_skip_ddx_wait_ms;
+module_param_named(sema_gr_skip_ddx_wait_ms, gsp_phys_gr_skip_ddx_wait_ms, uint,
+		   0644);
+MODULE_PARM_DESC(sema_gr_skip_ddx_wait_ms,
+	"Pace skipped X/DDX kicks by sleeping this many ms in the work item before returning (default 0; e.g. 2000 keeps the client retry rate near the old timeout cadence without parking the engine)");
+
+/*
  * DDX no-write completion witness. A DDX-family launch whose synthesized
  * window is read-only by construction (the draw-synth replay carries no
  * client stores) can still be fetched and consumed by the engine while the
@@ -19543,6 +19574,41 @@ module_param_named(sema_gl_mme_golden_only, gsp_phys_rmcall_gr_mme_golden_only,
 MODULE_PARM_DESC(sema_gl_mme_golden_only,
 	"Golden-only completion: with golden_force on, blank the packed body and stub/drop CALL runs of every slot the golden library cannot serve (default 1; 0 = current behavior)");
 
+/*
+ * vid67 GOLDEN-SLOT-BOUND: keep a golden overlay body inside its own slot.
+ *
+ * The golden library concatenates its generated macros, so a golden slot's
+ * word count runs up to the NEXT GOLDEN entry. A live client's SA table can
+ * place one of its own macro entries inside that range: the GZDoom capture
+ * puts client slot 58 at IR 0x36c, eight instructions into golden slot 57
+ * (LOAD_CONSTANT_BUFFER_BUG2548370, 0x364..0x3a2), and a forced overlay then
+ * overwrites the client's slot-58 body with mid-macro golden words. The
+ * window calls slot 58 after slot 57, lands on that mid-body instruction and
+ * wedges the MME (vid63: every MME-REGS timeout at pc=0x36c, wrote=0).
+ *
+ * With this bound on, a golden body never writes past the nearest captured
+ * client SA entry above its own entry - the same "clamp the tail at the next
+ * SA entry in INSTRUCTIONS" rule the capture fill already applies - so a
+ * client slot body the window calls stays intact.
+ *
+ * vid67 measurement: the clamp restored the client's slot-58 body at 0x36c
+ * (`MME-GOLDEN-BOUND slot=57 ... 189->24`, wedge IR = the client's
+ * 1c34238f/18c0034a/71cc0301 words), but the engine still parks at pc=0x36c.
+ * Slot 57 itself is also caller-visible (the window's op5 run writes
+ * MACRO(57), DATA(57), MACRO(58), DATA(58)), so overwriting the client's
+ * 8-instruction slot-57 body with the golden 189-word prefix is still a
+ * body substitution. Mode 2 is the stronger form: when a golden body would
+ * cross any captured client SA entry, do not overlay that slot at all - the
+ * capture fill already wrote the client's own body and the SA pair stays
+ * the client's. Mode 1 clamps (previous behaviour), 0 is legacy.
+ */
+static unsigned int gsp_phys_rmcall_gr_mme_golden_slot_bound = 2u;
+module_param_named(sema_gl_mme_golden_slot_bound,
+		   gsp_phys_rmcall_gr_mme_golden_slot_bound, uint, 0644);
+MODULE_PARM_DESC(sema_gl_mme_golden_slot_bound,
+	"Golden body preservation: 0 = legacy full-length overlay; 1 = clamp the body at the nearest captured client SA entry; 2 = skip the golden overlay for a slot whose body would cross a captured client SA entry (default 2)");
+static u32 gsp_phys_gr_golden_bound_log;
+
 static u32 gsp_phys_gr_golden_log;
 static u32 gsp_phys_gr_golden0_log;
 
@@ -27531,6 +27597,18 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				if (READ_ONCE(gsp_phys_rmcall_gr_mme_golden)) {
 					u32 gj, goldn = 0, ginsp = 0;
 					u32 gblank = 0;
+					/*
+					 * vid67: snapshot the CLIENT capture's
+					 * SA pairs before the overlay mutates
+					 * them. The golden body bound below is
+					 * a client-slot boundary, so golden
+					 * entries added by this loop must not
+					 * influence it.
+					 */
+					u32 cap_ent[64];
+					u64 cap_mask = sa_mask;
+
+					memcpy(cap_ent, sa_ent, sizeof(cap_ent));
 
 					/*
 					 * r1625: complete the host SA table
@@ -27608,14 +27686,72 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 							}
 							continue;
 						}
-						for (q = 0;
-						     q < gn &&
-						     gent * 3u + q < 4096u;
-						     q++)
-							gsp_phys_gr_mme_ir_pack[gent * 3u + q] =
-								gw[q];
-						if (gent * 3u + gn > maxa)
-							maxa = gent * 3u + gn;
+						/*
+						 * vid67 GOLDEN-SLOT-BOUND: a
+						 * golden body may only occupy
+						 * IR up to the next captured
+						 * client slot entry. Without
+						 * this the 189-word slot-57
+						 * body overwrites the client's
+						 * slot-58 body at 0x36c (the
+						 * window's post-57 call) and
+						 * the MME wedges on a
+						 * mid-macro golden word.
+						 *
+						 * Mode 2 also refuses to
+						 * replace the client's own
+						 * slot-57 body (the window
+						 * calls 57 and 58 back to
+						 * back): leave the capture
+						 * fill's words and SA pair in
+						 * place.
+						 */
+						{
+							u32 gc = gn, gk;
+							u32 gb = READ_ONCE(
+							     gsp_phys_rmcall_gr_mme_golden_slot_bound);
+
+							if (gb) {
+								for (gk = 0; gk < 64u; gk++) {
+									u32 dist;
+
+									if (!(cap_mask & (1ull << gk)) ||
+									    !cap_ent[gk] ||
+									    gk == gj ||
+									    cap_ent[gk] <= gent)
+										continue;
+									dist = 3u * (cap_ent[gk] - gent);
+									if (dist < gc)
+										gc = dist;
+								}
+							}
+							if (gc != gn && gb >= 2u) {
+								if (gsp_phys_gr_golden_bound_log < 16u) {
+									gsp_phys_gr_golden_bound_log++;
+									pr_info("vgsp-gr: MME-GOLDEN-SKIP slot=%u entry=0x%x words=%u (crosses a captured client slot body; client capture kept) h=0x%x push=0x%llx\n",
+										gj, gent, gn,
+										req->h_object,
+										(unsigned long long)req->push_va);
+								}
+								continue;
+							}
+							if (gc != gn &&
+							    gsp_phys_gr_golden_bound_log < 16u) {
+								gsp_phys_gr_golden_bound_log++;
+								pr_info("vgsp-gr: MME-GOLDEN-BOUND slot=%u entry=0x%x words=%u->%u (client slot body preserved) h=0x%x push=0x%llx\n",
+									gj, gent, gn, gc,
+									req->h_object,
+									(unsigned long long)req->push_va);
+							}
+							for (q = 0;
+							     q < gc &&
+							     gent * 3u + q < 4096u;
+							     q++)
+								gsp_phys_gr_mme_ir_pack[gent * 3u + q] =
+									gw[q];
+							if (gent * 3u + gc > maxa)
+								maxa = gent * 3u + gc;
+						}
 						sa_mask |= 1ull << gj;
 						sa_ent[gj] = gent;
 						goldn++;
@@ -34087,6 +34223,28 @@ MODULE_PARM_DESC(sema_gr_wedge_recover,
 	"On the 0xbadf priv-error poison in the GR FIFO status, run one bounded TSG-preempt+resched hard re-arm per launch (default 1)");
 
 /*
+ * vid105 MME-PARK-FORCE: the GZDoom client's slot-58 LOAD_CONSTANT_BUFFER_
+ * OFFSET macro parks the MME (esr=0x80000000, pc_valid=1, no illegal/miss/
+ * extra) and the launch times out without a poison. The poison-gated
+ * WEDGE-RECOVER above never sees it, so the FE/channel stays parked and a
+ * later glReadPixels of the scene FBO (GL FBO 1) never completes. On the
+ * launch timeout, for the beef lane, run one bounded hard re-arm and clear
+ * the MME prelude latches; the existing failure edge then software-applies
+ * the guest release (svc_gr_sw_release). This force-completes a state-only
+ * parked macro so the guest swap/readback can proceed; it is a host
+ * emulation workaround for capture, not software rendering. Default 1;
+ * A/B with 0. Bounded per boot by GSP_PHYS_GR_MME_PARK_FORCE_MAX.
+ */
+static bool gsp_phys_gr_mme_park_recover = true;
+module_param_named(sema_gr_mme_park_recover, gsp_phys_gr_mme_park_recover,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gr_mme_park_recover,
+	"On a beef-lane launch timeout with the MME parked (esr=0x80000000, pc_valid=1, no fault bits), run one bounded hard re-arm + prelude latch wipe so the guest swap/readback can return (default 1; host emulation workaround)");
+#define GSP_PHYS_GR_MME_PARK_FORCE_MAX 64u
+static u32 gsp_phys_gr_mme_park_force_n;
+static u32 gsp_phys_gr_any_park_force_n;
+
+/*
  * SESSION 153-CONTINUED-93: parked-engine recovery on the warm-sem ladder
  * gate. The r1311-r1313 class: after the first few DS-validated draws the
  * front-end stops fetching (grfifo=0x00000001, no poison, no trap) and the
@@ -35846,6 +36004,24 @@ module_param_named(sema_gl_launch_gate, gsp_phys_gr_launch_gate, bool, 0644);
 MODULE_PARM_DESC(sema_gl_launch_gate,
 	"Refuse a beef launch with no 3D window and no resident MME prelude (default 1; 0 = legacy unconditional submit)");
 
+/*
+ * vid114 STRICT-GATE: the r80 gate only refused a non-3D beef launch while
+ * no MME prelude/pack existed. Once the pack is resident it forwards the
+ * client's small startup/compute-shaped pushes too; those carry an MME CALL
+ * but not the 3D window's data, so the engine's MME enters the golden
+ * slot-57 body at IR 0x364 and parks (vid114 16:25:32: pc=868, no fault
+ * bits, hard re-arm rc=-110, FE_0=0x42). The r80 intent was to wait for a
+ * real 3D window; carriers (mme_carrier/mme_release) are host-built and must
+ * still run. With this strict mode a beef push with no 3D window and no
+ * carrier is always skipped, so the MME is never handed a data-less CALL.
+ * Default 1; A/B with 0 restores the prelude-gated behaviour.
+ */
+static bool gsp_phys_gr_launch_gate_strict = true;
+module_param_named(sema_gl_launch_gate_strict, gsp_phys_gr_launch_gate_strict,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_launch_gate_strict,
+	"Skip every beef push without a 3D window or host carrier, even when an MME prelude is resident (default 1; 0 = r80 prelude-gated gate)");
+
 int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 				     struct gsp_phys_backend_copy_result *out)
 {
@@ -35889,6 +36065,80 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	 */
 	bool qmd_rel_mod_sem = false;
 	bool beef_lane = req && (req->h_object & 0xfffff000u) == 0xbeef0000u;
+	/*
+	 * vid117: the guest's GLX/Tracker clients can land on 0xbeed0xxx (the
+	 * second direct-GL family) instead of 0xbeef0xxx. A 227-word tracker
+	 * kick on that lane carries the same MME CALL and poisons the FECS
+	 * (badf1201/pc=513) when sent to the engine, exactly like the DDX
+	 * kick. Treat the beed family as a GL-family lane for the strict
+	 * non-3D skip; the 3D replay/beef paths stay 0xbeef-only.
+	 */
+	bool gl_family = beef_lane || (req &&
+		(req->h_object & 0xfffff000u) == 0xbeed0000u);
+	/*
+	 * vid110 DDX-GR-SKIP: see the knob comment. The X/DDX kick is a
+	 * tracker push whose MME call cannot execute against the GL lane's
+	 * resident IRAM; submitting it parks the engine permanently and
+	 * starves every later launch. The service's -EBADMSG edge authors
+	 * the guest release in software with no synthetic fault (it is the
+	 * proven ZEROWIN-SKIP path), and X/GLX bring-up already succeeds on
+	 * that completion. Nothing is copied in, nothing is submitted.
+	 */
+	if (READ_ONCE(gsp_phys_gr_skip_ddx) && req && !beef_lane &&
+	    gsp_phys_gr_ro_family(req->h_object)) {
+		static u32 ddx_skip_n;
+
+		ddx_skip_n++;
+		if (ddx_skip_n <= 16u || !(ddx_skip_n & 255u))
+			pr_info("vgsp-gr: GR-DDX-SKIP h=0x%x push=0x%llx words=%u n=%u (kick not submitted; service authors the release)\n",
+				req->h_object,
+				(unsigned long long)req->push_va,
+				req->raw_words, ddx_skip_n);
+		if (ddx_skip_n <= 2u && req->raw && req->raw_words) {
+			u32 q, lim = min_t(u32, req->raw_words, 288u);
+
+			pr_info("vgsp-gr: GR-DDX-PUSH h=0x%x va=0x%llx words=%u\n",
+				req->h_object,
+				(unsigned long long)req->push_va, req->raw_words);
+			for (q = 0; q < lim; q += 8u) {
+				u32 e = min_t(u32, lim, q + 8u);
+
+				pr_info("vgsp-gr: DDXW %03x: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+					q,
+					q + 0 < e ? req->raw[q + 0] : 0,
+					q + 1 < e ? req->raw[q + 1] : 0,
+					q + 2 < e ? req->raw[q + 2] : 0,
+					q + 3 < e ? req->raw[q + 3] : 0,
+					q + 4 < e ? req->raw[q + 4] : 0,
+					q + 5 < e ? req->raw[q + 5] : 0,
+					q + 6 < e ? req->raw[q + 6] : 0,
+					q + 7 < e ? req->raw[q + 7] : 0);
+			}
+		}
+		if (READ_ONCE(gsp_phys_gr_skip_ddx_wait_ms))
+			msleep_interruptible(READ_ONCE(gsp_phys_gr_skip_ddx_wait_ms));
+		if (READ_ONCE(gsp_phys_gr_ddx_silent)) {
+			if (out) {
+				memset(out, 0, sizeof(*out));
+				out->elapsed_ms =
+					jiffies_to_msecs(jiffies - start);
+				out->rc = GSP_PHYS_GR_RC_SILENT_DROP;
+			}
+			return GSP_PHYS_GR_RC_SILENT_DROP;
+		}
+		if (out) {
+			memset(out, 0, sizeof(*out));
+			out->elapsed_ms = jiffies_to_msecs(jiffies - start);
+			out->rc = 0;
+			out->ddx_rel_owe = true;
+			/* hw_rc==0 + ddx_notify_owe makes the service author
+			 * BOTH the tracker release and the armed client
+			 * NvNotification (the fence its IdleChannel polls),
+			 * so the DDX stops retrying the kick immediately. */
+			out->ddx_notify_owe = true;
+		}
+		return 0;
+	}
 	/*
 	 * r929 (Path A): this submission is a raw 3D method window. The QMD
 	 * machinery (qmdwin relocation, QMD prewrite, release0 redirect,
@@ -35996,6 +36246,11 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	 */
 	bool wedge_recover_done = false;
 	/*
+	 * vid105 MME-PARK-FORCE: one bounded parked-MME recovery per launch
+	 * (the poison-gated WEDGE-RECOVER never sees the esr=0x80000000 park).
+	 */
+	bool mme_park_force_done = false;
+	/*
 	 * CONT.474 CWD-CLEAR: one pre-replay priv-error clear attempt per
 	 * launch (gsp_phys_gr_cwd_clear_locked; stream3d lane only).
 	 */
@@ -36040,11 +36295,12 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	 * twice) and the one forwarding slot stays free for the real 3D
 	 * window.
 	 */
-	if (req && (req->h_object & 0xfffff000u) == 0xbeef0000u &&
+	if (gl_family &&
 	    READ_ONCE(gsp_phys_gr_launch_gate) &&
 	    !stream3d && !req->mme_carrier && !req->mme_release &&
-	    !READ_ONCE(gsp_phys_gr_mme_prelude_gen) &&
-	    !READ_ONCE(gsp_phys_gr_mme_pack_done_gen)) {
+	    (READ_ONCE(gsp_phys_gr_launch_gate_strict) ||
+	     (!READ_ONCE(gsp_phys_gr_mme_prelude_gen) &&
+	      !READ_ONCE(gsp_phys_gr_mme_pack_done_gen)))) {
 		static u32 gate_log;
 
 		if (gate_log < 16u) {
@@ -39596,6 +39852,39 @@ gr_page_unmapped:
 					GSP_PHYS_GR_RT0_BIND_EXT_WORDS :
 					GSP_PHYS_GR_RT0_BIND_WORDS;
 
+				/*
+				 * draw-path3 store proof: when the SURF
+				 * prelude for this launch is already known
+				 * (persistent patched buffer from a previous
+				 * window), bind the synthetic DRAW_IAB to the
+				 * SAME tracked target rather than the
+				 * boot-constant rt0_target. The target is the
+				 * contiguous surface alias the prelude and
+				 * RT0-BIND use; the pair offset is dynamic
+				 * (legacy raw run pair=1, flattened form
+				 * pair=3), so read geometry relative to it.
+				 * The prelude is emitted later in this same
+				 * build; the first synth attempt may still use
+				 * the module params, and later ones follow the
+				 * real target.
+				 */
+				{
+					u32 po = READ_ONCE(gsp_phys_gr_surf_pre_pair);
+
+					if (po && gsp_phys_gr_surf_pre_n >= po + 6u) {
+						tva = ((u64)(gsp_phys_gr_surf_pre[po] &
+							     0xffu) << 32) |
+						      (u64)(gsp_phys_gr_surf_pre[po + 1u] &
+							    0xfffffffcU);
+						tw = gsp_phys_gr_surf_pre[po + 2u];
+						th = gsp_phys_gr_surf_pre[po + 3u];
+						tf = gsp_phys_gr_surf_pre[po + 4u];
+						tm = gsp_phys_gr_surf_pre[po + 5u];
+						ttd = false;
+						sn = GSP_PHYS_GR_RT0_BIND_WORDS;
+					}
+				}
+
 				if (!tva || !tw || !th || tw > 0x4000u ||
 				    th > 0x4000u ||
 				    dn + sn > (u32)ARRAY_SIZE(din)) {
@@ -41602,6 +41891,75 @@ draw_iab_done:
 			       poll_ms, w0, want_qmd, w1,
 			       want_ch, req->h_object, req->push_va);
 			gsp_phys_mme_regs_log(bar0, "timeout");
+			/*
+			 * vid105 MME-PARK-FORCE: the GZDoom lane's
+			 * LOAD_CONSTANT_BUFFER_OFFSET macro parks with
+			 * esr=0x80000000/pc_valid=1 and no fault bits; the
+			 * poison-gated recovery above never fires, so the
+			 * FE/channel stays parked and the guest's scene-FBO
+			 * readback never completes. Force-complete the
+			 * state-only park here (bounded): hard re-arm +
+			 * clear the MME prelude latches; the fail-out below
+			 * software-applies the guest release as usual.
+			 */
+			if (READ_ONCE(gsp_phys_gr_mme_park_recover) && bar0 &&
+			    !mme_park_force_done &&
+			    gsp_phys_gr_mme_park_force_n <
+				    GSP_PHYS_GR_MME_PARK_FORCE_MAX &&
+			    gsp_phys_gr_beef_lane(req->h_object)) {
+				u32 pesr = ioread32(bar0 + 0x00404490u);
+				u32 pinfo = ioread32(bar0 + 0x00404494u);
+
+				if (pesr == 0x80000000u &&
+				    ((pinfo >> 28) & 1u) &&
+				    !((pesr >> 2) & 1u) &&
+				    !(pesr & 0x3u)) {
+					int rr;
+
+					mme_park_force_done = true;
+					gsp_phys_gr_mme_park_force_n++;
+					pr_warn("vgsp-gr: MME-PARK-FORCE h=0x%x push=0x%llx pc=%u esr=%08x (state-only park; bounded force-complete: hard re-arm + prelude latch wipe; failure edge releases the guest) #%u\n",
+						req->h_object,
+						(unsigned long long)req->push_va,
+						pinfo & 0xfffu, pesr,
+						gsp_phys_gr_mme_park_force_n);
+					mutex_lock(&gsp_phys_rm_lock);
+					rr = gsp_phys_gr_wedge_hard_rearm_locked(bar0);
+					mutex_unlock(&gsp_phys_rm_lock);
+					gsp_phys_gr_ctx_wipe_latches();
+					pr_warn("vgsp-gr: MME-PARK-FORCE done rc=%d fe0=%08x (park force-completed; guest release software-applied by the failure edge)\n",
+						rr, gsp_phys_gr_fecs_fe0(bar0));
+				}
+			}
+			/*
+			 * vid105 MME-PARK-FORCE (any lane): the X/GLX lane
+			 * (0xbfef0002) can time out with the MME idle
+			 * (pc_valid=0) because the forwarded block was never
+			 * fetched; the beef-gated MME park above cannot see
+			 * it, and GZDoom's GL init waits forever. On the
+			 * first few non-beef timeouts, run one bounded hard
+			 * re-arm + latch wipe (same mechanism, same failure
+			 * edge software release).
+			 */
+			if (READ_ONCE(gsp_phys_gr_mme_park_recover) && bar0 &&
+			    !mme_park_force_done &&
+			    !gsp_phys_gr_beef_lane(req->h_object) &&
+			    gsp_phys_gr_any_park_force_n < 4u) {
+				int rr;
+
+				mme_park_force_done = true;
+				gsp_phys_gr_any_park_force_n++;
+				pr_warn("vgsp-gr: GR-FORCE-ANY h=0x%x push=0x%llx (non-beef fetch park; bounded hard re-arm + latch wipe) #%u\n",
+					req->h_object,
+					(unsigned long long)req->push_va,
+					gsp_phys_gr_any_park_force_n);
+				mutex_lock(&gsp_phys_rm_lock);
+				rr = gsp_phys_gr_wedge_hard_rearm_locked(bar0);
+				mutex_unlock(&gsp_phys_rm_lock);
+				gsp_phys_gr_ctx_wipe_latches();
+				pr_warn("vgsp-gr: GR-FORCE-ANY done rc=%d fe0=%08x\n",
+					rr, gsp_phys_gr_fecs_fe0(bar0));
+			}
 			gsp_phys_gr_fetch_miss_log(req->h_object, &sub,
 						   "timeout");
 			/*
@@ -46390,6 +46748,48 @@ static const struct file_operations gsp_phys_init_push_fops = {
 };
 
 /*
+ * vid120 host capture: gsp-phys-bar1 - read the emulated VRAM (BAR1) at the
+ * file position. A sampler can pread a rendered surface's contiguous shadow
+ * run (e.g. the SURFACE alias target 0x15a0000, 1552x991 RGBA) without any
+ * guest or GPU readback, so the parked MME/present path cannot block the
+ * capture. Read-only, bounded to 16 MiB per call.
+ */
+static ssize_t gsp_phys_bar1_dbg_read(struct file *file, char __user *ubuf,
+				      size_t count, loff_t *ppos)
+{
+	u8 *tmp;
+	int ret;
+
+	if (*ppos < 0)
+		return -EINVAL;
+	if (count == 0)
+		return 0;
+	if (count > 16u * 1024u * 1024u)
+		count = 16u * 1024u * 1024u;
+	tmp = kmalloc(count, GFP_KERNEL);
+	if (!tmp)
+		return -ENOMEM;
+	ret = gsp_sema_service_vidmem_read((u64)*ppos, tmp, count);
+	if (ret < 0) {
+		kfree(tmp);
+		return ret;
+	}
+	if (copy_to_user(ubuf, tmp, ret)) {
+		kfree(tmp);
+		return -EFAULT;
+	}
+	*ppos += ret;
+	kfree(tmp);
+	return ret;
+}
+
+static const struct file_operations gsp_phys_bar1_dbg_fops = {
+	.owner = THIS_MODULE,
+	.read = gsp_phys_bar1_dbg_read,
+	.llseek = default_llseek,
+};
+
+/*
  * eng51 (CONT.512): gsp-phys-last-push - the most recent >=4 KiB beef push
  * (the direct-GL draw stream; c714: 0x4250110). Same text format as the
  * init-push dump so the RT bind / draw methods can be decoded offline after
@@ -46492,7 +46892,9 @@ int gsp_phys_boot_debugfs_init(void)
 			err);
 		return (int)err;
 	}
-	file = debugfs_create_file("gsp-phys-unload-rpc", 0200,
+	file = debugfs_create_file("gsp-phys-bar1", 0444, gsp_phys_debugfs_root,
+				   NULL, &gsp_phys_bar1_dbg_fops);
+	debugfs_create_file("gsp-phys-unload-rpc", 0200,
 				   gsp_phys_debugfs_root, NULL,
 				   &gsp_phys_unload_rpc_fops);
 	if (IS_ERR_OR_NULL(file)) {

@@ -45998,6 +45998,18 @@ static void svc_ddx_release_author(struct nv_vgpu_device *vgpu)
 
 static void svc_fwd_outcome_check(struct nv_vgpu_device *vgpu)
 {
+	/*
+	 * vid112 SILENT-DROP: the backend deliberately did not submit this
+	 * X/DDX kick and the emulation must not complete it either. Latch the
+	 * exactly-once flag and return without authoring the release, the
+	 * notifier or an RM event; the client stays waiting (no retry storm)
+	 * and the single-inflight slot is free for the GL draw lane.
+	 */
+	if (svc_fwd_req.hw_rc == GSP_PHYS_GR_RC_SILENT_DROP) {
+		svc_fwd_req.gr_swrel_done = true;
+		return;
+	}
+
 	bool done = smp_load_acquire(&svc_fwd_req.done);
 	unsigned long waited;
 
@@ -61434,6 +61446,31 @@ static int gsp_sema_vidmem_hash_target(u8 **base, u64 *size)
 	*size = vgpu->bars[1].size;
 	return 0;
 }
+
+/*
+ * Host-side read of the emulated VRAM (BAR1) for capture: returns the number
+ * of bytes copied into dst (<= len), or a negative errno. Bounded to the
+ * emulated aperture. Used by the gsp-phys-bar1 debugfs file so a host sampler
+ * can read a rendered surface (contiguous shadow run) without a guest/GPU
+ * readback path.
+ */
+int gsp_sema_service_vidmem_read(u64 off, void *dst, size_t len)
+{
+	u8 *base;
+	u64 size;
+	int ret;
+
+	ret = gsp_sema_vidmem_hash_target(&base, &size);
+	if (ret)
+		return ret;
+	if (!base || !size || off >= size)
+		return -EINVAL;
+	if (len > size - off)
+		len = (size_t)(size - off);
+	memcpy(dst, base + off, len);
+	return (int)len;
+}
+EXPORT_SYMBOL_GPL(gsp_sema_service_vidmem_read);
 
 int gsp_sema_service_vidmem_hash_snapshot(void)
 {
