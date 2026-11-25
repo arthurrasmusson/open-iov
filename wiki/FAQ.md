@@ -5,7 +5,8 @@
 > [`../docs/09-reference/glossary-and-faq.md`](../docs/09-reference/glossary-and-faq.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-22, tree `vgpu/campaign/r76 @ 1c4c9bd2`.
+Status: 2026-11-25, tree `vgpu/master @ e0990c00` (merged from
+`vgpu/campaign/r76`).
 
 ## Project and positioning
 
@@ -88,18 +89,19 @@ copy's source VA with a generation-pinned snapshot and a with-the-copy fence
 (the measured ~11 s readback wait fell to 2.3-7.2 ms). Two consecutive boots
 read `GL_FRAME nonblack=291840 px0=(255,0,0)` and the live acceptance lane was
 green on that proof (`EXPECT_GL_PIXELS=closed`); the latest full run is red on
-the readback pin/copy race. The **X/GLX frame rate is the open wall**:
-`glxgears` measures 0.255 FPS, and r72b corrected the earlier diagnosis — the
-PBDMA fetches the direct-GL client-ring launch (`h=0xbeef0100`,
-`push=0x400108c`, 59580 B) in ~1 ms and the engine writes the channel release;
-the floor was host-side (a 2.8 s forensic MME spin enabled by debug params,
-plus a ~2.45 s no-write retirement wait when the window stores 0 pages).
-r73's beef read-only election cuts the retire wait (1337→12 ms) and r75
-mirrors the VTG program image into the win0 shadow (`3f34d58a`); the remaining
-blockers are the draw's zero stores plus the engine `Illegal Instruction
-Encoding` fault, and the X/GLX bring-up lottery (a hung GLX client blocks in
-`poll()` on an unsignalled dma-fence `sync_file`; a DDX channel-idle timeout
-kills DMA init). The
+the readback pin/copy race. The 2026-11-22 wave then moved presentation to a
+guest virtual-display program (deterministic mode parity, VBO gate green),
+and the 2026-11-24/25 wave closed the partial-MME/DS-poison class: the
+client's captured macro body executes from a resident pack (`cb95d43a`), the
+V_Init 4 GiB wave was fixed by serving the TU104 MEMSYS static config, the
+guest-RAM file layout was corrected to its real 2 GiB base, state-window
+admission makes the real draw windows admit and retire, and the synthetic
+`DRAW_IAB` executes with zero DS fault (vid169). The open wall is the draw's
+store (`GR-PHASE ... wrote=0`, no `GUEST-WIT` change) plus the GL client's
+completion wait: the module publishes on its own ladder lane, not the
+client's own report semaphore, so the client still spins in
+`libnvidia-glcore`. No non-black window frame exists yet; the boot lottery
+(guest panics/soft-locks on some boots) remains a limiter. The
 guest Vulkan pipeline runs end to end (device
 → command buffer → fence → readback) but frames are black. See
 [`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md) and
@@ -107,7 +109,7 @@ guest Vulkan pipeline runs end to end (device
 
 **How fast is it?**
 No published performance claim yet. Kernel launches execute on the physical
-engine; the one measured number is the current X/GLX floor (`glxgears`
+engine; the one measured number is the last measured X/GLX floor (`glxgears`
 0.255 FPS), which is a wall measurement, not a result. The first scheduled
 measurement is the graphics target (60 fps sustained in one VM, no forcing).
 

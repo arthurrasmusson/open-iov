@@ -6,7 +6,8 @@
 > source: [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md);
 > the docs tree wins on disagreement with this page.
 >
-> Status: 2026-11-22, tree `vgpu/campaign/r76 @ 1c4c9bd2`. Tags: `[live]` observed with
+> Status: 2026-11-25, tree `vgpu/master @ e0990c00` (merged from
+> `vgpu/campaign/r76`). Tags: `[live]` observed with
 > the stock guest driver; `[wip]` demonstrated live, being productized;
 > `[gated]` implemented default-off behind supervised gates; `[wall]` known
 > blocking limit; `[target]` designed, not built; `[planned]` roadmap.
@@ -165,13 +166,19 @@ first clear/CALL(0)-bearing window is archived and replayed, the engine clear
 stores red on the guest surface, and the CE readback follows the copy's
 source VA with a generation-pinned snapshot (two consecutive boots
 `GL_FRAME nonblack=291840`; live `t/04` was green on that proof, red on the
-readback pin/copy race in the latest full run). The current wall is the
-X/GLX frame rate (0.255 FPS): r72b proved the PBDMA fetch and the engine
-release, the floor was the debug-only forensic MME spin plus the host
-no-write retirement wait, r73's beef election cuts the retire wait, and r75
-(`3f34d58a`) mirrors the VTG program image into the win0 shadow; the draw
-still stores 0 pages and faults `Illegal Instruction Encoding`; the
-current named wall is the second direct-GL window's partial MME pack
+readback pin/copy race in the latest full run). The 2026-11-24/25 wave then
+closed the partial-MME/DS-poison class on the measured lane: the client's
+captured macro body executes from a resident pack (`cb95d43a`), the V_Init
+4 GiB wave was fixed by serving the TU104 MEMSYS static config, the guest-RAM
+file layout was corrected to its real 2 GiB base, state-window admission plus
+the window's own `SET_REPORT_SEMAPHORE` apply makes the real draw windows admit
+and retire, and the synthetic `DRAW_IAB` executes with zero DS fault (vid169;
+the prior poison was a DS fault `EN+VSA+SPH18_ERR` from a missing slot-j1
+bind, not an MME data fault). The current wall is the draw's store
+(`GR-PHASE ... wrote=0`, no `GUEST-WIT` change) and the GL client's completion
+wait: the module publishes on its own ladder lane
+(`publish_locked(bar0, rmcall_va_pb)`), not the client's `channel+0x1b028`,
+and the client's report-semaphore tail is not satisfied
 ([`Virtual-Display.md`](Virtual-Display.md)).
 
 ## 6. Debug parameters

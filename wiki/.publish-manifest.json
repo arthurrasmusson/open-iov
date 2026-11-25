@@ -64,11 +64,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24282,
-  "old_revid": 24275,
-  "source_sha": "9d349afe20469a3e",
-  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
-  "timestamp": "2026-11-22T21:33:32Z",
+  "new_revid": 24299,
+  "old_revid": 24282,
+  "source_sha": "8d44642453c82e90",
+  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
+  "timestamp": "2026-11-25T17:11:56Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24283,
-  "old_revid": 24271,
-  "source_sha": "78d0b7f4b76f5222",
-  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
-  "timestamp": "2026-11-22T21:33:33Z",
+  "new_revid": 24300,
+  "old_revid": 24283,
+  "source_sha": "b2bf088c6d85d778",
+  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
+  "timestamp": "2026-11-25T17:11:58Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -190,11 +190,11 @@
  },
  "Main Page": {
   "file": "Main-Page.wiki",
-  "new_revid": 24292,
-  "old_revid": 24279,
-  "source_sha": "1e101ab36d199d4c",
-  "summary": "2026-11-22 status refresh: virtual-display route, deterministic mode parity and VBO gate green; r1783/r1784; current wall is the partial MME pack; Virtual Display page linked",
-  "timestamp": "2026-11-22T21:33:43Z",
+  "new_revid": 24310,
+  "old_revid": 24292,
+  "source_sha": "1ff1f794026471c9",
+  "summary": "2026-11-25 status: master merged from campaign/r76; partial-MME/DS-poison closed; DRAW_IAB executes; wall is the draw store + client completion wait",
+  "timestamp": "2026-11-25T17:13:39Z",
   "title": "Main Page"
  },
  "MediaWiki:Sidebar": {
@@ -226,56 +226,56 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24285,
-  "old_revid": 24272,
-  "source_sha": "7fe270f6d1b80ce9",
-  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
-  "timestamp": "2026-11-22T21:33:34Z",
+  "new_revid": 24302,
+  "old_revid": 24285,
+  "source_sha": "e2a88af7a507a129",
+  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
+  "timestamp": "2026-11-25T17:12:03Z",
   "title": "OpenGL"
  },
  "Performance": {
   "file": "Performance.wiki",
-  "new_revid": 24008,
+  "new_revid": 24303,
   "old_revid": 24008,
-  "source_sha": "f2b44ad5e7ccaeb0",
-  "summary": "2026-11-12 status refresh: X/GLX fully green, GPU-rendered captures, direct-GL command-stream delivery wall",
-  "timestamp": "2026-10-30T17:06:16Z",
+  "source_sha": "7c875e4c9683e693",
+  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
+  "timestamp": "2026-11-25T17:12:04Z",
   "title": "Performance"
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 24286,
-  "old_revid": 24278,
-  "source_sha": "264c408b05260bf7",
-  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
-  "timestamp": "2026-11-22T21:33:34Z",
+  "new_revid": 24304,
+  "old_revid": 24286,
+  "source_sha": "12c084bc7fa6d270",
+  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
+  "timestamp": "2026-11-25T17:12:05Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24287,
-  "old_revid": 24269,
-  "source_sha": "1f1204afac277712",
-  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
-  "timestamp": "2026-11-22T21:33:35Z",
+  "new_revid": 24305,
+  "old_revid": 24287,
+  "source_sha": "765d5f178c1021b1",
+  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
+  "timestamp": "2026-11-25T17:12:05Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24288,
-  "old_revid": 24270,
-  "source_sha": "9c156bb33a1a53bc",
-  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
-  "timestamp": "2026-11-22T21:33:35Z",
+  "new_revid": 24306,
+  "old_revid": 24288,
+  "source_sha": "fc3bb4fa501ec788",
+  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
+  "timestamp": "2026-11-25T17:12:06Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24289,
-  "old_revid": 24268,
-  "source_sha": "1733cd5803e571c5",
-  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
-  "timestamp": "2026-11-22T21:33:36Z",
+  "new_revid": 24307,
+  "old_revid": 24289,
+  "source_sha": "fa1706045679105b",
+  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
+  "timestamp": "2026-11-25T17:12:07Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -289,11 +289,11 @@
  },
  "System Overview": {
   "file": "System-Overview.wiki",
-  "new_revid": 24290,
-  "old_revid": 24276,
-  "source_sha": "e1df469b82ff6d08",
-  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
-  "timestamp": "2026-11-22T21:33:36Z",
+  "new_revid": 24308,
+  "old_revid": 24290,
+  "source_sha": "275640c922e888c8",
+  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
+  "timestamp": "2026-11-25T17:12:09Z",
   "title": "System Overview"
  },
  "Template:About message": {
@@ -325,11 +325,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24280,
-  "old_revid": 24273,
-  "source_sha": "9281d00b392d6d6d",
-  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
-  "timestamp": "2026-11-22T21:33:31Z",
+  "new_revid": 24297,
+  "old_revid": 24280,
+  "source_sha": "f7d613ca02fe47aa",
+  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
+  "timestamp": "2026-11-25T17:11:55Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
@@ -343,20 +343,20 @@
  },
  "The Host Module (vgsp.ko)": {
   "file": "Host-Module.wiki",
-  "new_revid": 24284,
-  "old_revid": 24277,
-  "source_sha": "3a36ecadae4e4d91",
-  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
-  "timestamp": "2026-11-22T21:33:33Z",
+  "new_revid": 24301,
+  "old_revid": 24284,
+  "source_sha": "f4d73909dc10a9bb",
+  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
+  "timestamp": "2026-11-25T17:12:00Z",
   "title": "The Host Module (vgsp.ko)"
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 24281,
-  "old_revid": 24274,
-  "source_sha": "c42d11aae833d88e",
-  "summary": "2026-11-22 wiki refresh: add Virtual Display; host NVA080/NVA083 lane and guest virtual-display program; deterministic mode parity, VBO gate green, r1783/r1784; current wall is the partial MME pack; software-rendering references removed",
-  "timestamp": "2026-11-22T21:33:31Z",
+  "new_revid": 24298,
+  "old_revid": 24281,
+  "source_sha": "25c0559d953b7192",
+  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
+  "timestamp": "2026-11-25T17:11:55Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {
@@ -379,11 +379,11 @@
  },
  "Virtual Display": {
   "file": "Virtual-Display.wiki",
-  "new_revid": 24296,
-  "old_revid": 24295,
-  "source_sha": "1ff923c22b718a12",
-  "summary": "2026-11-22: Virtual Display - clarify that the live cycle confirmed the class-list gate (host lane inert, no A08x control reached it)",
-  "timestamp": "2026-11-22T21:37:51Z",
+  "new_revid": 24309,
+  "old_revid": 24296,
+  "source_sha": "61d8736f0cb0cb02",
+  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
+  "timestamp": "2026-11-25T17:12:10Z",
   "title": "Virtual Display"
  },
  "Vulkan": {

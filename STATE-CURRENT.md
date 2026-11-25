@@ -95,9 +95,11 @@
 >   Project-Goals, Project-Plan, FAQ, System-Overview, Host-Module,
 >   Physical-GPU-Backend, Execution-Frontier, Execution-Plane,
 >   Graphics-Execution, OpenGL, Virtual-Display) plus the site-only Main Page;
->   published to open-iov.org and audited with `check_site.py`
->   (PENDING-PUBLISH results recorded in the checkpoint). Software-rendering
->   references remain absent; software rendering is not a deliverable.
+>   **published** to open-iov.org (revs 24297-24310) and audited with
+>   `check_site.py`: **69 pages, 0 problems**; live diffs for Project Status,
+>   Virtual Display and the Main Page are identical to the tracked sources.
+>   Software-rendering references remain absent; software rendering is not a
+>   deliverable.
 >
 > Live at check (read-only): host uptime 14 h 33 m (boot 2026-11-24 ~21:34);
 > a campaign cycle is **live** (`vid178`): `vgsp` loaded, one mdev

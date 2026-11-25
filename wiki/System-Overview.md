@@ -7,7 +7,8 @@
 > and [`../docs/03-architecture/10-interaction-and-scheduling.md`](../docs/03-architecture/10-interaction-and-scheduling.md)
 > for the full picture); the docs tree wins on disagreement.
 
-Status: 2026-11-22, tree `vgpu/campaign/r76 @ 1c4c9bd2`. Tags: `[live]` proven with the
+Status: 2026-11-25, tree `vgpu/master @ e0990c00` (merged from
+`vgpu/campaign/r76`). Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented default-off; `[wip]` partial;
 `[wall]` current blocker; `[target]` designed end state.
 
@@ -183,15 +184,15 @@ RPC from the guest to "firmware":
    read `GL_FRAME nonblack=291840 px0=(255,0,0)`, live `t/04` was green on
    that proof and `EXPECT_GL_PIXELS=closed` remains set (re-confirmed by the
    r62b two-boot proof; the latest full run is red on the readback
-   pin/copy race). The remaining gates are the **X/GLX frame rate**
-   (`glxgears` 0.255 FPS, r64-r72: r72b showed the PBDMA fetches the launch
-   in ~1 ms and the engine writes the release, so the floor was the
-   debug-only forensic MME spin plus the host no-write retirement wait; r73's
-   beef election cuts the retire wait and r75 mirrors the VTG program image,
-   but the draw still stores 0 pages and faults `Illegal Instruction
-   Encoding`, and X/GLX bring-up is a lottery) and the
-   window/screen present; the per-draw MME macro body is a research path, and
-   the current named wall is the second direct-GL window's partial MME pack
+   pin/copy race). The 2026-11-24/25 wave then closed the partial-MME/DS-poison
+   class: the client's captured macro body executes from a resident pack
+   (`cb95d43a`), the guest-RAM file layout was corrected to its real 2 GiB
+   base, state-window admission makes the real draw windows admit and retire,
+   and the synthetic `DRAW_IAB` executes with zero DS fault (vid169). The
+   remaining gates are the **draw's store and the GL client completion wait**
+   (`GR-PHASE ... wrote=0`, no `GUEST-WIT` change; the module publishes on its
+   own ladder lane, not the client's report semaphore) and the window/screen
+   present; the boot lottery remains a throughput limiter
    ([`Virtual-Display.md`](Virtual-Display.md),
    [`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md)).
 

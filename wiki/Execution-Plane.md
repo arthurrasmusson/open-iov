@@ -8,7 +8,8 @@
 > when the two disagree, the docs tree wins. Front door:
 > [`../docs/README.md`](../docs/README.md).
 
-Status: 2026-11-22, tree `vgpu/campaign/r76 @ 1c4c9bd2`. Tags: `[live]` proven with the
+Status: 2026-11-25, tree `vgpu/master @ e0990c00` (merged from
+`vgpu/campaign/r76`). Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented, default-off or parameter-gated;
 `[wip]` partial; `[wall]` current blocker; `[target]` named success latch;
 `[planned]` designed, not built.
@@ -207,12 +208,15 @@ guest: push + QMD + GPFIFO entry + doorbell (BAR0 0x88704)
   debug params, plus a ~2.45 s no-write retirement wait when the window
   stores 0 pages). r73's beef read-only election cuts the retire wait
   (1337 -> 12 ms) and r75 mirrors the VTG program image into the win0 shadow
-  (`3f34d58a`); the remaining blockers are the draw's zero stores plus the
-  engine `Illegal Instruction Encoding` fault, and the X/GLX bring-up lottery
-  (a hung GLX client blocks in `poll()` on an unsignalled dma-fence
-  `sync_file`; a DDX channel-idle timeout kills DMA init). The current named
-  wall is the second direct-GL window's partial MME pack, which poisons the
-  lane before a swap ([`Virtual-Display.md`](Virtual-Display.md)). Those are
+  (`3f34d58a`). The 2026-11-24/25 wave then closed the partial-MME/DS-poison
+  class: the client's captured macro body executes from a resident pack
+  (`cb95d43a`), the V_Init 4 GiB wave was fixed by serving the TU104 MEMSYS
+  static config, the guest-RAM file layout was corrected to its real 2 GiB
+  base, state-window admission makes the real draw windows admit and retire,
+  and the synthetic `DRAW_IAB` executes with zero DS fault (vid169). The
+  current wall is the draw's store (`wrote=0`, no `GUEST-WIT` change) and the
+  GL client's completion wait; the boot lottery remains a throughput limiter
+  ([`Virtual-Display.md`](Virtual-Display.md)). Those are
   the named blockers. The lanes and the ladder are on
   [`Graphics-Execution.md`](Graphics-Execution.md).
 

@@ -13,7 +13,8 @@
 > (the plan and the separate-scanout decision) and the tracked
 > `tools/guest-diag/vdisp/` guest program and its measured recipe.
 
-Status: 2026-11-22, tree `vgpu/campaign/r76 @ 1c4c9bd2`. Tags: `[live]`
+Status: 2026-11-25, tree `vgpu/master @ e0990c00` (merged from
+`vgpu/campaign/r76`). Tags: `[live]`
 observed end to end; `[wip]` partially built; `[wall]` current blocker;
 `[target]` defined success state.
 
@@ -155,7 +156,7 @@ The live cycle confirmed the expected path: the guest-side virtual HAL did
 not run (the class-list gate), and the host lane stayed inert — no `0xA08x`
 control reached it.
 
-## 5. Current state and walls (2026-11-22)
+## 5. Current state and walls (2026-11-25)
 
 Both old blockers on the path to a captured frame are closed:
 
@@ -172,8 +173,9 @@ Both old blockers on the path to a captured frame are closed:
   before it is served (`KGR ctxbuf snapshot: clamped 7 ...`), removing the
   allocation/OOM class that killed earlier attempts.
 
-The remaining wall is **MME pack residency on the second direct-GL window**.
-In the `vid2c` cycle the first `0xbeef0100` carrier is load-only and reports
+The 2026-11-22 wall was **MME pack residency on the second direct-GL
+window**, closed in the 2026-11-24/25 wave (§5.1). In the `vid2c` cycle the
+first `0xbeef0100` carrier is load-only and reports
 `MME-PRELUDE pack-part ir_words=1608/2805 split=1` with
 `pack_done_gen=0`; the launch completes. The next carrier replays a shorter
 window (178 words) with no IR continuation, and the MME latches
@@ -199,7 +201,7 @@ emitted window is not malformed. The failure is the **pack drain**: the
 missing pack continuation was never emitted on the next launch (the cursor
 stayed at 1608, and no second `MME-PACK-EMIT` appeared).
 
-Next steps, in order:
+The 2026-11-22 next steps were, in order:
 
 1. Make the pack drain mandatory before any window: keep
    `pack_done_gen=0` launches windowless, or force the missing continuation
@@ -210,6 +212,59 @@ Next steps, in order:
 3. Re-run the `vid1` recipe (`HOME=/root`, 1536x864, `sdl_cap.so` +
    `ffmpeg`) and require non-black captured frames with motion.
 4. Only then treat the virtual-display path as ready for the release video.
+
+### 5.1 The 2026-11-24/25 wave (supersedes the pack-drain steps)
+
+The pack-residency and DS-poison class is closed on the measured lane:
+
+* **V_Init 4 GiB wave** was the guest MEMSYS static config
+  (`comprPageSize=0` -> alignment `0xFFFFFFFF`; fixed by serving the TU104
+  MEMSYS static config, `2f967be9`). GZDoom then passed V_Init to MAP01.
+* **The client's own MME macro body** was captured (r1793, `c2397004`) and
+  the in-game fetch/admission decoded (r1794-r1806: the guest-RAM map, the
+  DDX early kick/re-arm on the GL draw ring, the per-fire pack re-publish,
+  the 12-bit section count, the release subchannel and CB aperture, the
+  window-only replay with the pack prelude). Pack residency was root-caused
+  to an over-capture (r1811/r1812, `75ec0896`), and
+  `sema_gl_mme_iram_gate_break=1` (`cb95d43a`) let the client `CALL(0)`
+  execute from the client body with verified IRAM and no poison.
+* **Guest-RAM file layout is 2 GiB-based, not 3 GiB.** Six independent guest
+  pages showed file offset = GPA - 0x80000000 for the high range; the 3 GiB
+  assumption had been wrong for the whole campaign (a local,
+  still-uncommitted one-line fix in `cycle-r1780.sh`).
+* **State-window admission** (`sema_gl_win_state_admit`) plus the window's
+  own `SET_REPORT_SEMAPHORE` apply makes the 165/258-word state windows
+  replay and the real draw windows admit and retire (8-50 ms,
+  `ch_rel=0xc0ffee02`, no MME poison with `sph_gs_addr=0/maps=6`).
+* **Alias-of-alias + j1 (VTG) bind**: the relocation alias path and the
+  surface-alias scan leave an operand already inside an alias run unchanged;
+  the authored VTG SPH page binds slot j1 and is kept off the X/DDX lane.
+  The synthetic `DRAW_IAB` then executes on the physical engine with zero DS
+  fault (vid169: `SPH-AUTHOR already-authored src=page-vtg`,
+  `SPH-SLOT1-BIND`, `MME-DRAW-IAB-SYNTH ... reloc=3/3`, `MME-EXEC-CALL
+  slot=34 addr=0x265 mac=0x22`, `trap=80000000 ds_esr=80000000`, no WEDGE).
+  The prior poison was a DS fault (`EN+VSA+SPH18_ERR`) from the missing
+  slot-j1 bind, not an MME data fault.
+* **Virtual screen 1280x720** (900 pages) makes the surface-alias build
+  succeed; the earlier 1920x1080 surface (2025 pages) exhausted the
+  32-rebuild scratch budget.
+
+The remaining wall is the **store and the GL client completion wait**:
+`GR-PHASE ... tracked=900 wrote=0` and `GUEST-WIT` reports no relocated
+operand page changed (the X surface is black; a black store is invisible, so
+zero-store is the conservative reading), and the GL client still spins in
+`libnvidia-glcore` (`sched_yield`) waiting for a completion. The module
+publishes on its own ladder lane (`publish_locked(bar0, rmcall_va_pb)`), not
+the client's `channel+0x1b028`, and the client's report-semaphore tail
+(`sem_va=0x10c004 payload=0xc0ffee02`) is not satisfied. Next steps:
+
+1. Author the client's own report semaphore forward-only and post the channel
+   event.
+2. Raise the low-VA floor (`SVC_LOW_REL_VA_LO` 0x4000000 rejects `0x10c004`)
+   and fix the unmapped engine tail.
+3. Test whether the client's blocking wait observes `channel+0x1b028`.
+4. Then require `GR-PHASE wrote>0`/`GUEST-WIT changed` and a non-black
+   captured frame before encoding the video.
 
 ## 6. How to run it
 

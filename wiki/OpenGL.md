@@ -12,7 +12,8 @@
 > [`../docs/03-architecture/02-guest-stack-and-cudasw.md`](../docs/03-architecture/02-guest-stack-and-cudasw.md)
 > (the guest stack). The docs tree wins on disagreement.
 
-Status: 2026-11-22, tree `vgpu/campaign/r76 @ 1c4c9bd2`. Tags: `[live]`
+Status: 2026-11-25, tree `vgpu/master @ e0990c00` (merged from
+`vgpu/campaign/r76`). Tags: `[live]`
 observed with the stock guest driver; `[wip]` partial; `[wall]` current
 blocker; `[target]` defined success state.
 
@@ -94,7 +95,7 @@ Rated honestly, against the milestone ladder in the plan:
 | Direct-GL state push reaches the engine with the golden MME overlay (`GR LAUNCH submitted` + OK; MME-PRELUDE pack 1701 IR words; MME-GOLDEN slot 0 accepted) | `[live]` |
 | `CODESRC` fault-park class prevented (program page relocated to the engine-mapped window-0 shadow, `17c7ed7c`; validated boot 31 relocations, 51 GR launches, 79 GP_GET advances, 0 `FAULT_PDE`, 0 `WEDGE-REARM`, `backend_ok=35`) | `[live]` |
 | RT routing tested and refuted as the store cause: RT0 bind verified 16x with correct target/geometry, still 61/61 `wrote=0` | `[live]` (negative result) |
-| GZDoom reaches `V_Init: allocate screen` with GL 4.6.0 when shared nvClip `modeNum` is even; completing that screen allocation is the current wall | `[live]` (reach) |
+| GZDoom reaches `V_Init: allocate screen` with GL 4.6.0 when shared nvClip `modeNum` is even; completing that screen allocation remains the client-side gate | `[live]` (reach) |
 | RM write-lock holder identified (Xorg in the DDX vidheap scrub wait) and fixed (`df6e71bb`) | `[live]` |
 | Engine executes a launch built from the captured section (real `sm_75` SASS retired) | `[live]` |
 | Verbatim 3D method-stream replay retired by the engine, no MMU fault | `[live]` |
@@ -121,7 +122,8 @@ Rated honestly, against the milestone ladder in the plan:
 | Host vGPU display-control lane (`36dcc2dc`, merged `4c5f72ba`): `0xA083` head queries + `0xA080` config/set-surface/cleanup answered, surface record and pitch-linear present into the emulated BAR1 window; wire-correct but not selectable by the stock DDX (the guest kernel class list omits `0xA083`) | `[gated]` |
 | r1783 tail-trim (`3b7310e1`): the emitted 3D window is cut at the last complete FIFO run boundary; zero `Ch ... Off` data faults, zero `ILLEGAL_OPCODE`, direct-GL launches complete | `[live]` |
 | r1784 KGR snapshot clamp (`841b51b5`): seven `NV_U32_MAX` entries in the physical context-buffer snapshot are clamped to 0; the 4 GiB/OOM class is gone. r1785 (`1c4c9bd2`) adds BLOCKVAL diagnostics (0 bad words in every emitted block) | `[live]` |
-| The second direct-GL window runs against a partial MME pack (`1608/2805`, `pack_done_gen=0`); the missing continuation is never emitted, the MME latches `esr=badf1201 pc=513`, and the lane is poisoned before a swap | `[wall]` |
+| The partial-MME/DS-poison class is closed on the measured lane (2026-11-24/25): the client's captured macro body executes from a resident pack after the IRAM-gate break (`cb95d43a`); the guest-RAM file layout is corrected to its real 2 GiB base; state-window admission plus the window's own `SET_REPORT_SEMAPHORE` apply make the real draw windows admit and retire; the synthetic `DRAW_IAB` executes with zero DS fault (vid169: `reloc=3/3`, `MME-EXEC-CALL slot=34 mac=0x22`, `trap=80000000 ds_esr=80000000`) | `[live]` |
+| The draw's store and the GL client completion wait: `GR-PHASE ... wrote=0` and `GUEST-WIT` shows no relocated operand page changed, so there are no visible pixels; the GL client spins in `libnvidia-glcore` waiting for a completion the module publishes on its own ladder lane, not the client's own report semaphore | `[wall]` |
 | Pack-completion and shallow-boot lotteries gate the deterministic release (throughput limiters) | `[wip]` |
 | Non-black **window/screen** pixels from the emulated vGPU's 3D pipeline (window/screen present) | `[wall]` |
 | X screen-init first-generation lottery (`modeNum` parity; only an immediately-post-boot X passes DDX DMA init; dominant throughput limiter) | `[wip]` |
@@ -218,32 +220,51 @@ measured and its diagnosis corrected (r72b — the PBDMA fetches the launch and
 the engine releases it; the floor was host-side), and the native-X11
 buffer/display deadlock was resolved by presenting through the guest
 virtual-display program (deterministic mode parity, VBO gate green). The
-current wall is the second direct-GL window's partial MME pack
-(`ir_words=1608/2805`, `esr=badf1201 pc=513`), which poisons the lane before
-any swap; the virtual-display path and its gates are on
-[`Virtual-Display.md`](Virtual-Display.md).
+2026-11-24/25 wave then executed the draw through the client's own macro body
+and closed the DS-poison class (below); the virtual-display path and its
+gates are on [`Virtual-Display.md`](Virtual-Display.md).
 
-**Current wall (2026-11-22): the second direct-GL window's partial MME
-pack.** The mode-parity gate is deterministic (first X of a boot flips the
-word 2->3; a restarted X holds 15,458/15,458 `MODE 2` samples in the `vid1`
-cycle), the VBO gate is green (`glBufferData err=0`, `glMapBufferRange`
-non-`NULL`, content `0xa5`), r1783's tail trim removes the emitted-window
-engine data faults, and r1784 removes the 4 GiB context-buffer/OOM class.
-The first `0xbeef0100` carrier then completes with a partial pack
-(`1608/2805` IR words, `pack_done_gen=0`); the next carrier carries no pack
-continuation, the MME latches `esr=badf1201 pc=513`, and the hard re-arm
-cannot recover the context. GZDoom stops at `V_Init: allocate screen`; the
-guest GL thread spins in `libnvidia-glcore` (`sched_yield`) for a GPU-side
-completion, not in an X reply poll, and `glXSwapBuffers` is never reached.
-A/Bs: prelude off gives 0 poison but no draw admission (`has_draw=0`);
-partial-keep-window off gives windowless carrier timeouts; block cap
-3968/split off does not start the >2000-word block. r1785 diagnostics show
-0 bad words in every emitted block, so the window grammar is valid and the
-missing piece is the pack drain. The X/GLX bring-up is still a lottery: a
-hung GLX client blocks in `poll()` on an unsignalled dma-fence `sync_file`,
-and a DDX channel-idle timeout kills DMA init and Xorg exits. Chrome 158 is
-installed in the guest (158.0.8127.36) but reports no GPU while headless;
-`chrome://gpu` on a healthy X desktop is the gate.
+**Wall history (closed 2026-11-24/25): the second direct-GL window's partial
+MME pack.** This was the wall from 2026-11-22 until the IRAM-gate break and
+the admission work: the mode-parity gate was already deterministic (the first
+X of a boot flips the word 2->3; a restarted X holds 15,458/15,458 `MODE 2`
+samples), the VBO gate already green, r1783's tail trim removed the
+emitted-window data faults, and r1784 removed the 4 GiB context-buffer/OOM
+class. The first `0xbeef0100` carrier then completed with a partial pack
+(`1608/2805` IR words, `pack_done_gen=0`); the next carrier carried no pack
+continuation, the MME latched `esr=badf1201 pc=513`, and the hard re-arm
+could not recover. The wave that closed it, in order: the V_Init 4 GiB wave
+was the guest MEMSYS static config (`comprPageSize=0` -> alignment
+`0xFFFFFFFF`; fixed by serving the TU104 MEMSYS static config), the client's
+own MME macro body was captured (r1793) and the in-game fetch/admission
+decoded (r1794-r1806), pack residency was root-caused to an over-capture
+(r1811/r1812), and `sema_gl_mme_iram_gate_break=1` (`cb95d43a`) let the
+client `CALL(0)` execute from the client body with verified IRAM and no
+poison. On 2026-11-24/25 the guest-RAM file layout was corrected to its real
+2 GiB base (six independent pages; a 3 GiB offset had been wrong for the
+whole campaign), state-window admission (`sema_gl_win_state_admit`) plus the
+window's own `SET_REPORT_SEMAPHORE` apply made the 165/258-word state windows
+replay and the real draw windows admit, and the alias-of-alias fix plus the
+j1 (VTG) bind made the synthetic `DRAW_IAB` execute on the physical engine
+with zero DS fault (vid169). The DS poison was a DS fault
+(`EN+VSA+SPH18_ERR`) from the missing slot-j1 bind, not an MME data fault.
+
+**Current wall (2026-11-25): the store and the GL client completion wait.**
+The draw now executes (`MME-EXEC-CALL slot=34 addr=0x265 mac=0x22`,
+`trap=80000000 ds_esr=80000000`, no WEDGE) but the engine writes nothing the
+guest can see: `GR-PHASE ... tracked=900 wrote=0 ro=0`, and `GUEST-WIT`
+reports no relocated operand page changed. A black store is invisible, so a
+zero-store result is the conservative reading. GZDoom still stops at
+`V_Init: allocate screen`; the guest GL thread spins in `libnvidia-glcore`
+(`sched_yield`). The module publishes on its own ladder lane
+(`publish_locked(bar0, rmcall_va_pb)`), not on the client's `channel+0x1b028`
+progress word, and the client's own report-semaphore tail
+(`sem_va=0x10c004 payload=0xc0ffee02`) is not satisfied. The candidate fixes
+are: author the client's own report semaphore forward-only and post the
+channel event; raise the low-VA floor (`SVC_LOW_REL_VA_LO` 0x4000000 rejects
+`0x10c004`); fix the unmapped engine tail; then test `channel+0x1b028`.
+Chrome 158 is installed in the guest (158.0.8127.36) but reports no GPU while
+headless; `chrome://gpu` on a healthy X desktop is the gate.
 
 ## 6. What is not claimed
 
@@ -255,10 +276,11 @@ installed in the guest (158.0.8127.36) but reports no GPU while headless;
   lane enforces it (`EXPECT_GL_PIXELS=closed`). The non-black frames and the
   videos (45.4 s and 50 s) also come from the off-screen pbuffer path
   (pbuffer -> sysmem -> kvmfr ivshmem -> host reader), not from a windowed X
-  screen capture. The window/screen present is still unproven: the
-  mode-parity gate is deterministic and the VBO gate is green, but the second
-  direct-GL window poisons the lane on a partial MME pack, so no swap and no
-  captured virtual-display frame exist yet
+  screen capture. The window/screen present is still unproven: the draw now
+  executes on the physical engine with zero DS fault (vid169), but
+  `GR-PHASE ... wrote=0` and no `GUEST-WIT` page changed, and the GL client
+  still waits on a completion the module does not deliver on its own
+  semaphore, so no swap and no captured virtual-display frame exist yet
   ([`Virtual-Display.md`](Virtual-Display.md)).
 * GZDoom reaching `V_Init: allocate screen` is not a rendered-frame claim; it
   proves the client's GL init and the direct-GL GR lane, not the game loop or

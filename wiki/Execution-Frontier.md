@@ -14,7 +14,8 @@
 > [`../docs/04-implementation/03-execution-frontier.md`](../docs/04-implementation/03-execution-frontier.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-22, tree `vgpu/campaign/r76 @ 1c4c9bd2`.
+Status: 2026-11-25, tree `vgpu/master @ e0990c00` (merged from
+`vgpu/campaign/r76`).
 Tags: `[live]` observed; `[wip]` partial; `[wall]` current blocker; theories
 are labelled as such.
 
@@ -236,20 +237,32 @@ boots.
 
 ## 5. The clear issues (ranked)
 
-**Current wall (2026-11-20) — the X/GLX speed gate.** The compute battery gate
-is closed; the open gate is graphics. `glxgears` measures 0.255 FPS (r64-r72)
-on the direct-GL stack. r72b corrected the earlier r71 diagnosis: the PBDMA
-fetches the direct-GL client-ring launch (`h=0xbeef0100`, `push=0x400108c`,
-59580 B) in ~1 ms and the engine writes the channel release; the floor was
-host-side — the debug-only forensic MME spin (2.8 s) plus the host no-write
-retirement wait (~2.45 s when the window stores 0 of 1024 tracked pages).
-r73's beef read-only election cuts the retire wait (1337 -> 12 ms, post
-1118 -> 52 ms), and r75 mirrors the VTG program image into the win0 shadow
-(`3f34d58a`); the remaining blockers are the draw's zero stores plus the
-engine `Illegal Instruction Encoding` fault. The X/GLX bring-up also remains
-a lottery: a hung GLX client blocks in `poll()` on an unsignalled dma-fence
-`sync_file`, and a DDX channel-idle timeout leads to `Failed to initialize
-DMA` and Xorg exit.
+**Current wall (2026-11-25) — the draw's store and the GL client completion
+wait.** The compute battery gate is closed; the open gate is graphics. The
+2026-11-22 → 11-24 wave closed the partial-MME/DS-poison class: the V_Init
+4 GiB wave was the guest MEMSYS static config (`comprPageSize=0` -> alignment
+`0xFFFFFFFF`, fixed by serving the TU104 MEMSYS static config), the client's
+own macro body was captured (r1793) and executes from a resident pack after
+the IRAM-gate break (`cb95d43a`), the guest-RAM file layout was corrected to
+its real 2 GiB base, state-window admission plus the window's own
+`SET_REPORT_SEMAPHORE` apply makes the real draw windows admit and retire
+(8-50 ms), and the synthetic `DRAW_IAB` executes on the physical engine with
+zero DS fault (vid169: `reloc=3/3`, `MME-EXEC-CALL slot=34 addr=0x265
+mac=0x22`, `trap=80000000 ds_esr=80000000`, no WEDGE). The prior poison was a
+DS fault (`EN+VSA+SPH18_ERR`) from a missing slot-j1 (VTG) bind, not an MME
+data fault. `master` was merged from `campaign/r76` (`e0990c00`, 59 commits)
+on 2026-11-24. What remains: the draw writes nothing the guest can see
+(`GR-PHASE ... tracked=900 wrote=0`, `GUEST-WIT` unchanged), and the GL
+client still spins in `libnvidia-glcore` waiting for a completion the module
+publishes on its own ladder lane (`publish_locked(bar0, rmcall_va_pb)`) rather
+than the client's `channel+0x1b028`; the client's report-semaphore tail
+(`sem_va=0x10c004 payload=0xc0ffee02`) is not satisfied. Candidate fixes:
+author the client's own report semaphore forward-only and post the channel
+event; raise the low-VA floor (`SVC_LOW_REL_VA_LO` 0x4000000 rejects
+`0x10c004`); fix the unmapped engine tail; then test `channel+0x1b028`. The
+boot lottery also remains a throughput limiter: on 2026-11-24 roughly half
+the boots reached a 3D window, with guest panics/soft-locks on the others.
+No non-black window frame or video exists yet.
 
 **Issue A — the staged-transfer class.** Multi-megabyte transfers between
 guest memory and device memory are under repair: some large multi-chunk
@@ -266,34 +279,31 @@ different emulated VRAM sizes and multiple guests coexist at the device level
 CUDA guests is in progress.
 
 **Issue D — the graphics speed frontier.** The guest GL readback pixel gate
-closed on 2026-11-18, and the host-side draw chain is proven; the current
-wall is the **X/GLX frame rate**: `glxgears` measures 0.255 FPS (r64-r72).
-r72b corrected the r71 diagnosis — the PBDMA fetches the direct-GL client-ring
-launch (`h=0xbeef0100`, `push=0x400108c`, 59580 B) in ~1 ms and the engine
-writes the channel release; the floor was the debug-only forensic MME spin
-(2.8 s) plus the host no-write retirement wait (~2.45 s when the window
-stores 0 of 1024 pages). r73's beef read-only election cuts the retire wait
-(1337 -> 12 ms) and r75 mirrors the VTG program image into the win0 shadow
-(`3f34d58a`); the draw still stores 0 pages and faults `Illegal Instruction
-Encoding`. A parallel lottery remains in X/GLX bring-up: a hung GLX client
-blocks in `poll()` on an unsignalled dma-fence `sync_file`, and a DDX
-channel-idle timeout kills DMA init and Xorg. The current named wall is the
-second direct-GL window's partial MME pack
-([`Graphics-Execution.md`](Graphics-Execution.md),
+closed on 2026-11-18, the host-side draw chain is proven, and the
+partial-MME/DS-poison class was closed on 2026-11-24/25: the client's captured
+macro body executes from a resident pack (`cb95d43a`), state-window admission
+makes the real draw windows admit and retire, and the synthetic `DRAW_IAB`
+executes with zero DS fault (vid169). The current wall is the **store and the
+completion**: `GR-PHASE ... wrote=0` and no `GUEST-WIT` change, while the GL
+client waits on a completion the module does not deliver on the client's own
+report semaphore. The boot lottery (guest panics/soft-locks on some boots,
+roughly half the 11-24 boots reached a 3D window) remains a throughput
+limiter ([`Graphics-Execution.md`](Graphics-Execution.md),
 [`Virtual-Display.md`](Virtual-Display.md)).
 
 ## 6. Lines of investigation (live)
 
-**Current work unit (2026-11-20):** make the beef draw write pixels: the
-PBDMA fetch and the channel release are proven (r72b), the zero-write retire
-wait is bounded (r73), and the program shadow now carries the VTG SASS (r75);
-the remaining blockers are the draw's zero stores plus the `Illegal
-Instruction Encoding` fault, and the X/GLX bring-up lottery. The
-draw-synth/RT0 admission, the RB-SNAP replay-on-arm ordering and the CUDA
-`victory_mail` UVM/GR-wait flake are the parallel closure campaigns.
-`glxgears` must exceed 30 FPS on two consecutive clean boots before
-`EXPECT_X_DDX` flips. Keep the closed CUDA and GL gates green on the same
-builds.
+**Current work unit (2026-11-25):** make the draw write visible pixels and
+complete the client. The draw now executes on the physical engine with zero
+DS fault (vid169); the remaining two blockers are the store (`wrote=0`) and
+the GL client's completion wait (the module publishes on its own ladder lane,
+not the client's report semaphore). The ranked experiments are: author the
+client's own report semaphore forward-only plus the channel event; raise the
+low-VA floor so the client's tail `0x10c004` is mapped; fix the unmapped
+engine tail; then test `channel+0x1b028`. The boot lottery is the parallel
+throughput work (guest panics/soft-locks on some boots). `glxgears` must
+exceed 30 FPS on two consecutive clean boots before `EXPECT_X_DDX` flips.
+Keep the closed CUDA and GL gates green on the same builds.
 
 1. **Repair the staged-transfer class** — the green clients
    stay the regression battery and must remain green throughout.

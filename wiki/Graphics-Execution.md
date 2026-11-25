@@ -12,7 +12,8 @@
 > [`../docs/04-implementation/04-real-render-walls.md`](../docs/04-implementation/04-real-render-walls.md)
 > (the measured walls); the docs tree wins on disagreement.
 
-Status: 2026-11-22, tree `vgpu/campaign/r76 @ 1c4c9bd2`. Tags: `[live]`
+Status: 2026-11-25, tree `vgpu/master @ e0990c00` (merged from
+`vgpu/campaign/r76`). Tags: `[live]`
 observed end to end; `[wip]` partially built; `[wall]` current blocker;
 `[target]` defined success state; `[planned]` designed, not built.
 
@@ -273,19 +274,18 @@ swaps, and the GR backend no longer times out (the pair-close/pair-safe
    consecutive boots; live `t/04` was green on that proof,
    `EXPECT_GL_PIXELS=closed`, re-confirmed by the r62b two-boot proof; the
    latest full acceptance run (2026-11-20 19:49Z) is red on the readback
-   pin/copy race). The **current wall is the X/GLX frame rate**: `glxgears`
-   measures 0.255 FPS (r64-r72). r72b corrected the earlier diagnosis: the
-   PBDMA fetches the direct-GL client-ring launch (`h=0xbeef0100`,
-   `push=0x400108c`, 59580 B) in ~1 ms and the engine writes the channel
-   release; the floor was host-side — a 2.8 s forensic MME spin enabled by
-   the debug params used in the ad-hoc recipes, plus a ~2.45 s no-write
-   retirement wait when the window stores 0 of 1024 tracked pages. r73's beef
-   read-only election cuts the retire wait (1337 -> 12 ms, post 1118 -> 52 ms)
-   and r75 mirrors the VTG program image into the win0 shadow (`3f34d58a`);
-   the remaining blockers are the draw's zero stores plus the engine
-   `Illegal Instruction Encoding` fault, and the X/GLX bring-up lottery (a
-   hung GLX client blocks in `poll()` on an unsignalled dma-fence
-   `sync_file`; a DDX channel-idle timeout kills DMA init and Xorg exits).
+   pin/copy race). The 2026-11-22 wave moved presentation to a guest
+   virtual-display program (deterministic mode parity, VBO gate green), and
+   the 2026-11-24/25 wave closed the partial-MME/DS-poison class: the client's
+   captured macro body executes from a resident pack (`cb95d43a`), the
+   guest-RAM file layout was corrected to its real 2 GiB base, state-window
+   admission makes the real draw windows admit and retire, and the synthetic
+   `DRAW_IAB` executes with zero DS fault (vid169). The **current wall is the
+   draw's store and the GL client completion wait**: `GR-PHASE ... wrote=0`
+   and no `GUEST-WIT` change (no visible pixels), while the client spins in
+   `libnvidia-glcore` waiting on a completion the module publishes on its own
+   ladder lane, not the client's report semaphore. The boot lottery (guest
+   panics/soft-locks on some boots) is the other limiter.
 
 During bring-up the module also carries a **diagnostics-only mirror** for apps
 that spin on a shared progress word; it exists so a run can proceed while the
@@ -311,7 +311,7 @@ per-draw macro body remains a research path (`[wip]`), not a pixel blocker.
 The boot lottery (an engine store after the guest's read, or no store at all)
 survives as a hardening item.
 
-**The remaining walls are measured, not guessed (2026-11-22).**
+**The remaining walls are measured, not guessed (2026-11-25).**
 
 1. **The native-X11 buffer/display deadlock** `[closed by the virtual-display
    route]`. On one vGPU pDevice the buffer-location path needs a bound
@@ -326,28 +326,44 @@ survives as a hardening item.
    implemented and wire-correct, but the stock DDX cannot select its virtual
    HAL because the guest kernel's TU104 class list does not advertise
    `0xA083`. Details: [`Virtual-Display.md`](Virtual-Display.md).
-2. **The second direct-GL window poisons the MME** `[wall]`. With parity, VBOs
-   and the engine window fixed (r1783 tail-trim: zero `Ch ... Off` data
-   faults, zero `ILLEGAL_OPCODE`; r1784: the KGR context-buffer snapshot
-   clamps seven `NV_U32_MAX` entries and removes the 4 GiB/OOM class), the
-   first `0xbeef0100` carrier completes but is a partial MME pack
-   (`ir_words=1608/2805`, `pack_done_gen=0`). The next carrier has no pack
-   continuation; the MME latches `esr=badf1201 pc=513` and the lane is
-   poisoned. The guest GL thread then spins in `libnvidia-glcore`
-   (`sched_yield`) for a GPU completion, `V_Init: allocate screen` never
-   returns, and `glXSwapBuffers` is never reached. r1785 diagnostics show
-   0 bad words in every emitted block: the window grammar and tail trim are
-   correct; the missing piece is the pack drain. A/Bs: prelude off gives
-   0 poison but `has_draw=0`; partial-keep-window off gives windowless
-   carrier timeouts; block cap 3968/split off does not start the
-   >2000-word block.
-3. **X/GLX bring-up lottery** `[wall]`. A clean boot does not reliably reach a
-   real renderer plus a `0xbeef0100` launch: a hung GLX client blocks in
-   `poll()` on an unsignalled dma-fence `sync_file` (in-guest `nfds=1`,
-   `timeout=-1`), and a DDX `Wait for channel idle` timeout leads to
-   `Failed to initialize DMA` -> `Failed to allocate push buffer` and Xorg
-   exit. In r70 only 0 of 5 boots reached a beef launch; r71 reached it in
-   2 of 7.
+2. **The draw's store and the GL client completion wait** `[wall]`. The
+   2026-11-24/25 wave closed the earlier partial-MME/DS-poison class on the
+   measured lane. The V_Init 4 GiB wave was the guest MEMSYS static config
+   (`comprPageSize=0` -> alignment `0xFFFFFFFF`; fixed by serving the TU104
+   MEMSYS static config). The client's own MME macro body was captured (r1793)
+   and executes from a resident pack after the IRAM-gate break
+   (`sema_gl_mme_iram_gate_break=1`, `cb95d43a`). The guest-RAM file layout was
+   corrected to its real 2 GiB base (six measured guest pages; a 3 GiB offset
+   had been wrong for the whole campaign). State-window admission
+   (`sema_gl_win_state_admit`) plus the window's own
+   `SET_REPORT_SEMAPHORE` apply makes the 165/258-word state windows replay and
+   the real draw windows admit and retire (8-50 ms). The alias-of-alias fix
+   and the j1 (VTG) bind make the synthetic `DRAW_IAB` execute on the physical
+   engine with zero DS fault (vid169: `reloc=3/3`,
+   `MME-EXEC-CALL slot=34 addr=0x265 mac=0x22`, `trap=80000000
+   ds_esr=80000000`, no WEDGE); the prior poison was a DS fault
+   (`EN+VSA+SPH18_ERR`) from the missing slot-j1 bind, not an MME data fault.
+   What remains is the **store and the completion**: `GR-PHASE ... wrote=0`
+   and `GUEST-WIT` shows no relocated operand page changed (a black store is
+   invisible, so zero-store is the conservative reading), and the GL client
+   still spins in `libnvidia-glcore` (`sched_yield`) waiting for a completion.
+   The module publishes on its own ladder lane
+   (`publish_locked(bar0, rmcall_va_pb)`), not the client's
+   `channel+0x1b028`; the client's own report-semaphore tail
+   (`sem_va=0x10c004 payload=0xc0ffee02`) is not satisfied. Candidate fixes:
+   author the client's own report semaphore forward-only and post the channel
+   event; raise the low-VA floor (`SVC_LOW_REL_VA_LO` 0x4000000 rejects
+   `0x10c004`); fix the unmapped engine tail; then test `channel+0x1b028`.
+3. **Boot lottery** `[wall]`. On 2026-11-24 roughly half the boots reached a
+   3D window: vid131 panicked (double fault in interrupt), vid132/134/135
+   never admitted a window (GZDoom stuck at `V_Init`), vid136 soft-locked
+   CPU0 in systemd. `e2fsck -fy` repairs the filesystem free counts but not
+   the instability. The 11-25 runs were not yet characterised for it. The
+   classic shape is a hung GLX client blocking in `poll()` on an unsignalled
+   dma-fence `sync_file` (in-guest `nfds=1`, `timeout=-1`), and a DDX
+   `Wait for channel idle` timeout leading to `Failed to initialize DMA` ->
+   `Failed to allocate push buffer` and Xorg exit; in r70 only 0 of 5 boots
+   reached a beef launch, r71 reached it in 2 of 7.
 4. **Sustained rate and multi-tenant presents** `[target]`. After the first
    captured frame: 60 fps in one VM with no forcing, then two VMs on two
    mediated devices with non-black frames in both.
