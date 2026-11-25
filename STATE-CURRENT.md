@@ -1,5 +1,112 @@
 # Open-IOV Current State
 
+> **Snapshot: 2026-11-25 ~12:10 (observer wiki/status round; HEAD `e0990c00`
+> == `vgpu/master` == `vgpu/campaign/r76`; the working tree carries this docs
+> refresh plus the acting session's uncommitted guest-RAM low-split fix and an
+> untracked `tools/guest-diag/bar1_cap.c`, both left untouched; supersedes the
+> 2026-11-22 ~16:40 entry below).**
+> `master` was merged from `campaign/r76` (59 commits) on 2026-11-24. The
+> partial-MME/DS-poison class that blocked the draw is closed on the measured
+> lane and the synthetic `DRAW_IAB` executes on the physical engine with zero
+> DS fault. The remaining wall is the draw's **store** and the GL client's
+> **completion wait**. No non-black window frame or video exists yet.
+>
+> - **Master merge (2026-11-24 19:35).** `master` = `e0990c00`, a `--no-ff`
+>   merge of `campaign/r76` (59 commits); `campaign/r76` was fast-forwarded to
+>   it and both were pushed. The only conflicts were the wiki/status docs; the
+>   resolution takes the 2026-11-22 refresh (it explicitly supersedes the
+>   2026-11-20 entry, which stays in history). `make kernel` green on
+>   6.8.0-151. The earlier "no master merge until the video" note is
+>   superseded by this owner-approved merge; there is still no release tag.
+> - **r1786-r1813 (11-22 18:45 -> 11-24 00:15), in order.** The V_Init 4 GiB
+>   wave was root-caused to the guest MEMSYS static config (`comprPageSize=0`
+>   -> alignment `0xFFFFFFFF`) and fixed by serving the TU104 MEMSYS static
+>   config (`2f967be9`), so GZDoom passed V_Init to MAP01. The client's own
+>   MME macro body was captured (r1793, `c2397004`); the guest-RAM map was
+>   corrected for the then-known layout (r1794); the in-game fetch stall was
+>   fixed with the DDX early kick + re-arm extended to the GL draw ring
+>   (r1795); the per-fire context reset made the client body re-publish and
+>   the pack complete 2799/2799 (r1797); the 12-bit section count was fixed
+>   and the 8-call draw window launched (r1798/r1799); the release tail
+>   subchannel and CB aperture were fixed (r1800/r1801); the window-only
+>   replay drained when it carried the pack prelude and the first draws
+>   executed (r1805/r1806); the warm-sem gate class was fixed (r1807/r1808);
+>   pack residency was root-caused to the r1810 over-capture (r1811/r1812,
+>   `75ec0896`); and the IRAM-gate break
+>   (`sema_gl_mme_iram_gate_break=1`, `cb95d43a`) made the client's `CALL(0)`
+>   execute from the client body with verified IRAM and no poison. The wall
+>   became the draw's stores (NO-STORES).
+> - **11-24 post-reboot wave.** The first 3D draw window retires; the X/DDX
+>   kicks are skipped (`sema_gr_skip_ddx=1`) and a strict non-3D GL gate stops
+>   the 227-word startup push from parking the engine. The host BAR1 sampler
+>   path was committed (`5bbdd3a7`): the scene surface is a contiguous VRAM
+>   shadow run readable from the host without a guest/GPU readback, and the
+>   60 fps encoder is in place. The B1 diagnostics in `/tmp/opencode/wt-b1`
+>   (local branch `b1-sa-stub`, commits `a5c53833`, `4ddce26b`, `0918e393`;
+>   **not pushed**) established that the MME is not waiting (ESR bit 31 is
+>   `_EN`, not a fault), stubbed the only real SA collision (slot 58 inside
+>   golden slot 57), added a gated PBDMA `GP_GET` writeback, and added the
+>   final-window CALL elision. The boot lottery became the limiter: on 11-24
+>   roughly half the boots reached a 3D window (guest panics/soft-locks on the
+>   others); `e2fsck -fy` does not remove the instability.
+> - **11-25 wave (guest-RAM split + admission + DRAW_IAB).** The guest-RAM
+>   file layout is **2 GiB-based, not 3 GiB**: six independent guest pages
+>   (pagemap PA vs the lkr found in `/dev/shm/vgpu-guest-ram`) prove file
+>   offset = GPA - 0x80000000 for the high range. `tools/guest-diag/cycle-r1780.sh`
+>   now sets `LOW_SZ=2 GiB` (a one-line local change, uncommitted; the
+>   `HIGH_SZ` expression still uses the old 3 GiB subtraction and was left to
+>   the acting session). State-window admission
+>   (`sema_gl_win_state_admit`) plus a `SET_REPORT_SEMAPHORE` forward-only
+>   apply makes the 165/258-word state windows replay and the real draw
+>   windows admit and retire (`3D mark admitted ...`, 8-50 ms,
+>   `ch_rel=0xc0ffee02`, no MME poison with `sph_gs_addr=0/maps=6`). The
+>   alias-of-alias fix (an operand already inside a `gsp_phys_gr_surf[].alias`
+>   run is left unchanged; the discarded DRAW_IAB miss is rolled back) and the
+>   j1 (VTG) bind (bind the already-authored VTG SPH page, keeping the builtin
+>   author only for a GZDoom-CALL(0) window) make the synthetic `DRAW_IAB`
+>   execute on the physical engine with **zero DS fault** (vid169:
+>   `SPH-SLOT1-BIND`, `MME-DRAW-IAB-SYNTH ... reloc=3/3`, `MME-EXEC-CALL
+>   slot=34 addr=0x265 mac=0x22`, `trap=80000000 ds_esr=80000000`, no WEDGE).
+>   The prior "MME poison" was a DS fault (`EN+VSA+SPH18_ERR`) from the
+>   missing slot-j1 bind, not an MME data fault. The 1280x720 virtual screen
+>   (900 pages) makes the surface alias build succeed; 1920x1080 exhausted the
+>   scratch budget.
+> - **Current wall (2026-11-25).** The draw executes but writes nothing the
+>   guest can see: `GR-PHASE ... tracked=900 wrote=0 ro=0`, `GUEST-WIT` shows
+>   no relocated operand page changed (a black store is invisible, so
+>   zero-store is the conservative reading). The GL client still spins in
+>   `libnvidia-glcore` (`sched_yield`) for a completion; the module publishes
+>   on its own ladder lane (`publish_locked(bar0, rmcall_va_pb)`), not the
+>   client's `channel+0x1b028`, and the client's report-semaphore tail
+>   (`sem_va=0x10c004 payload=0xc0ffee02`) is not satisfied. Ranked candidate
+>   fixes: author the client's own report semaphore forward-only and post the
+>   channel event; raise the low-VA floor (`SVC_LOW_REL_VA_LO` 0x4000000
+>   rejects `0x10c004`); fix the unmapped engine tail; then test
+>   `channel+0x1b028`. GZDoom still stops at `V_Init: allocate screen`; no
+>   frames/MAP01; no video.
+> - **Release plan.** v1.0.0-rc1 was retracted (2026-11-20). No release tag
+>   until CUDA, Chrome, GZDoom, the GL draw-store and the X/DDX FPS gates are
+>   green and the acceptance suite passes. The 11-22 master-merge rule was
+>   resolved by the 2026-11-24 merge above.
+> - **Commits since the 11-22 snapshot:** `464fac2e` through `cb95d43a`
+>   (r1786-r1813), `46798f31`, `5bbdd3a7`, `e0990c00` (master merge). The
+>   local B1 commits (`a5c53833`, `4ddce26b`, `0918e393`) are not pushed.
+> - **Wiki round.** `open-iov/wiki/` refreshed on 12 pages (Project-Status,
+>   Project-Goals, Project-Plan, FAQ, System-Overview, Host-Module,
+>   Physical-GPU-Backend, Execution-Frontier, Execution-Plane,
+>   Graphics-Execution, OpenGL, Virtual-Display) plus the site-only Main Page;
+>   published to open-iov.org and audited with `check_site.py`
+>   (PENDING-PUBLISH results recorded in the checkpoint). Software-rendering
+>   references remain absent; software rendering is not a deliverable.
+>
+> Live at check (read-only): host uptime 14 h 33 m (boot 2026-11-24 ~21:34);
+> a campaign cycle is **live** (`vid178`): `vgsp` loaded, one mdev
+> (`50544102-12fb-4033-af4c-d2928196bbac`), QEMU PID 105644, `/dev/shm`
+> populated (`vgpu-guest-ram` 12 GiB, kvmfr/kvmsr), 2 users logged in. The GPU
+> is bound to the vGPU service, so host `nvidia-smi` reports no supported GPU
+> by design. No module action, no guest command, no reboot initiated during
+> this check.
+
 > **Snapshot: 2026-11-22 ~16:40 (SESSION 157 continued; HEAD `1c4c9bd2` ==
 > `vgpu/campaign/r76`; the working tree carries only this docs refresh; no
 > master merge until the video gate is green; supersedes the 2026-11-20 ~15:45
