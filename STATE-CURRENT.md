@@ -1,9 +1,10 @@
 # Open-IOV Current State
 
-> **Snapshot: 2026-11-25 ~12:10 (observer wiki/status round; HEAD `e0990c00`
-> == `vgpu/master` == `vgpu/campaign/r76`; the working tree carries this docs
-> refresh plus the acting session's uncommitted guest-RAM low-split fix and an
-> untracked `tools/guest-diag/bar1_cap.c`, both left untouched; supersedes the
+> **Snapshot: 2026-11-25 ~12:10 (observer wiki/status round; code tip
+> `e0990c00`; this refresh is `e7660ca9` on `vgpu/master` and
+> `vgpu/campaign/r76`; the working tree carries the acting session's
+> uncommitted guest-RAM low-split fix and an untracked
+> `tools/guest-diag/bar1_cap.c`, both left untouched; supersedes the
 > 2026-11-22 ~16:40 entry below).**
 > `master` was merged from `campaign/r76` (59 commits) on 2026-11-24. The
 > partial-MME/DS-poison class that blocked the draw is closed on the measured
@@ -89,8 +90,9 @@
 >   green and the acceptance suite passes. The 11-22 master-merge rule was
 >   resolved by the 2026-11-24 merge above.
 > - **Commits since the 11-22 snapshot:** `464fac2e` through `cb95d43a`
->   (r1786-r1813), `46798f31`, `5bbdd3a7`, `e0990c00` (master merge). The
->   local B1 commits (`a5c53833`, `4ddce26b`, `0918e393`) are not pushed.
+>   (r1786-r1813), `46798f31`, `5bbdd3a7`, `e0990c00` (master merge), and this
+>   docs refresh `e7660ca9` (on both `master` and `campaign/r76`). The local
+>   B1 commits (`a5c53833`, `4ddce26b`, `0918e393`) are not pushed.
 > - **Wiki round.** `open-iov/wiki/` refreshed on 12 pages (Project-Status,
 >   Project-Goals, Project-Plan, FAQ, System-Overview, Host-Module,
 >   Physical-GPU-Backend, Execution-Frontier, Execution-Plane,
