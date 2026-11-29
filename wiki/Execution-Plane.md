@@ -8,8 +8,8 @@
 > when the two disagree, the docs tree wins. Front door:
 > [`../docs/README.md`](../docs/README.md).
 
-Status: 2026-11-25, tree `vgpu/master @ e0990c00` (merged from
-`vgpu/campaign/r76`). Tags: `[live]` proven with the
+Status: 2026-11-29, tree `vgpu/campaign/r76 @ 9e5c101d` (`vgpu/master @
+6b62730f`; both carry the 2026-11-25 docs refresh). Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented, default-off or parameter-gated;
 `[wip]` partial; `[wall]` current blocker; `[target]` named success latch;
 `[planned]` designed, not built.
@@ -214,9 +214,17 @@ guest: push + QMD + GPFIFO entry + doorbell (BAR0 0x88704)
   static config, the guest-RAM file layout was corrected to its real 2 GiB
   base, state-window admission makes the real draw windows admit and retire,
   and the synthetic `DRAW_IAB` executes with zero DS fault (vid169). The
-  current wall is the draw's store (`wrote=0`, no `GUEST-WIT` change) and the
-  GL client's completion wait; the boot lottery remains a throughput limiter
-  ([`Virtual-Display.md`](Virtual-Display.md)). Those are
+  2026-11-26 → 11-29 wave then narrowed the frontier by elimination (constant
+  banks, VTG body, position-only shader, vertex bind, GS/TCS; 0/900 FBO
+  pages), falsified the white-colour store, showed the client's own draw path
+  faults in its program page (`fault_et=0xd`), and reproduced 209 guest-page
+  stores on the era stack (guest 6.8.0-149, 3 GiB map, source-rebuilt vid76
+  module) while a host dump of the resolved 1552x991 scene surface was noise
+  only. The current wall is the **GLX X11 window map/present**: the X server
+  stalls in the DDX GPU-channel wait on both 151-rebuilt modules and GZDoom
+  hangs at `Creating window [640x480]`, with a reboot to host 6.8.0-149
+  requested and awaiting approval; the boot lottery remains a throughput
+  limiter ([`Virtual-Display.md`](Virtual-Display.md)). Those are
   the named blockers. The lanes and the ladder are on
   [`Graphics-Execution.md`](Graphics-Execution.md).
 

@@ -12,8 +12,8 @@
 > [`../docs/04-implementation/04-real-render-walls.md`](../docs/04-implementation/04-real-render-walls.md)
 > (the measured walls); the docs tree wins on disagreement.
 
-Status: 2026-11-25, tree `vgpu/master @ e0990c00` (merged from
-`vgpu/campaign/r76`). Tags: `[live]`
+Status: 2026-11-29, tree `vgpu/campaign/r76 @ 9e5c101d` (`vgpu/master @
+6b62730f`; both carry the 2026-11-25 docs refresh). Tags: `[live]`
 observed end to end; `[wip]` partially built; `[wall]` current blocker;
 `[target]` defined success state; `[planned]` designed, not built.
 
@@ -280,12 +280,19 @@ swaps, and the GR backend no longer times out (the pair-close/pair-safe
    captured macro body executes from a resident pack (`cb95d43a`), the
    guest-RAM file layout was corrected to its real 2 GiB base, state-window
    admission makes the real draw windows admit and retire, and the synthetic
-   `DRAW_IAB` executes with zero DS fault (vid169). The **current wall is the
-   draw's store and the GL client completion wait**: `GR-PHASE ... wrote=0`
-   and no `GUEST-WIT` change (no visible pixels), while the client spins in
-   `libnvidia-glcore` waiting on a completion the module publishes on its own
-   ladder lane, not the client's report semaphore. The boot lottery (guest
-   panics/soft-locks on some boots) is the other limiter.
+   `DRAW_IAB` executes with zero DS fault (vid169). The 2026-11-26 → 11-29
+   wave then exonerated the synthetic store path by elimination (constant
+   banks, VTG body, position-only shader, vertex bind, GS/TCS; 0/900 FBO
+   pages), falsified the white-colour store, showed the client's own draw
+   path faults in its program page (`fault_et=0xd`), and reproduced 209
+   guest-page stores on the era stack (guest 6.8.0-149, 3 GiB map,
+   source-rebuilt vid76 module) while a host dump of the resolved 1552x991
+   scene surface was noise only. The **current wall is the GLX X11 window
+   map/present**: the X server stalls in the DDX GPU-channel wait on both
+   151-rebuilt modules and GZDoom hangs at `Creating window [640x480]`, while
+   GL context probes without a mapped window pass. A reboot to host 6.8.0-149
+   (where the original vid76 module loads) is requested and awaiting
+   approval. The boot lottery (~1/3 good boots) is the other limiter.
 
 During bring-up the module also carries a **diagnostics-only mirror** for apps
 that spin on a shared progress word; it exists so a run can proceed while the
@@ -326,7 +333,7 @@ survives as a hardening item.
    implemented and wire-correct, but the stock DDX cannot select its virtual
    HAL because the guest kernel's TU104 class list does not advertise
    `0xA083`. Details: [`Virtual-Display.md`](Virtual-Display.md).
-2. **The draw's store and the GL client completion wait** `[wall]`. The
+2. **The draw's store and the GLX X11 window map/present** `[wall]`. The
    2026-11-24/25 wave closed the earlier partial-MME/DS-poison class on the
    measured lane. The V_Init 4 GiB wave was the guest MEMSYS static config
    (`comprPageSize=0` -> alignment `0xFFFFFFFF`; fixed by serving the TU104
@@ -343,27 +350,40 @@ survives as a hardening item.
    `MME-EXEC-CALL slot=34 addr=0x265 mac=0x22`, `trap=80000000
    ds_esr=80000000`, no WEDGE); the prior poison was a DS fault
    (`EN+VSA+SPH18_ERR`) from the missing slot-j1 bind, not an MME data fault.
-   What remains is the **store and the completion**: `GR-PHASE ... wrote=0`
-   and `GUEST-WIT` shows no relocated operand page changed (a black store is
-   invisible, so zero-store is the conservative reading), and the GL client
-   still spins in `libnvidia-glcore` (`sched_yield`) waiting for a completion.
-   The module publishes on its own ladder lane
-   (`publish_locked(bar0, rmcall_va_pb)`), not the client's
-   `channel+0x1b028`; the client's own report-semaphore tail
-   (`sem_va=0x10c004 payload=0xc0ffee02`) is not satisfied. Candidate fixes:
-   author the client's own report semaphore forward-only and post the channel
-   event; raise the low-VA floor (`SVC_LOW_REL_VA_LO` 0x4000000 rejects
-   `0x10c004`); fix the unmapped engine tail; then test `channel+0x1b028`.
+   The 2026-11-26 → 11-29 wave then closed the synthetic store hunt by
+   elimination: pass-through constant banks, the VTG stage body, a
+   position-only vertex shader, the vertex layout/attribute bind and the
+   GS/TCS stage were each tested and exonerated, and the anchored synthetic
+   draw retires with zero fragments (`0/900` FBO pages; the 2-page red sliver
+   was the synthetic clear). The synthetic white-colour store was falsified,
+   and the client's own draw path was shown to fault in its program page
+   (`FAULT-CAP ... prog_va=0x1e8200/0x1e0200 ... fault_et=0xd`, Illegal
+   Instruction Encoding) while the engine does dispatch client shaders. An
+   EGL offscreen path gives a real NVIDIA EGL 4.6 context without SDL/GLX
+   window creation, but its shim FBO readback is still black. The era stack
+   (guest kernel 6.8.0-149, 3 GiB guest-RAM split, source-rebuilt vid76
+   module) reproduces 209 `GUEST-WIT` guest-page stores with zero
+   FAULT-CAP/Class Error, and read-only `gsp-phys-surf-map`/`gsp-phys-surf`
+   debugfs exports let the host dump the resolved 1552x991 scene surface
+   without a guest readback; that dump is noise only. The current wall is the
+   **GLX X11 window map/present**: on both 151-rebuilt modules the X server
+   stalls in the DDX GPU-channel wait (`Wait for channel idle timed out`; the
+   `0xbfef0002` nvPush notifier class 0x3e/0x40, raw slot 19/27/77) and
+   GZDoom hangs at `Creating window [640x480]`, while GL context probes
+   without a mapped window pass. A reboot to host 6.8.0-149 (where the
+   original vid76 module loads) is requested and awaiting approval.
 3. **Boot lottery** `[wall]`. On 2026-11-24 roughly half the boots reached a
    3D window: vid131 panicked (double fault in interrupt), vid132/134/135
    never admitted a window (GZDoom stuck at `V_Init`), vid136 soft-locked
    CPU0 in systemd. `e2fsck -fy` repairs the filesystem free counts but not
-   the instability. The 11-25 runs were not yet characterised for it. The
-   classic shape is a hung GLX client blocking in `poll()` on an unsignalled
-   dma-fence `sync_file` (in-guest `nfds=1`, `timeout=-1`), and a DDX
-   `Wait for channel idle` timeout leading to `Failed to initialize DMA` ->
-   `Failed to allocate push buffer` and Xorg exit; in r70 only 0 of 5 boots
-   reached a beef launch, r71 reached it in 2 of 7.
+   the instability; the 2026-11-28 measurement put the good-boot rate at
+   roughly 1/3 (panics at ~9 s during guest nvidia probe; QGA-dead and
+   X-gate-fail boots are the other classes). The classic shape is a hung GLX
+   client blocking in `poll()` on an unsignalled dma-fence `sync_file`
+   (in-guest `nfds=1`, `timeout=-1`), and a DDX `Wait for channel idle`
+   timeout leading to `Failed to initialize DMA` -> `Failed to allocate push
+   buffer` and Xorg exit; in r70 only 0 of 5 boots reached a beef launch, r71
+   reached it in 2 of 7.
 4. **Sustained rate and multi-tenant presents** `[target]`. After the first
    captured frame: 60 fps in one VM with no forcing, then two VMs on two
    mediated devices with non-black frames in both.

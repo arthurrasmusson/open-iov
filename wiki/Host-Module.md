@@ -6,8 +6,8 @@
 > source: [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md);
 > the docs tree wins on disagreement with this page.
 >
-> Status: 2026-11-25, tree `vgpu/master @ e0990c00` (merged from
-> `vgpu/campaign/r76`). Tags: `[live]` observed with
+> Status: 2026-11-29, tree `vgpu/campaign/r76 @ 9e5c101d` (`vgpu/master @
+> 6b62730f`; both carry the 2026-11-25 docs refresh). Tags: `[live]` observed with
 > the stock guest driver; `[wip]` demonstrated live, being productized;
 > `[gated]` implemented default-off behind supervised gates; `[wall]` known
 > blocking limit; `[target]` designed, not built; `[planned]` roadmap.
@@ -174,11 +174,20 @@ file layout was corrected to its real 2 GiB base, state-window admission plus
 the window's own `SET_REPORT_SEMAPHORE` apply makes the real draw windows admit
 and retire, and the synthetic `DRAW_IAB` executes with zero DS fault (vid169;
 the prior poison was a DS fault `EN+VSA+SPH18_ERR` from a missing slot-j1
-bind, not an MME data fault). The current wall is the draw's store
-(`GR-PHASE ... wrote=0`, no `GUEST-WIT` change) and the GL client's completion
-wait: the module publishes on its own ladder lane
-(`publish_locked(bar0, rmcall_va_pb)`), not the client's `channel+0x1b028`,
-and the client's report-semaphore tail is not satisfied
+bind, not an MME data fault). The 2026-11-26 → 11-29 wave then narrowed the
+frontier: the synthetic store hunt was closed by elimination (constant banks,
+VTG body, position-only shader, vertex bind, GS/TCS; 0/900 FBO pages), the
+white-colour store was falsified, the client's own draw path was shown to
+fault in its program page (`fault_et=0xd`), and the era stack (guest
+6.8.0-149, 3 GiB map, source-rebuilt vid76 module) reproduced 209 guest-page
+stores while a host dump of the resolved 1552x991 scene surface was noise
+only. The module now also exports read-only `gsp-phys-surf-map` /
+`gsp-phys-surf` debugfs files for the resolved big-surface alias pages, so
+the host can sample the scene surface without a guest readback. The current
+wall is the **GLX X11 window map/present**: the X server stalls in the DDX
+GPU-channel wait on both 151-rebuilt modules and GZDoom hangs at `Creating
+window [640x480]`; a reboot to host 6.8.0-149 (where the original vid76
+module loads) is requested and awaiting approval
 ([`Virtual-Display.md`](Virtual-Display.md)).
 
 ## 6. Debug parameters

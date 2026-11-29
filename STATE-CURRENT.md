@@ -1,5 +1,71 @@
 # Open-IOV Current State
 
+> **Snapshot: 2026-11-29 ~12:35 (observer wiki/status round; code tip
+> `vgpu/campaign/r76 @ 9e5c101d`; `vgpu/master` at `6b62730f`; both carry the
+> 2026-11-25 docs refresh; the campaign work is on `b1-sa-stub`
+> (`ff9b7156`) and `vid76-bar1` (`992bd413`), both pushed; supersedes the
+> 2026-11-25 ~12:10 entry below).**
+> The graphics frontier moved from "the draw executes but stores nothing" to
+> the **GLX X11 window map/present**, and the era stack reproduces client-page
+> stores again. No non-black window frame, video or upload exists yet. A
+> reboot to host 6.8.0-149 is requested and awaiting human approval.
+>
+> - **11-26/27 synthetic-store wave.** The anchored synthetic `DRAW_IAB`
+>   store hunt was closed by elimination: pass-through constant banks, the
+>   VTG stage body, a position-only vertex shader, the vertex
+>   layout/attribute bind and the GS/TCS stage were each tested and
+>   exonerated, and the draw retires with zero fragments (`0/900` FBO pages;
+>   the 2-page red sliver was the synthetic clear). A teardown Oops
+>   (`svc_read_ap` null `memcpy` in the GSP service) wedged `vgsp` in
+>   "Unloading"; the 2026-11-28 boot cleared it.
+> - **11-28 wave.** The synthetic white-colour store was falsified. The
+>   client's own draw path faults in its program page (`FAULT-CAP ...
+>   prog_va=0x1e8200/0x1e0200 ... fault_et=0xd`, Illegal Instruction
+>   Encoding) while the engine does dispatch client shaders. The EGL
+>   offscreen path gives a real NVIDIA EGL 4.6 context without SDL/GLX
+>   window creation, but the shim FBO readback is still black. The era stack
+>   — guest kernel 6.8.0-149, the 3 GiB guest-RAM split and the
+>   source-rebuilt vid76 module — reproduces the client pipeline:
+>   `MME-PACK-REARM` x5, `SHADOW-VTG` x14, zero FAULT-CAP/Class Error and
+>   209 `GUEST-WIT` guest-page stores. The EGL ring stayed black.
+> - **Host capture lane.** The era module source now exports read-only
+>   `gsp-phys-surf-map` and `gsp-phys-surf` debugfs files (the resolved
+>   big-surface alias pages), so the host can sample the scene surface with
+>   no guest/GPU readback (`992bd413`, module `c210d128`). A host dump of the
+>   1502-page 1552x991 surface after a synced EGL run is noise only; the 209
+>   stored guest pages are not the visible scene.
+> - **Current wall (2026-11-29).** On both 151-rebuilt modules the GLX X11
+>   window map/present stalls in the DDX GPU-channel wait (`Wait for channel
+>   idle timed out`; the `0xbfef0002` nvPush notifier class 0x3e/0x40, raw
+>   slot 19/27/77), and GZDoom hangs at `Creating window [640x480]` while GL
+>   context probes that do not map a visible window still pass. `sdl_cap`
+>   and x11grab produce zero bytes. The boot lottery (~1/3 good boots)
+>   remains the throughput limiter.
+> - **Pending reboot (not executed).** A reboot to host `6.8.0-149-generic`
+>   is requested so the original vid76 module can load (it cannot load on
+>   151: `disagrees about version of symbol module_layout`); the post-reboot
+>   plan is the era stack plus the GLX window harness. Awaiting explicit
+>   human approval; no reboot was initiated by this round.
+> - **Commits since the 11-25 snapshot:** `cbd9b48a`, `9e5c101d`
+>   (`campaign/r76`; 2 GiB/3 GiB cycle variants and the BAR1 capture
+>   helper), `ff9b7156` (`b1-sa-stub`, QMD-entry VTG author), `2d405cab` and
+>   `992bd413` (`vid76-bar1`, BAR1 capture backport and the surf dump).
+>   All pushed.
+> - **Wiki round.** `open-iov/wiki/` refreshed on 12 pages (Project-Status,
+>   Project-Goals, Project-Plan, FAQ, System-Overview, Host-Module,
+>   Physical-GPU-Backend, Execution-Frontier, Execution-Plane,
+>   Graphics-Execution, OpenGL, Virtual-Display) plus the site-only Main
+>   Page; **published** to open-iov.org (revs 24311-24323) and audited with
+>   `check_site.py`: **69 pages, 0 problems**; live diffs for Project Status,
+>   Virtual Display and the Main Page are identical to the tracked sources.
+>   Software-rendering references remain absent.
+>
+> Live at check (read-only): host uptime 1 d 4 h (boot 2026-11-28 ~08:17);
+> `vgsp` unloaded; no mdev; no QEMU; `/dev/shm` holds only stale
+> `kvmfr-*`/`kvmsr-*` segments (no guest RAM); the distribution `nvidia`
+> driver owns the physical GPU (0 MiB used, 54 C); 2 users logged in. No
+> module action, no guest command, no reboot initiated during this check.
+
 > **Snapshot: 2026-11-25 ~12:10 (observer wiki/status round; code tip
 > `e0990c00`; this refresh is `e7660ca9` on `vgpu/master` and
 > `vgpu/campaign/r76`; the working tree carries the acting session's

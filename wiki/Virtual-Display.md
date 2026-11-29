@@ -13,8 +13,8 @@
 > (the plan and the separate-scanout decision) and the tracked
 > `tools/guest-diag/vdisp/` guest program and its measured recipe.
 
-Status: 2026-11-25, tree `vgpu/master @ e0990c00` (merged from
-`vgpu/campaign/r76`). Tags: `[live]`
+Status: 2026-11-29, tree `vgpu/campaign/r76 @ 9e5c101d` (`vgpu/master @
+6b62730f`; both carry the 2026-11-25 docs refresh). Tags: `[live]`
 observed end to end; `[wip]` partially built; `[wall]` current blocker;
 `[target]` defined success state.
 
@@ -156,7 +156,7 @@ The live cycle confirmed the expected path: the guest-side virtual HAL did
 not run (the class-list gate), and the host lane stayed inert — no `0xA08x`
 control reached it.
 
-## 5. Current state and walls (2026-11-25)
+## 5. Current state and walls (2026-11-29)
 
 Both old blockers on the path to a captured frame are closed:
 
@@ -249,22 +249,45 @@ The pack-residency and DS-poison class is closed on the measured lane:
   succeed; the earlier 1920x1080 surface (2025 pages) exhausted the
   32-rebuild scratch budget.
 
-The remaining wall is the **store and the GL client completion wait**:
-`GR-PHASE ... tracked=900 wrote=0` and `GUEST-WIT` reports no relocated
-operand page changed (the X surface is black; a black store is invisible, so
-zero-store is the conservative reading), and the GL client still spins in
-`libnvidia-glcore` (`sched_yield`) waiting for a completion. The module
-publishes on its own ladder lane (`publish_locked(bar0, rmcall_va_pb)`), not
-the client's `channel+0x1b028`, and the client's report-semaphore tail
-(`sem_va=0x10c004 payload=0xc0ffee02`) is not satisfied. Next steps:
+### 5.2 The 2026-11-26 → 11-29 wave (supersedes the store/completion steps)
 
-1. Author the client's own report semaphore forward-only and post the channel
-   event.
-2. Raise the low-VA floor (`SVC_LOW_REL_VA_LO` 0x4000000 rejects `0x10c004`)
-   and fix the unmapped engine tail.
-3. Test whether the client's blocking wait observes `channel+0x1b028`.
-4. Then require `GR-PHASE wrote>0`/`GUEST-WIT changed` and a non-black
-   captured frame before encoding the video.
+The synthetic store hunt was closed by elimination: pass-through constant
+banks, the VTG stage body, a position-only vertex shader, the vertex
+layout/attribute bind and the GS/TCS stage were each tested and exonerated,
+and the anchored synthetic `DRAW_IAB` retires with zero fragments (`0/900`
+FBO pages; the 2-page red sliver was the synthetic clear). The synthetic
+white-colour store was falsified, and the client's own draw path was shown to
+fault in its program page (`FAULT-CAP ... prog_va=0x1e8200/0x1e0200 ...
+fault_et=0xd`, Illegal Instruction Encoding) while the engine does dispatch
+client shaders. An EGL offscreen path gives a real NVIDIA EGL 4.6 context
+without SDL/GLX window creation, but its shim FBO readback is still black.
+
+On the era stack — guest kernel 6.8.0-149, the 3 GiB guest-RAM split and the
+source-rebuilt vid76 module — the client pipeline stores again:
+`MME-PACK-REARM` x5, `SHADOW-VTG` x14, zero FAULT-CAP/Class Error and 209
+`GUEST-WIT` guest-page stores. The module source now exports read-only
+`gsp-phys-surf-map` and `gsp-phys-surf` debugfs files for the resolved
+big-surface alias pages, so the host can sample the scene surface with no
+guest/GPU readback; a host dump of that 1502-page 1552x991 surface after a
+synced EGL run is noise only, so the 209 stored guest pages are not the
+visible scene.
+
+The remaining wall is the **GLX X11 window map/present**: on both
+151-rebuilt modules the X server stalls in the DDX GPU-channel wait
+(`Wait for channel idle timed out`; the `0xbfef0002` nvPush notifier class
+0x3e/0x40, raw slot 19/27/77) and GZDoom hangs at `Creating window [640x480]`,
+while GL context probes that do not map a visible window still pass.
+`sdl_cap`/x11grab produce zero bytes. A reboot to host 6.8.0-149 (where the
+original vid76 module loads; it cannot load on 151) is requested and awaiting
+human approval. Next steps:
+
+1. Boot host 6.8.0-149, load the original vid76 module with the 2 GiB era
+   map, and run the GLX window harness.
+2. If the window path is green, capture 60 fps of the X desktop + GZDoom
+   window and upload the checksum-verified video.
+3. Fallbacks: implement the DDX notifier completion (slot 19/27/77 at
+   `push+0x420`) in the 151 source, or author the VTG image at the QMD entry
+   the engine actually fetches (`FAULT-CAP off=0x200`).
 
 ## 6. How to run it
 
@@ -295,8 +318,10 @@ cc -shared -fPIC -O2 -o sdl_cap.so sdl_cap.c -lX11 -lGL -ldl
 ## 7. What is not claimed
 
 * This page does **not** claim a vGPU-rendered video yet. The mode parity,
-  VBO and engine-fault gates are green, but no swap has been reached under
-  the capture shim since those fixes, so `sdl_cap` produced zero frames and
+  VBO and engine-fault gates are green, and the era stack reproduces 209
+  guest-page stores, but the host-read scene surface is noise, the synthetic
+  draw stores zero fragments, and the current GLX X11 window map/present
+  stalls in the DDX GPU-channel wait, so `sdl_cap` produced zero frames and
   `mp4=0` in every cycle. No vGPU-rendered video exists yet.
 * The host `NVA080`/`NVA083` lane is **implemented and wire-correct**, but
   the stock DDX does not select its virtual HAL on the stock guest kernel's

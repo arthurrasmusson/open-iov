@@ -64,11 +64,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24299,
-  "old_revid": 24282,
-  "source_sha": "8d44642453c82e90",
-  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
-  "timestamp": "2026-11-25T17:11:56Z",
+  "new_revid": 24313,
+  "old_revid": 24299,
+  "source_sha": "3225c27fafaf0d69",
+  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
+  "timestamp": "2026-11-29T17:39:45Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24300,
-  "old_revid": 24283,
-  "source_sha": "b2bf088c6d85d778",
-  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
-  "timestamp": "2026-11-25T17:11:58Z",
+  "new_revid": 24314,
+  "old_revid": 24300,
+  "source_sha": "66f985df38c09bf7",
+  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
+  "timestamp": "2026-11-29T17:39:45Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -190,11 +190,11 @@
  },
  "Main Page": {
   "file": "Main-Page.wiki",
-  "new_revid": 24310,
-  "old_revid": 24292,
-  "source_sha": "1ff1f794026471c9",
-  "summary": "2026-11-25 status: master merged from campaign/r76; partial-MME/DS-poison closed; DRAW_IAB executes; wall is the draw store + client completion wait",
-  "timestamp": "2026-11-25T17:13:39Z",
+  "new_revid": 24323,
+  "old_revid": 24310,
+  "source_sha": "4c309062a16cc463",
+  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
+  "timestamp": "2026-11-29T17:39:54Z",
   "title": "Main Page"
  },
  "MediaWiki:Sidebar": {
@@ -226,11 +226,11 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24302,
-  "old_revid": 24285,
-  "source_sha": "e2a88af7a507a129",
-  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
-  "timestamp": "2026-11-25T17:12:03Z",
+  "new_revid": 24316,
+  "old_revid": 24302,
+  "source_sha": "47092c374259c486",
+  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
+  "timestamp": "2026-11-29T17:39:46Z",
   "title": "OpenGL"
  },
  "Performance": {
@@ -244,38 +244,38 @@
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 24304,
-  "old_revid": 24286,
-  "source_sha": "12c084bc7fa6d270",
-  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
-  "timestamp": "2026-11-25T17:12:05Z",
+  "new_revid": 24317,
+  "old_revid": 24304,
+  "source_sha": "66b9dcada02c3b83",
+  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
+  "timestamp": "2026-11-29T17:39:47Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24305,
-  "old_revid": 24287,
-  "source_sha": "765d5f178c1021b1",
-  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
-  "timestamp": "2026-11-25T17:12:05Z",
+  "new_revid": 24318,
+  "old_revid": 24305,
+  "source_sha": "4415b7a2987531a9",
+  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
+  "timestamp": "2026-11-29T17:39:47Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24306,
-  "old_revid": 24288,
-  "source_sha": "fc3bb4fa501ec788",
-  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
-  "timestamp": "2026-11-25T17:12:06Z",
+  "new_revid": 24319,
+  "old_revid": 24306,
+  "source_sha": "a2efbb3787ac14e6",
+  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
+  "timestamp": "2026-11-29T17:39:48Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24307,
-  "old_revid": 24289,
-  "source_sha": "fa1706045679105b",
-  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
-  "timestamp": "2026-11-25T17:12:07Z",
+  "new_revid": 24320,
+  "old_revid": 24307,
+  "source_sha": "b94855768b04b28d",
+  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
+  "timestamp": "2026-11-29T17:39:48Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -289,11 +289,11 @@
  },
  "System Overview": {
   "file": "System-Overview.wiki",
-  "new_revid": 24308,
-  "old_revid": 24290,
-  "source_sha": "275640c922e888c8",
-  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
-  "timestamp": "2026-11-25T17:12:09Z",
+  "new_revid": 24321,
+  "old_revid": 24308,
+  "source_sha": "80f2f19ba3af7cab",
+  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
+  "timestamp": "2026-11-29T17:39:49Z",
   "title": "System Overview"
  },
  "Template:About message": {
@@ -325,11 +325,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24297,
-  "old_revid": 24280,
-  "source_sha": "f7d613ca02fe47aa",
-  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
-  "timestamp": "2026-11-25T17:11:55Z",
+  "new_revid": 24311,
+  "old_revid": 24311,
+  "source_sha": "7e165790a80deceb",
+  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
+  "timestamp": "2026-11-29T17:39:38Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
@@ -343,20 +343,20 @@
  },
  "The Host Module (vgsp.ko)": {
   "file": "Host-Module.wiki",
-  "new_revid": 24301,
-  "old_revid": 24284,
-  "source_sha": "f4d73909dc10a9bb",
-  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
-  "timestamp": "2026-11-25T17:12:00Z",
+  "new_revid": 24315,
+  "old_revid": 24301,
+  "source_sha": "9b94b83d71f98208",
+  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
+  "timestamp": "2026-11-29T17:39:46Z",
   "title": "The Host Module (vgsp.ko)"
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 24298,
-  "old_revid": 24281,
-  "source_sha": "25c0559d953b7192",
-  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
-  "timestamp": "2026-11-25T17:11:55Z",
+  "new_revid": 24312,
+  "old_revid": 24298,
+  "source_sha": "ca3e0173fda8542a",
+  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
+  "timestamp": "2026-11-29T17:39:44Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {
@@ -379,11 +379,11 @@
  },
  "Virtual Display": {
   "file": "Virtual-Display.wiki",
-  "new_revid": 24309,
-  "old_revid": 24296,
-  "source_sha": "61d8736f0cb0cb02",
-  "summary": "2026-11-25 status refresh: master merged from campaign/r76 (e0990c00); partial-MME/DS-poison closed; guest-RAM 2 GiB base; state-window admission; synthetic DRAW_IAB executes (vid169); wall is the draw store + GL client completion wait; no video",
-  "timestamp": "2026-11-25T17:12:10Z",
+  "new_revid": 24322,
+  "old_revid": 24309,
+  "source_sha": "5bb4a1da2d352195",
+  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
+  "timestamp": "2026-11-29T17:39:49Z",
   "title": "Virtual Display"
  },
  "Vulkan": {

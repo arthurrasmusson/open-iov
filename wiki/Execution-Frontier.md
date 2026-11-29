@@ -14,8 +14,8 @@
 > [`../docs/04-implementation/03-execution-frontier.md`](../docs/04-implementation/03-execution-frontier.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-25, tree `vgpu/master @ e0990c00` (merged from
-`vgpu/campaign/r76`).
+Status: 2026-11-29, tree `vgpu/campaign/r76 @ 9e5c101d` (`vgpu/master @
+6b62730f`; both carry the 2026-11-25 docs refresh).
 Tags: `[live]` observed; `[wip]` partial; `[wall]` current blocker; theories
 are labelled as such.
 
@@ -237,32 +237,43 @@ boots.
 
 ## 5. The clear issues (ranked)
 
-**Current wall (2026-11-25) — the draw's store and the GL client completion
-wait.** The compute battery gate is closed; the open gate is graphics. The
-2026-11-22 → 11-24 wave closed the partial-MME/DS-poison class: the V_Init
-4 GiB wave was the guest MEMSYS static config (`comprPageSize=0` -> alignment
-`0xFFFFFFFF`, fixed by serving the TU104 MEMSYS static config), the client's
-own macro body was captured (r1793) and executes from a resident pack after
-the IRAM-gate break (`cb95d43a`), the guest-RAM file layout was corrected to
-its real 2 GiB base, state-window admission plus the window's own
+**Current wall (2026-11-29) — the GLX X11 window map/present.** The compute
+battery gate is closed; the open gate is graphics. The 2026-11-22 → 11-25
+wave closed the partial-MME/DS-poison class: the V_Init 4 GiB wave was the
+guest MEMSYS static config (`comprPageSize=0` -> alignment `0xFFFFFFFF`,
+fixed by serving the TU104 MEMSYS static config), the client's own macro body
+was captured (r1793) and executes from a resident pack after the IRAM-gate
+break (`cb95d43a`), the guest-RAM file layout was corrected to its real
+2 GiB base, state-window admission plus the window's own
 `SET_REPORT_SEMAPHORE` apply makes the real draw windows admit and retire
 (8-50 ms), and the synthetic `DRAW_IAB` executes on the physical engine with
 zero DS fault (vid169: `reloc=3/3`, `MME-EXEC-CALL slot=34 addr=0x265
-mac=0x22`, `trap=80000000 ds_esr=80000000`, no WEDGE). The prior poison was a
-DS fault (`EN+VSA+SPH18_ERR`) from a missing slot-j1 (VTG) bind, not an MME
-data fault. `master` was merged from `campaign/r76` (`e0990c00`, 59 commits)
-on 2026-11-24. What remains: the draw writes nothing the guest can see
-(`GR-PHASE ... tracked=900 wrote=0`, `GUEST-WIT` unchanged), and the GL
-client still spins in `libnvidia-glcore` waiting for a completion the module
-publishes on its own ladder lane (`publish_locked(bar0, rmcall_va_pb)`) rather
-than the client's `channel+0x1b028`; the client's report-semaphore tail
-(`sem_va=0x10c004 payload=0xc0ffee02`) is not satisfied. Candidate fixes:
-author the client's own report semaphore forward-only and post the channel
-event; raise the low-VA floor (`SVC_LOW_REL_VA_LO` 0x4000000 rejects
-`0x10c004`); fix the unmapped engine tail; then test `channel+0x1b028`. The
-boot lottery also remains a throughput limiter: on 2026-11-24 roughly half
-the boots reached a 3D window, with guest panics/soft-locks on the others.
-No non-black window frame or video exists yet.
+mac=0x22`, `trap=80000000 ds_esr=80000000`, no WEDGE). `master` was merged
+from `campaign/r76` (`e0990c00`, 59 commits) on 2026-11-24. The 2026-11-26 →
+11-29 wave then narrowed the store frontier by elimination: pass-through
+constant banks, the VTG stage body, a position-only vertex shader, the
+vertex layout/attribute bind and the GS/TCS stage were each tested and
+exonerated, and the anchored synthetic draw retires with zero fragments
+(`0/900` FBO pages; the 2-page red sliver was the synthetic clear). The
+synthetic white-colour store was falsified, and the client's own draw path
+was shown to fault in its program page (`FAULT-CAP ... prog_va=0x1e8200/
+0x1e0200 ... fault_et=0xd`, Illegal Instruction Encoding) while the engine
+does dispatch client shaders. An EGL offscreen path gives a real NVIDIA EGL
+4.6 context without SDL/GLX window creation, but its shim FBO readback is
+still black. The era stack (guest kernel 6.8.0-149, 3 GiB guest-RAM split,
+source-rebuilt vid76 module) reproduces 209 `GUEST-WIT` guest-page stores
+with zero FAULT-CAP/Class Error, and read-only `gsp-phys-surf-map`/
+`gsp-phys-surf` debugfs exports let the host dump the resolved 1552x991
+scene surface without a guest readback; that dump is noise only, so the 209
+stored pages are not the visible scene. What remains is the **GLX X11 window
+map/present**: on both 151-rebuilt modules the X server stalls in the DDX
+GPU-channel wait (`Wait for channel idle timed out`; the `0xbfef0002` nvPush
+notifier class 0x3e/0x40, raw slot 19/27/77) and GZDoom hangs at `Creating
+window [640x480]`, while GL context probes without a mapped window pass.
+`sdl_cap`/x11grab produce zero bytes. A reboot to host 6.8.0-149 (where the
+original vid76 module loads) is requested and awaiting approval. The boot
+lottery (~1/3 good boots) also remains a throughput limiter. No non-black
+window frame or video exists yet.
 
 **Issue A — the staged-transfer class.** Multi-megabyte transfers between
 guest memory and device memory are under repair: some large multi-chunk
@@ -283,27 +294,40 @@ closed on 2026-11-18, the host-side draw chain is proven, and the
 partial-MME/DS-poison class was closed on 2026-11-24/25: the client's captured
 macro body executes from a resident pack (`cb95d43a`), state-window admission
 makes the real draw windows admit and retire, and the synthetic `DRAW_IAB`
-executes with zero DS fault (vid169). The current wall is the **store and the
-completion**: `GR-PHASE ... wrote=0` and no `GUEST-WIT` change, while the GL
-client waits on a completion the module does not deliver on the client's own
-report semaphore. The boot lottery (guest panics/soft-locks on some boots,
-roughly half the 11-24 boots reached a 3D window) remains a throughput
+executes with zero DS fault (vid169). The 2026-11-26 → 11-29 wave then
+exonerated the synthetic store path by elimination (0/900 FBO pages),
+falsified the white-colour store, showed the client's own draw path faults in
+its program page (`fault_et=0xd`), and reproduced 209 guest-page stores on
+the era stack while the host-read scene surface stayed noise. The current
+wall is the **GLX X11 window map/present**: the X server stalls in the DDX
+GPU-channel wait on both 151-rebuilt modules and GZDoom hangs at `Creating
+window [640x480]`, with a reboot to host 6.8.0-149 requested and awaiting
+approval. The boot lottery (~1/3 good boots) remains a throughput
 limiter ([`Graphics-Execution.md`](Graphics-Execution.md),
 [`Virtual-Display.md`](Virtual-Display.md)).
 
 ## 6. Lines of investigation (live)
 
-**Current work unit (2026-11-25):** make the draw write visible pixels and
-complete the client. The draw now executes on the physical engine with zero
-DS fault (vid169); the remaining two blockers are the store (`wrote=0`) and
-the GL client's completion wait (the module publishes on its own ladder lane,
-not the client's report semaphore). The ranked experiments are: author the
-client's own report semaphore forward-only plus the channel event; raise the
-low-VA floor so the client's tail `0x10c004` is mapped; fix the unmapped
-engine tail; then test `channel+0x1b028`. The boot lottery is the parallel
-throughput work (guest panics/soft-locks on some boots). `glxgears` must
-exceed 30 FPS on two consecutive clean boots before `EXPECT_X_DDX` flips.
-Keep the closed CUDA and GL gates green on the same builds.
+**Current work unit (2026-11-29):** make a mapped GLX window present. The
+2026-11-26 → 11-29 wave closed the synthetic store hunt by elimination
+(constant banks, VTG body, position-only shader, vertex bind, GS/TCS; 0/900
+FBO pages), falsified the white-colour store, showed the client's own draw
+path faults in its program page (`fault_et=0xd`), and reproduced 209
+guest-page stores on the era stack (guest 6.8.0-149, 3 GiB map,
+source-rebuilt vid76 module) while a host dump of the resolved 1552x991 scene
+surface was noise only. The wall is now the **GLX X11 window map/present**:
+the X server stalls in the DDX GPU-channel wait on both 151-rebuilt modules
+(`Wait for channel idle timed out`; the `0xbfef0002` nvPush notifier class
+0x3e/0x40, raw slot 19/27/77) and GZDoom hangs at `Creating window [640x480]`,
+while GL context probes without a mapped window pass. The next unit is a
+reboot to host 6.8.0-149 so the original vid76 module loads (requested and
+awaiting approval), then the era stack plus the GLX window harness. In
+parallel: the client-program fix (author the VTG image at the QMD entry the
+engine actually fetches, `FAULT-CAP off=0x200`) and the DDX notifier
+completion (slot 19/27/77 at `push+0x420`) as the fallback. The boot lottery
+(~1/3 good boots) is the throughput work. `glxgears` must exceed 30 FPS on
+two consecutive clean boots before `EXPECT_X_DDX` flips. Keep the closed CUDA
+and GL gates green on the same builds.
 
 1. **Repair the staged-transfer class** — the green clients
    stay the regression battery and must remain green throughout.

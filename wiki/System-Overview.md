@@ -7,8 +7,8 @@
 > and [`../docs/03-architecture/10-interaction-and-scheduling.md`](../docs/03-architecture/10-interaction-and-scheduling.md)
 > for the full picture); the docs tree wins on disagreement.
 
-Status: 2026-11-25, tree `vgpu/master @ e0990c00` (merged from
-`vgpu/campaign/r76`). Tags: `[live]` proven with the
+Status: 2026-11-29, tree `vgpu/campaign/r76 @ 9e5c101d` (`vgpu/master @
+6b62730f`; both carry the 2026-11-25 docs refresh). Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented default-off; `[wip]` partial;
 `[wall]` current blocker; `[target]` designed end state.
 
@@ -189,10 +189,18 @@ RPC from the guest to "firmware":
    (`cb95d43a`), the guest-RAM file layout was corrected to its real 2 GiB
    base, state-window admission makes the real draw windows admit and retire,
    and the synthetic `DRAW_IAB` executes with zero DS fault (vid169). The
-   remaining gates are the **draw's store and the GL client completion wait**
-   (`GR-PHASE ... wrote=0`, no `GUEST-WIT` change; the module publishes on its
-   own ladder lane, not the client's report semaphore) and the window/screen
-   present; the boot lottery remains a throughput limiter
+   2026-11-26 → 11-29 wave narrowed that frontier: the synthetic store hunt
+   was closed by elimination (constant banks, VTG body, position-only shader,
+   vertex bind, GS/TCS; 0/900 FBO pages), the white-colour store was
+   falsified, the client's own draw path was shown to fault in its program
+   page (`fault_et=0xd`), and the era stack (guest 6.8.0-149, 3 GiB map,
+   source-rebuilt vid76 module) reproduced 209 guest-page stores while a host
+   dump of the resolved 1552x991 scene surface was noise only. The wall is
+   now the **GLX X11 window map/present**: the X server stalls in the DDX
+   GPU-channel wait on both 151-rebuilt modules and GZDoom hangs at
+   `Creating window [640x480]`, with a reboot to host 6.8.0-149 requested and
+   awaiting approval. The boot lottery (~1/3 good boots) remains a throughput
+   limiter
    ([`Virtual-Display.md`](Virtual-Display.md),
    [`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md)).
 

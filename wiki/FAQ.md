@@ -5,8 +5,8 @@
 > [`../docs/09-reference/glossary-and-faq.md`](../docs/09-reference/glossary-and-faq.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-25, tree `vgpu/master @ e0990c00` (merged from
-`vgpu/campaign/r76`).
+Status: 2026-11-29, tree `vgpu/campaign/r76 @ 9e5c101d` (`vgpu/master @
+6b62730f`; both carry the 2026-11-25 docs refresh).
 
 ## Project and positioning
 
@@ -96,12 +96,19 @@ client's captured macro body executes from a resident pack (`cb95d43a`), the
 V_Init 4 GiB wave was fixed by serving the TU104 MEMSYS static config, the
 guest-RAM file layout was corrected to its real 2 GiB base, state-window
 admission makes the real draw windows admit and retire, and the synthetic
-`DRAW_IAB` executes with zero DS fault (vid169). The open wall is the draw's
-store (`GR-PHASE ... wrote=0`, no `GUEST-WIT` change) plus the GL client's
-completion wait: the module publishes on its own ladder lane, not the
-client's own report semaphore, so the client still spins in
-`libnvidia-glcore`. No non-black window frame exists yet; the boot lottery
-(guest panics/soft-locks on some boots) remains a limiter. The
+`DRAW_IAB` executes with zero DS fault (vid169). The 2026-11-26 → 11-29 wave
+then narrowed the frontier: the synthetic store hunt was closed by
+elimination (constant banks, VTG body, position-only shader, vertex bind,
+GS/TCS; 0/900 FBO pages), the white-colour store was falsified, the client's
+own draw path was shown to fault in its program page (`fault_et=0xd`), and
+the era stack (guest 6.8.0-149, 3 GiB map, source-rebuilt vid76 module)
+reproduced 209 guest-page stores while a host dump of the resolved 1552x991
+scene surface was noise only. The wall is now the **GLX X11 window
+map/present**: the X server stalls in the DDX GPU-channel wait on both
+151-rebuilt modules and GZDoom hangs at `Creating window [640x480]`, so no
+non-black window frame exists yet. A reboot to host 6.8.0-149 (where the
+original vid76 module loads) is requested and awaiting approval; the boot
+lottery (~1/3 good boots) remains a limiter. The
 guest Vulkan pipeline runs end to end (device
 → command buffer → fence → readback) but frames are black. See
 [`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md) and

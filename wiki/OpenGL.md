@@ -12,8 +12,8 @@
 > [`../docs/03-architecture/02-guest-stack-and-cudasw.md`](../docs/03-architecture/02-guest-stack-and-cudasw.md)
 > (the guest stack). The docs tree wins on disagreement.
 
-Status: 2026-11-25, tree `vgpu/master @ e0990c00` (merged from
-`vgpu/campaign/r76`). Tags: `[live]`
+Status: 2026-11-29, tree `vgpu/campaign/r76 @ 9e5c101d` (`vgpu/master @
+6b62730f`; both carry the 2026-11-25 docs refresh). Tags: `[live]`
 observed with the stock guest driver; `[wip]` partial; `[wall]` current
 blocker; `[target]` defined success state.
 
@@ -249,21 +249,33 @@ j1 (VTG) bind made the synthetic `DRAW_IAB` execute on the physical engine
 with zero DS fault (vid169). The DS poison was a DS fault
 (`EN+VSA+SPH18_ERR`) from the missing slot-j1 bind, not an MME data fault.
 
-**Current wall (2026-11-25): the store and the GL client completion wait.**
-The draw now executes (`MME-EXEC-CALL slot=34 addr=0x265 mac=0x22`,
-`trap=80000000 ds_esr=80000000`, no WEDGE) but the engine writes nothing the
-guest can see: `GR-PHASE ... tracked=900 wrote=0 ro=0`, and `GUEST-WIT`
-reports no relocated operand page changed. A black store is invisible, so a
-zero-store result is the conservative reading. GZDoom still stops at
-`V_Init: allocate screen`; the guest GL thread spins in `libnvidia-glcore`
-(`sched_yield`). The module publishes on its own ladder lane
-(`publish_locked(bar0, rmcall_va_pb)`), not on the client's `channel+0x1b028`
-progress word, and the client's own report-semaphore tail
-(`sem_va=0x10c004 payload=0xc0ffee02`) is not satisfied. The candidate fixes
-are: author the client's own report semaphore forward-only and post the
-channel event; raise the low-VA floor (`SVC_LOW_REL_VA_LO` 0x4000000 rejects
-`0x10c004`); fix the unmapped engine tail; then test `channel+0x1b028`.
-Chrome 158 is installed in the guest (158.0.8127.36) but reports no GPU while
+**Current wall (2026-11-29): the GLX X11 window map/present.** The draw now
+executes (`MME-EXEC-CALL slot=34 addr=0x265 mac=0x22`, `trap=80000000
+ds_esr=80000000`, no WEDGE) but the 2026-11-26 → 11-29 wave closed the
+synthetic store hunt by elimination: pass-through constant banks, the VTG
+stage body, a position-only vertex shader, the vertex layout/attribute bind
+and the GS/TCS stage were each tested and exonerated, and the anchored
+synthetic draw retires with zero fragments (`0/900` FBO pages; the 2-page red
+sliver was the synthetic clear). The synthetic white-colour store was
+falsified, and the client's own draw path was shown to fault in its program
+page (`FAULT-CAP ... prog_va=0x1e8200/0x1e0200 ... fault_et=0xd`, Illegal
+Instruction Encoding) while the engine does dispatch client shaders. An EGL
+offscreen path gives a real NVIDIA EGL 4.6 context without SDL/GLX window
+creation, but its shim FBO readback is still black. On the era stack (guest
+kernel 6.8.0-149, the 3 GiB guest-RAM split and the source-rebuilt vid76
+module) the client pipeline stores again: `MME-PACK-REARM` x5, `SHADOW-VTG`
+x14, zero FAULT-CAP/Class Error and 209 `GUEST-WIT` guest-page stores. The
+host capture lane gained read-only `gsp-phys-surf-map`/`gsp-phys-surf`
+debugfs exports of the resolved big-surface alias pages, but a host dump of
+that 1552x991 surface is noise only — the 209 stored pages are not the
+visible scene. The current wall is the **GLX X11 window map/present**: on
+both 151-rebuilt modules the X server stalls in the DDX GPU-channel wait
+(`Wait for channel idle timed out`; the `0xbfef0002` nvPush notifier class
+0x3e/0x40, raw slot 19/27/77) and GZDoom hangs at `Creating window
+[640x480]`, while GL context probes without a mapped window pass.
+`sdl_cap`/x11grab produce zero bytes. A reboot to host 6.8.0-149 (where the
+original vid76 module loads) is requested and awaiting human approval. Chrome
+158 is installed in the guest (158.0.8127.36) but reports no GPU while
 headless; `chrome://gpu` on a healthy X desktop is the gate.
 
 ## 6. What is not claimed
@@ -276,11 +288,13 @@ headless; `chrome://gpu` on a healthy X desktop is the gate.
   lane enforces it (`EXPECT_GL_PIXELS=closed`). The non-black frames and the
   videos (45.4 s and 50 s) also come from the off-screen pbuffer path
   (pbuffer -> sysmem -> kvmfr ivshmem -> host reader), not from a windowed X
-  screen capture. The window/screen present is still unproven: the draw now
-  executes on the physical engine with zero DS fault (vid169), but
-  `GR-PHASE ... wrote=0` and no `GUEST-WIT` page changed, and the GL client
-  still waits on a completion the module does not deliver on its own
-  semaphore, so no swap and no captured virtual-display frame exist yet
+  screen capture. The window/screen present is still unproven: the synthetic
+  draw executes on the physical engine with zero DS fault (vid169) but stores
+  zero fragments (0/900 FBO pages), the era stack reproduces 209 guest-page
+  stores while the host-read scene surface is noise, and the current blocker
+  is the GLX X11 window map/present (the X server stalls in the DDX
+  GPU-channel wait and GZDoom hangs at `Creating window [640x480]`), so no
+  swap and no captured virtual-display frame exist yet
   ([`Virtual-Display.md`](Virtual-Display.md)).
 * GZDoom reaching `V_Init: allocate screen` is not a rendered-frame claim; it
   proves the client's GL init and the direct-GL GR lane, not the game loop or
