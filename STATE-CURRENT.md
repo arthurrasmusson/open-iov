@@ -1,7 +1,7 @@
 # Open-IOV Current State
 
-> **Snapshot: 2026-12-03 ~14:10 (observer wiki/status round; code tip
-> `vgpu/master @ 3cc887ac`; supersedes the 2026-11-29 ~12:35 entry below).**
+> **Snapshot: 2026-12-03 ~14:50 (observer wiki/status round; code tip
+> `vgpu/master @ 8c29daca`; supersedes the 2026-11-29 ~12:35 entry below).**
 > **The graphics video gate is met.** The host demand-paged BAR1 GMMU plus the
 > verbatim GL/CE execution plane put real stock-guest GZDoom and DOOM 1 frames
 > on a **1080p60 virtual display**, captured zero-copy from BAR1; OpenGL 4.6 +
@@ -43,18 +43,30 @@
 >   `doom1-e1m1-cuda-vgpu-20261203-60fps-showcase2`
 >   (video sha256 `32b00b73…`, 37,051,792 B) on files.vgpu.io, with matching
 >   driver src+bin tarballs; all full-decode verified.
+> - **Host display preparation for `graphical.target` (no reboot yet).** The
+>   host is prepared to run GNOME/GDM on the Intel UHD 630 iGPU while leaving
+>   the NVIDIA RTX 2080 SUPER free (`0 MiB`) for `vgsp`: `systemctl set-default
+>   graphical.target`, `gpu-manager.service` masked, and
+>   `/etc/X11/xorg.conf.d/10-intel-only.conf` written (`AutoAddGPU false`,
+>   `Driver "modesetting"`, `BusID "PCI:0:2:0"`). A live 4 s Intel-only Xorg
+>   check (`:9`) bound `card1`/`i915`, enabled glamor on the Intel UHD, logged
+>   `0` `(EE)`, and kept `nvidia-smi` at `0 MiB`. **The switch takes effect on
+>   the next boot; reboot readiness is READY — awaiting explicit human
+>   `yes/no`** (HardRule `reboot-approval`). No reboot has occurred (uptime
+>   ~5 d 6 h; `gdm` inactive; default target now `graphical.target`).
 > - **Wiki round.** `open-iov/wiki/` refreshed on 12 pages (Project-Status,
 >   Project-Goals, Project-Plan, FAQ, System-Overview, Host-Module,
 >   Physical-GPU-Backend, Execution-Frontier, Execution-Plane,
 >   Graphics-Execution, OpenGL, Virtual-Display) plus the site-only Main Page,
 >   and this snapshot; **published** to open-iov.org and audited with
->   `check_site.py`.
+>   `check_site.py` (69 pages, 0 problems). Committed `8c29daca` and pushed to
+>   `vgpu/master`. This round also marks the superseded reboot-to-149
+>   references as history and records the `graphical.target` preparation.
 >
-> Live at check (read-only): host kernel `6.8.0-151-generic`, uptime ~5 d 5 h;
+> Live at check (read-only): host kernel `6.8.0-151-generic`, uptime ~5 d 6 h;
 > `vgsp` unloaded; no mdev; no QEMU; `/dev/shm` empty; the distribution
-> `nvidia` driver owns the physical GPU (`nvidia-smi` 0 MiB, ~55 °C). No module
-> action, no guest command, no reboot initiated during this check. Reboot
-> readiness: NO (not required, not requested, not approved).
+> `nvidia` driver owns the physical GPU (`nvidia-smi` 0 MiB, ~52 °C). No module
+> action, no guest command, no reboot initiated during this check.
 
 
 > **Snapshot: 2026-11-29 ~12:35 (observer wiki/status round; code tip
@@ -64,8 +76,9 @@
 > 2026-11-25 ~12:10 entry below).**
 > The graphics frontier moved from "the draw executes but stores nothing" to
 > the **GLX X11 window map/present**, and the era stack reproduces client-page
-> stores again. No non-black window frame, video or upload exists yet. A
-> reboot to host 6.8.0-149 is requested and awaiting human approval.
+> stores again. No non-black window frame, video or upload exists yet. (The
+> reboot-to-149 request below was superseded by the 2026-12-03 pivot, which
+> works on the current 6.8.0-151 host.)
 >
 > - **11-26/27 synthetic-store wave.** The anchored synthetic `DRAW_IAB`
 >   store hunt was closed by elimination: pass-through constant banks, the
@@ -98,11 +111,16 @@
 >   context probes that do not map a visible window still pass. `sdl_cap`
 >   and x11grab produce zero bytes. The boot lottery (~1/3 good boots)
 >   remains the throughput limiter.
-> - **Pending reboot (not executed).** A reboot to host `6.8.0-149-generic`
->   is requested so the original vid76 module can load (it cannot load on
->   151: `disagrees about version of symbol module_layout`); the post-reboot
->   plan is the era stack plus the GLX window harness. Awaiting explicit
->   human approval; no reboot was initiated by this round.
+> - **Pending reboot (superseded).** The 11-29 request for host
+>   `6.8.0-149-generic` (so the original vid76 module could load) was
+>   **superseded by the 2026-12-03 pivot**, which works on the current
+>   `6.8.0-151-generic` host. Separately, on 2026-12-03 the host was prepared
+>   for `graphical.target` (Intel-only GNOME; NVIDIA reserved for `vgsp`):
+>   `systemctl set-default graphical.target`, `gpu-manager.service` masked,
+>   `/etc/X11/xorg.conf.d/10-intel-only.conf` written, and Intel-only Xorg
+>   verified live (NVIDIA 0 MiB). That switch takes effect only on the next
+>   boot and is **READY — awaiting explicit human `yes/no`**; no reboot has
+>   occurred (host uptime ~5 d 6 h at this check; `gdm` inactive).
 > - **Commits since the 11-25 snapshot:** `cbd9b48a`, `9e5c101d`
 >   (`campaign/r76`; 2 GiB/3 GiB cycle variants and the BAR1 capture
 >   helper), `ff9b7156` (`b1-sa-stub`, QMD-entry VTG author), `2d405cab` and
