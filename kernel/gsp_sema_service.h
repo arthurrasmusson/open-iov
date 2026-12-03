@@ -25,11 +25,19 @@
  * and ranks/session bookkeeping are computed per guest.
  */
 struct nv_vgpu_device;
+struct page;
 
 struct sema_channel_desc {
 	struct nv_vgpu_device *vgpu;	/* owning mdev (guest session) */
 	u32 h_object;
+	u32 h_client;		/* owning RM client handle (0 if unspecified) */
+	u32 h_tsg;		/* parent TSG handle (0 if device-parented) */
+	u32 h_ctxshare;		/* 0x9067 context-share handle */
 	u32 engine_type;
+	u32 raw_engine_type;	/* pre-normalization engineType (1=GR0) */
+	u32 internal_flags;	/* NV_CHANNEL_ALLOC_PARAMS.internalFlags (+244) */
+	u32 process_id;		/* NV_CHANNEL_ALLOC_PARAMS.ProcessID (+296) */
+	u32 ch_class;		/* allocated channel class (0xc46f / 0xc36f) */
 	u32 cid;		/* RM channel id (the doorbell token vector) */
 	u32 h_vaspace;		/* r835: VAS handle the channel was allocated in */
 	u64 gpfifo_va;
@@ -52,6 +60,34 @@ struct sema_channel_desc {
 
 void gsp_sema_service_channel_add(const struct sema_channel_desc *desc);
 void gsp_sema_service_channel_del(struct nv_vgpu_device *vgpu, u32 h_object);
+void gsp_sema_service_channel_del_client(struct nv_vgpu_device *vgpu,
+					 u32 h_client, u32 h_object);
+void gsp_sema_service_channel_mark_verbatim(struct nv_vgpu_device *vgpu,
+					    u32 h_client, u32 h_object,
+					    bool verbatim);
+int gsp_sema_fb_shadow_page_vgpu(struct nv_vgpu_device *vgpu, u64 fb_off,
+				 u64 *hpa_out, struct page **page_out);
+int gsp_sema_service_guest_read(struct nv_vgpu_device *vgpu, u64 pa, u32 ap,
+				void *buf, size_t len);
+int gsp_sema_service_guest_write(struct nv_vgpu_device *vgpu, u64 pa, u32 ap,
+				 const void *buf, size_t len);
+
+/*
+ * M1 witness: one guest push entry (GPU VA + byte length) for the verbatim
+ * async-CE copy page-hash witness. Phase 0 hashes the operands before the
+ * batch is submitted; phase 1 hashes them again after completion and names
+ * the operand that changed (or did not). Bounded internally per boot.
+ */
+struct gsp_verb_witness_ent {
+	u64 va;
+	u32 len;
+};
+void gsp_sema_service_verbatim_ce_witness(struct nv_vgpu_device *vgpu, u32 ch_h,
+					  u32 slot, u32 phase,
+					  const struct gsp_verb_witness_ent *ents,
+					  u32 n);
+bool gsp_sema_service_fb_userd_foreign(struct nv_vgpu_device *vgpu,
+				       u32 h_client, u32 h_object, u64 fb_off);
 /*
  * r75c: deterministic direct-GL bring-up edge. Called when a beef (GL kernel
  * channel) or bfef (GL kick channel) registers: re-arm the completion hint
@@ -183,6 +219,10 @@ int gsp_sema_service_ctx_promote_get(u32 engine, u32 buffer_id, u64 *pa,
  */
 void gsp_sema_service_vaspace_candidate_add(u32 h_vaspace, u64 pdb,
 					    u32 entries, bool vidmem);
+bool gsp_sema_service_vaspace_pdb_for_va(struct nv_vgpu_device *vgpu,
+					 u32 h_vaspace, u64 va,
+					 u64 *pdb_out, u32 *entries_out,
+					 bool *vidmem_out);
 /* m177: guest RM reload = new guest boot; wipe boot-scoped discovery state
  * (direct-map base, content-scanned tables) on the svc thread. Client
  * session flushes keep that state - see svc_session_flush. */
@@ -206,6 +246,8 @@ int  gsp_sema_service_xw_comp(u64 comp_pa);
 int  gsp_sema_service_find_vidmem(u64 pattern, u64 max_hits);
 int  gsp_sema_service_vidmem_hash_snapshot(void);
 int  gsp_sema_service_vidmem_read(u64 off, void *dst, size_t len);
+int  gsp_sema_service_vidmem_region(u8 **base_out, u64 *size_out);
+int  gsp_sema_service_vidmem_write(u64 off, const void *src, size_t len);
 int  gsp_sema_service_vidmem_hash_diff(const char *tag,
 				       unsigned int max_pages);
 int  gsp_sema_service_pdb_discover(u64 ring_va, u64 ring_pa);
@@ -594,6 +636,39 @@ int gsp_sema_gr_reloc_resolve(u64 va, struct gsp_sema_gr_reloc *out);
  */
 int gsp_sema_gr_surf_resolve(u64 va, struct gsp_sema_gr_reloc *out);
 /*
+ * r136: live owner-VAS proof for one non-display surface-alias page. The
+ * page is resolved through the page tables of the VAS owned by the
+ * submitting GR channel (h_object); a channel with no VAS, or a page its
+ * page tables do not map, is a miss (the caller must fail closed by
+ * mapping the module zero page instead of the engine write target).
+ */
+int gsp_sema_gr_surf_owner_prove(u32 h_object, u64 page_va, u64 *hpa_out,
+				 u32 *owner_vas_out);
+/*
+ * r168 RT-IDENTITY: read-only mirror of the two CE copy-source orders for
+ * one page as decoded on channel h_object's turn. rd = the readback copy
+ * reader (captured/adopted surface engine page or resolver, then the
+ * channel's own VAS, pins, learned/scanned pairs, the newest VAS walk);
+ * pmp = the CE pump operand order (pins, scanned map, newest VAS walk).
+ * Each result is the host page (0 = unresolved) plus a source code named by
+ * gsp_sema_gr_reader_src_name(). Returns 0 when rd resolved. Same context
+ * rules as gsp_sema_gr_surf_owner_prove.
+ */
+int gsp_sema_gr_reader_probe(u32 h_object, u64 va, u64 *rd_hpa, u32 *rd_src,
+			     u64 *pmp_hpa, u32 *pmp_src);
+const char *gsp_sema_gr_reader_src_name(u32 src);
+int gsp_sema_gr_fb_walk(u64 va, u64 *fb_off);
+/*
+ * r80 (A080 alias layout): translate an FB-aperture offset (the emulated
+ * BAR1 frame-buffer window the NVA080 SET_SURFACE control names, e.g.
+ * 0x200000) to the host physical page backing the BAR1 shadow at that
+ * offset. The captured virtual-display surface's engine alias must name
+ * exactly these pages; the guest VAS is not authoritative for it (an X
+ * restart can leave the surface VA mapped to guest RAM or unmapped).
+ * Returns 0 with *hpa_out set, -errno otherwise. Service-thread context.
+ */
+int gsp_sema_fb_shadow_hpa(u64 fb_off, u64 *hpa_out);
+/*
  * r1497: when a fetch VA resolves to an FB page whose emulated shadow is
  * empty, copy the same VA's sysmem backing (found by walking every
  * registered VAS) into that page. gsp_sema_gr_fetch_sys_into() takes the
@@ -728,8 +803,23 @@ void gsp_sema_gr_surf_store_note(u64 va);
  * emission trapped the lane).
  */
 u64 gsp_sema_mme_sa_get(u32 *entries, u32 n);
+/*
+ * r121 SA-LOCKOUT: the same table as captured from the client's own
+ * 0x11c/0x120 runs, preserved against host rewrites (stub-body force,
+ * golden fill).  Use this for "is the client body resident?" decisions;
+ * use gsp_sema_mme_sa_get for what will actually be published to the
+ * engine.
+ */
+u64 gsp_sema_mme_sa_client_get(u32 *entries, u32 n);
 u64 gsp_sema_gl_vs_base(u32 j);
 bool gsp_sema_gl_vs_call(u32 out[5]);
+/*
+ * r154: the sticky SET_VERTEX_ATTRIBUTE_A(0..15) bank captured from the
+ * client's own admitted 3D windows (one dword per attribute slot). The
+ * launch builder re-asserts it before a draw-bearing window that carries
+ * no 0x1160 run of its own. Returns false when no bank has been seen.
+ */
+bool gsp_sema_gl_attr_bank(u32 out[16], u32 *mask, u32 *gen);
 
 /*
  * Golden SA completion (sema_gl_mme_sa_golden_fill): set the host-side
@@ -891,6 +981,19 @@ bool gsp_sema_write_guard(u64 va, u64 pa, u32 ap, const char *path);
  * resolves) is one line instead of a forensics session.
  */
 bool gsp_sema_gr_va_snap(u64 va, u64 *pa, u32 *ap, u64 *val8);
+/*
+ * GRWD (gsp_phys_verbatim_grwd bit 1): read/author a semaphore word through
+ * the same verified resolver and write guard as the release machinery
+ * (svc_sem_read/svc_sem_write). The verbatim watchdog uses these to name and
+ * satisfy an acquire the replayed GR push left the FE waiting on. The write
+ * is read-back verified; *back receives the post-write word (0xffffffff
+ * when the read-back itself failed).
+ */
+int gsp_sema_service_sem_read_va(struct nv_vgpu_device *vgpu, u64 va,
+				 u32 *val);
+int gsp_sema_service_sem_write_va(struct nv_vgpu_device *vgpu, u32 h, u64 va,
+				  u32 val, u32 *back);
+
 u8 *gsp_sema_gr_shadow_base(void);
 
 #endif /* _GSP_SEMA_SERVICE_H_ */

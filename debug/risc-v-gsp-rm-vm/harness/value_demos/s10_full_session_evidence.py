@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """s10 - full session evidence: one run produces the whole evidence pack.
 
-Real scenario (docs/14-ADVERSARIAL-INTEROP-GUIDE.md 6; Handoff-vGPU-IO.md
+Real scenario (docs/14-ADVERSARIAL-INTEROP-GUIDE.md 6; campaign log
 PART 91 ADDENDA 6-7 and PART 92 ADDENDA 6-11, 2026-10-01..10-02): a finding
 is only a finding with firmware hashes, baseline/candidate sessions, an
 analyze report, a compare report, the M1-M6 table, ``greeneye_hits.tsv`` and
@@ -109,7 +109,7 @@ def run() -> dict:
     scenario = C.scenario(
         ids=[
             "docs/14-ADVERSARIAL-INTEROP-GUIDE.md 6: evidence-pack checklist and report template",
-            "Handoff-vGPU-IO.md PART 91 ADDENDUM 6-7 (2026-10-01): cycle 11-13 evidence dirs",
+            "campaign log PART 91 ADDENDUM 6-7 (2026-10-01): cycle 11-13 evidence dirs",
             "PART 92 ADDENDUM 6-11 (2026-10-02): P6 evidence dirs and per-cycle release transcripts",
             "docs/06-ACCURACY.md 5: M1-M6 measurement contract",
         ],

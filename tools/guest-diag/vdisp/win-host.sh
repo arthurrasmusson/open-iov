@@ -4,10 +4,10 @@
 set -u
 TAG="${1:-w1}"
 HERE=/tmp/opencode/vdisp
-REPO=/home/rmcore/Git/integdev_gpu_drv/open-iov
+REPO="$(cd "$(dirname "$0")/../../.." && pwd)"
 MODULE="${MODULE:-/tmp/opencode/wt-vdisp/kernel/vgsp.ko}"
 ARGS="${ARGS:-$HERE/params-vdisp.txt}"
-EVID=/home/rmcore/Git/integdev_gpu_drv/backups/evidence-20261122-vdisp
+EVID="${VGPU_EVID_DIR:-$REPO/backups/vdisp-win}"
 LOCK=/tmp/opencode/vgpu-live.lock
 PORT="${PORT:-8901}"
 VMEXEC=(sudo python3 "$REPO/scripts/vgpu_vm.py")

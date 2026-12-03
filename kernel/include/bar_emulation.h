@@ -38,6 +38,7 @@ struct nv_vgpu_bar_emul_ctx {
 
 int nv_vgpu_bar_emul_init(struct nv_vgpu_device *vgpu);
 void nv_vgpu_bar_emul_cleanup(struct nv_vgpu_device *vgpu);
+void nv_vgpu_vdisp_debugfs_fini(void);
 
 int nv_vgpu_bar_trap_register(struct nv_vgpu_device *vgpu, int bar_idx,
 			       u32 offset, u32 size);

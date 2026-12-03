@@ -69,6 +69,10 @@
  * start a TLB invalidate, then polls for bit31==0 (done). We auto-clear it.
  * The client RM reaches it through the GPU_VREG_* window (BAR0 + 0xB80000 +
  * 0x30B0) and the physical path pokes the plain 0x30B0 alias, so watch both. */
+#define GSP_EMU_REG_MMU_INVALIDATE_PDB		0x0030a0
+#define GSP_EMU_REG_MMU_INVALIDATE_UPPER_PDB	0x0030a4
+#define GSP_EMU_REG_MMU_INVALIDATE_PDB_WIN	(GSP_EMU_REG_FULL_PHYS_OFFSET + 0x0030a0)
+#define GSP_EMU_REG_MMU_INVALIDATE_UPPER_PDB_WIN (GSP_EMU_REG_FULL_PHYS_OFFSET + 0x0030a4)
 #define GSP_EMU_REG_MMU_INVALIDATE	0x0030b0
 #define GSP_EMU_MMU_INVALIDATE_TRIGGER	(1U << 31)
 #define GSP_EMU_REG_MMU_INVALIDATE_WIN	(GSP_EMU_REG_FULL_PHYS_OFFSET + 0x0030b0)

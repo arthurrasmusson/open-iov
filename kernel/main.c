@@ -33,6 +33,7 @@
 #include "nv-vgpu-vfio-interface.h"
 #include "gsp_phys_gpu.h"
 #include "gsp_phys_booter.h"
+#include "gsp_phys_verbatim.h"
 
 #define NV_VERSION_STRING "550.163.01"
 
@@ -47,6 +48,26 @@ static unsigned int gsp_fb_emul_mb;
 module_param_named(gsp_fb_emul_mb, gsp_fb_emul_mb, uint, 0644);
 MODULE_PARM_DESC(gsp_fb_emul_mb,
 		 "Override the emulated FB size in MiB (0 = use the mdev type's vram_mb)");
+
+/*
+ * vGPU identity override (r654m).  The stock guest driver derives its
+ * GRID/displayless capability word from the guest-visible PCI device and
+ * subsystem IDs: its class-DB filter keeps NVA083_GRID_DISPLAYLESS only when
+ * that word says "GRID vGPU".  The physical TU104BM (0x1ed3) is not in the
+ * GRID device table, so the guest deletes A083 and the virtual display HAL
+ * can never be selected.  Presenting a TU104 GRID-capable ID host-side is a
+ * pure PCI-config change and keeps the guest driver stock.
+ *
+ * 0 = keep the mdev type's IDs (legacy behaviour).
+ */
+static unsigned int vdisp_pci_dev;
+module_param_named(vdisp_pci_dev, vdisp_pci_dev, uint, 0644);
+MODULE_PARM_DESC(vdisp_pci_dev,
+		 "Override guest-visible PCI device ID (0 = use the mdev type's vdev_id)");
+static unsigned int vdisp_pci_subdev;
+module_param_named(vdisp_pci_subdev, vdisp_pci_subdev, uint, 0644);
+MODULE_PARM_DESC(vdisp_pci_subdev,
+		 "Override guest-visible PCI subsystem ID (0 = use the mdev type's pdev_id)");
 
 
 /* ============================================================
@@ -756,6 +777,8 @@ static void nv_vgpu_vfio_dev_close(struct vfio_device *vdev)
 
 	pr_info("vgsp: VFIO device close\n");
 
+	nv_vgpu_bar1_reset(vgpu);
+
 	/* Release eventfd trigger references wired via SET_IRQS; the next
 	 * opener re-wires its own. Prevents fd/ctx leaks across VM restarts. */
 	for (i = 0; i < NV_VGPU_MAX_IRQS; i++) {
@@ -811,11 +834,20 @@ static ssize_t nv_vgpu_vfio_dev_read(struct vfio_device *vdev, char __user *buf,
 		return count;
 	}
 
-	/* BAR1 region (VRAM): read from the emulated vidmem backing. */
+	/* BAR1 region (VRAM): read through BAR1 GMMU (or flat vidmem backing). */
 	if (pos >= (1ULL << 40) &&
 	    (u64)pos < (1ULL << 40) + vgpu->bars[1].size &&
 	    vgpu->bars[1].vaddr && count <= 8) {
 		u64 bar1_off = (u64)pos - (1ULL << 40);
+		u8 tmp[8] = { 0 };
+		int ret;
+
+		if (bar1_off + count > vgpu->bars[1].size)
+			return -EINVAL;
+
+		ret = nv_vgpu_bar1_read(vgpu, bar1_off, tmp, count);
+		if (ret)
+			return ret;
 
 		/*
 		 * r21 GL readback forensics: a CPU read of the low aperture
@@ -829,14 +861,13 @@ static ssize_t nv_vgpu_vfio_dev_read(struct vfio_device *vdev, char __user *buf,
 			u32 v = 0;
 
 			if (bar1_low_log < 512) {
-				memcpy(&v, vgpu->bars[1].vaddr + bar1_off,
-				       count > 4 ? 4 : count);
+				memcpy(&v, tmp, count > 4 ? 4 : count);
 				pr_info("vgsp: BAR1-READ off=0x%llx size=%zu val=0x%x\n",
 					bar1_off, count, v);
 				bar1_low_log++;
 			}
 		}
-		if (copy_to_user(buf, vgpu->bars[1].vaddr + bar1_off, count))
+		if (copy_to_user(buf, tmp, count))
 			return -EFAULT;
 		*ppos += count;
 		return count;
@@ -903,8 +934,11 @@ static ssize_t nv_vgpu_vfio_dev_write(struct vfio_device *vdev, const char __use
 					(u64)pos, count, v);
 				db_log++;
 			}
-			if (count == 4)
+			if (count == 4) {
 				gsp_sema_service_doorbell((u32)v);
+				if (gsp_phys_verbatim_active())
+					gsp_phys_verbatim_doorbell_note(vgpu, (u32)v);
+			}
 		} else if ((u64)pos == 0x88704 ||
 			   (gsp_sema_dbg && bar0_log < 64)) {
 			u64 v = 0;
@@ -922,25 +956,33 @@ static ssize_t nv_vgpu_vfio_dev_write(struct vfio_device *vdev, const char __use
 		return count;
 	}
 
-	/* BAR1 region (VRAM): same for the emulated vidmem backing. */
+	/* BAR1 region (VRAM): write through BAR1 GMMU (or flat vidmem backing). */
 	if (pos >= (1ULL << 40) &&
 	    (u64)pos < (1ULL << 40) + vgpu->bars[1].size &&
 	    vgpu->bars[1].vaddr && count <= 8) {
 		u64 bar1_off = (u64)pos - (1ULL << 40);
 		static u32 bar1_log;
+		u8 tmp[8] = { 0 };
+		int ret;
+
+		if (bar1_off + count > vgpu->bars[1].size)
+			return -EINVAL;
+		if (copy_from_user(tmp, buf, count))
+			return -EFAULT;
 
 		if (gsp_sema_dbg && bar1_log < 64) {
 			u64 v = 0;
 
-			memcpy(&v, buf, count);
+			memcpy(&v, tmp, count);
 
 			pr_info("vgsp: BAR1 write off=0x%llx size=%zu val=0x%llx\n",
 				bar1_off, count, v);
 			bar1_log++;
 		}
 
-		if (copy_from_user(vgpu->bars[1].vaddr + bar1_off, buf, count))
-			return -EFAULT;
+		ret = nv_vgpu_bar1_write(vgpu, bar1_off, tmp, count);
+		if (ret)
+			return ret;
 		/*
 		 * SESSION 154 r1506: the X screen (VA 0x120400000, 900 pages)
 		 * is the BAR1 FB shadow at 0x200000. Guest CPU writes into
@@ -956,8 +998,7 @@ static ssize_t nv_vgpu_vfio_dev_write(struct vfio_device *vdev, const char __use
 			    bar1_scr_log < 64u && count <= 8) {
 				u64 v = 0;
 
-				memcpy(&v, vgpu->bars[1].vaddr + bar1_off,
-				       count);
+				memcpy(&v, tmp, count);
 				pr_info("vgsp: BAR1-SCREEN-WRITE off=0x%llx size=%zu val=0x%llx (screen range 0x200000-0x584000)\n",
 					bar1_off, count, v);
 				bar1_scr_log++;
@@ -1362,31 +1403,11 @@ static int nv_vgpu_vfio_dev_mmap(struct vfio_device *vdev, struct vm_area_struct
 		return 0;
 	}
 
-	/* BAR1 region - VRAM (emulated vidmem buffer, per-page vmalloc_to_pfn) */
+	/* BAR1 region - VRAM (demand-paged BAR1 GMMU when bar1_mmu=1, else flat) */
 	region_base = VFIO_PCI_INDEX_TO_OFFSET(VFIO_PCI_BAR1_REGION_INDEX);
 	region_size = vgpu->bars[1].size;
-	if (offset >= region_base && offset < region_base + region_size) {
-		unsigned long vram_off = offset - region_base;
-		unsigned long pos;
-
-		if (!vgpu->bars[1].vaddr || region_size == 0)
-			return -ENODEV;
-		if (offset + size > region_base + region_size)
-			return -EINVAL;
-		/* vidmem buffer is vzalloc'd: physically non-contiguous pages, so
-		 * map one page at a time via vmalloc_to_pfn() (like BAR0 shadow).
-		 * Guest VRAM accesses hit our clean host-RAM backing, not the
-		 * host GPU's real BAR1. */
-		vm_flags_set(vma, VM_DONTEXPAND | VM_DONTDUMP);
-		vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
-		for (pos = 0; pos < size; pos += PAGE_SIZE) {
-			pfn = vmalloc_to_pfn(vgpu->bars[1].vaddr + vram_off + pos);
-			if (remap_pfn_range(vma, vma->vm_start + pos, pfn, PAGE_SIZE,
-					    vma->vm_page_prot))
-				return -EAGAIN;
-		}
-		return 0;
-	}
+	if (offset >= region_base && offset < region_base + region_size)
+		return nv_vgpu_bar1_mmap(vgpu, vma);
 
 	/* BAR2 region - emulated shadow (emulation-only) or real BAR (claim) */
 	region_base = VFIO_PCI_INDEX_TO_OFFSET(VFIO_PCI_BAR2_REGION_INDEX);
@@ -1641,6 +1662,7 @@ static void __exit nv_vgpu_exit(void)
 	g_vgpu_vfio_ops = NULL;
 
 	gsp_phys_boot_debugfs_fini();
+	nv_vgpu_vdisp_debugfs_fini();
 
 	if (mdev_owned) {
 		/*
@@ -1813,6 +1835,7 @@ static void nv_vgpu_device_cleanup_work(struct work_struct *work)
      * its per-mdev guest-RAM record, BEFORE the vgpu struct can be freed: a
      * stale pointer in the service's tables must never match a later device.
      */
+    gsp_phys_verbatim_vgpu_cleanup(vgpu);
     gsp_sema_service_vgpu_cleanup(vgpu);
     gsp_phys_guest_ram_vgpu_clear(vgpu);
 
@@ -1894,6 +1917,22 @@ static int nv_vgpu_config_space_init(struct nv_vgpu_device *vgpu, struct pci_dev
 			}
 		}
 	}
+
+	/*
+	 * Host-side vGPU identity override.  The guest driver's GRID gate is
+	 * driven by the device/subsystem IDs, not by any host RPC reply, so
+	 * this is the only host-side lever that makes the stock driver treat
+	 * the vGPU as a GRID-capable Turing part.
+	 */
+	if (vdisp_pci_dev) {
+		device_id = (u16)(vdisp_pci_dev & 0xFFFF);
+		subsys_vendor = 0x10de;
+	}
+	if (vdisp_pci_subdev)
+		subsys_device = (u16)(vdisp_pci_subdev & 0xFFFF);
+	if (vdisp_pci_dev || vdisp_pci_subdev)
+		nv_vgpu_info(vgpu, "vGPU identity override: device=0x%04x subsys=0x%04x:0x%04x",
+			     device_id, subsys_vendor, subsys_device);
 
 	/* PCI Header (offset 0x00-0x3F) */
 	cfg[0x00] = vendor_id & 0xff;

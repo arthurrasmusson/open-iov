@@ -16,7 +16,7 @@ TAG="${1:-c27}"
 MODULE="${2:-$REPO/kernel/vgsp.ko}"
 ARGV_FILE="${INSMOD_PARAMS:-$HERE/params-r1780.txt}"
 BACKUP="$REPO/backups/evidence-20261002-victory/r1780"
-DISK="${GUEST_DISK:-/home/rmcore/.local/libvf.io/kernel/linux.qcow2}"
+DISK="${GUEST_DISK:?set GUEST_DISK to the guest qcow2 image path}"
 MDEV_PARENT="0000:01:00.0"
 MDEV_TYPE="${MDEV_TYPE:-}"
 RAM_MB="${GUEST_RAM_MB:-12288}"
@@ -69,7 +69,6 @@ sleep 1
 
 # Always repair the guest root after a forced teardown (cheap when clean,
 # prevents the recurring "guest-agent exec EIO / kill init" corruption class).
-DISK="/home/rmcore/.local/libvf.io/kernel/linux.qcow2"
 if [ -f "$DISK" ]; then
     sudo modprobe nbd max_part=8 2>/dev/null || true
     sudo qemu-nbd --disconnect /dev/nbd0 >/dev/null 2>&1 || true
@@ -196,7 +195,7 @@ for i in $(seq 1 90); do
         # left low-memory rings untranslatable -> "zero-entry hold"), which
         # is what poisoned or stalled the X/GLX lane before GZDoom could
         # create its GL context. Two ranges cover the whole 12 GiB file.
-        LOW_SZ=$(printf '0x%x' $((3 * 1024 * 1024 * 1024)))
+        LOW_SZ=$(printf "0x%x" $((2 * 1024 * 1024 * 1024)))
         HIGH_SZ=$(printf '0x%x' $((RAM_MB * 1024 * 1024 - 3 * 1024 * 1024 * 1024)))
         sudo bash -c "echo '$U /dev/shm/vgpu-guest-ram 0x0 0x0 $LOW_SZ' > /sys/kernel/debug/vgsp/gsp-phys-guest-ram" 2>>"$LADDER_LOG" || true
         sudo bash -c "echo '$U /dev/shm/vgpu-guest-ram 0x100000000 $LOW_SZ $HIGH_SZ' > /sys/kernel/debug/vgsp/gsp-phys-guest-ram" 2>>"$LADDER_LOG" || true

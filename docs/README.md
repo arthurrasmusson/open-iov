@@ -188,6 +188,7 @@ Read in order if you are new. Jump directly if you know what you need.
 | 25a | [GPUBreach-class audit and threat model](05-operations/05-gpubreach-audit.md) | developers, auditors | 15 min |
 | 25b | [Real-render walls: Vulkan and Xorg on the emulated vGPU](04-implementation/04-real-render-walls.md) | developers, debuggers | 10 min |
 | 25c | [Final deliverable video: recording recipe and guest readiness](05-operations/07-final-video-recording.md) | developers, release engineers | 15 min |
+| 25d | [Host graphical.target and Looking Glass readiness (plan)](05-operations/08-graphical-target-looking-glass.md) — plan only; reboot requires human approval | developers, release engineers | 10 min |
 | 26 | [Engineering operations](eng-ops.md) — tool admission and workflows (Part I) plus live physical-backend operations (Part II) | maintainers, developers | 20 min |
 | 27 | [Hardware and software matrix](06-portability/hardware-software-matrix.md) | developers, integrators | 20 min |
 | 28 | [Developer onboarding and standards](07-developers/onboarding-and-standards.md) | contributors | 20 min |

@@ -343,6 +343,80 @@ MODULE_PARM_DESC(gsp_phys_gr_beef_rearm_ms,
 	"Run the proven extended re-arm (lane-enable + GPFIFO/TSG schedules + doorbell) once this many ms after a beef GL draw launch if the kick did not get its GPFIFO entry fetched (default 15; 0 = off)");
 
 /*
+ * r76n FECS-KICK-FETCHED: the r76n FE-STATE receipts separate the PBDMA
+ * fetch from the FECS context schedule. The working MME pack carriers show
+ * fe0=0x00020003 / grfifo=00000001 at +5 ms (context scheduled, FIFO
+ * empty); the first window-bearing block shows fe0=0x00000002 with
+ * grfifo=0x...1602 (context valid but NOT scheduled, FIFO full) while the
+ * PBDMA has already fetched the entry (USERD GP_GET advanced), so the
+ * existing beef kick's `!entry_fetched` guard suppresses the very doorbell
+ * that schedules the context. The PBDMA fetch and the FE context load are
+ * independent: fetched does not mean executing. Ring the work-submit
+ * doorbell (no preempt, bounded) while the entry is fetched and the
+ * release is still unset. Default on; A/B with 0 restores the old
+ * fetched-entry silence.
+ */
+static bool gsp_phys_gr_beef_kick_fetched = true;
+module_param_named(sema_gl_beef_kick_fetched,
+		   gsp_phys_gr_beef_kick_fetched, bool, 0644);
+MODULE_PARM_DESC(sema_gl_beef_kick_fetched,
+	"Re-ring the work-submit doorbell for a beef GL draw whose GPFIFO entry is already PBDMA-fetched but whose release is unset (the FECS may still need the schedule kick; default 1)");
+
+/*
+ * r76o 3D-class liveness A/B (gsp_phys_rmcall_gr_sem_3d; default 0). After
+ * the stage-4 compute warm-sem release succeeds, submit the SAME ten-word
+ * release block a second time bound to TURING_A (0xc597) on subchannel 0 -
+ * the exact class/subchannel pair every forwarded 3D window starts with,
+ * with no window payload. A retire proves the FE can decode 3D-class
+ * methods on the ladder channel (so the wall is the window payload); a
+ * timeout proves the 3D class context/schedule itself is the wall. Pure
+ * diagnostic: it does not gate stage 4 and never touches the context image.
+ */
+static bool gsp_phys_rmcall_gr_sem_3d;
+module_param_named(gsp_phys_rmcall_gr_sem_3d, gsp_phys_rmcall_gr_sem_3d,
+		   bool, 0644);
+MODULE_PARM_DESC(gsp_phys_rmcall_gr_sem_3d,
+	"After the stage-4 compute warm-sem succeeds, run one minimal TURING_A (0xc597) subchannel-0 release on the ladder channel to prove 3D-class FE decode (default 0)");
+
+/*
+ * r76o block-size sweep (debugfs gsp-phys-gr-sized). The minimal 3D-class
+ * release (11 words) retires on the ladder channel while every
+ * window-bearing block (300-1900 words) times out, so the discriminating
+ * variable may simply be the block size the lane can deliver. The trigger
+ * writes one 3D-class release padded with N NO_OPERATION pairs and reports
+ * whether it retired; no guest window, no emission change.
+ */
+static u32 gsp_phys_gr_sized_noops;
+static bool gsp_phys_gr_sized_mode;
+
+/*
+ * r76o raw method injection (debugfs gsp-phys-gr-raw): the engine-side
+ * bisect. A write carries a whitespace-separated list of hex dwords that
+ * are replayed verbatim after SET_OBJECT TURING_A (0xc597) on subchannel 0
+ * with the module release tail appended, all inside one probe-page block.
+ * A trailing END_PB_SEGMENT is stripped so the appended release always
+ * runs. This lets a recorded window/prelude be replayed and bisected
+ * method-family by method-family in seconds, with no guest and no stall in
+ * the forwarded request path.
+ */
+static u32 *gsp_phys_gr_raw_blob;
+static u32 gsp_phys_gr_raw_words;
+static bool gsp_phys_gr_raw_mode;
+
+/*
+ * r139 host-only PB-fetch A/B: publish the raw/sized probe block on the
+ * ladder's own pushbuffer arena (VA_PB) instead of the dedicated probe page.
+ * The probe page is outside the arena, so it exercises only the
+ * entry-reload path; the arena lets the stale-fetch continuation be measured
+ * and the PB-FETCH-RESET product path validated without a guest. Default 0
+ * keeps every existing probe byte-identical.
+ */
+static bool gsp_phys_gr_probe_arena;
+module_param_named(sema_gl_probe_arena, gsp_phys_gr_probe_arena, bool, 0644);
+MODULE_PARM_DESC(sema_gl_probe_arena,
+	"Publish gsp-phys-gr-raw/sized probe blocks on the ladder PB arena (VA_PB) for the host-only PB-fetch A/B (default 0)");
+
+/*
  * r75: mirror the known-good VTG image into the win0 program shadow on the
  * GL draw ring. The +0x900 SPH author runs after the shadow copy and the
  * QMD entry (+0xb00) lies inside that image's SASS; without the mirror the
@@ -370,13 +444,81 @@ module_param_named(gsp_phys_gr_shadow_vtg_ddx, gsp_phys_gr_shadow_vtg_ddx,
 MODULE_PARM_DESC(gsp_phys_gr_shadow_vtg_ddx,
 	"Mirror the VTG image into the win0 program shadow on the X/DDX lane (0x1000013/0xbfef00xx) too (default 0 = GL ring only)");
 
+/*
+ * r116: client-VS entry admission.
+ *
+ * The in-game GZDoom draw delivers the client's own TURING VTG upload
+ * (SHADER_TYPE=1, first word 000a0881) exactly at the QMD program entry
+ * VA, while the X/GLX pre-game windows carry no upload at that entry.
+ * That content signature drives two deterministic rules:
+ *
+ *  - sema_gl_shadow_vtg_client: when the client's upload covers the QMD
+ *    entry, keep the client image in the win0 shadow instead of
+ *    overwriting it with the built-in 1408 B known-good image (whose
+ *    attribute map can exceed the window's stream and raise SM
+ *    Out-Of-Range-Register).
+ *  - sema_gl_draw_iab_entry: spend the synthetic DRAW_IAB only on a
+ *    window whose QMD entry carries the client's own VS image, so the
+ *    per-boot budget is not consumed by the pre-game X windows and the
+ *    in-game draw is admitted deterministically.
+ *
+ * Both default 0 (historical behaviour).
+ */
+static bool gsp_phys_gr_shadow_vtg_client;
+module_param_named(sema_gl_shadow_vtg_client, gsp_phys_gr_shadow_vtg_client,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_shadow_vtg_client,
+	"Keep the client's own VTG upload at the QMD program entry in the win0 shadow instead of mirroring the built-in known-good image when the upload covers the entry (default 0)");
+static bool gsp_phys_gr_mme_draw_iab_entry;
+module_param_named(sema_gl_draw_iab_entry, gsp_phys_gr_mme_draw_iab_entry,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_draw_iab_entry,
+	"Emit the synthetic DRAW_IAB only on a 3D window whose QMD program entry carries the client's own VTG upload (fixed admission rule; default 0)");
+
+/*
+ * True when an inline record delivers a VTG-typed (SPH SHADER_TYPE=1)
+ * image that covers `entry` (a guest VA). Used by the two admission rules
+ * above; refuses zero/degenerate records.
+ */
+static inline bool gsp_phys_gr_inl_entry_vs(const struct gsp_phys_gr_submit *req,
+					    u64 entry)
+{
+	u32 i;
+
+	if (!req || !req->inl || !entry)
+		return false;
+	for (i = 0; i < req->n_inl; i++) {
+		const struct gsp_phys_gr_inline *inl = &req->inl[i];
+		u64 off;
+
+		if (inl->len < 16u || entry < inl->dst_va ||
+		    entry + 16u > inl->dst_va + inl->len)
+			continue;
+		off = entry - inl->dst_va;
+		if (off + 4u > inl->len)
+			continue;
+		if ((get_unaligned_le32(inl->data + off) & 0x1fu) == 1u)
+			return true;
+	}
+	return false;
+}
+
 static u32 gsp_phys_gr_ro_h;	/* handle of the current read-only streak */
 static u32 gsp_phys_gr_ro_n;	/* consecutive zero-write launches on it */
 static u32 gsp_phys_gr_ro_fast_log;
 
 static inline bool gsp_phys_gr_ro_family(u32 h)
 {
-	return h == 0x1000013u || (h & 0xffff0000u) == 0xbfef0000u;
+	/*
+	 * 0x1000014 is the DDX's 3D-replay lane. It carries the same
+	 * tracker/MME kick class as 0x1000013/0xbfef and, when submitted,
+	 * holds the single-inflight GR slot for the full 15 s ladder while
+	 * the direct-GL beef lane waits behind it (measured 2026-11-29:
+	 * glxgears 0.09-0.27 FPS with the DDX 0x1000014 launches inserted
+	 * between every GL window). Treat it as the same skip family.
+	 */
+	return h == 0x1000013u || h == 0x1000014u ||
+	       (h & 0xffff0000u) == 0xbfef0000u;
 }
 
 /* r1795: the GL draw ring (beef lane) shares the ladder channel/ring. */
@@ -2193,12 +2335,28 @@ module_param_named(sema_gl_rel_flush_disable,
 MODULE_PARM_DESC(sema_gl_rel_flush_disable,
 	"Emit the 3D window release tail with FLUSH_DISABLE set (client bit 2) so the module completion semaphore is not held by the FE world-pipeline flush (default 1; 0 = legacy 0x10100000 release word)");
 
+static bool gsp_phys_rmcall_gr_rel_report_only;
+module_param_named(sema_gl_rel_report_only,
+		   gsp_phys_rmcall_gr_rel_report_only, bool, 0644);
+MODULE_PARM_DESC(sema_gl_rel_report_only,
+	"Emit the 3D window release tail as REPORT_ONLY so it writes the module witness without waiting for the draw pipeline (default 0; A/B only - r77 measured the FE latch unchanged)");
+
 static u32 gsp_phys_rmcall_gr_3d_release_d(void)
 {
 	u32 d = GSP_PHYS_RMCALL_GR_SEM_RELEASE_D;
 
 	if (READ_ONCE(gsp_phys_rmcall_gr_rel_flush_disable))
 		d |= 0x4u;	/* NVC597_SET_REPORT_SEMAPHORE_D_FLUSH_DISABLE */
+	/*
+	 * r77: the module release is a completion witness, not a draw
+	 * barrier. A classic RELEASE waits for the pipeline's preceding
+	 * reads/writes; the r77 warm draw parked exactly there with the
+	 * client's FE semaphore state (op=4) while the MME was idle. A
+	 * REPORT_ONLY write cannot be held by the pipeline and still lands
+	 * the payload the host polls.
+	 */
+	if (READ_ONCE(gsp_phys_rmcall_gr_rel_report_only))
+		d = (d & ~0x3u) | 0x2u;	/* REPORT_ONLY */
 	return d;
 }
 
@@ -4681,6 +4839,8 @@ static struct gsp_phys_fault_note
 	gsp_phys_nocat_notes[GSP_PHYS_FAULT_NOTE_MAX];
 static u32 gsp_phys_nocat_note_next;
 static u32 gsp_phys_fault_epoch;
+static u32 gsp_phys_fault_last_chid;
+static u32 gsp_phys_fault_last_type;
 static u32 gsp_phys_fault_submit_epoch;
 static u64 gsp_phys_fault_seen;
 static u64 gsp_phys_fault_stale;
@@ -4948,8 +5108,9 @@ static u32 gsp_phys_ring_distance(u32 from, u32 to, u32 count)
  * with a rate-limited log; a malformed header stays unlinked (the caller
  * keeps polling until its own timeout). Read-only.
  */
-static int gsp_phys_status_queue_link(struct gsp_phys_status_queue *sq,
-				      const struct gsp_phys_boot_chunk *q)
+static int gsp_phys_status_queue_link_ex(struct gsp_phys_status_queue *sq,
+					 const struct gsp_phys_boot_chunk *q,
+					 bool quiet)
 {
 	const struct gsp_phys_msgq_tx_header *tx;
 	u32 version, size, msg_size, msg_count, wp, rx_hdr_off, entry_off;
@@ -4987,19 +5148,28 @@ static int gsp_phys_status_queue_link(struct gsp_phys_status_queue *sq,
 		sq->read_ptr = boot_stage.status_read_ptr;
 		sq->last_wp = wp;
 		sq->last_wp_logged = wp;
-		pr_info("vgsp-boot: status queue TX header linked (host read-only): size=0x%x msgSize=%u msgCount=%u flags=0x%x rxHdrOff=0x%x entryOff=0x%x writePtr slot=%u (%s from slot %u)\n",
-			size, msg_size, msg_count,
-			le32_to_cpu(READ_ONCE(tx->flags)), rx_hdr_off, entry_off,
-			wp, sq->read_ptr == 0 ? "initial, scanning" : "resuming",
-			sq->read_ptr);
+		if (!quiet)
+			pr_info("vgsp-boot: status queue TX header linked (host read-only): size=0x%x msgSize=%u msgCount=%u flags=0x%x rxHdrOff=0x%x entryOff=0x%x writePtr slot=%u (%s from slot %u)\n",
+				size, msg_size, msg_count,
+				le32_to_cpu(READ_ONCE(tx->flags)), rx_hdr_off,
+				entry_off, wp,
+				sq->read_ptr == 0 ? "initial, scanning" :
+						    "resuming",
+				sq->read_ptr);
 		return 0;
 	}
-	if (wp != sq->last_wp_logged) {
+	if (!quiet && wp != sq->last_wp_logged) {
 		pr_info("vgsp-boot: status queue writePtr=%u but TX header not linked yet (version=%u size=0x%x msgSize=%u msgCount=%u)\n",
 			wp, version, size, msg_size, msg_count);
 		sq->last_wp_logged = wp;
 	}
 	return -EAGAIN;
+}
+
+static int gsp_phys_status_queue_link(struct gsp_phys_status_queue *sq,
+				      const struct gsp_phys_boot_chunk *q)
+{
+	return gsp_phys_status_queue_link_ex(sq, q, false);
 }
 
 /*
@@ -5445,6 +5615,24 @@ static u64 gsp_phys_gr_last_push_va;
  */
 static u64 gsp_phys_gr_last_pb_dma;
 
+/*
+ * r76k2 WALKED-RELEASE: a LOAD-ONLY packed-MME program carrier (or a
+ * window-drop carrier) emits the pack plus a host release tail, but the
+ * engine can walk the whole block without writing the release semaphore
+ * (the measured r76k2 carrier fetched to block end, promoted live_gen on
+ * GP_GET, then held the single-inflight lane for the full 60 s ladder).
+ * The carrier has no client draw and no client-visible output, so once
+ * the PBDMA has fetched to the block end the host may author the release
+ * word it already owns and let the normal poll break retire the launch.
+ * Default 1; A/B with 0 restores the legacy wait.
+ */
+static bool gsp_phys_gr_last_nodraw;
+static bool gsp_phys_rmcall_gr_walked_release = true;
+module_param_named(sema_gl_gr_walked_release,
+		   gsp_phys_rmcall_gr_walked_release, bool, 0644);
+MODULE_PARM_DESC(sema_gl_gr_walked_release,
+	 "Author the host-owned release word of a no-draw MME pack carrier once the PBDMA fetched to block end (default 1; 0 = legacy wait)");
+
 static const char *gsp_phys_pbdma_type_name(u32 t)
 {
 	static const char *names[8] = { "SSDM", "INC", "STORE_SDM", "NON_INC",
@@ -5465,7 +5653,7 @@ static const char *gsp_phys_pbdma_type_name(u32 t)
  */
 static void gsp_phys_mme_regs_log(void __iomem *bar0, const char *tag)
 {
-	u32 esr, info, info2, info3, info4, trapped;
+	u32 esr, info, info2, info3, info4, trapped, macst;
 
 	if (!bar0)
 		return;
@@ -5476,10 +5664,22 @@ static void gsp_phys_mme_regs_log(void __iomem *bar0, const char *tag)
 	info3 = ioread32(bar0 + 0x004044a8u);
 	info4 = ioread32(bar0 + 0x004044acu);
 	trapped = ioread32(bar0 + 0x00400704u);
-	pr_warn("vgsp-gr: MME-REGS %s esr=%08x(pc_valid=%u illegal=%u miss=%u extra=%u) pc=%u macro_addr=0x%x ir=%08x,%08x,%08x trapped=%08x\n",
+	/*
+	 * r76m: NV_PGRAPH_PRI_MME_MACRO_STATUS (0x4044b4) is the
+	 * authoritative stuck-vs-idle witness: PC 11:0, MACRO 19:12,
+	 * RUNNING 20. A macro that has returned leaves PC at its
+	 * post-completion fetch pointer with RUNNING=0; a macro parked on
+	 * an empty LOAD0 keeps RUNNING=1. The slot-58 PC (2793 words) is
+	 * the post-completion pointer of slot 57's end_next, so only this
+	 * bit can tell the two apart.
+	 */
+	macst = ioread32(bar0 + 0x004044b4u);
+	pr_warn("vgsp-gr: MME-REGS %s esr=%08x(pc_valid=%u illegal=%u miss=%u extra=%u) pc=%u macro_addr=0x%x ir=%08x,%08x,%08x trapped=%08x macst=%08x(mpc=%u mac=0x%x run=%u)\n",
 		tag, esr, (info >> 28) & 1u, (esr >> 2) & 1u,
 		(esr >> 0) & 1u, (esr >> 1) & 1u, info & 0xfffu,
-		(info >> 12) & 0xffu, info2, info3, info4, trapped);
+		(info >> 12) & 0xffu, info2, info3, info4, trapped,
+		macst, macst & 0xfffu, (macst >> 12) & 0xffu,
+		(macst >> 20) & 1u);
 }
 
 /*
@@ -5503,8 +5703,19 @@ static void gsp_phys_mme_regs_log(void __iomem *bar0, const char *tag)
  */
 static void gsp_phys_mme_iram_read3(void __iomem *bar0, u32 a, u32 out[3])
 {
-	u32 i;
+	u32 i, dbg;
 
+	/*
+	 * r82: NV_PGRAPH_PRI_MME_DEBUG.ENABLE (bit 1) STOPS the macro
+	 * engine. The readback handshake below needs the port enabled, but
+	 * leaving ENABLE set after the fetch wedges the next macro CALL:
+	 * the FE method FIFO fills and never drains, so the release tail is
+	 * never written (MME_STATUS CPU_SADDR/CPU_UPPER read STALLED with no
+	 * wait bits, STATUS_MACRO RUNNING=0). Host-only raw proof on the
+	 * ladder arm: the known-good golden-slot0 + CALL(0) stream RETIRES
+	 * with ENABLE=0, times out with ENABLE=1, and RETIRES again after
+	 * clearing it. Always disable the debug port before returning.
+	 */
 	iowrite32(0x2u, bar0 + 0x004044d0u);	/* ENABLE */
 	iowrite32(((a & 0xfffu) << 15) | 6u, bar0 + 0x004044d0u);
 	for (i = 0; i < 1000u; i++) {
@@ -5515,6 +5726,18 @@ static void gsp_phys_mme_iram_read3(void __iomem *bar0, u32 a, u32 out[3])
 	out[0] = ioread32(bar0 + 0x004044acu);
 	out[1] = ioread32(bar0 + 0x004044a8u);
 	out[2] = ioread32(bar0 + 0x0040449cu);
+	dbg = ioread32(bar0 + 0x004044d0u);
+	iowrite32(0u, bar0 + 0x004044d0u);
+	{
+		static u32 off_log;
+
+		if (off_log < 4u) {
+			off_log++;
+			pr_info("vgsp-gr: MME-DBG-OFF after IRAM read pc=0x%x dbg=%08x->%08x\n",
+				a & 0xfffu, dbg,
+				ioread32(bar0 + 0x004044d0u));
+		}
+	}
 }
 
 /*
@@ -5746,16 +5969,55 @@ static void gsp_phys_ds_image_census(const char *tag, u32 h_object,
  * the vertex-stream FORMAT/ADDRESS methods (0x1c00..0x1c38), the viewport, the
  * BEGIN/END draw pair, and the emitted vertex-array start/count.
  */
-static void gsp_phys_draw_state_log(void __iomem *bar0, u32 h_object,
-				    u64 push_va)
+/*
+ * r154: read the same DRAW-STATE shadow census after a verbatim 3D window
+ * replay, not only after the synthetic DRAW_IAB carrier. This is the
+ * engine's own view of the colour target, stream formats/sizes, viewport,
+ * BEGIN/END and (0x1160..) vertex attribute state the class actually
+ * consumed; it discriminates "client data is sane but the emitted state
+ * never reached the class" from "the class saw the state and the draw is
+ * still degenerate". Bounded to 4 launches per boot by the callee.
+ */
+static bool gsp_phys_rmcall_gr_draw_state;
+module_param_named(sema_gl_draw_state, gsp_phys_rmcall_gr_draw_state,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_draw_state,
+	"Read the C597 method-shadow DRAW-STATE census after verbatim 3D window replays (default 0; host-only diagnostic, 4/boot)");
+static void gsp_phys_draw_state_log_at(void __iomem *bar0, u32 h_object,
+				       u64 push_va, const char *when)
 {
 	static u32 draw_state_n;
+	struct gsp_phys_boot_chunk *inst_c =
+		&boot_stage.rmcall_chunks[GSP_PHYS_RMCALL_BUF_INSTANCE];
+	u64 ladder_ctx = 0;
+	u32 cur, new;
 
-	if (!bar0 || draw_state_n >= 4u)
+	if (!bar0 || draw_state_n >= 24u)
 		return;
 	draw_state_n++;
-	pr_info("vgsp-draw: DRAW-STATE h=0x%x push=0x%llx RT0=%08x/%08x/%08x/%08x/%08x RT1=%08x/%08x/%08x/%08x/%08x\n",
-		h_object, (unsigned long long)push_va,
+	cur = ioread32(bar0 + 0x00409b00u);
+	new = ioread32(bar0 + 0x00409b04u);
+	if (inst_c->pages) {
+		const __le32 *iv =
+			(const __le32 *)gsp_phys_chunk_page_va(inst_c, 0);
+
+		ladder_ctx = ((u64)(le32_to_cpu(iv[133]) & 0xffu) << 32) |
+			     (le32_to_cpu(iv[132]) & 0xfffff000u);
+	}
+	/*
+	 * r162: the C597 shadow read port serves the context the FECS has
+	 * current. In the guest case the forwarded replay retires and the
+	 * GSP-RM can switch the FE back to the guest's own channel before
+	 * the post-OK census runs, so that census reads the guest's stale
+	 * shadow (1024x768/0xcf). Log the live context at every census and
+	 * also sample at the retire edge (when=retire), while the replay
+	 * context is still the one the engine just used.
+	 */
+	pr_info("vgsp-draw: DRAW-STATE-CTX when=%s h=0x%x push=0x%llx cur=%08x new=%08x ladder_ctx=0x%llx\n",
+		when, h_object, (unsigned long long)push_va, cur, new,
+		(unsigned long long)ladder_ctx);
+	pr_info("vgsp-draw: DRAW-STATE when=%s h=0x%x push=0x%llx RT0=%08x/%08x/%08x/%08x/%08x RT1=%08x/%08x/%08x/%08x/%08x\n",
+		when, h_object, (unsigned long long)push_va,
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0800u),
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0804u),
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0808u),
@@ -5766,8 +6028,8 @@ static void gsp_phys_draw_state_log(void __iomem *bar0, u32 h_object,
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0848u),
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x084cu),
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0850u));
-	pr_info("vgsp-draw: DRAW-STATE h=0x%x VS0=%08x/%08x/%08x/%08x VS1=%08x/%08x/%08x VS3=%08x/%08x/%08x VP0=%08x/%08x/%08x/%08x DRAW=%08x/%08x VA=%08x/%08x\n",
-		h_object,
+	pr_info("vgsp-draw: DRAW-STATE when=%s h=0x%x VS0=%08x/%08x/%08x/%08x VS1=%08x/%08x/%08x VS3=%08x/%08x/%08x VP0=%08x/%08x/%08x/%08x DRAW=%08x/%08x VA=%08x/%08x\n",
+		when, h_object,
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x1c00u),
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x1c04u),
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x1c08u),
@@ -5786,8 +6048,8 @@ static void gsp_phys_draw_state_log(void __iomem *bar0, u32 h_object,
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0274u),
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0d74u),
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0d78u));
-	pr_info("vgsp-draw: DRAW-STATE h=0x%x SZ0=%08x/%08x SZ1=%08x/%08x SZ3=%08x/%08x ATTR0=%08x/%08x/%08x/%08x\n",
-		h_object,
+	pr_info("vgsp-draw: DRAW-STATE when=%s h=0x%x SZ0=%08x/%08x SZ1=%08x/%08x SZ3=%08x/%08x ATTR0=%08x/%08x/%08x/%08x CTL114=%08x CTL124=%08x\n",
+		when, h_object,
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0600u),
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0604u),
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0608u),
@@ -5797,7 +6059,54 @@ static void gsp_phys_draw_state_log(void __iomem *bar0, u32 h_object,
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x1160u),
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x1164u),
 		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x1170u),
-		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x1174u));
+		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x1174u),
+		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0114u),
+		gsp_phys_mme_shadow_read(bar0, 0xc597u, 0x0124u));
+}
+
+/*
+ * r162c: BAR1 witness for the A080 display alias. The world windows bind
+ * RT0/RT1 to the display surface's engine alias (0x4000000-range), whose
+ * PTEs name emulated-VRAM pages (BAR1 0x200000..), not guest RAM, so the
+ * GUEST-WIT (guest HPAs) can never see a world store. Fingerprint the
+ * target range at submit and at retire: nonzero bytes/hash and the first
+ * nonzero word prove whether this launch stored into the display target.
+ * Diagnostic-only: gated by sema_gl_rt_wit and bounded per boot.
+ */
+static void gsp_phys_gr_rt_wit_capture(const u32 *w, u32 n,
+				       const struct gsp_phys_gr_submit *req);
+static void gsp_phys_gr_rt_wit_report(const char *when, u64 push_va);
+static bool gsp_phys_gr_win_world_draw(const u32 *w, u32 n, u32 *off_out);
+/*
+ * r166 Phase F: sentinel/any-change witness. The RT-WIT nonzero count (and
+ * even its full-content hash) cannot see a client BLACK clear/store into an
+ * already-black target: pre and post are both all-zero. The sentinel fills
+ * the bound RT0 display target (and the tracked 1280x720 fmt 0xca scene FBO
+ * when bound) with a known non-black pattern before the launch, then at
+ * retire counts how many bytes differ from that pattern. Any difference
+ * proves the client stored; a return to all-black proves a client black
+ * clear/store executed. Gated by sema_gl_rt_sentinel, bounded per boot.
+ */
+static void gsp_phys_gr_sentinel_capture(const u32 *w, u32 n,
+					 const struct gsp_phys_gr_submit *req);
+static void gsp_phys_gr_sentinel_report(const char *when, u64 push_va);
+static bool gsp_phys_gr_rt_bind_read(const u32 *win, u32 n, u32 off,
+				     u64 *va, u32 *w, u32 *h, u32 *fmt);
+/*
+ * r168: RT page-identity witness and the dropped-window sentinel receipt
+ * (defined with the sentinel below).
+ */
+static void gsp_phys_gr_rt_identity(const u32 *w, u32 n,
+				    const struct gsp_phys_gr_submit *req,
+				    bool emitted);
+static void gsp_phys_gr_sentinel_skip_dropped(const u32 *w, u32 n,
+				const struct gsp_phys_gr_submit *req,
+				const char *why);
+
+static void gsp_phys_draw_state_log(void __iomem *bar0, u32 h_object,
+				    u64 push_va)
+{
+	gsp_phys_draw_state_log_at(bar0, h_object, push_va, "post");
 }
 
 /*
@@ -5937,15 +6246,96 @@ module_param_named(sema_gl_grfifo_resync, gsp_phys_rmcall_gr_fifo_resync,
 MODULE_PARM_DESC(sema_gl_grfifo_resync,
 	"Pulse GRFIFO_CONTROL access disabled->enabled before a 3D window launch so a FIFO left with mismatched read/write credit by a context switch restarts clean (default 0; diagnostic A/B)");
 
+/*
+ * r76r FE-DRAIN / HARD-RESET (the r76q3 wall).
+ *
+ * The 650-word window retires its release semaphore but leaves
+ * NV_PGRAPH_GRFIFO_STATUS (0x400504) at 0x07071602 (low byte 2, count 22,
+ * FULL) and every later launch's doorbell is never fetched. The ground
+ * truth sampler (tools/gr-regs, live CUDA, 2026-11-30) shows the settled
+ * class is low byte 1 with a moving 0xNNNN counter; the byte-2 state is a
+ * normal transient that drains in ~2 ms. A permanently stuck 0x...1602 is
+ * therefore a FIFO that stopped consuming, not a busy engine.
+ *
+ * Two bounded actions before a 3D launch:
+ *  - drain: wait up to sema_gl_win_drain_ms for the low byte to return to
+ *    1 (default 0 = no wait; campaign A/B 1500);
+ *  - hard: when the wait expires (or the FIFO is still byte-2 at entry),
+ *    repeat the RM's own GR-init idiom (nvkm gf100_gr_init/reset): clear
+ *    BOTH GRFIFO_CONTROL access bits, then re-enable ACCESS|SEMAPHORE
+ *    (0x00010001). The r76q3 resync only toggled ACCESS/bit0 and left the
+ *    semaphore path untouched; the full clear is the untried variant.
+ * Both are gated by the single-inflight lane (no other launch is active)
+ * and bounded, so a genuinely dead FE costs one wait plus a few reads.
+ */
+static u32 gsp_phys_rmcall_gr_win_drain_ms;
+module_param_named(sema_gl_win_drain_ms, gsp_phys_rmcall_gr_win_drain_ms,
+		   uint, 0644);
+MODULE_PARM_DESC(sema_gl_win_drain_ms,
+	"Before a 3D window launch, wait up to this many ms for GRFIFO_STATUS (0x400504) low byte 1 (settled class) before publishing; 0 = no wait");
+static bool gsp_phys_rmcall_gr_fifo_hard;
+module_param_named(sema_gl_grfifo_hard, gsp_phys_rmcall_gr_fifo_hard,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_grfifo_hard,
+	"When the FE FIFO is not settled, clear both GRFIFO_CONTROL access bits and re-enable ACCESS|SEMAPHORE (0x00010001) before the launch (default 0; the r76q3 pulse only toggled bit0)");
+
 static void gsp_phys_gr_fifo_resync_locked(void __iomem *bar0, u32 h_object,
 					   u64 push_va)
 {
-	u32 ctl, before, after;
+	u32 ctl, before, after, busy_before;
+	u32 wait_ms = READ_ONCE(gsp_phys_rmcall_gr_win_drain_ms);
+	bool hard = READ_ONCE(gsp_phys_rmcall_gr_fifo_hard);
+	bool resync = READ_ONCE(gsp_phys_rmcall_gr_fifo_resync);
 
-	if (!bar0 || !READ_ONCE(gsp_phys_rmcall_gr_fifo_resync))
+	if (!bar0 || (!wait_ms && !hard && !resync))
 		return;
 	ctl = ioread32(bar0 + 0x00400500u);
 	before = ioread32(bar0 + 0x00400504u);
+	busy_before = ioread32(bar0 + 0x0040060cu);
+	/*
+	 * r76r drain witness: 0x40060c bit0 is the GR busy flag
+	 * (nvkm gf100_gr_wait_idle). When the engine is not busy but the
+	 * FIFO still reads byte 2 there is nothing left to wait for: the
+	 * FIFO is stopped, not draining.
+	 */
+	if (wait_ms && (before & 0xffu) != 1u) {
+		u32 waited = 0;
+
+		while (waited < wait_ms) {
+			usleep_range(1000, 2000);
+			waited++;
+			after = ioread32(bar0 + 0x00400504u);
+			if ((after & 0xffu) == 1u)
+				break;
+			if (!(ioread32(bar0 + 0x0040060cu) & 1u) && waited >= 4u)
+				break;
+		}
+		after = ioread32(bar0 + 0x00400504u);
+		pr_info("vgsp-gr: GRFIFO-DRAIN h=0x%x push=0x%llx grf %08x->%08x waited=%ums busy=%u\n",
+			h_object, (unsigned long long)push_va, before, after,
+			waited, busy_before & 1u);
+		before = after;
+	}
+	if (hard && (before & 0xffu) != 1u) {
+		/*
+		 * Full GRFIFO_CONTROL clear (both ACCESS and
+		 * SEMAPHORE_ACCESS) then the init value. This is the
+		 * nvkm gf100_gr_reset/init idiom; the r76q3 code only
+		 * cleared bit0.
+		 */
+		iowrite32(0u, bar0 + 0x00400500u);
+		udelay(50);
+		iowrite32(0x00010001u, bar0 + 0x00400500u);
+		udelay(50);
+		after = ioread32(bar0 + 0x00400504u);
+		pr_info("vgsp-gr: GRFIFO-HARD h=0x%x push=0x%llx ctl=%08x grf %08x->%08x busy=%u\n",
+			h_object, (unsigned long long)push_va, ctl, before,
+			after, busy_before & 1u);
+		before = after;
+	}
+	if (!resync)
+		return;
+	/* The proven r1803 pulse (kept for the A/B record). */
 	iowrite32(ctl & ~0x00000001u, bar0 + 0x00400500u);
 	udelay(5);
 	iowrite32(ctl | 0x00000001u, bar0 + 0x00400500u);
@@ -5960,7 +6350,7 @@ static void gsp_phys_fe_state_log(void __iomem *bar0, const char *tag,
 {
 	u32 grfctl, gf, fecs0, fecs0b, ifctl, fecs1, idle, curctx, newctx;
 	u32 femthd, fedec0, fedata0, sema, semb, semc, semd, semr, fego;
-	u32 intren, route, mmemac;
+	u32 intren, route, mmemac, seto0, seto2, fex0, fex1, fex2, fex3;
 
 	if (!bar0 || !READ_ONCE(gsp_phys_gr_fe_state_probe))
 		return;
@@ -5985,18 +6375,72 @@ static void gsp_phys_fe_state_log(void __iomem *bar0, const char *tag,
 	intren = ioread32(bar0 + 0x0040013cu);
 	route = ioread32(bar0 + 0x00400140u);
 	mmemac = ioread32(bar0 + 0x004044b4u);
-	pr_info("vgsp-gr: FE-STATE %s h=0x%x grfctl=%08x grf=%08x fecs0=%08x(fe_preempt=%u) fecs0b=%08x ifctl=%08x fecs1=%08x idle=%08x ctx=%08x/%08x femthd=%08x(subch=%u veid=%u wfi=%u) fedec0=%08x(mthd=%03x fsm=%u vld=%u) fedata0=%08x sema/b/c/d/r=%08x/%08x/%08x/%08x/p%08x loc=%u op=%u go=%08x intren=%08x route=%08x mme=%08x(mpc=%u mac=%03x run=%u)\n",
+	/*
+	 * r80h: FE_SETOBJ_STATE(0)/(2) and FE_DECODE_STATE_EX(0..3) name the
+	 * last class-object method the FE processed and the MME-generated
+	 * method witness. Together with DECODE_STATE they attribute a park
+	 * to the method that was current when the FE stopped consuming
+	 * (the slot-58 pc alone does not say whether the FE or the MME is
+	 * the blocked side).
+	 */
+	seto0 = ioread32(bar0 + 0x0040a600u);
+	seto2 = ioread32(bar0 + 0x0040a608u);
+	fex0 = ioread32(bar0 + 0x0040a630u);
+	fex1 = ioread32(bar0 + 0x0040a634u);
+	fex2 = ioread32(bar0 + 0x0040a638u);
+	fex3 = ioread32(bar0 + 0x0040a63cu);
+	pr_info("vgsp-gr: FE-STATE %s h=0x%x grfctl=%08x grf=%08x fecs0=%08x(fe_preempt=%u) fecs0b=%08x ifctl=%08x fecs1=%08x idle=%08x ctx=%08x/%08x femthd=%08x(subch=%u veid=%u wfi=%u) fedec0=%08x(mthd=%03x fsm=%u vld=%u) fedata0=%08x setobj=%08x(mthd=%03x)/%08x(mthd=%03x) fex=%08x/%08x/%08x/%08x sema/b/c/d/r=%08x/%08x/%08x/%08x/p%08x loc=%u op=%u go=%08x intren=%08x route=%08x mme=%08x(mpc=%u mac=%03x run=%u)\n",
 		tag, h_object, grfctl, gf, fecs0,
 		(fecs0 >> 6) & 1u, fecs0b, ifctl, fecs1, idle, curctx, newctx,
 		femthd,
 		(femthd >> 13) & 7u, (femthd >> 20) & 0x3fu,
 		(femthd >> 3) & 1u, fedec0,
 		(fedec0 & 0xfffu) << 2, (fedec0 >> 16) & 0x1fu,
-		(fedec0 >> 31) & 1u, fedata0, sema, semb, semc,
+		(fedec0 >> 31) & 1u, fedata0,
+		seto0, seto0 & 0xfffu, seto2, seto2 & 0xfffu,
+		fex0, fex1, fex2, fex3,
+		sema, semb, semc,
 		semd & 0xffffffu, semr, (semd >> 4) & 0xfu, semd & 0xfu,
 		fego, intren, route, mmemac,
 		mmemac & 0xfffu, (mmemac >> 12) & 0xffu,
 		(mmemac >> 20) & 1u);
+	/*
+	 * r77: decode the latched FE semaphore with the C597 class field
+	 * layout and compare it with the module release word. A latch whose
+	 * address is the module semaphore and whose word already equals the
+	 * previous launch's payload is a COMPLETED release (the r76r carrier
+	 * case), not a pending wait: the FE FIFO state is then the blocker.
+	 */
+	{
+		static u32 sem_decode_log;
+		u64 addr = ((u64)(sema & 0xffu) << 32) | semb;
+		struct gsp_phys_boot_chunk *sc =
+			&boot_stage.rmcall_chunks[GSP_PHYS_RMCALL_BUF_SEM];
+		u32 sw = 0, landed = 0;
+
+		if (sc->pages) {
+			const u8 *p = gsp_phys_chunk_page_va(sc, 0);
+
+			if (p) {
+				memcpy(&sw, p + 4, 4);
+				if (addr == GSP_PHYS_RMCALL_VA_SEM + 4u &&
+				    sw == semc && semc)
+					landed = 1;
+			}
+		}
+		if (sem_decode_log < 16u && (addr || semc || semd)) {
+			sem_decode_log++;
+			pr_info("vgsp-gr: FE-SEM-DECODE %s h=0x%x addr=0x%llx payload=%08x class_op=%u rel_after_writes=%u flush_disable=%u acquire_before_reads=%u pipeline=%u cmp_ge=%u awaken=%u struct_one=%u module_sem_word=%08x landed=%u likely_wait=%u\n",
+				tag, h_object, (unsigned long long)addr,
+				semc, semd & 3u, (semd >> 4) & 1u,
+				(semd >> 2) & 1u, (semd >> 8) & 1u,
+				(semd >> 12) & 0xfu, (semd >> 16) & 1u,
+				(semd >> 20) & 1u, (semd >> 28) & 1u,
+				sw, landed,
+				((semd & 3u) == 1u ||
+				 ((semd >> 4) & 1u)) ? 1u : 0u);
+		}
+	}
 }
 
 static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
@@ -6008,6 +6452,7 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 	u32 fed0_p, fed1_p;
 	u32 cls_p, exc_p, intr_p, fintr_p;
 	u32 ds_log_n = 0;
+	u32 sm_esr_p, sm_pc_p, sm_pc_hi_p, sm_log_n = 0;
 	ktime_t t_end;
 	bool poisoned = false;
 
@@ -6080,9 +6525,21 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 	exc_p = ioread32(bar0 + 0x00400108u);
 	intr_p = ioread32(bar0 + 0x00400100u);
 	fintr_p = ioread32(bar0 + 0x00400144u);
-	pr_info("vgsp-gr: MME-FAST begin %s h=0x%x esr=%08x ds=%08x grfifo=%08x trap=%08x fe0=%08x fe1=%08x cls=%08x exc=%08x intr=%08x fintr=%08x (spin %u ms)\n",
+	/*
+	 * r108 (SM fetch): WARP_ESR (0x504730) + the sibling PC pair
+	 * (0x504738/3c) are cleared by the real RM within ~ms of the SM
+	 * exception, so the relayed 0x1006 arrives after the evidence is
+	 * gone (the r106/r107 FAULT-CAP could only show the QMD program
+	 * page, not the faulting instruction address). Sample them in this
+	 * MMIO-rate spin and log every transition, with the value pair read
+	 * ESR-first so the PC belongs to the same latch where possible.
+	 */
+	sm_esr_p = ioread32(bar0 + 0x00504730u);
+	sm_pc_p = ioread32(bar0 + 0x00504738u);
+	sm_pc_hi_p = ioread32(bar0 + 0x0050473cu);
+	pr_info("vgsp-gr: MME-FAST begin %s h=0x%x esr=%08x ds=%08x grfifo=%08x trap=%08x fe0=%08x fe1=%08x cls=%08x exc=%08x intr=%08x fintr=%08x (spin %u ms) sm_esr=%08x\n",
 		tag, h_object, esr_p, ds_p, gf_p, tr_p, fed0_p, fed1_p,
-		cls_p, exc_p, intr_p, fintr_p, ms);
+		cls_p, exc_p, intr_p, fintr_p, ms, sm_esr_p);
 	if (fast_boot_n <= 40u)
 		gsp_phys_fe_state_log(bar0, tag, h_object);
 	/*
@@ -6107,7 +6564,26 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 		u32 exc = ioread32(bar0 + 0x00400108u);
 		u32 intr = ioread32(bar0 + 0x00400100u);
 		u32 fintr = ioread32(bar0 + 0x00400144u);
+		u32 sm_esr = ioread32(bar0 + 0x00504730u);
+		u32 sm_pc = ioread32(bar0 + 0x00504738u);
+		u32 sm_pc_hi = ioread32(bar0 + 0x0050473cu);
 
+		if (sm_esr != sm_esr_p || sm_pc != sm_pc_p ||
+		    sm_pc_hi != sm_pc_hi_p) {
+			if (sm_log_n < 8u) {
+				sm_log_n++;
+				pr_warn("vgsp-gr: MME-FAST sm %s h=0x%x esr %08x->%08x(err=0x%x warp=%u) pc 0x%llx->0x%llx info=%08x\n",
+					tag, h_object, sm_esr_p, sm_esr,
+					sm_esr & 0xffffu,
+					(sm_esr >> 16) & 0x1fu,
+					((u64)sm_pc_hi_p << 32) | sm_pc_p,
+					((u64)sm_pc_hi << 32) | sm_pc,
+					ioread32(bar0 + 0x0050476cu));
+			}
+			sm_esr_p = sm_esr;
+			sm_pc_p = sm_pc;
+			sm_pc_hi_p = sm_pc_hi;
+		}
 		if (esr != esr_p || ds != ds_p || gf != gf_p || tr != tr_p ||
 		    fed0 != fed0_p || fed1 != fed1_p || cls != cls_p ||
 		    exc != exc_p || intr != intr_p || fintr != fintr_p) {
@@ -6386,19 +6862,207 @@ static bool gsp_phys_mme_fast_sample(void __iomem *bar0, const char *tag,
 	return poisoned;
 }
 
+static bool gsp_phys_gr_pub_blk_for_fault(u64 fetch, u32 gpf, u64 *va,
+					  u32 *words, u32 *slot, u32 *seq,
+					  const char **src);
+static u8 *gsp_phys_gr_pb_page_ptr(u32 gpage);
+
+/*
+ * r168: one word of the GR PB arena (VA_PB..VA_PB4, four consecutive pages)
+ * at GPU VA va + 4*w, read from the host shadow page that VA maps.
+ */
+static bool gsp_phys_gr_pb_arena_word(u64 va, u32 w, u32 *out)
+{
+	u64 b = va + (u64)w * 4u;
+	u8 *p;
+
+	if (b < GSP_PHYS_RMCALL_VA_PB ||
+	    b >= GSP_PHYS_RMCALL_VA_PB4 + GSP_PHYS_PAGE_SIZE)
+		return false;
+	b -= GSP_PHYS_RMCALL_VA_PB;
+	p = gsp_phys_gr_pb_page_ptr((u32)(b / GSP_PHYS_PAGE_SIZE));
+	if (!p)
+		return false;
+	*out = get_unaligned_le32(p + (b % GSP_PHYS_PAGE_SIZE));
+	return true;
+}
+
+/* r169: PBDMA0 resident-channel decode state (defined with the publish gates). */
+static void gsp_phys_gr_pb_dec_dump_line(void __iomem *bar0, u32 chid);
+
+/*
+ * M1f CE METHOD-FAULT DUMP: a verbatim async-CE lane's fault is reported
+ * only as "chid=N intr 00200000" (NV_PPBDMA_INTR_0_METHOD) in the relayed
+ * OS_ERROR_LOG. The GR dump below is gated on a published GR block and on
+ * PBDMA0 bookkeeping, so it stays silent for a CE-only fault. Keep a small
+ * chid -> host-lane registry (both are only touched under gsp_phys_rm_lock)
+ * and decode the PBDMA instance that is actually resident on the faulting
+ * channel: the latched DECODE header (op/count/subchannel/method), the
+ * decoder's data words and the channel's host-side bound class object and
+ * engine. Bounded per boot so a fault storm cannot flood dmesg.
+ */
+#define GSP_PHYS_HW_LANE_REG_MAX	16u
+#define GSP_PHYS_CE_METHOD_DUMP_MAX	24u
+#define GSP_PHYS_PBDMA_WIN_MAX		12u
+#define GSP_PHYS_PBDMA_WIN_STRIDE	0x2000u
+#define GSP_PHYS_PBDMA_WIN_BASE		0x40000u
+
+static struct {
+	u32 chid;
+	struct gsp_phys_hw_lane *hw;
+} gsp_phys_hw_lane_reg[GSP_PHYS_HW_LANE_REG_MAX];
+
+static void gsp_phys_hw_lane_register(struct gsp_phys_hw_lane *hw)
+{
+	u32 i;
+
+	if (!hw || !hw->token)
+		return;
+	for (i = 0; i < GSP_PHYS_HW_LANE_REG_MAX; i++) {
+		if (gsp_phys_hw_lane_reg[i].hw == hw ||
+		    !gsp_phys_hw_lane_reg[i].hw) {
+			gsp_phys_hw_lane_reg[i].chid = hw->token & 0xfffu;
+			gsp_phys_hw_lane_reg[i].hw = hw;
+			return;
+		}
+	}
+}
+
+static void gsp_phys_hw_lane_unregister(struct gsp_phys_hw_lane *hw)
+{
+	u32 i;
+
+	for (i = 0; i < GSP_PHYS_HW_LANE_REG_MAX; i++) {
+		if (gsp_phys_hw_lane_reg[i].hw == hw) {
+			gsp_phys_hw_lane_reg[i].chid = 0;
+			gsp_phys_hw_lane_reg[i].hw = NULL;
+		}
+	}
+}
+
+static struct gsp_phys_hw_lane *gsp_phys_hw_lane_by_chid(u32 chid)
+{
+	u32 i;
+
+	for (i = 0; i < GSP_PHYS_HW_LANE_REG_MAX; i++) {
+		if (gsp_phys_hw_lane_reg[i].hw &&
+		    gsp_phys_hw_lane_reg[i].chid == (chid & 0xfffu))
+			return gsp_phys_hw_lane_reg[i].hw;
+	}
+	return NULL;
+}
+
+static void gsp_phys_ce_method_fault_dump(u32 chid, struct gsp_phys_hw_lane *hw,
+					  const char *tag)
+{
+	static u32 dump_n;
+	void __iomem *bar0 = gsp_phys_gpu_bar0();
+	u32 i;
+
+	if (!bar0 || dump_n >= GSP_PHYS_CE_METHOD_DUMP_MAX)
+		return;
+
+	for (i = 0; i < GSP_PHYS_PBDMA_WIN_MAX; i++) {
+		u32 b = GSP_PHYS_PBDMA_WIN_BASE +
+			i * GSP_PHYS_PBDMA_WIN_STRIDE;
+		u32 chan = ioread32(bar0 + b + 0x120u);
+		u32 intr0 = ioread32(bar0 + b + 0x108u);
+		u32 status = ioread32(bar0 + b + 0x100u);
+		u32 pbfetch = ioread32(bar0 + b + 0x054u);
+		u32 pbfetch_hi = ioread32(bar0 + b + 0x058u);
+		u32 pbhd = ioread32(bar0 + b + 0x084u);
+		u32 pbcnt = ioread32(bar0 + b + 0x088u);
+		u32 data0 = ioread32(bar0 + b + 0x08cu);
+		u32 data1 = ioread32(bar0 + b + 0x090u);
+		u32 data2 = ioread32(bar0 + b + 0x094u);
+		u32 data3 = ioread32(bar0 + b + 0x098u);
+		u32 shadow = ioread32(bar0 + b + 0x118u);
+		u32 m0 = ioread32(bar0 + b + 0x0c0u);
+		u32 m1 = ioread32(bar0 + b + 0x0c4u);
+		u32 m2 = ioread32(bar0 + b + 0x0c8u);
+		u32 m3 = ioread32(bar0 + b + 0x0ccu);
+		u64 fetch = ((u64)(pbfetch_hi & 0xffu) << 32) |
+			    (u64)(pbfetch & ~3u);
+		u32 hdr = shadow ? shadow : pbhd;
+		u32 obj = 0;
+		bool own = (chan & 0x2000u) &&
+			   (chan & 0xfffu) == (chid & 0xfffu);
+		const char *kind = "foreign";
+
+		if (!own && !(intr0 & 0x200000u))
+			continue;
+		if (own && hw) {
+			obj = hw->is_ce ? hw->h_obj_ce : hw->h_obj_3d;
+			kind = hw->is_ce ? "ce" : "gr";
+		}
+		pr_info("vgsp-gr: PB-METHOD-DUMP %s P%u chid=%u chan=%08x intr0=%08x st=%08x gp=%u/%u fetch=0x%llx hdr=%08x(op=%u type=%s cnt=%u sub=%u mthd=0x%x) cnt=%08x data0..3=%08x,%08x,%08x,%08x shadow=%08x(%s cnt=%u sub=%u m=0x%x) m0..3=%08x,%08x,%08x,%08x lane=%s eng=%u hChan=0x%x obj_%s=0x%x\n",
+			tag, i, chid, chan, intr0, status,
+			ioread32(bar0 + b + 0x014u),
+			ioread32(bar0 + b + 0x000u), fetch,
+			hdr, (hdr >> 29) & 7u,
+			gsp_phys_pbdma_type_name(hdr >> 29),
+			(hdr >> 16) & 0xfffu, (hdr >> 13) & 7u,
+			(hdr & 0x1fffu) << 2,
+			pbcnt, data0, data1, data2, data3,
+			shadow, gsp_phys_pbdma_type_name(shadow >> 29),
+			(shadow >> 16) & 0xfffu, (shadow >> 13) & 7u,
+			(shadow & 0x1fffu) << 2,
+			m0, m1, m2, m3, kind,
+			(own && hw) ? hw->engine_type : 0u,
+			(own && hw) ? hw->h_channel : 0u, kind, obj);
+		dump_n++;
+		if (dump_n >= GSP_PHYS_CE_METHOD_DUMP_MAX)
+			break;
+	}
+}
+
 static void gsp_phys_pbdma_fault_dump(u32 chid)
 {
 	static u32 dump_n;
 	void __iomem *bar0 = gsp_phys_gpu_bar0();
 	u64 pb_va = boot_stage.rmcall_va_pb;
+	u32 rec_words, rec_slot = ~0u, rec_seq = 0;
+	const char *rec_src = "none";
 	u32 i;
 
 	if (!bar0 || !gsp_phys_gr_last_words || dump_n >= GSP_PHYS_PBDMA_DUMP_MAX)
 		return;
 	dump_n++;
-	pr_info("vgsp-gr: PB-FAULT-DUMP chid=%u last_block words=%u h=0x%x push=0x%llx pb_va=0x%llx\n",
+	/*
+	 * r168: dump the entry the GR PBDMA is actually on. The VA and length
+	 * come from the per-slot published-block record (VA_PB2 entries and
+	 * retries included), not from the last-prepared globals and the
+	 * hardcoded VA_PB page 0, which named the wrong generation whenever
+	 * PB-ALT had placed the faulting block on the other page.
+	 */
+	rec_words = gsp_phys_gr_last_words;
+	{
+		/* PBDMA0 PB_FETCH 0x40054, PB_FETCH_HI 0x40058, GP_FETCH 0x40050 */
+		u32 lo = readl(bar0 + 0x00040054u);
+		u32 hi = readl(bar0 + 0x00040058u);
+		u32 gpf0 = readl(bar0 + 0x00040050u);
+		u64 f0 = ((u64)(hi & 0xffu) << 32) | (u64)(lo & ~3u);
+		u64 rva;
+		u32 rw;
+
+		if (gsp_phys_gr_pub_blk_for_fault(f0, gpf0, &rva, &rw,
+						  &rec_slot, &rec_seq,
+						  &rec_src)) {
+			pb_va = rva;
+			rec_words = rw;
+		}
+	}
+	pr_info("vgsp-gr: PB-FAULT-DUMP chid=%u last_block words=%u h=0x%x push=0x%llx pb_va=0x%llx slot=%d rec_words=%u seq=%u src=%s\n",
 		chid, gsp_phys_gr_last_words, gsp_phys_gr_last_h,
-		gsp_phys_gr_last_push_va, pb_va);
+		gsp_phys_gr_last_push_va, pb_va, (int)rec_slot, rec_words,
+		rec_seq, rec_src);
+	/*
+	 * r169: which channel the unit holds and its decode GET/PUT/STATUS -
+	 * a dump taken while the CE lane (chid 2) is resident, or with the
+	 * decoder inside an open method, reads differently from the P0 line.
+	 */
+	gsp_phys_gr_pb_dec_dump_line(bar0, chid < 0x1000u ? chid :
+				     (boot_stage.rmcall_token & 0xfffu));
 	for (i = 0; i < 12; i++) {
 		u32 b = 0x40000u + i * 0x2000u;
 		u32 intr0 = readl(bar0 + b + 0x108u);
@@ -6409,7 +7073,7 @@ static void gsp_phys_pbdma_fault_dump(u32 chid)
 		u32 pbcnt = readl(bar0 + b + 0x088u);
 		u32 pbd0 = readl(bar0 + b + 0x08cu);
 		u32 hdrsh = readl(bar0 + b + 0x118u);
-		u32 fetch64 = ((u64)(pbfhi & 0xffu) << 32) | (pbf & ~3u);
+		u64 fetch64 = ((u64)(pbfhi & 0xffu) << 32) | (pbf & ~3u);
 		u32 trig;
 		const char *trig_src;
 		s64 off_words = -1;
@@ -6435,25 +7099,23 @@ static void gsp_phys_pbdma_fault_dump(u32 chid)
 			trig = hdrsh;
 			trig_src = "HDRSHADOW";
 		}
-		if (gsp_phys_gr_last_pb_dma &&
-		    fetch64 >= gsp_phys_gr_last_pb_dma &&
-		    fetch64 < gsp_phys_gr_last_pb_dma +
-			      (u64)gsp_phys_gr_last_words * 4u)
-			off_words = (s64)(fetch64 - gsp_phys_gr_last_pb_dma) / 4;
 		/*
-		 * SESSION 153-CONTINUED-59: the SAME offset computed against
-		 * the GPU VA the engine fetches (the r1102 WINPROBE/PB-FAULT
-		 * agreement: pbfetch 0x101ebc with pb_va 0x101000 and 943
-		 * words = exactly the block end). voff >= words is the
-		 * past-the-block-end prefetch position.
+		 * r168: PB_FETCH is a GPU VA of the channel address space, so
+		 * the block-relative offset is measured against the record's
+		 * VA (the old comparison against the block's host DMA address
+		 * could never match: off=-1). voff additionally covers the
+		 * page past the block end (prefetch position).
 		 */
-		voff = (s64)-1;
 		if (pb_va && fetch64 >= pb_va &&
-		    fetch64 < pb_va + (u64)GSP_PHYS_PAGE_SIZE)
+		    fetch64 < pb_va + (u64)rec_words * 4u)
+			off_words = (s64)(fetch64 - pb_va) / 4;
+		if (pb_va && fetch64 >= pb_va &&
+		    fetch64 < pb_va + (u64)rec_words * 4u +
+			      (u64)GSP_PHYS_PAGE_SIZE)
 			voff = (s64)(fetch64 - pb_va) / 4;
 		pr_info("vgsp-gr: PB-FAULT-DUMP P%u intr0=%08x gpf=%u pbfetch=0x%llx len=%u off=%lld voff=%lld/%u hdr=%08x(%s m=0x%x cnt=%u sub=%u) cnt=%08x data0=%08x shadow=%08x pbhd=%08x(type=%s) TRIG=%08x(%s)\n",
 			i, intr0, gpf, fetch64, pbfhi >> 11, off_words, voff,
-			gsp_phys_gr_last_words,
+			rec_words,
 			hdrsh, gsp_phys_pbdma_type_name(hdrsh >> 29),
 			(hdrsh & 0x1fffu) << 2,
 			(hdrsh >> 16) & 0xfffu, (hdrsh >> 13) & 7u,
@@ -6462,27 +7124,23 @@ static void gsp_phys_pbdma_fault_dump(u32 chid)
 			trig, trig_src);
 	}
 	{
-		struct gsp_phys_boot_chunk *pbch =
-			&boot_stage.rmcall_chunks[GSP_PHYS_RMCALL_BUF_PB];
-		u32 *pw = pbch->pages ? gsp_phys_chunk_page_va(pbch, 0) : NULL;
+		u32 probe;
 
-		if (pw && pb_va) {
-			u32 n = gsp_phys_gr_last_words < 384u ?
-				gsp_phys_gr_last_words : 384u;
-			u32 w;
+		if (pb_va && gsp_phys_gr_pb_arena_word(pb_va, 0, &probe)) {
+			u32 n = rec_words < 384u ? rec_words : 384u;
+			u32 w, k, v[16];
 
 			for (w = 0; w < n; w += 16) {
-				u32 m;
-
+				for (k = 0; k < 16u; k++)
+					if (w + k >= n ||
+					    !gsp_phys_gr_pb_arena_word(pb_va,
+								       w + k,
+								       &v[k]))
+						v[k] = 0;
 				pr_info("vgsp-gr: PB-FAULT-DUMP pb[%3u]= %08x %08x %08x %08x %08x %08x %08x %08x  %08x %08x %08x %08x %08x %08x %08x %08x\n",
-					w, pw[w], w + 1 < n ? pw[w + 1] : 0,
-					w + 2 < n ? pw[w + 2] : 0, w + 3 < n ? pw[w + 3] : 0,
-					w + 4 < n ? pw[w + 4] : 0, w + 5 < n ? pw[w + 5] : 0,
-					w + 6 < n ? pw[w + 6] : 0, w + 7 < n ? pw[w + 7] : 0,
-					w + 8 < n ? pw[w + 8] : 0, w + 9 < n ? pw[w + 9] : 0,
-					w + 10 < n ? pw[w + 10] : 0, w + 11 < n ? pw[w + 11] : 0,
-					w + 12 < n ? pw[w + 12] : 0, w + 13 < n ? pw[w + 13] : 0,
-					w + 14 < n ? pw[w + 14] : 0, w + 15 < n ? pw[w + 15] : 0);
+					w, v[0], v[1], v[2], v[3], v[4], v[5],
+					v[6], v[7], v[8], v[9], v[10], v[11],
+					v[12], v[13], v[14], v[15]);
 			}
 			/*
 			 * SESSION 153-CONTINUED-59: the block TAIL and the
@@ -6493,25 +7151,27 @@ static void gsp_phys_pbdma_fault_dump(u32 chid)
 			 * entry boundary.
 			 */
 			{
-				u32 words = gsp_phys_gr_last_words;
+				u32 words = rec_words;
 				u32 lo = words > 48u ? words - 48u : 0u;
 				u32 hi = words + 32u;
 
-				if (hi > 1024u)
-					hi = 1024u;
 				for (w = lo; w < hi; w += 16) {
+					for (k = 0; k < 16u; k++)
+						if (!gsp_phys_gr_pb_arena_word(
+							    pb_va, w + k,
+							    &v[k]))
+							v[k] = 0;
 					pr_info("vgsp-gr: PB-FAULT-DUMP %s[%3u]= %08x %08x %08x %08x %08x %08x %08x %08x  %08x %08x %08x %08x %08x %08x %08x %08x\n",
 						w < words ? "tail" : "past", w,
-						pw[w], w + 1 < 1024u ? pw[w + 1] : 0,
-						w + 2 < 1024u ? pw[w + 2] : 0, w + 3 < 1024u ? pw[w + 3] : 0,
-						w + 4 < 1024u ? pw[w + 4] : 0, w + 5 < 1024u ? pw[w + 5] : 0,
-						w + 6 < 1024u ? pw[w + 6] : 0, w + 7 < 1024u ? pw[w + 7] : 0,
-						w + 8 < 1024u ? pw[w + 8] : 0, w + 9 < 1024u ? pw[w + 9] : 0,
-						w + 10 < 1024u ? pw[w + 10] : 0, w + 11 < 1024u ? pw[w + 11] : 0,
-						w + 12 < 1024u ? pw[w + 12] : 0, w + 13 < 1024u ? pw[w + 13] : 0,
-						w + 14 < 1024u ? pw[w + 14] : 0, w + 15 < 1024u ? pw[w + 15] : 0);
+						v[0], v[1], v[2], v[3], v[4],
+						v[5], v[6], v[7], v[8], v[9],
+						v[10], v[11], v[12], v[13],
+						v[14], v[15]);
 				}
 			}
+		} else {
+			pr_info("vgsp-gr: PB-FAULT-DUMP words not dumped: pb_va=0x%llx is outside the GR PB arena\n",
+				pb_va);
 		}
 	}
 }
@@ -6534,6 +7194,7 @@ static void gsp_phys_fault_regs_log(u32 except_type)
 	static u32 frl_n;
 	void __iomem *bar0 = gsp_phys_gpu_bar0();
 	u32 esr, info, info2, ds, ds2, trap_a, trap_d, rr_a, rr_b, sph[6], si;
+	u32 sm_esr, sm_gesr, sm_pc, sm_pc_hi, sm_info;
 
 	if (!bar0 || frl_n >= 48u)
 		return;
@@ -6552,12 +7213,30 @@ static void gsp_phys_fault_regs_log(u32 except_type)
 	rr_b = ioread32(bar0 + 0x00405c20u);
 	trap_a = ioread32(bar0 + 0x00400704u);
 	trap_d = ioread32(bar0 + 0x00400708u);
+	/*
+	 * r108 (SM fetch): the relayed SM warp exception names only the error
+	 * class (bits 15:0 of WARP_ESR). The faulting instruction address is
+	 * the sibling PC pair, which the firmware exception string does not
+	 * include. Read it here at the earliest host observation point, plus
+	 * the report-mask registers that the old 0x504728 attribution mistook
+	 * for fault data (0x504728/0x50472c are the constant WARP/GLOBAL ESR
+	 * report masks, not a VA; 0x504730/0x504734 are the live ESR).
+	 */
+	sm_esr = ioread32(bar0 + 0x00504730u);
+	sm_gesr = ioread32(bar0 + 0x00504734u);
+	sm_pc = ioread32(bar0 + 0x00504738u);
+	sm_pc_hi = ioread32(bar0 + 0x0050473cu);
+	sm_info = ioread32(bar0 + 0x0050476cu);
 	pr_info("vgsp-fault: regs except=0x%x mme_esr=%08x(pcv=%u ill=%u miss=%u extra=%u) mme_info=%08x(pc=%u mac=0x%x) mme_ir=%08x ds=%08x/%08x sph=%08x,%08x,%08x,%08x,%08x,%08x rr=%08x,%08x trap=%08x data=%08x\n",
 		except_type, esr, (info >> 28) & 1u, (esr >> 2) & 1u,
 		esr & 1u, (esr >> 1) & 1u, info, info & 0xfffu,
 		(info >> 12) & 0xffu, info2, ds, ds2,
 		sph[0], sph[1], sph[2], sph[3], sph[4], sph[5],
 		rr_a, rr_b, trap_a, trap_d);
+	pr_info("vgsp-fault: sm gpc0_tpc0_sm0 esr=%08x(err=0x%x) gesr=%08x pc=0x%llx pc_hi=0x%x info=%08x (warp=%u)\n",
+		sm_esr, sm_esr & 0xffffu, sm_gesr,
+		((u64)sm_pc_hi << 32) | sm_pc, sm_pc_hi, sm_info,
+		(sm_esr >> 16) & 0x1fu);
 }
 
 /*
@@ -6575,6 +7254,8 @@ static void gsp_phys_fault_observe(const struct gsp_phys_rx_record *rec,
 	gsp_phys_fault_note_next = (gsp_phys_fault_note_next + 1) %
 				   GSP_PHYS_FAULT_NOTE_MAX;
 	gsp_phys_fault_seen++;
+	WRITE_ONCE(gsp_phys_fault_last_chid, out->chid);
+	WRITE_ONCE(gsp_phys_fault_last_type, out->except_type);
 	gsp_phys_fault_epoch++;
 	if (gsp_phys_fault_relay_enabled()) {
 		pr_info_ratelimited("vgsp-fault: func=0x1006 seq=%u exceptType=0x%x runlistId=%u chid=%u prevXid=0x%x errString=\"%s\"\n",
@@ -6582,8 +7263,12 @@ static void gsp_phys_fault_observe(const struct gsp_phys_rx_record *rec,
 			out->chid, out->prev_xid, out->err);
 		gsp_phys_fault_regs_log(out->except_type);
 	}
-	if (out->except_type == 0x20u)
+	if (out->except_type == 0x20u) {
+		gsp_phys_ce_method_fault_dump(out->chid,
+					      gsp_phys_hw_lane_by_chid(out->chid),
+					      "async");
 		gsp_phys_pbdma_fault_dump(out->chid);
+	}
 }
 
 /* Note every consumed 0x1020 for the C3 corroboration ring. */
@@ -11600,16 +12285,29 @@ static bool gsp_phys_gr_shadow_page_empty(u64 hpa)
 static bool gsp_phys_gr_fetch_vid_off_locked(u64 va, u64 *fb_off)
 {
 	struct gsp_sema_gr_reloc r;
+	u64 page = va & ~(u64)(GSP_PHYS_PAGE_SIZE - 1);
+	u64 hpa = 0, fbo = 0;
 
-	if (gsp_sema_gr_reloc_resolve(va & ~(u64)(GSP_PHYS_PAGE_SIZE - 1),
-				      &r))
-		return false;
-	if (r.ap != 2 /* SVC_APERTURE_FB */ || !r.hpa)
-		return false;
-	if (!gsp_phys_gr_shadow_page_empty(r.hpa))
-		return false;
-	*fb_off = r.pa;
-	return true;
+	if (!gsp_sema_gr_reloc_resolve(page, &r) && r.ap == 2 &&
+	    r.hpa && gsp_phys_gr_shadow_page_empty(r.hpa)) {
+		*fb_off = r.pa;
+		return true;
+	}
+	/*
+	 * r133 VSTREAM-FB: the pin-first chain above can answer a stale SYS
+	 * page for a vidmem stream VA, leaving the emulated shadow empty
+	 * and the draw fetching zero vertices. Ask the VAS walk for an FB
+	 * answer; when the FB shadow is empty (or absent) the real FBMEM
+	 * page is the only content source.
+	 */
+	if (!gsp_sema_gr_fb_walk(page, &fbo) && fbo) {
+		if (!gsp_sema_fb_shadow_hpa(fbo, &hpa) || !hpa ||
+		    gsp_phys_gr_shadow_page_empty(hpa)) {
+			*fb_off = fbo;
+			return true;
+		}
+	}
+	return false;
 }
 
 /*
@@ -16180,6 +16878,30 @@ static int gsp_phys_rmcall_user_lane_lane_enable(void __iomem *bar0)
 	return ret;
 }
 
+/*
+ * Ladder SHARED_MANAGEMENT VAS size. The server sets vaLimitInternal to the
+ * requested limit before it rounds the external limit up to the root-entry
+ * coverage, and DMA_UPDATE_PDE_2 refuses any window whose top lies above
+ * vaLimitInternal with NV_ERR_INVALID_ARGUMENT (0x1f). The historical
+ * 0x200000000000 (32 TiB) therefore refuses every client VA above 32 TiB -
+ * e.g. the 0x7d6e8a200000 (~125 TiB) UVM-range VA a guest data window uses -
+ * although the intent was the 128 TiB one Turing root entry covers. 0 keeps
+ * the historical size byte-identically; 0x800000000000 (2^47, 128 TiB) is the
+ * coverage UVM itself uses on this GPU generation.
+ */
+static unsigned long long gsp_phys_rmcall_vas_size_shared_param;
+module_param_named(gsp_phys_rmcall_vas_size_shared,
+		   gsp_phys_rmcall_vas_size_shared_param, ullong, 0444);
+MODULE_PARM_DESC(gsp_phys_rmcall_vas_size_shared,
+	"Ladder SHARED_MANAGEMENT FERMI_VASPACE_A vaSize (0 = historical 0x200000000000 = 32 TiB, whose vaLimitInternal makes DMA_UPDATE_PDE_2 refuse windows above 32 TiB with 0x1f; 0x800000000000 = 128 TiB root-entry coverage)");
+
+static u64 gsp_phys_rmcall_vas_size_shared(void)
+{
+	return gsp_phys_rmcall_vas_size_shared_param ?
+		(u64)gsp_phys_rmcall_vas_size_shared_param :
+		GSP_PHYS_RMCALL_VAS_SIZE_SHARED;
+}
+
 static int gsp_phys_rmcall_stage3(void __iomem *bar0)
 {
 	struct gsp_phys_rmcall_vas_params vas;
@@ -16226,7 +16948,7 @@ static int gsp_phys_rmcall_stage3(void __iomem *bar0)
 				(GSP_PHYS_RMCALL_VAS_FLAG_IS_EXTERNALLY_OWNED |
 				 GSP_PHYS_RMCALL_VAS_FLAG_ALLOW_ZERO_ADDRESS));
 	vas.va_size = cpu_to_le64(gsp_phys_rmcall_vas_shared_value() ?
-				  GSP_PHYS_RMCALL_VAS_SIZE_SHARED :
+				  gsp_phys_rmcall_vas_size_shared() :
 				  GSP_PHYS_RMCALL_VAS_SIZE);
 	pr_info("vgsp-boot: rm-call: FERMI_VASPACE_A flags=0x%x va_size=0x%llx (%s)\n",
 		le32_to_cpu(vas.flags), le64_to_cpu(vas.va_size),
@@ -16642,6 +17364,50 @@ static int gsp_phys_rmcall_stage3(void __iomem *bar0)
 					       ret);
 			}
 			gsp_phys_rmcall_ctx_diag_decode("mode35 V7 post-promotes (m62 readback)");
+			{
+			u32 lane_class =
+				(u32)gsp_phys_rmcall_gr_lane_class_value();
+			bool lane_3d_first = (lane_class == 1u ||
+					      lane_class == 2u);
+			bool lane_compute_obj = (lane_class == 0u ||
+						 lane_class == 1u ||
+						 lane_class == 3u);
+			bool lane_3d_late = (lane_class == 0u);
+
+			/*
+			 * r76o: the first GR object construct after the
+			 * promote arms the server's one-shot golden-image /
+			 * first-init path, and the FE loads the 3D class state
+			 * from that image. The default order keeps the
+			 * plan-F sequence exactly; the knobs bisect whether
+			 * the compute construct coming first leaves the
+			 * image compute-shaped (the FE then never decodes a
+			 * 3D method window).
+			 */
+			if (lane_3d_first) {
+				u32 f3_rpc = 0, f3_status = 0;
+				int f3_ret =
+					gsp_phys_rmcall_alloc_gr_object_class(bar0,
+						GSP_PHYS_RMCALL_CLASS_GR_3D,
+						GSP_PHYS_RMCALL_HANDLE_USER_LANE_GR3D,
+						GSP_PHYS_RMCALL_HANDLE_USER_LANE,
+						"mode 35 TURING_A on V7 (lane_class 3D-first)",
+						&f3_rpc, &f3_status);
+
+				pr_info("vgsp-boot: rm-call: mode 35 lane_class=%u: TURING_A (0xc597) on V7 hChannel=0x%x -> ret=%d hObject=0x%x status=0x%x rpc_result=0x%x (%s)\n",
+					lane_class,
+					GSP_PHYS_RMCALL_HANDLE_USER_LANE,
+					f3_ret,
+					f3_ret ? 0 :
+						GSP_PHYS_RMCALL_HANDLE_USER_LANE_GR3D,
+					f3_status, f3_rpc,
+					f3_ret ? "rejected/absent; lane continues" :
+					"accepted; first construct after the promote is 3D");
+				if (!f3_ret && !lane_compute_obj)
+					boot_stage.rmcall_gr_object =
+						GSP_PHYS_RMCALL_HANDLE_USER_LANE_GR3D;
+			}
+			if (lane_compute_obj) {
 			ret = gsp_phys_rmcall_alloc_gr_object_class(bar0,
 					GSP_PHYS_RMCALL_CLASS_COMPUTE,
 					GSP_PHYS_RMCALL_HANDLE_USER_LANE_GR_OBJ,
@@ -16655,6 +17421,7 @@ static int gsp_phys_rmcall_stage3(void __iomem *bar0)
 				boot_stage.rmcall_gr_object =
 					GSP_PHYS_RMCALL_HANDLE_USER_LANE_GR_OBJ;
 			}
+			}
 			/*
 			 * Graphics-execution plan §F first 3D-lane experiment:
 			 * construct the TURING_A (0xc597) class object on V7
@@ -16666,6 +17433,7 @@ static int gsp_phys_rmcall_stage3(void __iomem *bar0)
 			 * experiment's evidence either way, and the construct
 			 * never gates the lane.
 			 */
+			if (lane_3d_late) {
 			{
 				u32 g3_rpc = 0, g3_status = 0;
 				int g3_ret = gsp_phys_rmcall_alloc_gr_object_class(bar0,
@@ -16683,6 +17451,8 @@ static int gsp_phys_rmcall_stage3(void __iomem *bar0)
 					g3_status, g3_rpc,
 					g3_ret ? "rejected/absent; lane continues" :
 					"accepted; V7 carries a 3D class object for the method-stream replay");
+			}
+			}
 			}
 			pr_info("vgsp-boot: rm-call: mode 35: execution channel switched from V6 0x%x to V7 0x%x (captured flags=0x%x internalFlags=0x%x hContextShare=0x%x hVASpace=0, gpFifoVa=0x%llx entries=%u, sysmem USERD, sysmem instance/ramfc (m62 readback), TURING_COMPUTE_A 0x%x); V6 stays allocated and unscheduled, stage 4 + forwarding run on V7\n",
 				boot_stage.rmcall_channel,
@@ -16929,15 +17699,25 @@ static u32 *gsp_phys_rmcall_push_gr(u32 *p, u32 method, u32 data)
  * exception instead of executing the probe.
  */
 static u32 gsp_phys_rmcall_build_gr_methods(u32 *pb, u64 sem_va,
-					    u32 sem_payload, bool gr3d)
+					    u32 sem_payload, bool gr3d,
+					    u32 noops)
 {
 	u32 *p = pb;
 	u32 subch = gr3d ? 0u : GSP_PHYS_RMCALL_GR_SUBCHANNEL;
 	u32 cls = gr3d ? GSP_PHYS_RMCALL_CLASS_GR_3D :
 			 GSP_PHYS_RMCALL_CLASS_COMPUTE;
+	u32 i;
 
 	p = gsp_phys_rmcall_push_gr_sub(p, subch,
 					GSP_PHYS_RMCALL_GR_SET_OBJECT, cls);
+	/*
+	 * r76o size sweep: optional NO_OPERATION pairs (class method 0x100)
+	 * between SET_OBJECT and the release, so a fresh boot can find the
+	 * exact block size at which the FE stops executing on this lane
+	 * without involving any guest window.
+	 */
+	for (i = 0; i < noops; i++)
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x100u, 0u);
 	p = gsp_phys_rmcall_push_gr_sub(p, subch,
 					GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_A,
 					(u32)(sem_va >> 32));
@@ -17043,6 +17823,980 @@ struct gsp_phys_rmcall_lane {
 	const char *tag;
 };
 
+static bool gsp_phys_gr_pb_fetch_reset_locked(void __iomem *bar0,
+					      u64 block_va, u32 words);
+static int gsp_phys_gr_park_recover_locked(void __iomem *bar0);
+
+#define GSP_PHYS_PBDMA0_GP_PUT		0x00040000u
+#define GSP_PHYS_PBDMA0_GP_GET		0x00040014u
+#define GSP_PHYS_PBDMA0_GP_FETCH	0x00040050u
+#define GSP_PHYS_PBDMA0_PB_FETCH	0x00040054u
+#define GSP_PHYS_PBDMA0_PB_FETCH_HI	0x00040058u
+
+/*
+ * r140 PUBLISH-GATE: never write a new submission into a GPFIFO slot whose
+ * entry the PBDMA has already fetched but not consumed.
+ *
+ * r139b receipt: a window was published while the ladder USERD still showed
+ * GP_PUT=5 / GP_GET=4 (the previous entry parked in the FE). The publisher's
+ * slot choice is GP_GET for this single-inflight design, so the new entry
+ * overwrote the pending one and the pushbuffer block was rewritten under the
+ * old entry's LENGTH; the PBDMA's remaining-length field underflowed
+ * (pbf_hi=0xffffb000 = -20 dwords) and every later window hit the
+ * pending-entry skip. A pending entry is hardware state the host cannot
+ * dismiss by writing: wait (bounded) for the PBDMA to consume it, and when it
+ * stays pending defer the submission (-EAGAIN) so the sema service re-forwards
+ * it after the timeout ladder's own recovery. Deferral never advances GP_PUT
+ * and never touches the pushbuffer, so a parked lane keeps its bytes intact.
+ *
+ * Default on; sema_gl_publish_gate=0 restores the r139 publisher for an A/B.
+ * sema_gl_publish_wait_ms bounds the wait (0 = one immediate check).
+ */
+static bool gsp_phys_gr_publish_gate = true;
+module_param_named(sema_gl_publish_gate, gsp_phys_gr_publish_gate, bool, 0644);
+MODULE_PARM_DESC(sema_gl_publish_gate,
+	"Wait for the PBDMA to consume a pending GPFIFO entry before publishing (default 1; 0 = r139 publisher that overwrites it)");
+static u32 gsp_phys_gr_publish_wait_ms = 100u;
+module_param_named(sema_gl_publish_wait_ms, gsp_phys_gr_publish_wait_ms, uint,
+		   0644);
+MODULE_PARM_DESC(sema_gl_publish_wait_ms,
+	"Bounded wait for GP_GET to catch GP_PUT before a publish is deferred (ms, default 100)");
+/*
+ * r140b: a pending entry whose owner already timed out has no future
+ * recovery caller - deferring every later window forever parks the lane
+ * (r140 first guest cycle: gp=2/3 from the 12:23:14 timeout and every launch
+ * after it deferred). When the bounded wait fails, run the proven park
+ * recovery (TSG preempt + resched) once, wait again, and if the entry still
+ * sits there force the publish with a corrective PB-fetch reset so the FE
+ * restarts at the NEW block e0/length instead of the old entry's. Deferral
+ * without the fallback stays available for an A/B.
+ * Default 1; sema_gl_publish_force_pending=0 restores defer-only.
+ */
+static bool gsp_phys_gr_publish_force_pending = true;
+module_param_named(sema_gl_publish_force_pending,
+		   gsp_phys_gr_publish_force_pending, bool, 0644);
+MODULE_PARM_DESC(sema_gl_publish_force_pending,
+	"After a bounded wait and one park recovery, force the publish with a corrective PB-fetch reset instead of deferring forever (default 1; 0 = defer-only)");
+/* One-shot: the next PB-fetch reset may move a pending pointer. */
+static bool gsp_phys_gr_pb_fetch_force;
+/* Re-entrancy guard: the park recovery's warm-sem probe can reach the
+ * publisher again; a nested gate must not run a second recovery. */
+static bool gsp_phys_gr_publish_recovering;
+
+static int gsp_phys_gr_publish_wait_idle_locked(void __iomem *bar0,
+						struct gsp_phys_boot_chunk *userd_c,
+						u32 *put_io, u32 *get_io,
+						const char *tag)
+{
+	u32 wait_ms = READ_ONCE(gsp_phys_gr_publish_wait_ms);
+	unsigned long deadline;
+	u8 *userd;
+	u32 hw_put = 0, hw_get = 0, waited = 0;
+
+	if (!READ_ONCE(gsp_phys_gr_publish_gate) || !userd_c)
+		return 0;
+	userd = gsp_phys_chunk_page_va(userd_c, 0);
+	if (!userd || *put_io == *get_io)
+		return 0;
+	if (wait_ms > 2000u)
+		wait_ms = 2000u;
+	deadline = jiffies + msecs_to_jiffies(wait_ms);
+	while (*put_io != *get_io && time_before(jiffies, deadline)) {
+		usleep_range(500, 1500);
+		waited++;
+		*put_io = get_unaligned_le32(userd +
+			gsp_phys_rmcall_userd_ctl_off() +
+			GSP_PHYS_RMCALL_USERD_GPPUT_OFF);
+		*get_io = get_unaligned_le32(userd +
+			gsp_phys_rmcall_userd_ctl_off() +
+			GSP_PHYS_RMCALL_USERD_GPGET_OFF);
+	}
+	if (*put_io == *get_io) {
+		static u32 drained_log;
+
+		if (waited && drained_log < 16u) {
+			drained_log++;
+			pr_info("vgsp-gr: PUBLISH-WAIT %s gp=%u/%u drained after %u polls\n",
+				tag, *get_io, *put_io, waited);
+		}
+		return 0;
+	}
+	if (bar0) {
+		hw_put = ioread32(bar0 + GSP_PHYS_PBDMA0_GP_PUT);
+		hw_get = ioread32(bar0 + GSP_PHYS_PBDMA0_GP_GET);
+	}
+	{
+		static u32 defer_log;
+
+		if (defer_log < 32u) {
+			defer_log++;
+			pr_info("vgsp-gr: PUBLISH-DEFER %s gp=%u/%u hw=%u/%u wait=%ums (pending entry not consumed; new entry NOT written; block bytes may already be staged by the caller - use the pre-copy gate)\n",
+				tag, *get_io, *put_io, hw_get, hw_put, wait_ms);
+		}
+	}
+	return -EAGAIN;
+}
+
+/*
+ * r143 PENDING-BLOCK BOOKKEEPING: which block each published GPFIFO slot
+ * points at, so a later gate can tell whether the PBDMA has already walked
+ * the pending entry's methods (PB_FETCH past the block end). The forwarded
+ * lane is strictly single-inflight, so the table is advisory metadata, not
+ * a lock.
+ */
+struct gsp_phys_gr_pub_blk {
+	u64 va;
+	u32 words;
+	u32 valid;
+	u32 fault_epoch;
+	u32 seq;	/* r168: GR publish sequence (newest record wins) */
+};
+static struct gsp_phys_gr_pub_blk
+	gsp_phys_gr_pub_blk[GSP_PHYS_RMCALL_GPFIFO_ENTRIES];
+static u32 gsp_phys_gr_pub_blk_seq;
+
+/* PBDMA0 method-decode state registers (PB_COUNT / HDR_SHADOW). */
+#define GSP_PHYS_PBDMA0_PB_COUNT	0x00040088u
+#define GSP_PHYS_PBDMA0_HDR_SHADOW	0x00040118u
+#define GSP_PHYS_PB_END_SEG		0xe0000000u
+
+/*
+ * r169 PBDMA DECODE-STATE SAMPLE.
+ *
+ * PBDMA0 serves the whole GR runlist: the ladder GR channel (chid 4) and the
+ * CE readback lane (chid 2) share it, and the unit's registers describe
+ * whichever channel is resident (0x40120: chid 11:0, valid bit 13). The
+ * channel's own fetch/decode state (decode GET 0x40018, PB_FETCH/_HI, PUT
+ * 0x4005c, PB_HEADER, PB_COUNT with its four buffered data words) travels
+ * with the channel: a preempt + reschedule restores it intact (r168a: the
+ * same 3f800000 INC run counted 0x1f79 -> 0x1f69 -> 0x1f61 remaining across
+ * every TSG preempt + resched). HDR_SHADOW is simply the last header the
+ * unit decoded for any channel: the CE lane's 26-word blocks end on
+ * LAUNCH_DMA (200180c0, INC sub 4 m=0x300) without END_PB_SEGMENT, which is
+ * the r168a "200180c0 (DECODE-NOT-END)" at the first GR doorbell - the CE
+ * channel was still resident 11 s after its 312-copy readback (that
+ * publish logged no PB-FETCH-RESET: the fetch pointer was the CE page).
+ *
+ * Idle encoding of the resident channel, from every cleanly walked GR
+ * block (r166b/r167b/r168a NOWRITE/WINPROBE samples): PB_COUNT == 0 (count
+ * 12:0 zero AND none of the buffered-word valid bits 16/20/24/28),
+ * PB_FETCH_HI length 31:11 == 0, GP_GET == GP_PUT and, for a GR block,
+ * HDR_SHADOW == END_PB_SEGMENT. Counterexamples: 0x11110000 (no method
+ * open but four fetched words still undecoded - the decoder parked behind
+ * the engine, r168a #1 at +150 ms), a nonzero count with no buffered word
+ * at length 0 (an open method with nothing left in its own segment: it
+ * eats the NEXT entry's words - r168a after #3, a0c10045 with 0x6f left),
+ * a nonzero count at length != 0 that never moves (r168a after #4: 0x6b
+ * left, fetch frozen 32 words into the 160-word entry).
+ */
+#define GSP_PHYS_PBDMA0_GET		0x00040018u
+#define GSP_PHYS_PBDMA0_GET_HI		0x0004001cu
+#define GSP_PHYS_PBDMA0_PUT		0x0004005cu
+#define GSP_PHYS_PBDMA0_PUT_HI		0x00040060u
+#define GSP_PHYS_PBDMA0_PB_HEADER	0x00040084u
+#define GSP_PHYS_PBDMA0_METHOD0	0x000400c0u
+#define GSP_PHYS_PBDMA0_STATUS		0x00040100u
+#define GSP_PHYS_PBDMA0_CHANNEL	0x00040120u
+#define GSP_PHYS_PBDMA_CHAN_VALID	0x00002000u
+#define GSP_PHYS_PBDMA_CNT_VALUE	0x00001fffu
+#define GSP_PHYS_PBDMA_CNT_BUFFERED	0x11110000u
+
+struct gsp_phys_pb_dec {
+	u32 chan, status, gp_put, gp_get, gp_fetch;
+	u32 fetch_hi, len, cnt, hdr, pbhd, m0;
+	u64 fetch, get, put;
+};
+
+enum {
+	GSP_PHYS_PB_DEC_UNBOUND,	/* no channel resident on PBDMA0 */
+	GSP_PHYS_PB_DEC_FOREIGN,	/* another channel resident */
+	GSP_PHYS_PB_DEC_IDLE_END,	/* ours, idle on END_PB_SEGMENT */
+	GSP_PHYS_PB_DEC_IDLE_NOEND,	/* ours, idle, last header a method */
+	GSP_PHYS_PB_DEC_FETCHING,	/* ours, entry/segment still fetching */
+	GSP_PHYS_PB_DEC_BUFFERED,	/* ours, fetched words not yet decoded */
+	GSP_PHYS_PB_DEC_OPEN_DRY,	/* ours, open method, segment exhausted */
+	GSP_PHYS_PB_DEC_NCLS
+};
+
+static void gsp_phys_gr_pb_dec_read(void __iomem *bar0,
+				    struct gsp_phys_pb_dec *d)
+{
+	u32 lo, hi;
+
+	memset(d, 0, sizeof(*d));
+	if (!bar0)
+		return;
+	d->chan = ioread32(bar0 + GSP_PHYS_PBDMA0_CHANNEL);
+	d->status = ioread32(bar0 + GSP_PHYS_PBDMA0_STATUS);
+	d->gp_put = ioread32(bar0 + GSP_PHYS_PBDMA0_GP_PUT);
+	d->gp_get = ioread32(bar0 + GSP_PHYS_PBDMA0_GP_GET);
+	d->gp_fetch = ioread32(bar0 + GSP_PHYS_PBDMA0_GP_FETCH);
+	lo = ioread32(bar0 + GSP_PHYS_PBDMA0_PB_FETCH);
+	hi = ioread32(bar0 + GSP_PHYS_PBDMA0_PB_FETCH_HI);
+	d->fetch_hi = hi;
+	d->fetch = ((u64)(hi & 0xffu) << 32) | (u64)(lo & ~3u);
+	d->len = (hi >> 11) & 0x1fffffu;
+	lo = ioread32(bar0 + GSP_PHYS_PBDMA0_GET);
+	hi = ioread32(bar0 + GSP_PHYS_PBDMA0_GET_HI);
+	d->get = ((u64)(hi & 0xffu) << 32) | (u64)(lo & ~3u);
+	lo = ioread32(bar0 + GSP_PHYS_PBDMA0_PUT);
+	hi = ioread32(bar0 + GSP_PHYS_PBDMA0_PUT_HI);
+	d->put = ((u64)(hi & 0xffu) << 32) | (u64)(lo & ~3u);
+	d->pbhd = ioread32(bar0 + GSP_PHYS_PBDMA0_PB_HEADER);
+	d->cnt = ioread32(bar0 + GSP_PHYS_PBDMA0_PB_COUNT);
+	d->hdr = ioread32(bar0 + GSP_PHYS_PBDMA0_HDR_SHADOW);
+	d->m0 = ioread32(bar0 + GSP_PHYS_PBDMA0_METHOD0);
+}
+
+static u32 gsp_phys_gr_pb_dec_class(const struct gsp_phys_pb_dec *d, u32 chid)
+{
+	if (!(d->chan & GSP_PHYS_PBDMA_CHAN_VALID))
+		return GSP_PHYS_PB_DEC_UNBOUND;
+	if ((d->chan & 0xfffu) != (chid & 0xfffu))
+		return GSP_PHYS_PB_DEC_FOREIGN;
+	if (d->gp_get != d->gp_put || d->len)
+		return GSP_PHYS_PB_DEC_FETCHING;
+	if (d->cnt & GSP_PHYS_PBDMA_CNT_BUFFERED)
+		return GSP_PHYS_PB_DEC_BUFFERED;
+	if (d->cnt & GSP_PHYS_PBDMA_CNT_VALUE)
+		return GSP_PHYS_PB_DEC_OPEN_DRY;
+	return d->hdr == GSP_PHYS_PB_END_SEG ? GSP_PHYS_PB_DEC_IDLE_END :
+					       GSP_PHYS_PB_DEC_IDLE_NOEND;
+}
+
+static const char *gsp_phys_gr_pb_dec_name(u32 c)
+{
+	static const char * const n[GSP_PHYS_PB_DEC_NCLS] = {
+		"unbound", "foreign", "idle-end", "idle-noend", "fetching",
+		"buffered", "open-dry",
+	};
+
+	return c < GSP_PHYS_PB_DEC_NCLS ? n[c] : "?";
+}
+
+/* A publish may proceed: idle, or our channel's state is not on the unit. */
+static bool gsp_phys_gr_pb_dec_ready(u32 c)
+{
+	return c == GSP_PHYS_PB_DEC_UNBOUND || c == GSP_PHYS_PB_DEC_FOREIGN ||
+	       c == GSP_PHYS_PB_DEC_IDLE_END || c == GSP_PHYS_PB_DEC_IDLE_NOEND;
+}
+
+/* One-line rendering shared by the quiesce, fault-drain and fault receipts. */
+#define GSP_PHYS_PB_DEC_FMT \
+	"chan=%08x st=%08x gp=%u/%u/%u fetch=0x%llx len=%u get=0x%llx put=0x%llx pbhd=%08x cnt=%08x hdr=%08x m0=%08x"
+#define GSP_PHYS_PB_DEC_ARGS(d) \
+	(d)->chan, (d)->status, (d)->gp_get, (d)->gp_put, (d)->gp_fetch, \
+	(unsigned long long)(d)->fetch, (d)->len, \
+	(unsigned long long)(d)->get, (unsigned long long)(d)->put, \
+	(d)->pbhd, (d)->cnt, (d)->hdr, (d)->m0
+
+/*
+ * r169 DECODER-QUIESCE. Default on (2000 us); 0 turns every decoder check
+ * below off (publish, fault drain and fetch reset gate as in r168).
+ */
+static u32 gsp_phys_gr_pb_quiesce_us = 2000u;
+module_param_named(sema_gl_pb_quiesce_us, gsp_phys_gr_pb_quiesce_us, uint,
+		   0644);
+MODULE_PARM_DESC(sema_gl_pb_quiesce_us,
+	"Bounded wait (us) for the GR PBDMA decoder to go idle before a PB copy and before the doorbell; still fetching/buffering at the bound or an open method with its segment exhausted defers the publish (PB-QUIESCE-DEFER). Also requires an idle decoder for a fault drain and for any PB_FETCH write (default 2000, max 20000; 0 = no decoder checks, r168 gates)");
+
+static u64 gsp_phys_gr_pb_dec_seen[GSP_PHYS_PB_DEC_NCLS];
+static u64 gsp_phys_gr_pb_quiesce_waits, gsp_phys_gr_pb_quiesce_defers;
+static u64 gsp_phys_gr_pb_quiesce_stale;
+
+/*
+ * Wait (bounded) for the GR decoder to become ready for a new entry. 0 =
+ * proceed, -EAGAIN = defer (nothing written). *d / *cls return the last
+ * sample. "stale-open": an open method whose segment is exhausted and that
+ * did not move during the whole bound - its remaining count would consume
+ * the next entry's words (our blocks never end open: r168 PB-SEG-OPEN=0).
+ * "busy": still fetching or holding undecoded words at the bound.
+ */
+static int gsp_phys_gr_pb_quiesce_locked(void __iomem *bar0, const char *tag,
+					 const char *where, u32 chid,
+					 u64 va, u32 words,
+					 struct gsp_phys_pb_dec *d, u32 *cls)
+{
+	u32 bound = READ_ONCE(gsp_phys_gr_pb_quiesce_us);
+	struct gsp_phys_pb_dec first;
+	ktime_t t0;
+	u32 polls = 0;
+	s64 waited = 0;
+	bool moved = false;
+
+	gsp_phys_gr_pb_dec_read(bar0, d);
+	*cls = gsp_phys_gr_pb_dec_class(d, chid);
+	if (!bar0 || !bound || gsp_phys_gr_pb_dec_ready(*cls))
+		goto ready;
+	if (bound > 20000u)
+		bound = 20000u;
+	first = *d;
+	t0 = ktime_get();
+	for (;;) {
+		usleep_range(20, 50);
+		polls++;
+		gsp_phys_gr_pb_dec_read(bar0, d);
+		*cls = gsp_phys_gr_pb_dec_class(d, chid);
+		if (d->cnt != first.cnt || d->fetch != first.fetch ||
+		    d->get != first.get || d->gp_get != first.gp_get)
+			moved = true;
+		waited = ktime_us_delta(ktime_get(), t0);
+		if (gsp_phys_gr_pb_dec_ready(*cls) || waited >= (s64)bound)
+			break;
+	}
+	if (gsp_phys_gr_pb_dec_ready(*cls)) {
+		static u32 wait_log;
+
+		gsp_phys_gr_pb_quiesce_waits++;
+		if (wait_log < 16u) {
+			wait_log++;
+			pr_info("vgsp-gr: PB-QUIESCE-WAIT %s at=%s cls=%s waited_us=%lld polls=%u va=0x%llx words=%u n=%llu (decoder settled; publish proceeds)\n",
+				tag, where, gsp_phys_gr_pb_dec_name(*cls),
+				(long long)waited, polls,
+				(unsigned long long)va, words,
+				(unsigned long long)gsp_phys_gr_pb_quiesce_waits);
+		}
+		goto ready;
+	}
+	gsp_phys_gr_pb_quiesce_defers++;
+	if (*cls == GSP_PHYS_PB_DEC_OPEN_DRY && !moved)
+		gsp_phys_gr_pb_quiesce_stale++;
+	{
+		static u32 defer_log;
+
+		if (defer_log < 32u ||
+		    (defer_log < 64u && !(gsp_phys_gr_pb_quiesce_defers % 64u))) {
+			defer_log++;
+			pr_info("vgsp-gr: PB-QUIESCE-DEFER %s at=%s reason=%s cls=%s waited_us=%lld polls=%u va=0x%llx words=%u " GSP_PHYS_PB_DEC_FMT " n=%llu stale=%llu (nothing written; publish deferred)\n",
+				tag, where,
+				(*cls == GSP_PHYS_PB_DEC_OPEN_DRY && !moved) ?
+					"stale-open" : "busy",
+				gsp_phys_gr_pb_dec_name(*cls),
+				(long long)waited, polls,
+				(unsigned long long)va, words,
+				GSP_PHYS_PB_DEC_ARGS(d),
+				(unsigned long long)gsp_phys_gr_pb_quiesce_defers,
+				(unsigned long long)gsp_phys_gr_pb_quiesce_stale);
+		}
+	}
+	return -EAGAIN;
+ready:
+	return 0;
+}
+
+/* PB-FAULT-DUMP companion: PBDMA0's resident-channel decode state. */
+static void gsp_phys_gr_pb_dec_dump_line(void __iomem *bar0, u32 chid)
+{
+	struct gsp_phys_pb_dec d;
+
+	gsp_phys_gr_pb_dec_read(bar0, &d);
+	pr_info("vgsp-gr: PB-FAULT-DUMP P0-STATE cls=%s resident=%u " GSP_PHYS_PB_DEC_FMT "\n",
+		gsp_phys_gr_pb_dec_name(gsp_phys_gr_pb_dec_class(&d, chid)),
+		(d.chan & GSP_PHYS_PBDMA_CHAN_VALID) ? (d.chan & 0xfffu) : ~0u,
+		GSP_PHYS_PB_DEC_ARGS(&d));
+}
+
+/*
+ * r168 WALKED-EXACT. "The PBDMA walked this pending block" was accepted
+ * whenever PB_FETCH sat anywhere in the two pages past the recorded block
+ * end, so a stale pointer left by the OTHER arena page (VA_PB2 = 0x102100)
+ * certified unwalked VA_PB blocks (five of six r167b GET-ADVANCEs), and a
+ * fetch at the exact end said nothing about the decoder (r167b: fetch at a
+ * block end with an INC_ONCE 0x114 header and 0x6f words still open; r166b:
+ * fetch at the end with the decoder parked on an IMMD mid-window). Walked
+ * now means exactly: PB_FETCH == va + words*4, PB_COUNT idle, HDR_SHADOW ==
+ * END_PB_SEGMENT (the block's own terminator was decoded - the r167b
+ * post-retire idle state of every cleanly walked block, 7/7), and the
+ * PBDMA's GP_GET already past the slot. The record table also keeps GR
+ * ladder entries only (the CE lane publishes through the same helper on its
+ * own ring and used to overwrite the GR slot records). Default 1; 0 = the
+ * legacy inertial predicate.
+ */
+static bool gsp_phys_gr_pb_walked_exact = true;
+module_param_named(sema_gl_pb_walked_exact, gsp_phys_gr_pb_walked_exact, bool,
+		   0644);
+MODULE_PARM_DESC(sema_gl_pb_walked_exact,
+	"A pending GR block counts as walked only at PB_FETCH == block end with PB_COUNT idle, HDR_SHADOW == END_PB_SEGMENT and GP_GET past the slot (default 1; 0 = legacy inertial range)");
+
+/* Has the PBDMA walked the block recorded for this GPFIFO slot? */
+static bool gsp_phys_gr_pending_block_walked_locked(void __iomem *bar0,
+						    u32 slot)
+{
+	struct gsp_phys_gr_pub_blk *r;
+	u64 fetch, end;
+	u32 lo, hi, cnt, hdr, hw_get;
+	bool legacy, exact;
+
+	if (!bar0 || slot >= GSP_PHYS_RMCALL_GPFIFO_ENTRIES)
+		return false;
+	r = &gsp_phys_gr_pub_blk[slot];
+	if (!r->valid || !r->words)
+		return false;
+	lo = ioread32(bar0 + GSP_PHYS_PBDMA0_PB_FETCH);
+	hi = ioread32(bar0 + GSP_PHYS_PBDMA0_PB_FETCH_HI);
+	fetch = ((u64)(hi & 0xffu) << 32) | (u64)(lo & ~3u);
+	end = r->va + (u64)r->words * 4u;
+	/*
+	 * Legacy: "walked" meant the fetch pointer reached this recorded
+	 * block's end (or moved inertially inside the PB arena past it). The
+	 * same witness the REL-AHEAD retire path uses.
+	 */
+	legacy = fetch >= end && fetch < r->va + (u64)GSP_PHYS_PAGE_SIZE * 2u;
+	if (!READ_ONCE(gsp_phys_gr_pb_walked_exact))
+		return legacy;
+	cnt = ioread32(bar0 + GSP_PHYS_PBDMA0_PB_COUNT);
+	hdr = ioread32(bar0 + GSP_PHYS_PBDMA0_HDR_SHADOW);
+	hw_get = ioread32(bar0 + GSP_PHYS_PBDMA0_GP_GET);
+	exact = fetch == end && !(cnt & 0x1fffu) && hdr == GSP_PHYS_PB_END_SEG &&
+		hw_get == (slot + 1u) % GSP_PHYS_RMCALL_GPFIFO_ENTRIES;
+	if (!exact) {
+		static u32 rej_log;
+
+		if (legacy && rej_log < 32u) {
+			rej_log++;
+			pr_info("vgsp-gr: PB-WALKED-REJECT slot=%u va=0x%llx words=%u end=0x%llx fetch=0x%llx cnt=%08x hdr=%08x hw_get=%u (legacy range accepted; block not proven walked to its END_PB_SEGMENT)\n",
+				slot, (unsigned long long)r->va, r->words,
+				(unsigned long long)end,
+				(unsigned long long)fetch, cnt, hdr, hw_get);
+		}
+	}
+	return exact;
+}
+
+/*
+ * r168: the published GR block a PBDMA fault belongs to. Prefer the newest
+ * record whose [va, va + words*4] contains PB_FETCH, then the record of the
+ * entry GP_FETCH last fetched, then the newest record at all. Read-only.
+ */
+static bool gsp_phys_gr_pub_blk_for_fault(u64 fetch, u32 gpf, u64 *va,
+					  u32 *words, u32 *slot, u32 *seq,
+					  const char **src)
+{
+	struct gsp_phys_gr_pub_blk *best = NULL;
+	u32 i, bi = 0;
+
+	for (i = 0; i < GSP_PHYS_RMCALL_GPFIFO_ENTRIES; i++) {
+		struct gsp_phys_gr_pub_blk *r = &gsp_phys_gr_pub_blk[i];
+
+		if (!r->valid || !r->words || fetch < r->va ||
+		    fetch > r->va + (u64)r->words * 4u)
+			continue;
+		if (!best || (s32)(r->seq - best->seq) > 0) {
+			best = r;
+			bi = i;
+		}
+	}
+	*src = "fetch";
+	if (!best) {
+		i = (gpf + GSP_PHYS_RMCALL_GPFIFO_ENTRIES - 1u) %
+		    GSP_PHYS_RMCALL_GPFIFO_ENTRIES;
+		if (gpf < GSP_PHYS_RMCALL_GPFIFO_ENTRIES &&
+		    gsp_phys_gr_pub_blk[i].valid &&
+		    gsp_phys_gr_pub_blk[i].words) {
+			best = &gsp_phys_gr_pub_blk[i];
+			bi = i;
+			*src = "gp_fetch";
+		}
+	}
+	if (!best) {
+		for (i = 0; i < GSP_PHYS_RMCALL_GPFIFO_ENTRIES; i++) {
+			struct gsp_phys_gr_pub_blk *r = &gsp_phys_gr_pub_blk[i];
+
+			if (r->valid && r->words &&
+			    (!best || (s32)(r->seq - best->seq) > 0)) {
+				best = r;
+				bi = i;
+			}
+		}
+		*src = "newest";
+	}
+	if (!best)
+		return false;
+	*va = best->va;
+	*words = best->words;
+	*slot = bi;
+	*seq = best->seq;
+	return true;
+}
+
+/*
+ * r143 GET-ADVANCE (fallback for "walked but not retired"): the PBDMA has
+ * consumed the pending entry's method bytes but the USERD GP_GET counter
+ * was never advanced (the r139b/r142 class). Advancing the sysmem counter
+ * to GP_PUT marks exactly that entry consumed WITHOUT rewriting the PB
+ * page or the GPFIFO entry, so the next publish starts after it. Only the
+ * host-visible USERD is touched; the engine's own walk is already done.
+ * Default on; sema_gl_publish_get_advance=0 restores defer-only.
+ */
+static bool gsp_phys_gr_publish_get_advance = true;
+module_param_named(sema_gl_publish_get_advance,
+		   gsp_phys_gr_publish_get_advance, bool, 0644);
+MODULE_PARM_DESC(sema_gl_publish_get_advance,
+	"Advance the USERD GP_GET to GP_PUT when the pending entry's block was already walked by the PBDMA (never rewrites the block; default 1)");
+
+/*
+ * r150 FAULT-DRAIN: an HCE fault on the forwarded channel leaves the
+ * GPFIFO entry that was executing pending forever (the engine never
+ * retires it, hardware GP_GET freezes, and the pre-copy gate defers every
+ * later window with the block unwalked). The wedge re-arm has already
+ * reset the context, so the faulted entry is dead. Mark exactly that
+ * entry consumed by advancing the USERD GP_GET to GP_PUT (the same
+ * no-rewrite mechanism as GET-ADVANCE) and let the current build publish
+ * at the next slot. Gated on a fault that landed on this channel after
+ * the entry was recorded, so a healthy pending entry is never drained.
+ * Default 1; sema_gl_publish_fault_drain=0 restores defer-only.
+ */
+static bool gsp_phys_gr_publish_fault_drain = true;
+module_param_named(sema_gl_publish_fault_drain,
+		   gsp_phys_gr_publish_fault_drain, bool, 0644);
+MODULE_PARM_DESC(sema_gl_publish_fault_drain,
+	"After a GR fault lands on the forwarded channel, advance USERD GP_GET past the now-dead pending entry and continue publishing (default 1; 0 = defer-only)");
+
+/*
+ * r152 MME-QUIESCE (engine-side completion witness for the PB copy).
+ *
+ * The r151 A/B (force-pending off) showed the host retiring a load carrier
+ * on the PBDMA *prefetch* (PB_FETCH at the block end) while the MME macro
+ * engine was still consuming that block's 0x114 image. The next build then
+ * copied a new block over the same ladder PB page mid-load: one IRAM word
+ * changed (slot 31, got 00040004 want 71c08300), the kept pack was rewound,
+ * the synthetic carrier could not publish, and the guest later died with a
+ * hardware-memory-corruption MCE. The PBDMA prefetch says the method bytes
+ * were DELIVERED, not that the engine finished EXECUTING/loading them, so it
+ * is not a completion witness for a PB-page rewrite.
+ *
+ * The pre-copy gate therefore requires the MME macro engine to be idle
+ * (MME_STATUS_MACRO.RUNNING clear at 0x4044b4 bit 20 - the same plain read
+ * the IRAM gate uses for its idle test) before the new block may overwrite
+ * the page. It waits bounded, then defers (-EAGAIN) with the page untouched
+ * and the pack/prelude cursors rolled back; the sema service re-forwards the
+ * window once the engine drains. A draw macro that legitimately runs for
+ * seconds now delays the next build instead of corrupting it.
+ *
+ * Default on; sema_gl_publish_mme_gate=0 restores the r151 copy-while-busy
+ * behaviour for an A/B.
+ */
+static bool gsp_phys_gr_publish_mme_gate = true;
+module_param_named(sema_gl_publish_mme_gate,
+		   gsp_phys_gr_publish_mme_gate, bool, 0644);
+MODULE_PARM_DESC(sema_gl_publish_mme_gate,
+	"Require the MME macro engine to be idle before a build rewrites the ladder PB page (default 1; 0 = r151 copy-while-busy)");
+static u32 gsp_phys_gr_publish_mme_wait_ms = 1200u;
+module_param_named(sema_gl_publish_mme_wait_ms,
+		   gsp_phys_gr_publish_mme_wait_ms, uint, 0644);
+MODULE_PARM_DESC(sema_gl_publish_mme_wait_ms,
+	"Bounded wait for the MME macro engine to idle before a PB-page copy (ms, default 1200)");
+
+/* Plain read: MME_STATUS_MACRO.RUNNING (0x4044b4 bit 20). */
+static bool gsp_phys_gr_mme_macro_running(void __iomem *bar0)
+{
+	return bar0 && (ioread32(bar0 + 0x004044b4u) & 0x00100000u);
+}
+
+/*
+ * r169 PARK-ONCE: the publish gates ran the park recovery (TSG preempt +
+ * resched + probe) on EVERY deferral of the same stuck entry. r168a: 94 TSG
+ * preempts while one dead slot-5 entry stayed pending (gp=5/6, then 5/7 from
+ * 04:26:18 to the end), none of which moved it - the channel's decode state
+ * is restored with the channel, and the probe "ALIVE" was the pending-entry
+ * probe skip - while the same period logged 181 HOST0 MMU faults on chid 1
+ * (about two per recovery). Run it once per pending entry (slot + publish
+ * seq + GP_PUT); later deferrals of the same entry defer without it.
+ * Default 1; 0 = recover on every deferral (r168).
+ */
+static bool gsp_phys_gr_publish_park_once = true;
+module_param_named(sema_gl_publish_park_once, gsp_phys_gr_publish_park_once,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_publish_park_once,
+	"The publish gates run the park recovery at most once per stuck pending entry (default 1; 0 = on every deferral)");
+static u32 gsp_phys_gr_park_id_slot = ~0u;
+static u32 gsp_phys_gr_park_id_seq, gsp_phys_gr_park_id_put;
+
+static bool gsp_phys_gr_park_should_run(u32 gpget, u32 gpput, const char *tag)
+{
+	u32 seq = (gpget < GSP_PHYS_RMCALL_GPFIFO_ENTRIES &&
+		   gsp_phys_gr_pub_blk[gpget].valid) ?
+			gsp_phys_gr_pub_blk[gpget].seq : 0u;
+
+	if (!READ_ONCE(gsp_phys_gr_publish_park_once))
+		return true;
+	if (gpget == gsp_phys_gr_park_id_slot &&
+	    seq == gsp_phys_gr_park_id_seq && gpput == gsp_phys_gr_park_id_put) {
+		static u32 skip_log;
+
+		if (skip_log < 16u) {
+			skip_log++;
+			pr_info("vgsp-gr: PUBLISH-PARK-SKIP %s gp=%u/%u seq=%u (park recovery already ran for this pending entry; deferring without it)\n",
+				tag, gpget, gpput, seq);
+		}
+		return false;
+	}
+	gsp_phys_gr_park_id_slot = gpget;
+	gsp_phys_gr_park_id_seq = seq;
+	gsp_phys_gr_park_id_put = gpput;
+	return true;
+}
+
+/*
+ * r143 PRE-COPY PUBLISH GATE: the r140 publisher gate runs AFTER the GR
+ * builder has copied the new block into the ladder PB page. A deferred
+ * publish therefore overwrote the bytes of a fetched-but-unconsumed
+ * GPFIFO entry: r142 published a 150-word in-game window, the next window
+ * built a ~1770-word pack part over the same page while that entry was
+ * still pending (gp=4/5), and the PBDMA continued the old entry's
+ * 193-data-word 0x114 run through the new SA-pair words - the remaining
+ * length underflowed (pbf_hi len=0x1fffff) and every later window faulted.
+ *
+ * This gate runs BEFORE the copy. It performs the same bounded wait and
+ * one park-recovery attempt as the publisher; when the entry still sits
+ * there it defers (-EAGAIN) with the PB page untouched, and the caller
+ * rolls its pack/prelude cursors back. A pending entry whose block the
+ * PBDMA has already walked is marked consumed via GET-ADVANCE instead
+ * (still no block or GPFIFO write).
+ */
+/*
+ * r169 PRE-COPY DECODER GATE: GP_GET == GP_PUT says the PBDMA took the
+ * previous entry, not that it fetched or decoded it. r168a #5 was built with
+ * USERD gp=5/5 while the unit still had 128 words of #4 to fetch (PB_FETCH
+ * 0x101080, length 128) and an open 0x114 run; a long block copied at that
+ * point overwrites words the unit has not fetched. Same bounded decoder wait
+ * as the doorbell gate; a refusal leaves the page untouched and the caller
+ * rolls its cursors back. Inactive with sema_gl_pb_quiesce_us=0.
+ */
+static int gsp_phys_gr_precopy_dec_gate_locked(void __iomem *bar0,
+					       const char *tag, u32 h_object,
+					       u64 push_va)
+{
+	/*
+	 * Liveness valve: the timeout ladder's recoveries only run for a
+	 * published launch, so a decoder parked behind a wedged engine would
+	 * now defer every window without any recovery. When the SAME busy
+	 * state (not stale-open: a preempt + resched restores that state
+	 * intact) persists for 500 ms across deferrals, run the park recovery
+	 * once for it and re-check.
+	 */
+	static struct gsp_phys_pb_dec busy_id;
+	static unsigned long busy_since;
+	static bool busy_parked;
+	struct gsp_phys_pb_dec d;
+	u32 cls;
+	int ret;
+
+	if (!bar0 || !READ_ONCE(gsp_phys_gr_pb_quiesce_us))
+		return 0;
+	ret = gsp_phys_gr_pb_quiesce_locked(bar0, tag, "precopy",
+					    boot_stage.rmcall_token & 0xfffu,
+					    0, 0, &d, &cls);
+	if (ret && cls != GSP_PHYS_PB_DEC_OPEN_DRY &&
+	    READ_ONCE(gsp_phys_gr_publish_force_pending)) {
+		if (d.cnt != busy_id.cnt || d.hdr != busy_id.hdr ||
+		    d.fetch != busy_id.fetch || d.len != busy_id.len ||
+		    d.gp_get != busy_id.gp_get || d.chan != busy_id.chan) {
+			busy_id = d;
+			busy_since = jiffies;
+			busy_parked = false;
+		} else if (!busy_parked &&
+			   time_after_eq(jiffies, busy_since +
+					 msecs_to_jiffies(500)) &&
+			   !READ_ONCE(gsp_phys_gr_publish_recovering)) {
+			static u32 bpark_log;
+			int rret;
+
+			busy_parked = true;
+			WRITE_ONCE(gsp_phys_gr_publish_recovering, true);
+			rret = gsp_phys_gr_park_recover_locked(bar0);
+			WRITE_ONCE(gsp_phys_gr_publish_recovering, false);
+			ret = gsp_phys_gr_pb_quiesce_locked(bar0, tag,
+					"precopy-park",
+					boot_stage.rmcall_token & 0xfffu,
+					0, 0, &d, &cls);
+			if (bpark_log < 16u) {
+				bpark_log++;
+				pr_info("vgsp-gr: PB-QUIESCE-PARK %s h=0x%x push=0x%llx rc=%d cls=%s %s (decoder busy in one state for >= 500 ms: one park recovery for it)\n",
+					tag, h_object,
+					(unsigned long long)push_va, rret,
+					gsp_phys_gr_pb_dec_name(cls),
+					ret ? "still busy" : "settled");
+			}
+		}
+	}
+	if (ret) {
+		static u32 dec_defer_log;
+
+		if (dec_defer_log < 16u) {
+			dec_defer_log++;
+			pr_info("vgsp-gr: PUBLISH-DEFER-PRECOPY %s h=0x%x push=0x%llx reason=decoder cls=%s (PB page untouched, deferring the build)\n",
+				tag, h_object, (unsigned long long)push_va,
+				gsp_phys_gr_pb_dec_name(cls));
+		}
+		WRITE_ONCE(gsp_phys_gr_pb_fetch_force, false);
+	}
+	return ret;
+}
+
+static int gsp_phys_gr_publish_precopy_gate_locked(void __iomem *bar0,
+						    const char *tag,
+						    u32 h_object, u64 push_va)
+{
+	struct gsp_phys_boot_chunk *userd_c =
+		&boot_stage.rmcall_chunks[GSP_PHYS_RMCALL_BUF_USERD];
+	u8 *userd = gsp_phys_chunk_page_va(userd_c, 0);
+	u32 gpput, gpget;
+	int wret;
+
+	/*
+	 * r152 ENGINE-QUIESCE: never copy a new block over the PB page while
+	 * the MME is still consuming the previous block's image, even when no
+	 * GPFIFO entry is pending (the r151 failure had gp==gp). Bounded
+	 * wait, then defer with the page untouched; the caller rolls its
+	 * cursors back and the sema service re-forwards the window.
+	 */
+	if (bar0 && READ_ONCE(gsp_phys_gr_publish_mme_gate) &&
+	    gsp_phys_gr_mme_macro_running(bar0)) {
+		u32 wait_ms = READ_ONCE(gsp_phys_gr_publish_mme_wait_ms);
+		unsigned long mdeadline;
+		u32 mwaited = 0;
+
+		if (wait_ms > 5000u)
+			wait_ms = 5000u;
+		mdeadline = jiffies + msecs_to_jiffies(wait_ms);
+		while (gsp_phys_gr_mme_macro_running(bar0) &&
+		       time_before(jiffies, mdeadline)) {
+			usleep_range(500, 1500);
+			mwaited++;
+		}
+		if (gsp_phys_gr_mme_macro_running(bar0)) {
+			static u32 mme_busy_log;
+
+			if (mme_busy_log < 32u) {
+				mme_busy_log++;
+				pr_info("vgsp-gr: PUBLISH-MME-BUSY %s h=0x%x push=0x%llx waited=%u (macro engine still consuming the previous block; PB page NOT rewritten, deferring the build)\n",
+					tag, h_object,
+					(unsigned long long)push_va, mwaited);
+			}
+			WRITE_ONCE(gsp_phys_gr_pb_fetch_force, false);
+			return -EAGAIN;
+		}
+		if (mwaited) {
+			static u32 mme_idle_log;
+
+			if (mme_idle_log < 16u) {
+				mme_idle_log++;
+				pr_info("vgsp-gr: PUBLISH-MME-IDLE %s h=0x%x push=0x%llx drained after %u polls (copy proceeds)\n",
+					tag, h_object,
+					(unsigned long long)push_va, mwaited);
+			}
+		}
+	}
+	if (!READ_ONCE(gsp_phys_gr_publish_gate) || !bar0 || !userd)
+		return 0;
+	gpput = get_unaligned_le32(userd + gsp_phys_rmcall_userd_ctl_off() +
+				   GSP_PHYS_RMCALL_USERD_GPPUT_OFF);
+	gpget = get_unaligned_le32(userd + gsp_phys_rmcall_userd_ctl_off() +
+				   GSP_PHYS_RMCALL_USERD_GPGET_OFF);
+	if (gpput == gpget)
+		return gsp_phys_gr_precopy_dec_gate_locked(bar0, tag, h_object,
+							   push_va);
+	wret = gsp_phys_gr_publish_wait_idle_locked(bar0, userd_c, &gpput,
+						    &gpget, tag);
+	if (wret && READ_ONCE(gsp_phys_gr_publish_force_pending)) {
+		int rret = -EOPNOTSUPP;
+
+		if (!READ_ONCE(gsp_phys_gr_publish_recovering) &&
+		    gsp_phys_gr_park_should_run(gpget, gpput, tag)) {
+			WRITE_ONCE(gsp_phys_gr_publish_recovering, true);
+			rret = gsp_phys_gr_park_recover_locked(bar0);
+			WRITE_ONCE(gsp_phys_gr_publish_recovering, false);
+		}
+		wret = gsp_phys_gr_publish_wait_idle_locked(bar0, userd_c,
+							    &gpput, &gpget,
+							    tag);
+		if (wret) {
+			static u32 precopy_log;
+
+			if (precopy_log < 16u) {
+				precopy_log++;
+				pr_info("vgsp-gr: PUBLISH-PENDING-PRECOPY %s h=0x%x push=0x%llx gp=%u/%u park-recover rc=%d (entry stays pending; PB page NOT rewritten)\n",
+					tag, h_object,
+					(unsigned long long)push_va, gpget,
+					gpput, rret);
+			}
+		}
+	}
+	if (wret && READ_ONCE(gsp_phys_gr_publish_get_advance) &&
+	    gsp_phys_gr_pending_block_walked_locked(bar0, gpget) &&
+	    !gsp_phys_gr_mme_macro_running(bar0)) {
+		static u32 adv_log;
+
+		if (adv_log < 16u) {
+			adv_log++;
+			pr_info("vgsp-gr: PUBLISH-GET-ADVANCE %s h=0x%x push=0x%llx slot=%u gp=%u/%u (pending block already walked by the PBDMA; USERD GET advanced, block/entry not rewritten)\n",
+				tag, h_object, (unsigned long long)push_va,
+				gpget, gpget, gpput);
+		}
+		put_unaligned_le32(gpput,
+				   userd + gsp_phys_rmcall_userd_ctl_off() +
+				   GSP_PHYS_RMCALL_USERD_GPGET_OFF);
+		dma_wmb();
+		gpget = gpput;
+		wret = 0;
+	}
+	/*
+	 * r150: the pending entry's engine faulted it (or the channel) and
+	 * the wedge re-arm reset the context. The entry is dead; retire it
+	 * in the USERD counter so the current build can publish at the next
+	 * slot. Only a fault on this forwarded channel, recorded after the
+	 * entry was published, qualifies.
+	 */
+	if (wret && READ_ONCE(gsp_phys_gr_publish_fault_drain) &&
+	    gpget < GSP_PHYS_RMCALL_GPFIFO_ENTRIES) {
+		struct gsp_phys_gr_pub_blk *r = &gsp_phys_gr_pub_blk[gpget];
+		u32 fe = READ_ONCE(gsp_phys_fault_epoch);
+		u32 chid = boot_stage.rmcall_token & 0xfffu;
+
+		if (r->valid && r->words && r->fault_epoch != fe &&
+		    READ_ONCE(gsp_phys_fault_last_chid) == chid &&
+		    READ_ONCE(gsp_phys_gr_pb_quiesce_us)) {
+			/*
+			 * r169 EXACT DRAIN: the r150 premise "the wedge re-arm
+			 * reset the context, the entry is dead" does not hold
+			 * for the PBDMA: its decode state travels with the
+			 * channel. r168a drained slot 5 (hw gp=5/6) while the
+			 * decoder still ran the 3f800000 INC run it had built
+			 * out of #4's operands (0x1f71 left); the next window
+			 * (#6) was decoded as that run's data (METHOD faults),
+			 * and the hardware wrote its own GP_GET=5 back over the
+			 * drained USERD (gp=5/7 for the rest of the boot). Only
+			 * drain when the unit holds no entry and the decoder
+			 * is idle - then USERD merely lags the hardware.
+			 */
+			struct gsp_phys_pb_dec d;
+			u32 c;
+
+			gsp_phys_gr_pb_dec_read(bar0, &d);
+			c = gsp_phys_gr_pb_dec_class(&d, chid);
+			if (c != GSP_PHYS_PB_DEC_IDLE_END &&
+			    c != GSP_PHYS_PB_DEC_IDLE_NOEND) {
+				static u32 fdr_log;
+
+				if (fdr_log < 16u) {
+					fdr_log++;
+					pr_info("vgsp-gr: PUBLISH-FAULT-DRAIN-REJECT %s h=0x%x push=0x%llx slot=%u gp=%u/%u cls=%s " GSP_PHYS_PB_DEC_FMT " (the PBDMA still holds the faulted entry; USERD GET not advanced, record kept)\n",
+						tag, h_object,
+						(unsigned long long)push_va,
+						gpget, gpget, gpput,
+						gsp_phys_gr_pb_dec_name(c),
+						GSP_PHYS_PB_DEC_ARGS(&d));
+				}
+				goto drain_done;
+			}
+		}
+		if (r->valid && r->words && r->fault_epoch != fe &&
+		    READ_ONCE(gsp_phys_fault_last_chid) == chid) {
+			static u32 fd_log;
+
+			if (fd_log < 16u) {
+				fd_log++;
+				pr_info("vgsp-gr: PUBLISH-FAULT-DRAIN %s h=0x%x push=0x%llx slot=%u gp=%u/%u type=0x%x chid=%u epoch=%u->%u (dead faulted entry consumed in USERD GET, block/entry not rewritten)\n",
+					tag, h_object,
+					(unsigned long long)push_va, gpget,
+					gpget, gpput,
+					READ_ONCE(gsp_phys_fault_last_type),
+					chid, r->fault_epoch, fe);
+			}
+			put_unaligned_le32(gpput,
+					   userd +
+					   gsp_phys_rmcall_userd_ctl_off() +
+					   GSP_PHYS_RMCALL_USERD_GPGET_OFF);
+			dma_wmb();
+			r->valid = 0;
+			gpget = gpput;
+			wret = 0;
+		}
+	}
+drain_done:
+	if (wret) {
+		static u32 defer_log;
+
+		if (defer_log < 32u) {
+			defer_log++;
+			pr_info("vgsp-gr: PUBLISH-DEFER-PRECOPY %s h=0x%x push=0x%llx gp=%u/%u (pending entry not consumed; PB page untouched, deferring the build)\n",
+				tag, h_object, (unsigned long long)push_va,
+				gpget, gpput);
+		}
+		/* The writer will not run; never leave a stale force flag. */
+		WRITE_ONCE(gsp_phys_gr_pb_fetch_force, false);
+		return wret;
+	}
+	/* r169: a retired/advanced/drained entry still needs a quiet decoder. */
+	return gsp_phys_gr_precopy_dec_gate_locked(bar0, tag, h_object, push_va);
+}
+
+/* r140/r143: restore the split-pack and prelude cursors after a refusal.
+ * The cursor objects are defined later in the file (split-pack section);
+ * these tentative declarations keep the helper next to the publish gate.
+ */
+static u32 gsp_phys_gr_mme_pack_off;
+static bool gsp_phys_gr_mme_pack_sa;
+static u32 gsp_phys_gr_mme_pack_load_h;
+static u32 gsp_phys_gr_mme_pack_load_words;
+static u32 gsp_phys_gr_mme_prelude_gen;
+
+static void gsp_phys_gr_publish_rollback_cursors(u32 pack_off, bool pack_sa,
+						 u32 load_h, u32 load_words,
+						 u32 prelude_gen,
+						 u32 h_object, u64 push_va)
+{
+	bool restored = false;
+
+	if (READ_ONCE(gsp_phys_gr_mme_pack_off) != pack_off) {
+		WRITE_ONCE(gsp_phys_gr_mme_pack_off, pack_off);
+		restored = true;
+	}
+	if (READ_ONCE(gsp_phys_gr_mme_pack_sa) != pack_sa) {
+		WRITE_ONCE(gsp_phys_gr_mme_pack_sa, pack_sa);
+		restored = true;
+	}
+	if (READ_ONCE(gsp_phys_gr_mme_pack_load_h) != load_h) {
+		WRITE_ONCE(gsp_phys_gr_mme_pack_load_h, load_h);
+		WRITE_ONCE(gsp_phys_gr_mme_pack_load_words, load_words);
+		restored = true;
+	}
+	if (READ_ONCE(gsp_phys_gr_mme_prelude_gen) != prelude_gen) {
+		WRITE_ONCE(gsp_phys_gr_mme_prelude_gen, prelude_gen);
+		restored = true;
+	}
+	/*
+	 * r169: bounded (r168a printed one line per refused window - 87 for
+	 * one dead entry); every line carries the running total; after the
+	 * first 256 only every 256th refusal is printed (<= 511 lines/boot).
+	 */
+	{
+		static u32 rb_n;
+
+		if (rb_n < 0xffffffffu)
+			rb_n++;
+		if (rb_n <= 256u || (!(rb_n % 256u) && rb_n <= 65536u))
+			pr_info("vgsp-gr: PUBLISH-ROLLBACK h=0x%x push=0x%llx pack=%u/%u prelude_gen=%u restored=%u n=%u (deferred publish emitted nothing)\n",
+				h_object, push_va, pack_off,
+				pack_sa ? 1u : 0u, prelude_gen,
+				restored ? 1u : 0u, rb_n);
+	}
+}
+
+/*
+ * r167 PB READBACK VERIFY: after the emitted window is copied into the PB shadow
+ * page(s), read the shadow back at the publish offset and compare word-for-word
+ * against the emitted block; log the first mismatch (offset + emitted/shadow
+ * word). Also sample the PBDMA decode state (PB_COUNT / HDR_SHADOW) at the
+ * doorbell so a stale-decode publish is named. Bounded per boot; cheap. Default
+ * on; sema_gl_pb_verify=0 disables both.
+ */
+static bool gsp_phys_gr_pb_verify = true;
+module_param_named(sema_gl_pb_verify, gsp_phys_gr_pb_verify, bool, 0644);
+MODULE_PARM_DESC(sema_gl_pb_verify,
+	"Read back the PB shadow at the publish offset and compare against the emitted words, logging the first mismatch; sample PBDMA decode state at the doorbell (default 1)");
+
 static int gsp_phys_rmcall_publish_lane_locked(void __iomem *bar0,
 					       u64 pb_gpu_va, u32 words,
 					       const struct gsp_phys_rmcall_lane *lane,
@@ -17050,6 +18804,12 @@ static int gsp_phys_rmcall_publish_lane_locked(void __iomem *bar0,
 {
 	struct gsp_phys_boot_chunk *ring = lane->ring;
 	struct gsp_phys_boot_chunk *userd_c = lane->userd;
+	/* r168: the GR ladder lane (the CE lane shares this helper). */
+	bool gr_lane = ring ==
+		&boot_stage.rmcall_chunks[GSP_PHYS_RMCALL_BUF_GPFIFO];
+	/* r169: the doorbell-gate decoder sample (GR ring). */
+	struct gsp_phys_pb_dec qdec;
+	bool have_qdec = false;
 	u32 *ring_va, *userd;
 	u32 gpput, gpget, slot, e0, e1;
 	u32 runlist_id, ch_id, doorbell;
@@ -17065,6 +18825,80 @@ static int gsp_phys_rmcall_publish_lane_locked(void __iomem *bar0,
 		pr_err("vgsp-boot: rm-call: %s USERD GP_PUT=%u is outside the %u-entry ring; refusing to submit\n",
 		       lane->tag, gpput, GSP_PHYS_RMCALL_GPFIFO_ENTRIES);
 		return -EIO;
+	}
+	/*
+	 * r140 PUBLISH-GATE: the slot this design publishes at is GP_GET, so a
+	 * fetched-but-unconsumed entry (GP_PUT != GP_GET) would be overwritten
+	 * with new bytes under the old LENGTH (the r139b underflow class).
+	 * Wait bounded for the PBDMA to consume it; defer if it stays pending.
+	 * The pushbuffer was already built by the caller, but no GPFIFO/USERD
+	 * state is touched on deferral and the caller rolls its cursors back.
+	 */
+	{
+		int wret = gsp_phys_gr_publish_wait_idle_locked(bar0, userd_c,
+								&gpput, &gpget,
+								lane->tag);
+
+		if (wret && bar0 &&
+		    READ_ONCE(gsp_phys_gr_publish_force_pending)) {
+			int rret = -EOPNOTSUPP;
+
+			if (!READ_ONCE(gsp_phys_gr_publish_recovering) &&
+			    (!gr_lane ||
+			     gsp_phys_gr_park_should_run(gpget, gpput,
+							 lane->tag))) {
+				WRITE_ONCE(gsp_phys_gr_publish_recovering, true);
+				rret = gsp_phys_gr_park_recover_locked(bar0);
+				WRITE_ONCE(gsp_phys_gr_publish_recovering, false);
+			}
+			wret = gsp_phys_gr_publish_wait_idle_locked(bar0,
+					userd_c, &gpput, &gpget, lane->tag);
+			if (wret) {
+				static u32 force_log;
+
+				if (force_log < 16u) {
+					force_log++;
+					pr_info("vgsp-gr: PUBLISH-PENDING-FORCE %s gp=%u/%u park-recover rc=%d (entry stays pending; this publish is deferred)\n",
+						lane->tag, gpget, gpput, rret);
+				}
+			}
+		}
+		/*
+		 * r169: a deferred publish writes nothing, so it must not leave
+		 * the one-shot forced PB_FETCH move armed either. r168a: the
+		 * flag set by a deferred fast retry survived into the next
+		 * window, whose publish then moved PB_FETCH onto a PBDMA still
+		 * on the pending entry with an open method (PB-FETCH-RESET-FORCE
+		 * gp=5/6, then METHOD faults).
+		 */
+		if (wret) {
+			WRITE_ONCE(gsp_phys_gr_pb_fetch_force, false);
+			return wret;
+		}
+	}
+	/*
+	 * r169 DECODER-QUIESCE at the doorbell (GR ring only; the CE lane is
+	 * its own channel). r168a published #4 onto the open a0c10045 run the
+	 * #3 replay left (0x6f left; #4's first 4 words became IRAM data and
+	 * the fetch froze 32 words in), #5 onto the same run (0x6b, 128 words
+	 * of #4 unfetched; the PB_FETCH write raised PBDMA INTR_0 bit 27 -
+	 * intr 08000000) and #6 onto the 3f800000 run built from #4's operands
+	 * (METHOD faults). An entry published behind a decoder that is still
+	 * fetching/decoding is only queued; behind an open method whose
+	 * segment is exhausted it is consumed as that method's data. Wait
+	 * bounded, defer with PB-QUIESCE-DEFER (no GPFIFO/USERD write).
+	 */
+	if (gr_lane && bar0 && READ_ONCE(gsp_phys_gr_pb_quiesce_us)) {
+		u32 qcls;
+
+		if (gsp_phys_gr_pb_quiesce_locked(bar0, lane->tag, "doorbell",
+						  lane->token & 0xfffu,
+						  pb_gpu_va, words, &qdec,
+						  &qcls))
+			return -EAGAIN;
+		if (qcls < GSP_PHYS_PB_DEC_NCLS)
+			gsp_phys_gr_pb_dec_seen[qcls]++;
+		have_qdec = true;
 	}
 	/*
 	 * SESSION 153-CONTINUED-46: publish at the ENGINE's GP_GET, not at
@@ -17109,6 +18943,13 @@ static int gsp_phys_rmcall_publish_lane_locked(void __iomem *bar0,
 	 * The engine translates this VA through the channel PDB built in
 	 * gsp_phys_rmcall_pdb_build.
 	 */
+	/*
+	 * r139: a short block that retired leaves the PBDMA fetch pointer at
+	 * the previous block's end; the next entry's e0 is not reloaded and
+	 * the FE never starts (r137/r138). Move the pointer to this entry's
+	 * start before publishing whenever it sits inside the PB arena.
+	 */
+	gsp_phys_gr_pb_fetch_reset_locked(bar0, pb_gpu_va, words);
 	e0 = (u32)pb_gpu_va & ~3u;
 	if (unlikely(e0 != (u32)((pb_gpu_va >> 2) << 2)))
 		pr_err("vgsp-boot: rm-call: %s GPFIFO GET encode mismatch: e0=0x%08x decodes to fetch 0x%llx, expected pb VA 0x%llx\n",
@@ -17117,6 +18958,16 @@ static int gsp_phys_rmcall_publish_lane_locked(void __iomem *bar0,
 	put_unaligned_le32(e0, (u8 *)ring_va + slot * 8);
 	put_unaligned_le32(e1, (u8 *)ring_va + slot * 8 + 4);
 	dma_wmb();
+	if (slot < GSP_PHYS_RMCALL_GPFIFO_ENTRIES && words &&
+	    (gr_lane || !READ_ONCE(gsp_phys_gr_pb_walked_exact))) {
+		/* r143: record the block identity for the pending-entry gate. */
+		gsp_phys_gr_pub_blk[slot].va = pb_gpu_va;
+		gsp_phys_gr_pub_blk[slot].words = words;
+		gsp_phys_gr_pub_blk[slot].fault_epoch =
+			READ_ONCE(gsp_phys_fault_epoch);
+		gsp_phys_gr_pub_blk[slot].seq = ++gsp_phys_gr_pub_blk_seq;
+		gsp_phys_gr_pub_blk[slot].valid = 1;
+	}
 	/*
 	 * GP_PUT advances on the client sysmem USERD chunk, which is the
 	 * channel's hardware USERD because the params carry that same chunk;
@@ -17146,6 +18997,73 @@ static int gsp_phys_rmcall_publish_lane_locked(void __iomem *bar0,
 	 */
 	WRITE_ONCE(gsp_phys_fault_submit_epoch, READ_ONCE(gsp_phys_fault_epoch));
 	wmb();
+	/*
+	 * r167 decode-state witness: sample the PBDMA's method-decode state
+	 * (PB_COUNT remaining / HDR_SHADOW last header) at the doorbell. A
+	 * publish that lands while the decode still holds a previous block's
+	 * header (cnt != 0, hdr != END_SEG) is the stale-generation race the
+	 * fresh-VA rotation removes; name it. Bounded per boot.
+	 *
+	 * r168: the GR lane has its own budget (r167b: the CE lane's context
+	 * readback burst spent the whole shared 96 before the first GR block,
+	 * so no GR publish was ever sampled). On the GR lane a decoder that is
+	 * idle but not at an END_PB_SEGMENT (cnt 0, last header a method -
+	 * parked on an IMMD/after a run, the block end not yet decoded) is
+	 * named too.
+	 *
+	 * r169: the sample names the resident channel and the full decode
+	 * state (the CE lane's LAUNCH_DMA header 200180c0 at an idle unit is
+	 * a residue, not a busy decoder), and the GR doorbell-gate class.
+	 */
+	if (bar0 && READ_ONCE(gsp_phys_gr_pb_verify)) {
+		static u32 dec_log_gr, dec_log_other, dec_stat_n, dec_stat_log;
+		u32 *dl = gr_lane ? &dec_log_gr : &dec_log_other;
+
+		if (*dl < (gr_lane ? 96u : 16u)) {
+			struct gsp_phys_pb_dec pd;
+			u32 pc;
+
+			/* the gate's pre-write sample when it ran */
+			if (have_qdec)
+				pd = qdec;
+			else
+				gsp_phys_gr_pb_dec_read(bar0, &pd);
+			pc = gsp_phys_gr_pb_dec_class(&pd, ch_id);
+			(*dl)++;
+			pr_info("vgsp-gr: PB-DEC-AT-PUB %s block_va=0x%llx words=%u pbcnt=%08x hdrsh=%08x%s cls=%s gate=%s chan=%08x st=%08x gp=%u/%u len=%u get=0x%llx put=0x%llx m0=%08x\n",
+				lane->tag, (unsigned long long)pb_gpu_va, words,
+				pd.cnt, pd.hdr,
+				(pc == GSP_PHYS_PB_DEC_FETCHING ||
+				 pc == GSP_PHYS_PB_DEC_BUFFERED ||
+				 pc == GSP_PHYS_PB_DEC_OPEN_DRY) ?
+					" (DECODE-BUSY)" :
+				(gr_lane && pc == GSP_PHYS_PB_DEC_IDLE_NOEND) ?
+					" (DECODE-NOT-END)" :
+				pc == GSP_PHYS_PB_DEC_FOREIGN ?
+					" (FOREIGN-RESIDENT)" :
+				pc == GSP_PHYS_PB_DEC_UNBOUND ? " (UNBOUND)" : "",
+				gsp_phys_gr_pb_dec_name(pc),
+				have_qdec ? "passed" :
+				(gr_lane ? "off" : "n/a"),
+				pd.chan, pd.status, pd.gp_get, pd.gp_put, pd.len,
+				(unsigned long long)pd.get,
+				(unsigned long long)pd.put, pd.m0);
+		}
+		/* r169: aggregate doorbell-gate classes, bounded. */
+		if (gr_lane && have_qdec && !(++dec_stat_n % 32u) &&
+		    dec_stat_log < 16u) {
+			dec_stat_log++;
+			pr_info("vgsp-gr: PB-QUIESCE-STAT gr_pubs=%u idle_end=%llu idle_noend=%llu foreign=%llu unbound=%llu waits=%llu defers=%llu stale=%llu\n",
+				dec_stat_n,
+				(unsigned long long)gsp_phys_gr_pb_dec_seen[GSP_PHYS_PB_DEC_IDLE_END],
+				(unsigned long long)gsp_phys_gr_pb_dec_seen[GSP_PHYS_PB_DEC_IDLE_NOEND],
+				(unsigned long long)gsp_phys_gr_pb_dec_seen[GSP_PHYS_PB_DEC_FOREIGN],
+				(unsigned long long)gsp_phys_gr_pb_dec_seen[GSP_PHYS_PB_DEC_UNBOUND],
+				(unsigned long long)gsp_phys_gr_pb_quiesce_waits,
+				(unsigned long long)gsp_phys_gr_pb_quiesce_defers,
+				(unsigned long long)gsp_phys_gr_pb_quiesce_stale);
+		}
+	}
 	writel(doorbell, bar0 + GSP_PHYS_RMCALL_DOORBELL_OFF);
 	/*
 	 * r1796 FETCH-MODEL receipt: the exact entry the model selected and
@@ -17314,10 +19232,37 @@ static int gsp_phys_rmcall_ce_submit_off_locked(void __iomem *bar0,
 	WRITE_ONCE(*(u32 *)gsp_phys_chunk_page_va(sem, 0), 0);
 	wmb();
 
-	if (gr_kind)
+	if (gr_kind == 4u) {
+		u32 *p = pb_va;
+		u32 i;
+
+		p = gsp_phys_rmcall_push_gr_sub(p, 0u,
+				GSP_PHYS_RMCALL_GR_SET_OBJECT,
+				GSP_PHYS_RMCALL_CLASS_GR_3D);
+		for (i = 0; i < gsp_phys_gr_raw_words; i++)
+			*p++ = gsp_phys_gr_raw_blob[i];
+		p = gsp_phys_rmcall_push_gr_sub(p, 0u,
+				GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_A,
+				(u32)(sem_va >> 32));
+		p = gsp_phys_rmcall_push_gr_sub(p, 0u,
+				GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_B,
+				(u32)sem_va);
+		p = gsp_phys_rmcall_push_gr_sub(p, 0u,
+				GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_C,
+				sem_payload);
+		p = gsp_phys_rmcall_push_gr_sub(p, 0u,
+				GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_D,
+				gsp_phys_rmcall_gr_3d_release_d());
+		*p++ = 0xE0000000u;
+		words = (u32)(p - pb_va);
+	} else if (gr_kind)
 		words = gsp_phys_rmcall_build_gr_methods(pb_va, sem_va,
 							 sem_payload,
-							 gr_kind == 2u);
+							 gr_kind == 2u ||
+							 gr_kind == 3u,
+							 gr_kind == 3u ?
+								gsp_phys_gr_sized_noops :
+								0u);
 	else
 		words = gsp_phys_rmcall_build_methods(pb_va, sem_va, src_va,
 						      dst_va, bytes,
@@ -17738,6 +19683,22 @@ static int gsp_phys_gr_park_recover_locked(void __iomem *bar0)
 	return gsp_phys_gr_wedge_hard_rearm_locked(bar0);
 }
 
+/*
+ * r76m PENDING-ENTRY PROTECT: the alive probe below publishes its 11-word
+ * block at the engine's GP_GET slot. When a forwarded 3D launch is still
+ * pending (GP_PUT != GP_GET) that write overwrites the pending GPFIFO
+ * entry with a block at a different VA (live r76m1: the 220-word 3D entry
+ * at slot 4 was replaced by the 0x10a000 probe, the PBDMA fetched
+ * pbfetch=0x10a02c and the channel never saw the 3D block again). The
+ * probe is only a liveness check; when an entry is pending, skipping it
+ * preserves the pending launch. Default 1; 0 = legacy overwrite.
+ */
+static bool gsp_phys_rmcall_gr_probe_skip_pending = true;
+module_param_named(gsp_phys_gr_probe_skip_pending,
+		   gsp_phys_rmcall_gr_probe_skip_pending, bool, 0644);
+MODULE_PARM_DESC(gsp_phys_gr_probe_skip_pending,
+	"Skip the GR alive probe when a forwarded entry is pending (GP_PUT != GP_GET) so the probe cannot overwrite it (default 1)");
+
 static int gsp_phys_rmcall_gr_sem_push_locked(void __iomem *bar0)
 {
 	struct gsp_phys_boot_chunk *userd_c =
@@ -17770,30 +19731,64 @@ static int gsp_phys_rmcall_gr_sem_push_locked(void __iomem *bar0)
 	 * probe can only raise the 0xc5c0 class exception into the guest.
 	 * Skip it; the ladder's bounded fresh-entry retries still run.
 	 */
+	if (READ_ONCE(gsp_phys_rmcall_gr_probe_skip_pending)) {
+		u8 *u0 = gsp_phys_chunk_page_va(userd_c, 0);
+
+		if (u0) {
+			u32 o = gsp_phys_rmcall_userd_ctl_off();
+			u32 pg = get_unaligned_le32(u0 + o +
+						    GSP_PHYS_RMCALL_USERD_GPGET_OFF);
+			u32 pp = get_unaligned_le32(u0 + o +
+						    GSP_PHYS_RMCALL_USERD_GPPUT_OFF);
+
+			if (pg != pp) {
+				static u32 pend_skip_log;
+
+				if (pend_skip_log < 32u) {
+					pend_skip_log++;
+					pr_info("vgsp-gr: SEM-PUSH-SKIP pending entry GPGet=%u GPPut=%u (probe would overwrite the forwarded launch)\n",
+						pg, pp);
+				}
+				return 0;
+			}
+		}
+	}
 	if (READ_ONCE(gsp_phys_gr_forward_seen) &&
 	    !READ_ONCE(gsp_phys_gr_3d_seen) &&
 	    READ_ONCE(gsp_phys_rmcall_gr_probe_skip_pre3d)) {
 		pr_info_ratelimited("vgsp-gr: WARM-SEM probe skipped (no 3D class bound yet)\n");
 		return -EOPNOTSUPP;
 	}
-	ret = gsp_phys_rmcall_ce_submit_off_locked(bar0,
+	{
+		struct gsp_phys_boot_chunk *pb_alt =
+			boot_stage.rmcall_gr_probe.pages ?
+				&boot_stage.rmcall_gr_probe : NULL;
+		u32 pb_off = boot_stage.rmcall_gr_probe.pages ? 0u : 0x800u;
+		u64 pb_alt_va = boot_stage.rmcall_gr_probe.pages ?
+				GSP_PHYS_RMCALL_VA_GR_PROBE : 0;
+
+		if (READ_ONCE(gsp_phys_gr_probe_arena)) {
+			pb_alt = NULL;
+			pb_off = 0u;
+			pb_alt_va = 0;
+		}
+		ret = gsp_phys_rmcall_ce_submit_off_locked(bar0,
 					       GSP_PHYS_RMCALL_VA_SRC,
 					       GSP_PHYS_RMCALL_VA_DST,
 					       GSP_PHYS_RMCALL_VA_SEM,
 					       GSP_PHYS_RMCALL_COPY_SIZE,
 					       GSP_PHYS_RMCALL_SEM_PAYLOAD,
+					       READ_ONCE(gsp_phys_gr_raw_mode) ?
+							4u :
+					       READ_ONCE(gsp_phys_gr_sized_mode) ?
+							3u :
 					       (READ_ONCE(gsp_phys_rmcall_gr_probe_3d) &&
 						(READ_ONCE(gsp_phys_gr_last_launch_3d) ||
 						 READ_ONCE(gsp_phys_gr_3d_seen))) ?
 							2u : 1u,
-					       boot_stage.rmcall_gr_probe.pages ?
-						0u : 0x800u,
-					       boot_stage.rmcall_gr_probe.pages ?
-						&boot_stage.rmcall_gr_probe :
-						NULL,
-					       boot_stage.rmcall_gr_probe.pages ?
-						GSP_PHYS_RMCALL_VA_GR_PROBE : 0,
+					       pb_off, pb_alt, pb_alt_va,
 					       &sub);
+	}
 	if (ret) {
 		pr_err("vgsp-boot: rm-call: GR submission refused before the doorbell (%d)\n",
 		       ret);
@@ -17846,6 +19841,15 @@ static int gsp_phys_rmcall_gr_sem_push_locked(void __iomem *bar0)
 		get_unaligned_le32((u8 *)userd + gsp_phys_rmcall_userd_ctl_off() + GSP_PHYS_RMCALL_USERD_GPPUT_OFF),
 		sub.words, boot_stage.rmcall_token);
 	/*
+	 * r162 host-only retire-edge census: the raw lane has no forwarded
+	 * window, so sample the C597 shadow here while the replay context is
+	 * still the one the engine just used. Gated by the same diagnostic
+	 * knob as the forwarded path.
+	 */
+	if (READ_ONCE(gsp_phys_gr_raw_mode) &&
+	    READ_ONCE(gsp_phys_rmcall_gr_draw_state))
+		gsp_phys_draw_state_log_at(bar0, 0u, 0ull, "raw-retire");
+	/*
 	 * Latch the GR execution gate: this is the only place a real GR
 	 * submission is proven on the ladder, and gsp_phys_backend_gr_ready()
 	 * refuses every forwarded launch until this is observed.
@@ -17881,6 +19885,16 @@ static void gsp_phys_rmcall_ctx_image_probe(void __iomem *bar0)
 		0x0ULL, 0xf3000ULL, 0x1000ULL, 0x2000ULL, 0x4000ULL,
 		0x8000ULL, 0x10000ULL, 0x20000ULL, 0x40000ULL, 0x80000ULL,
 		0xc0000ULL, 0xf0000ULL,
+		/*
+		 * r76o: the aux context buffers the 3D class load consumes.
+		 * These three VAs live inside the same promoted ctx window
+		 * (PATCH +0x140000, FECS_EVENT +0x150000, PM +0x170000), so
+		 * the same CE copy path reads them and shows whether the
+		 * golden save / image initializer actually populated them.
+		 */
+		GSP_PHYS_RMCALL_VA_GR_PATCH - GSP_PHYS_RMCALL_VA_GR_CTX,
+		GSP_PHYS_RMCALL_VA_GOLDEN9_FECS - GSP_PHYS_RMCALL_VA_GR_CTX,
+		GSP_PHYS_RMCALL_VA_GOLDEN9_PM - GSP_PHYS_RMCALL_VA_GR_CTX,
 	};
 	u32 bind_params;
 	int r;
@@ -19472,6 +21486,139 @@ MODULE_PARM_DESC(sema_gl_mme_stub_body_only,
 	"Point SA[0] at the packed end-noop stub while keeping the CALL(0) IMMD run (the E4 DRAW_IAB anchor) in the window (default 0; requires sema_gl_mme_prelude_pack=1)");
 
 /*
+ * r76j (GL lane park): the client's packed setup body runs linearly from
+ * IR 0 and can stall at a fixed MME PC (measured 931) on a LOAD-sourced
+ * method emission whose predicate/operand source never becomes valid in
+ * the replayed context.  When the block is actually fetched this
+ * instruction keeps the MME from retiring and the GR release is
+ * software-authored.  This knob replaces the instruction at that PC (and
+ * the following one) with the packed end-noop terminator.  Diagnostic
+ * only; default 0xffffffff = off.  r76j2 result: the patch is visible in
+ * MME-REGS (the IR at pc 931 becomes the stub) but the launch still does
+ * not fetch its block (GP_GET frozen), so this knob alone cannot produce
+ * a store.
+ */
+static u32 gsp_phys_rmcall_gr_mme_park_pc = 0xffffffffu;
+module_param_named(sema_gl_mme_park_pc, gsp_phys_rmcall_gr_mme_park_pc,
+		   uint, 0644);
+MODULE_PARM_DESC(sema_gl_mme_park_pc,
+	"Replace the 3-word MME instruction at this IR PC (and the next one) with the packed end-noop terminator (default 0xffffffff = off)");
+
+/*
+ * r142 STATE-COMPLETE PARK BODY (opt-in A/B for sema_gl_mme_park_pc).
+ *
+ * The parked instruction at IR 0x3a3 (slot 58, LOAD_CONSTANT_BUFFER_OFFSET)
+ * is a macro body whose two method emissions take their data from LOAD0.  In
+ * the replayed 3D window slot 58 is reached by fall-through after macro 57,
+ * so LOAD0 still holds macro 57's parameter and the emission either stalls
+ * (the r76j park) or writes a stale offset; replacing the instruction with
+ * the end-noop terminates the run (r126/r140b) but also truncates the state
+ * update the client's own macro would have emitted.
+ *
+ * The campaign now seeds the complete DS/CB state ahead of every replayed
+ * 3D window (MME-CB-STATE: d19/d25/d26/d27/d28/d29/d2a + 0x2380..0x238c).
+ * This knob replaces the parked instruction with an equivalent body that
+ * emits the same 0x238c LOAD_CONSTANT_BUFFER_OFFSET write from that state
+ * instead of the LOAD0 data port:
+ *
+ *   0 = legacy end-noop stub (default; r126/r140b behaviour)
+ *   1 = one instruction: 0x238c <- sema_gl_mme_cb_off (constant ALU data)
+ *   2 = three instructions: R0 <- cb_off, then the driver's own slot-58
+ *       instruction with R0 as its data source, then the delay NOP
+ *
+ * Both forms self-terminate with end_next + the required delay instruction,
+ * so the macro run retires instead of waiting on an undefined LOAD0.  This
+ * is an A/B for the parked-setup wall, not a synthetic draw: the emitted
+ * method is exactly the one slot 58 owns.
+ *
+ * r142 LIVE NEGATIVE (module 9f030f22..., params evidence-r142): mode 1 was
+ * installed in the packed image (MME-PARK-BODY pc=931 word=2793) and the
+ * first in-game windows retired (MME-CALL-SEL-EXEC draw=1, ok=1..3), but
+ * the tracked 1280x720 0xca FBO stored nothing (GUEST-WIT 0 changed) and
+ * the lane then wedged in the r140 pending-entry/PB-fetch class
+ * (PUBLISH-DEFER gp=4/5, forced publish + PB-FETCH-RESET, PBDMA fault
+ * loop); the guest nvidia driver later took a GPF at cleanup
+ * (0xff000000ff000000 in os_mem_set from _nv012750rm).  The body therefore
+ * remains unvalidated: on this recipe the lane dies before the macro-57
+ * fall-through reaches the parked instruction.  Do not use mode 1 as a
+ * default and do not quote it as a fix; it stays here for a future A/B on
+ * a boot where the pending-entry class is already closed.
+ */
+static unsigned int gsp_phys_rmcall_gr_mme_park_body;
+module_param_named(sema_gl_mme_park_body, gsp_phys_rmcall_gr_mme_park_body,
+		   uint, 0644);
+MODULE_PARM_DESC(sema_gl_mme_park_body,
+	"State-complete replacement for sema_gl_mme_park_pc: 0 = end-noop stub (default), 1 = constant 0x238c write (one instruction), 2 = register-loaded slot-58 body (three instructions)");
+
+static void gsp_phys_gr_mme_park_wset(u32 w[3], unsigned int hi,
+				      unsigned int lo, u32 v)
+{
+	u64 val = ((u64)w[0] << 64) | ((u64)w[1] << 32) | (u64)w[2];
+	u64 mask = ((1ull << (hi - lo + 1u)) - 1ull) << lo;
+
+	val = (val & ~mask) | (((u64)v << lo) & mask);
+	w[0] = (u32)(val >> 64);
+	w[1] = (u32)(val >> 32);
+	w[2] = (u32)val;
+}
+
+static u32 gsp_phys_gr_mme_park_body_build(u32 *out, u32 off, u32 mode)
+{
+	if (mode == 1u) {
+		u32 w[3] = { 0, 0, 0 };
+
+		/* ALU0 = cb_off (constant), ALU1 carries the method id. */
+		gsp_phys_gr_mme_park_wset(w, 14, 10, 0);	/* ADD */
+		gsp_phys_gr_mme_park_wset(w, 19, 15, 24);	/* ZERO */
+		gsp_phys_gr_mme_park_wset(w, 24, 20, 24);	/* ZERO */
+		gsp_phys_gr_mme_park_wset(w, 29, 25, 24);	/* ZERO */
+		gsp_phys_gr_mme_park_wset(w, 45, 30, off & 0xffffu);
+		gsp_phys_gr_mme_park_wset(w, 50, 46, 0);	/* ADD */
+		gsp_phys_gr_mme_park_wset(w, 55, 51, 24);	/* ZERO */
+		gsp_phys_gr_mme_park_wset(w, 60, 56, 24);	/* ZERO */
+		gsp_phys_gr_mme_park_wset(w, 65, 61, 24);	/* ZERO */
+		gsp_phys_gr_mme_park_wset(w, 81, 66, 0x8e3u);	/* 0x238c */
+		gsp_phys_gr_mme_park_wset(w, 84, 82, 6);	/* method: IMMED1 */
+		gsp_phys_gr_mme_park_wset(w, 87, 85, 1);	/* data: ALU0 */
+		gsp_phys_gr_mme_park_wset(w, 0, 0, 1);		/* end_next */
+		out[0] = w[0];
+		out[1] = w[1];
+		out[2] = w[2];
+		out[3] = 0x00000003u;	/* delay NOP */
+		out[4] = 0x18c00000u;
+		out[5] = 0x318c0300u;
+		return 6u;
+	}
+	if (mode == 2u) {
+		u32 w[3] = { 0, 0, 0 };
+
+		/* A: R0 <- cb_off (constant; no method emission). */
+		gsp_phys_gr_mme_park_wset(w, 14, 10, 0);	/* ADD */
+		gsp_phys_gr_mme_park_wset(w, 19, 15, 0);	/* R0 */
+		gsp_phys_gr_mme_park_wset(w, 24, 20, 24);	/* ZERO */
+		gsp_phys_gr_mme_park_wset(w, 29, 25, 24);	/* ZERO */
+		gsp_phys_gr_mme_park_wset(w, 45, 30, off & 0xffffu);
+		out[0] = w[0];
+		out[1] = w[1];
+		out[2] = w[2];
+		/* B: the driver's own slot-58 instruction, data source R0. */
+		w[0] = 0x1c34238fu;
+		w[1] = 0x18c0034au;
+		w[2] = 0x71cc0301u;
+		gsp_phys_gr_mme_park_wset(w, 24, 20, 0);	/* R0 */
+		out[3] = w[0];
+		out[4] = w[1];
+		out[5] = w[2];
+		/* C: delay NOP required by B's end_next. */
+		out[6] = 0x00000003u;
+		out[7] = 0x18c00000u;
+		out[8] = 0x318c0300u;
+		return 9u;
+	}
+	return 0u;
+}
+
+/*
  * SESSION 153-CONTINUED-69: no-stall CALL drop. With the stub terminating
  * macros as pure NOPs the macro consumes none of the CALL_MME_DATA
  * parameter words the window pushes; the MME parameter port then
@@ -19856,6 +22003,32 @@ static u32 gsp_phys_gr_mme_pack_done_h;
  */
 static u32 gsp_phys_gr_mme_pack_done_gen;
 static u32 gsp_phys_gr_mme_pack_done_ch;
+
+/*
+ * r164 CLIENT-IMAGE REGEN: a completed pack built from the client's own
+ * capture is as generation-independent as the golden overlay when the
+ * capture only APPENDS runs (the prelude buffer dedups and never rewrites
+ * earlier words) and the client START-ADDRESS RAM table is unchanged.
+ * The client re-uploads the same macro library per context, bumping the
+ * capture generation with a handful of new setup runs; without this proof
+ * every bump rewinds the pack (keep_gen is golden_force-gated) and the
+ * in-game lane loops re-emitting instead of running its calls (r164a: 34
+ * parts / 31 completions / 0 REARM). Freeze the capture prefix hash and
+ * the client SA table at completion; a later generation that matches is
+ * accepted as the same resident image and the existing PACK-REGEN branch
+ * publishes the latch/completion. Anything else keeps the rewind.
+ */
+static bool gsp_phys_rmcall_gr_mme_pack_regen_client = true;
+module_param_named(sema_gl_mme_pack_regen_client,
+		   gsp_phys_rmcall_gr_mme_pack_regen_client, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_pack_regen_client,
+	"Keep a completed client-captured MME pack resident across later append-only capture generations with an unchanged client SA table (default 1; 0 = rewind/re-emit on every generation bump)");
+static u32 gsp_phys_gr_mme_pack_cap_n;
+static u64 gsp_phys_gr_mme_pack_cap_hash;
+static u32 gsp_phys_gr_mme_pack_cap_sa[64];
+static u64 gsp_phys_gr_mme_pack_cap_sa_mask;
+static u32 gsp_phys_gr_mme_client_live_gen;
+static u32 gsp_phys_gr_mme_client_regen_log;
 
 /*
  * r1797 REARM-CHANNEL: the post-completion call release (MME-PACK-REARM)
@@ -20273,6 +22446,15 @@ struct gsp_phys_gr_mme_release_state {
 	u32 push_len;
 	u32 stream_rel;
 	u32 stream_n;
+	/* r79: the client's channel release captured with the held window.
+	 * The replayed draw must complete through the client semaphore; the
+	 * module-sem tail (c0ffee02) is held by the FE world-pipeline flush
+	 * after a real draw (FE sem b=0x10c004) while the same window with
+	 * the client release lands (r78f ch_rel=0x1a). Zero = module tail.
+	 */
+	u64 sem_hpa;
+	u32 sem_off;
+	u32 sem_payload;
 	u32 win[GSP_PHYS_GR_MME_RELEASE_WIN_MAX];
 	u64 prog_va;
 	u32 n_prog_binds;
@@ -20555,6 +22737,34 @@ module_param_named(sema_gl_mme_draw_iab, gsp_phys_rmcall_gr_mme_draw_iab,
 		   uint, 0644);
 MODULE_PARM_DESC(sema_gl_mme_draw_iab,
 	"Emit the c788 DRAW_IAB CALL(34) (ONE_INCR 0x3910, args 4/8/3/6/9/12/15/18/21/24) at an admitted beef 3D window's CALL(0) site after prepending the stream-0 bind; value = max synthetic draws per boot (0 = off; needs sema_gl_mme_golden_force/sa_golden_fill for slot 34)");
+/*
+ * r78n NOCALL-SITE: the in-game GZDoom program/context push is a data-led
+ * 3D window with no CALL(0) IMMD run.  Its windowless carrier still starts
+ * the golden setup body (MME mpc 931/0x3a3, slot-58 PC) and the FE then
+ * holds the channel release forever: the setup body programs the pipeline
+ * but no draw ever settles it.  The E4 synthetic DRAW_IAB previously failed
+ * closed on this shape (MME-DRAW-IAB-NOCALL), so the carrier parked the FE
+ * and the client never reached its real draw.
+ *
+ * This knob admits the same E4 block on a non-CALL(0) window and appends
+ * it to the end of the client's window (after the CALL(0)/CALL(57) setup
+ * and the pixel/DS state), immediately before the host release tail.  The
+ * first-run placement was measured and rejected: a DRAW_IAB ahead of the
+ * client setup executes against an unprogrammed pipeline and parks the FE
+ * (r78n/r78o).  The window-end placement retires the carrier and reaches
+ * the A080 (r78p), while still leaving the synthetic draw as the client's
+ * last operation before the release.  The vertex source is unchanged
+ * (client VS call, data-page scan or a sema_gl_mme_draw_iab_vb authored
+ * block).  Fail closed exactly as before when slot 34/SA or a vertex
+ * source is missing.
+ *
+ * Default 0: the CALL(0) site and every closed knob are untouched.
+ */
+static bool gsp_phys_rmcall_gr_mme_draw_iab_nocall;
+module_param_named(sema_gl_mme_draw_iab_nocall,
+		   gsp_phys_rmcall_gr_mme_draw_iab_nocall, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_draw_iab_nocall,
+	"Allow the E4 synthetic DRAW_IAB on a 3D window with no CALL(0) IMMD run, appended after the client's whole window (before the host release tail) with the same VS source; default 0 = fail closed (MME-DRAW-IAB-NOCALL)");
 
 /*
  * r79 DRAW-EXEC: the synthetic DRAW_IAB slot-34 call (0x3910) is a real
@@ -20628,6 +22838,12 @@ MODULE_PARM_DESC(sema_gl_mme_draw_res,
  *   2 = diagnostic: additionally allow the packed golden slot-0 body
  *       (SETUP_FIXED_CONST) to execute - still never the stub - for the
  *       keyed GZDoom CALL word so the released call runs a real body.
+ *   4 = state-gated execute (r141): release the CALL(0) body ONLY on a
+ *       launch that emitted the DS/CB state (mme_cb_state_ok), emitted the
+ *       VS/attr prelude (attr_pre_n > 0), holds a resident packed program
+ *       (gsp_phys_gr_mme_gen_resident(pl_gen)) and whose client capture
+ *       covers SA[0]. Any missing input holds the run and logs why. This
+ *       is the §56 acceptance shape; mode 3 stays the default.
  *
  * Keying: the selection is keyed on the client-authored CALL word and the
  * START-ADDRESS RAM entry (client 0x11c/0x120 capture), never on a
@@ -20638,7 +22854,7 @@ static unsigned int gsp_phys_rmcall_gr_mme_call_sel = 1;
 module_param_named(sema_gl_mme_call_sel, gsp_phys_rmcall_gr_mme_call_sel,
 		   uint, 0644);
 MODULE_PARM_DESC(sema_gl_mme_call_sel,
-	"Released CALL body selection: 0 = legacy, 1 = execute only a captured client body and never the packed end-noop stub (default), 2 = also allow the packed golden slot-0 body (diagnostic)");
+	"Released CALL body selection: 0 = legacy, 1 = execute only a captured client body and never the packed end-noop stub, 2 = also allow the packed golden slot-0 body (diagnostic), 3 = hold every CALL(0) body (default), 4 = state-gated execute (DS/CB + VS prelude + resident pack + covered client body)");
 #define GSP_PHYS_GR_MME_GZDOOM_CALL0	0x8d480e00u
 #define GSP_PHYS_GR_MME_GZDOOM_CALL0_IMM	0xd48u
 static u32 gsp_phys_gr_mme_call_sel_log;
@@ -20837,7 +23053,18 @@ static u32 gsp_phys_gr_vs_scan(const struct gsp_phys_gr_submit *req,
 		u64 va = req->data[i].va;
 		const u8 *p;
 
-		if (va < 0x120400000ULL || va >= 0x120800000ULL)
+		/*
+		 * r80h: the client's vertex buffer lives in its own GPU-VA
+		 * band (the 0x04xxxxxx family the 0x3810 payload names, e.g.
+		 * 0x0451d200 / 0x04360200), not in the 0x1204..0x1208 guest
+		 * VAS window this scan was originally written for. The scan
+		 * only ever sees pages the launch already tracks, so widening
+		 * the filter to the client band cannot bind an untracked page;
+		 * the score gate below still rejects a page that does not look
+		 * like a 24x20 B float2 vertex list.
+		 */
+		if (!((va >= 0x04000000ULL && va < 0x100000000ULL) ||
+		      (va >= 0x120400000ULL && va < 0x120800000ULL)))
 			continue;
 		p = (const u8 *)__va(req->data[i].hpa);
 		if (!p)
@@ -21380,7 +23607,7 @@ static void gsp_phys_gr_mme_release_save(const struct gsp_phys_gr_submit *req,
 			bool vs_size_added = false;
 
 			if (READ_ONCE(gsp_phys_rmcall_gr_vs_autobind) &&
-			    vs_scan_n < 4u) {
+			    vs_scan_n < 32u) {
 				vs_scan_n++;
 				scan_ok = gsp_phys_gr_vs_scan(req, &scan_va,
 							      &scan_off);
@@ -21613,6 +23840,9 @@ static void gsp_phys_gr_mme_release_save(const struct gsp_phys_gr_submit *req,
 		s->push_len = req->push_len;
 		s->stream_rel = req->stream_rel;
 		s->stream_n = req->stream_n + vs_n;
+		s->sem_hpa = req->sem_hpa;
+		s->sem_off = req->sem_off;
+		s->sem_payload = req->sem_payload;
 		if (vs_n)
 			memcpy(s->win, vs_pre, (size_t)vs_n * 4u);
 		memcpy(s->win + vs_n, req->stream,
@@ -22021,7 +24251,17 @@ bool gsp_phys_gr_mme_release_fill(struct gsp_phys_gr_submit *out)
 		memcpy(out->prog_bind_slot, s->prog_bind_slot,
 		       sizeof(out->prog_bind_slot));
 		out->mme_release = true;
-		/* No guest release/semaphore: rel_* and sem_* stay zero. */
+		/*
+		 * r79: replay the client's own channel release when it was
+		 * captured with the held window. The module-semaphore tail
+		 * waits on the draw pipeline (r77/r78j FE latch b=0x10c004,
+		 * op=4) whereas the same window executed with the client
+		 * release retires (r78f ch_rel=0x1a). A zero sem_hpa keeps
+		 * the module fallback for non-draw pack carriers.
+		 */
+		out->sem_hpa = s->sem_hpa;
+		out->sem_off = s->sem_off;
+		out->sem_payload = s->sem_payload;
 		/*
 		 * eng84: the held window is often saved BEFORE the client's
 		 * VERTEX_STREAM_TURING CALL(2) is captured (the 0x3810 run
@@ -22136,6 +24376,84 @@ bool gsp_phys_gr_mme_release_fill(struct gsp_phys_gr_submit *out)
 static u32 gsp_phys_gr_mme_pending_gen;	/* final part carried by the last
 					 * launch; consumed at its poll */
 static u32 gsp_phys_gr_mme_live_gen;	/* generation whose carrier executed */
+/*
+ * r85 MME-REVERIFY: a completed pack is kept across a client channel
+ * re-register on the premise that the GR context (and its IRAM image)
+ * survives the handle recycle. r84b falsified the premise for the in-game
+ * family: pack gen 7 completed at 222842, the beef channels re-registered
+ * at 222853, and the next idle build gate read a ZERO IRAM (zero=54) while
+ * the completion record still said resident. This generation is set at
+ * completion and at a complete-pack recycle; the next 3D build that finds
+ * the MME idle runs a strict IRAM readback. Pass clears it; fail rewinds the
+ * pack (gsp_phys_gr_mme_iram_gate_fail) so the same build re-emits the
+ * program from word 0 into the live context.
+ */
+static u32 gsp_phys_gr_mme_reverify_gen;
+static bool gsp_phys_rmcall_gr_mme_reverify = true;
+module_param_named(sema_gl_mme_reverify, gsp_phys_rmcall_gr_mme_reverify,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_reverify,
+	"Verify (strict IRAM readback) that a completed packed MME program is still resident on the next idle 3D build and re-emit from word 0 when the context lost it (default 1; 0 = trust the completion record across recycles)");
+/*
+ * r86 MME-WIPE-RECARRY: a genuine engine context wipe (WEDGE-RECOVER /
+ * CWD-CLEAR / park force) clears every pack cursor, so the next client
+ * window must re-earn the pack.  At V_Init the client's windows after the
+ * poison are small texture uploads that never carry the full packed
+ * program: the calls then stay held for the rest of the boot and the
+ * uploads time out (r85b: after the 0xbadf1201 poison the upload windows
+ * ran with pc=0/macst=0 and the fence never signalled).  The completed
+ * pack is the driver's own deterministic forced-golden image, and the
+ * pack-carry carrier is designed to re-emit it on a windowless LOAD-ONLY
+ * launch.  Remember the completed pack (total/gen/channel/push) and, on a
+ * context wipe, arm that carrier from word 0 so the fresh context gets
+ * the program back without waiting for a client window that carries it.
+ * The values are the same golden pack the completed load proved; nothing
+ * is synthesized.  Default 1; 0 = pre-r86 wipe-only behaviour.
+ */
+static u32 gsp_phys_gr_mme_pack_total;		/* completed pack IR words */
+static u32 gsp_phys_gr_mme_pack_total_h;	/* channel that completed it */
+static u32 gsp_phys_gr_mme_pack_total_gen;	/* completion generation */
+static u64 gsp_phys_gr_mme_pack_total_push;	/* push that finalised it */
+static bool gsp_phys_rmcall_gr_mme_wipe_recarry = true;
+module_param_named(sema_gl_mme_wipe_recarry,
+		   gsp_phys_rmcall_gr_mme_wipe_recarry, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_wipe_recarry,
+	"Re-emit the completed forced-golden packed MME program from word 0 on a windowless pack-carry launch after a context wipe (default 1; 0 = wait for a client window that carries the pack)");
+/*
+ * r96 RECARRY-RECONCILE: a failed IRAM residency readback (the in-game
+ * client family recycles its channel per fire, and the fresh incarnation can
+ * hold an empty IRAM) and an owner-channel re-register while the pack is
+ * partial both reach the same state a context wipe does: no usable packed
+ * program in the live context.  Before this knob those paths only cancelled
+ * the armed pack-carry carrier, leaving pack_done_gen=0 and no mechanism to
+ * reload the image; every later client window was then dropped by
+ * MME-PACK-GATE and the MME parked on the first macro fetch (pc=931/0x3a3,
+ * ir=0).  With this knob the gate failure and a partial-pack owner recycle
+ * re-arm the same deterministic wipe-recarry from word 0 instead of voiding
+ * it, so the host carrier itself can finish the reload.  Default 1; 0 = the
+ * pre-r96 cancel-only behaviour (A/B).
+ */
+static bool gsp_phys_rmcall_gr_mme_gate_recarry = true;
+module_param_named(sema_gl_mme_gate_recarry,
+		   gsp_phys_rmcall_gr_mme_gate_recarry, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_gate_recarry,
+	"Re-arm the golden wipe-recarry from word 0 on an IRAM-gate failure or a partial-pack owner re-register instead of cancelling the only reload mechanism (default 1; 0 = pre-r96 cancel-only)");
+/*
+ * r89 CARRY-FIRST GATE (default off; r86d A/B).  The r86f change let the
+ * armed pack-carry carrier pre-empt a queued client window while the pack
+ * completion record read not-resident.  Live r88 showed the X path never
+ * reaching its DDX lane: the DDX ring (0x4110000) stayed empty and the
+ * CE-readback wait never settled.  r86d - which kept the historical
+ * client-first rule - had X survive to MAP01.  This gate restores that
+ * rule by default while leaving the wipe-recarry armed (it fires when no
+ * client candidate is queued, exactly as in r86d); set 1 to re-enable the
+ * r86f pre-emption for the A/B.
+ */
+static bool gsp_phys_rmcall_gr_mme_carry_first;
+module_param_named(sema_gl_mme_carry_first,
+		   gsp_phys_rmcall_gr_mme_carry_first, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_carry_first,
+	"Let the pack-continuation carrier pre-empt a queued client window while the pack is not resident (default 0 = r86d client-first rule; 1 = r86f carry-first)");
 static bool gsp_phys_rmcall_gr_mme_live_skip = true;
 module_param_named(sema_gl_mme_prelude_live_skip,
 		   gsp_phys_rmcall_gr_mme_live_skip, bool, 0644);
@@ -22156,6 +24474,49 @@ MODULE_PARM_DESC(sema_gl_mme_prelude_live_skip,
  * Gated on the forced golden overlay, which is what makes the image
  * generation-independent.
  */
+static u64 gsp_phys_gr_mme_cap_hash(const u32 *p, u32 n)
+{
+	u64 h = 0xcbf29ce484222325ULL;
+	u32 i;
+
+	for (i = 0; i < n; i++)
+		h = (h ^ p[i]) * 0x100000001b3ULL;
+	return h;
+}
+
+/*
+ * r164: is the current capture an append-only extension of the capture the
+ * completed client pack was built from? The prelude buffer is append-only,
+ * so an unchanged prefix hash plus an unchanged client SA table means the
+ * packed image and the calls' targets are the same code. Fail closed.
+ */
+static bool gsp_phys_gr_mme_client_capture_same(const u32 *pl, u32 pl_n)
+{
+	u32 sa[64];
+	u64 mask;
+	u32 i;
+
+	if (!READ_ONCE(gsp_phys_rmcall_gr_mme_pack_regen_client))
+		return false;
+	if (!pl || !pl_n || !READ_ONCE(gsp_phys_gr_mme_pack_done_gen))
+		return false;
+	if (!gsp_phys_gr_mme_pack_cap_n ||
+	    pl_n < gsp_phys_gr_mme_pack_cap_n)
+		return false;
+	if (gsp_phys_gr_mme_cap_hash(pl, gsp_phys_gr_mme_pack_cap_n) !=
+	    READ_ONCE(gsp_phys_gr_mme_pack_cap_hash))
+		return false;
+	mask = gsp_sema_mme_sa_client_get(sa, 64);
+	if (mask != READ_ONCE(gsp_phys_gr_mme_pack_cap_sa_mask))
+		return false;
+	for (i = 0; i < 64u; i++) {
+		if ((mask & (1ull << i)) &&
+		    sa[i] != READ_ONCE(gsp_phys_gr_mme_pack_cap_sa[i]))
+			return false;
+	}
+	return true;
+}
+
 static bool gsp_phys_gr_mme_gen_resident(u32 pl_gen)
 {
 	u32 live = READ_ONCE(gsp_phys_gr_mme_live_gen);
@@ -22163,9 +24524,26 @@ static bool gsp_phys_gr_mme_gen_resident(u32 pl_gen)
 
 	if (pl_gen && live == pl_gen)
 		return true;
+	if (pl_gen && pack &&
+	    READ_ONCE(gsp_phys_gr_mme_client_live_gen) == pl_gen)
+		return true;
 	return READ_ONCE(gsp_phys_rmcall_gr_mme_golden) &&
 	       READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force) &&
 	       live && pack && live == pack;
+}
+
+/* r86: true while a completed pack is still recorded resident.  Cleared by
+ * every genuine context wipe; the service pump uses it to decide whether a
+ * queued client window can run before the golden recarry carrier. */
+bool gsp_phys_gr_mme_pack_resident(void)
+{
+	return READ_ONCE(gsp_phys_gr_mme_pack_done_gen) != 0;
+}
+
+/* r89: see the sema_gl_mme_carry_first gate comment. */
+bool gsp_phys_gr_mme_carry_first_enabled(void)
+{
+	return READ_ONCE(gsp_phys_rmcall_gr_mme_carry_first);
 }
 
 /*
@@ -22469,6 +24847,21 @@ MODULE_PARM_DESC(sema_gl_clear_pin,
 	"Pin the client's colour-clear runs (0xd80..0xd8c + 0x19d0) into a window-dropped release/LOAD-ONLY carrier so the RT stores still happen (default 1; 0 = legacy windowless carrier)");
 
 /*
+ * r76m BARE CARRIER: the load-only carrier exists to upload the packed MME
+ * program and nothing else; every extra method it carries is another way
+ * for the FE/DS to fault mid-load. With this knob a load-only carrier
+ * suppresses the window-derived CLEAR-PIN runs too (the r14 clear pin was
+ * added for the video path; on a diagnostic carrier it is noise). Default
+ * 0 (legacy clear pin); A/B knob.
+ */
+static bool gsp_phys_rmcall_gr_carrier_bare;
+module_param_named(sema_gl_mme_carrier_bare,
+		   gsp_phys_rmcall_gr_carrier_bare, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_carrier_bare,
+	"Suppress window-derived CLEAR-PIN runs on load-only MME carriers (default 0; A/B for the mid-fetch poison class)");
+
+
+/*
  * r77 CLEAR-FIRST (A/B): the client's clear (SET_COLOR_CLEAR_VALUE
  * 0xd80..0xd8c + CLEAR_SURFACE 0x19d0) sits after the SPH/attribute binds
  * in the captured window. A clear needs no vertex/VS/PS state; if the SPH
@@ -22540,6 +24933,49 @@ static u32 gsp_phys_gr_clear_first_emit(u32 *dst, const u32 *win, u32 n,
 bool gsp_phys_rmcall_gr_raster_pre_value(void)
 {
 	return READ_ONCE(gsp_phys_rmcall_gr_raster_pre);
+}
+
+/*
+ * r85 CLEAR-RUN SAVE: the client's colour-clear methods
+ * (SET_COLOR_CLEAR_VALUE 0xd80..0xd8c + CLEAR_SURFACE 0x19d0) live in a
+ * specific client chunk. By the time a windowless clear carrier is built
+ * the chunk that survives the resync/trim may no longer carry them (r84b:
+ * every CLEAR-PIN emitted exactly the 11-word RT bind and nothing else), so
+ * the last seen clear runs are saved here and pinned onto the A080 target
+ * on a later carrier. The values are the client's own; only the launch that
+ * carries them is host-deferred.
+ */
+#define GSP_PHYS_GR_CLEAR_SAVE_WORDS 64u
+static u32 gsp_phys_gr_clear_save[GSP_PHYS_GR_CLEAR_SAVE_WORDS];
+static u32 gsp_phys_gr_clear_save_n;
+
+static u32 gsp_phys_gr_clear_runs_copy(u32 *dst, u32 cap,
+				       const u32 *win, u32 n)
+{
+	u32 r, out = 0;
+
+	for (r = 0; r < n;) {
+		u32 h = win[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0xfffu;
+		u32 span = 1u, m0, mend;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		m0 = (h & 0xfffu) << 2;
+		mend = m0 + 4u * (span - 1u);
+		if ((op == 1u || op == 3u) &&
+		    ((m0 >= 0xd80u && mend <= 0xd8cu) ||
+		     (m0 == 0x19d0u && mend == 0x19d0u))) {
+			if (out + span > cap)
+				break;
+			memcpy(&dst[out], &win[r], (size_t)span * 4u);
+			out += span;
+		}
+		r += span;
+	}
+	return out;
 }
 
 /*
@@ -22631,6 +25067,7 @@ static u32 gsp_phys_gr_mme_pairs_gen;		/* gen whose pairs retired OK */
 static u32 gsp_phys_gr_mme_launch_gen;		/* last built launch's gen */
 static bool gsp_phys_gr_mme_pair_open;		/* BEGIN..END open across windows */
 static u32 gsp_phys_gr_mme_pair_open_split;	/* split mode of that BEGIN */
+static bool gsp_phys_gr_mme_pair_dirty;	/* a pair ran in a prior window, not yet drained */
 static bool gsp_phys_gr_mme_pair_open_entry;	/* open seen when THIS window was fixed */
 static u32 gsp_phys_gr_mme_pair_open_entry_split;	/* split of the entry-open BEGIN */
 static u32 gsp_phys_gr_mme_pair_entry_elide_n;	/* entry-open pair-run elisions */
@@ -22781,7 +25218,54 @@ static u32 gsp_phys_gr_pair_chain_fix(u32 *w, u32 *np, u32 cap)
 				n, cap);
 		}
 	}
+	/*
+	 * r82 CROSS-WINDOW PAIR DRAIN. The class refuses a normal/normal
+	 * pair at its END when the previous pair has not been drained by a
+	 * WAIT_FOR_IDLE; the in-window PAIR-DRAIN below only covers the
+	 * second and later pairs of the same window. A window that follows
+	 * a prior window's pair therefore needs a drain ahead of its first
+	 * BEGIN. Symptom without it: EC 0x0d ILLEGAL_METHOD_IN_BEGIN_END at
+	 * END 0x1614 (observed on the in-game GZDoom draw after the X/GLX
+	 * lane and the pack carriers), while the same emitted block retires
+	 * on the host-only raw lane (fresh context, no prior pair).
+	 */
+	if (READ_ONCE(gsp_phys_rmcall_gr_pair_close_entry) &&
+	    READ_ONCE(gsp_phys_gr_mme_pair_dirty)) {
+		u32 q = r, qn = n;
+		bool has_begin = false;
 
+		while (q < qn) {
+			u32 h = w[q];
+			u32 op = (h >> 29) & 7u;
+			u32 cnt = (h >> 16) & 0xfffu;
+			u32 m = (h & 0xfffu) << 2;
+			u32 span = 1u;
+
+			if ((op == 1u || op == 3u || op == 5u) && cnt &&
+			    q + 1u + cnt <= qn) {
+				span = 1u + cnt;
+				if (m == 0x1618u) {
+					has_begin = true;
+					break;
+				}
+			} else if (op == 4u && m == 0x1618u) {
+				has_begin = true;
+				break;
+			}
+			q += span;
+		}
+		if (has_begin && n + 2u <= cap) {
+			memmove(&w[r + 2u], &w[r], (size_t)(n - r) * 4u);
+			w[r] = ((u32)GSP_PHYS_RMCALL_METHOD_IMM << 29) |
+			       (1u << 16) | (0x110u >> 2);
+			w[r + 1u] = 0u;
+			n += 2u;
+			r += 2u;
+			drains++;
+			pr_info_ratelimited("vgsp-gr: PAIR-DIRTY-DRAIN WAIT_FOR_IDLE(0x110)<-0 before the window's first pair (window=%u)\n",
+				n);
+		}
+	}
 	while (r < n) {
 		u32 h = w[r];
 		u32 op = (h >> 29) & 7u;
@@ -22903,6 +25387,7 @@ static u32 gsp_phys_gr_pair_chain_fix(u32 *w, u32 *np, u32 cap)
 	*np = n;
 	WRITE_ONCE(gsp_phys_gr_mme_pair_open, open);
 	WRITE_ONCE(gsp_phys_gr_mme_pair_open_split, open_split);
+	WRITE_ONCE(gsp_phys_gr_mme_pair_dirty, begins > 0u || open);
 	return drains;
 }
 
@@ -22972,6 +25457,51 @@ module_param_named(sema_gl_mme_hold_calls, gsp_phys_rmcall_gr_mme_hold_calls,
 		   bool, 0644);
 MODULE_PARM_DESC(sema_gl_mme_hold_calls,
 	"Hold (elide) window CALL_MME_MACRO/DATA runs until the MME prelude latches for the current generation+channel (default 1; 0 = legacy, real calls run against a partial prelude)");
+
+/*
+ * r76m ENGINE-GLOBAL MME CALL GATE. The prelude latch above is keyed by
+ * (generation, channel), but the MME instruction/start-address RAM is a
+ * shared engine resource: a CALL run emitted by another channel (the X/DDX
+ * lane has no captured prelude, pl=0, so the per-channel hold block never
+ * runs for it) executes against whatever prefix of the program happened to
+ * be loaded when its window reached the FE. The r76l5 first-PACK-carrier
+ * poison is that class: the MME faulted at pc=513/mac=0xf1 - the first SA
+ * entry past the loaded prefix - while the beef carrier was still
+ * uploading, i.e. another context's macro fetched non-resident IR.
+ *
+ * With this knob the launch builder holds every channel's CALL runs while
+ * the packed program is partial OR has never completed (pack_done_gen==0).
+ * Once a completion is on record the gate opens for every channel (the
+ * engine holds the image until a context wipe, and the wipe paths already
+ * clear pack_done_gen). Default 0 (legacy): an A/B knob so the residual
+ * cost on the X lane can be measured without changing the proven shape.
+ */
+static bool gsp_phys_rmcall_gr_mme_hold_calls_global;
+module_param_named(sema_gl_mme_hold_calls_global,
+		   gsp_phys_rmcall_gr_mme_hold_calls_global, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_hold_calls_global,
+	"Hold every channel's CALL_MME_MACRO/DATA runs while the packed MME program is partial or has never completed (engine-global gate; default 0 = per-channel legacy)");
+
+/*
+ * r76r FOREIGN-CHANNEL CALL HOLD (the r76r4/r76r5 X-lane wedge).
+ *
+ * The engine-global gate above opens for every channel once a pack
+ * completion is on record. The X/DDX lane (0x1000014) has no captured
+ * prelude (pl=0), so its per-channel latch block never runs; after the
+ * beef pack completed, its 352-word context window executed CALL runs
+ * against the beef golden program and parked the FE at grfifo=07071602
+ * (mme PC 0x3a3) before the beef draw could be submitted. r1797 already
+ * established that an image loaded into one context is not another
+ * context's program; this gate holds a non-owner channel's CALL runs
+ * even after completion. The non-CALL state methods still execute, and
+ * the owner channel (pack_done_h) keeps its released draw path.
+ * Default 0 = legacy; the campaign enables it.
+ */
+static bool gsp_phys_rmcall_gr_mme_hold_calls_foreign;
+module_param_named(sema_gl_mme_hold_calls_foreign,
+		   gsp_phys_rmcall_gr_mme_hold_calls_foreign, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_hold_calls_foreign,
+	"Hold a non-owner channel's CALL_MME_MACRO/DATA runs after the pack completes (the image lives in the owner's context; default 0 = legacy)");
 
 /*
  * SESSION 153-CONTINUED-107: separately control the CONT-104 FE-idle clause
@@ -23078,6 +25608,140 @@ MODULE_PARM_DESC(sema_gl_mme_prelude_pack,
 static u32 gsp_phys_gr_mme_ir_pack[4096];
 
 /*
+ * r76k2 IR RUN SPLIT: the engine's IRAM data port does not reliably load
+ * one 3198-word 0x114 run (r76k4: 33/54 SA entries resident, 21 zero; slot
+ * 34's body missing while the gate read the pack back).  The stock client
+ * uploads one short run per macro; emit the packed image in <=192-word
+ * runs at the same IR pointer sequence so every run stays in the shape the
+ * engine has always loaded.  The block still fits 4096 words.
+ */
+#define GSP_PHYS_GR_MME_IR_RUN_MAX 192u
+
+/*
+ * r76k8 CLIENT-SHAPE PER-SLOT LOAD: the stock client uploads each macro as
+ * a LOAD_MME_START_ADDRESS_RAM pair immediately followed by its own
+ * 0x114 run (observed wire upload shape: pair then one 0x114 run per macro).  The
+ * packed path emitted the whole SA table first and then one contiguous
+ * IR stream; the readback shows residency only through IR entry 0x232
+ * (slot 33), with every later slot zero - consistent with the engine
+ * committing/limiting IRAM writes per macro rather than per stream.
+ * This knob emits the pack in the client's shape: for every populated
+ * slot in ascending entry order, pair [0x11c <- slot, 0x120 <- entry]
+ * then one 0x114 ONEINC run carrying that slot's body words.  The block
+ * stays under the cap (sum of the captured regions + 3*npair + 2*runs).
+ * Default 0 = legacy all-pairs-then-runs.
+ */
+static bool gsp_phys_rmcall_gr_mme_pack_perslot;
+module_param_named(sema_gl_mme_pack_perslot,
+		   gsp_phys_rmcall_gr_mme_pack_perslot, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_pack_perslot,
+	"Emit the packed MME program in the client's per-macro shape (SA pair then its 0x114 body run, ascending entry) instead of all SA pairs then a contiguous IR stream (default 0)");
+
+/*
+ * r76k8 PACK DUMP: one-shot dump of the emitted pack block around the
+ * gated SA entries (0x232/0x265/0x364/0x3a3) plus every 0x114 run header
+ * and its IR pointer, so the block content and the run layout can be
+ * compared with the live IRAM readback.  Bounded to one dump per boot.
+ */
+static bool gsp_phys_gr_mme_pack_dump;
+module_param_named(sema_gl_mme_pack_dump, gsp_phys_gr_mme_pack_dump,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_pack_dump,
+	"Dump the emitted MME pack block: SA entry groups and every 0x114 run header/pointer (default 0; one dump per boot)");
+static unsigned gsp_phys_gr_mme_pack_dump_n;
+
+/*
+ * r76m FULL METHOD-BLOCK DUMP. The pack dump above prints the reconstructed
+ * IR image, not the words the FE actually walks. When a carrier poisons the
+ * lane the faulting method is in the emitted block (SET_OBJECT / state
+ * preludes / IRAM load runs / release), so dump the block once per launch
+ * for the first N launches (N = knob; 0 = off). Bounded: 4 words/line and
+ * at most 4096 words per dump.
+ */
+static u32 gsp_phys_rmcall_gr_mme_blk_dump;
+module_param_named(sema_gl_mme_blk_dump, gsp_phys_rmcall_gr_mme_blk_dump,
+		   uint, 0644);
+MODULE_PARM_DESC(sema_gl_mme_blk_dump,
+	"Dump the exact emitted GR method block for the first N launches (0 = off; 4 words per line, max 4096 words)");
+
+
+/*
+ * r76k12 SYNTHETIC GOLDEN PACK: build the packed image from the golden
+ * 55-slot library alone (the driver's exact macro arrays, 2799 words) and
+ * ignore the client capture's extra tail.  This reproduces the vid169
+ * shape that the IRAM gate verified resident end-to-end (one contiguous
+ * 0x114 run, maxa=3*0x3a5): the capture image carries a 399-word run tail
+ * past the last SA entry and the engine's loader stops at IR word 0x736,
+ * while the exact golden program has no tail and the earlier branch
+ * loaded it whole.  The client's window CALLs resolve through the same
+ * golden SA entries, so the executed bodies are unchanged.
+ */
+static bool gsp_phys_rmcall_gr_mme_golden_synth;
+module_param_named(sema_gl_mme_golden_synth,
+		   gsp_phys_rmcall_gr_mme_golden_synth, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_golden_synth,
+	"Build the packed MME image from the golden library alone (2799 words, no client-capture tail) instead of the captured prelude (default 0)");
+
+/*
+ * r76k12 IR RUN MAX: override the <=192-word chunk size used by the packed
+ * IR emission (the stock-client shape).  Set 3072 for the single-run
+ * golden image the vid169 branch verified resident; used with
+ * sema_gl_mme_golden_synth=1 and sema_gl_mme_pack_perslot=0.
+ */
+static unsigned gsp_phys_rmcall_gr_mme_ir_run_max = GSP_PHYS_GR_MME_IR_RUN_MAX;
+module_param_named(sema_gl_mme_ir_run_max,
+		   gsp_phys_rmcall_gr_mme_ir_run_max, uint, 0644);
+MODULE_PARM_DESC(sema_gl_mme_ir_run_max,
+	"Maximum words per emitted 0x114 ONEINC IR run (default 192 = the stock-client per-macro shape; 3072 = one contiguous run)");
+
+/*
+ * r76k13 LOAD/DRAW SEPARATION: make every launch that emits any prelude
+ * words (the raw client drain or the packed image) a windowless load
+ * carrier, so the draw window can only ride a later launch whose prelude
+ * emission is complete.  This is the r76k8/k11 lesson made unconditional:
+ * a window in the same block as the IRAM load races the loader, the MME
+ * jumps to a not-yet-loaded CALL target and parks, and every later load
+ * truncates at the parking PC.  Default 0 = legacy (window may ride the
+ * emitting launch when the pack gate does not classify it as partial).
+ */
+static bool gsp_phys_rmcall_gr_mme_load_only_emit;
+module_param_named(sema_gl_mme_load_only_emit,
+		   gsp_phys_rmcall_gr_mme_load_only_emit, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_load_only_emit,
+	"Drop the 3D window on every launch that emits prelude words (raw drain or pack), so the IRAM load never races the draw window (default 0)");
+
+/*
+ * r76k8 IRAM READBACK SCAN: beside the gate's covered-entry comparison,
+ * read the live IRAM group at the residency boundary with BOTH address
+ * conventions (instruction `e` and word `3*e`) and log the packed words,
+ * so a port-unit/limit artefact is distinguishable from a missing write.
+ */
+static bool gsp_phys_rmcall_gr_mme_iram_scan;
+module_param_named(sema_gl_mme_iram_scan,
+		   gsp_phys_rmcall_gr_mme_iram_scan, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_iram_scan,
+	"Read live MME IRAM at 0x232/0x240/0x250/0x260/0x265/0x270/0x364/0x3a3 with both instruction and word port bases and log the pack words (default 0)");
+
+/*
+ * r76k10 ADVISORY GATE: the readback gate is also the load-only carrier
+ * arbiter (a window may only ride a launch once the generation is live).
+ * The r76k8/k9 series shows the port's random-read window is shorter than
+ * the program (34/54 SA entries, boundary ~IR 0x266, while the engine has
+ * the program loaded by a windowless carrier).  Fail-closing on that
+ * readback rewinds the pack on every launch and no window ever executes.
+ * With this knob the gate still performs and logs the comparison, but a
+ * mismatch is treated as a readback artefact: the function returns true,
+ * the poll-break promotes live_gen, and the next launch carries the draw
+ * window.  The draw itself is the referee (A080 store / fault).  Default 0
+ * = fail-closed (the historical behaviour).
+ */
+static bool gsp_phys_rmcall_gr_mme_iram_gate_advisory;
+module_param_named(sema_gl_mme_iram_gate_advisory,
+		   gsp_phys_rmcall_gr_mme_iram_gate_advisory, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_iram_gate_advisory,
+	"Log the IRAM-gate mismatch but treat it as a port readback artefact (return pass so live_gen promotes and the draw window runs); default 0 = fail-closed");
+
+/*
  * r86 CALL-SEL helpers.  The client's CALL runs are the only thing the host
  * may execute; these predicates identify them from the client-authored
  * bytes (CALL word / START-ADDRESS RAM capture) and reject the packed
@@ -23103,11 +25767,17 @@ static bool gsp_phys_gr_mme_body_is_stub(u32 entry)
  * The client's own slot-0 body: the capture published SA[0] (0x11c/0x120)
  * AND its 0x114 code upload covers the entry.  Entry 0 is valid (the
  * client's draw macro starts at IR 0); only coverage decides.
+ *
+ * r121 SA-LOCKOUT: read the CLIENT-preserved table, not the mutable one.
+ * The stub-body lane force-points the mutable SA[0] at the packed
+ * end-noop; consulting it here made one non-draw launch look like "no
+ * client body" forever and locked every later draw CALL onto the stub
+ * (r119/r121 `MME-STUB-BODY ... (was=0x0)` then `CALL-SEL-HELD`).
  */
 static bool gsp_phys_gr_mme_client_slot0(u32 *entry)
 {
 	u32 sa_ent[64];
-	u64 sa_mask = gsp_sema_mme_sa_get(sa_ent, 64);
+	u64 sa_mask = gsp_sema_mme_sa_client_get(sa_ent, 64);
 
 	if (!(sa_mask & 1ull))
 		return false;
@@ -23215,6 +25885,17 @@ static void gsp_phys_mme_iram_probe(void __iomem *bar0, const char *tag,
 
 	if (!bar0)
 		return;
+	/* r82: never touch the debug port while a macro is in flight. */
+	if (ioread32(bar0 + 0x004044b4u) & 0x00100000u) {
+		static u32 busy_log;
+
+		if (busy_log < 4u) {
+			busy_log++;
+			pr_info("vgsp-gr: MME-IRAM %s h=0x%x skipped (MME running)\n",
+				tag, h_object);
+		}
+		return;
+	}
 	gsp_phys_mme_iram_read3(bar0, 0u, a);
 	gsp_phys_mme_iram_read3(bar0, 0x364u, bi);
 	gsp_phys_mme_iram_read3(bar0, 3u * 0x364u, bw);
@@ -23412,7 +26093,8 @@ MODULE_PARM_DESC(sema_gl_mme_iram_probe,
  * check); false on any mismatch (all-zero included). Bounded logging.
  */
 static bool gsp_phys_gr_mme_iram_gate(void __iomem *bar0, u32 h_object,
-				      u32 gen, const char *tag)
+				      u32 gen, const char *tag,
+				      bool advisory_ok)
 {
 	static u32 gate_run_n, gate_fail_n, gate_pass_n;
 	static int base_sel = -1;	/* -1 unresolved; 0 word; 1 instruction */
@@ -23424,6 +26106,24 @@ static bool gsp_phys_gr_mme_iram_gate(void __iomem *bar0, u32 h_object,
 
 	if (!bar0)
 		return true;
+	/*
+	 * r82: the debug port read STOPS the MME and rewrites IRAM_PC. Doing
+	 * that while a macro is in flight redirects the fetch: the next
+	 * window then parks at the stale slot-58 PC (931) with an empty
+	 * release. MME_STATUS_MACRO.RUNNING is a plain read; a running MME is
+	 * already using a resident program, so skip the residency check and
+	 * pass instead of corrupting the engine.
+	 */
+	if (ioread32(bar0 + 0x004044b4u) & 0x00100000u) {
+		static u32 busy_log;
+
+		if (busy_log < 8u) {
+			busy_log++;
+			pr_info("vgsp-gr: MME-IRAM-GATE skip %s h=0x%x gen=%u (MME running; debug port untouched)\n",
+				tag, h_object, gen);
+		}
+		return true;
+	}
 	sa_mask = gsp_sema_mme_sa_get(sa_ent, 64);
 	for (i = 0; i < 64u; i++) {
 		u32 entry, base, g0, g1, g2, got[3];
@@ -23481,6 +26181,35 @@ static bool gsp_phys_gr_mme_iram_gate(void __iomem *bar0, u32 h_object,
 			exp0 = g0; exp1 = g1; exp2 = g2;
 		}
 	}
+	if (READ_ONCE(gsp_phys_rmcall_gr_mme_iram_scan)) {
+		static u32 scan_n;
+		static const u32 se[] = {
+			0x232u, 0x240u, 0x250u, 0x260u,
+			0x265u, 0x266u, 0x267u, 0x268u, 0x269u, 0x26au,
+			0x26bu, 0x26cu, 0x26du, 0x26eu, 0x26fu, 0x270u,
+			0x364u, 0x3a3u,
+		};
+		u32 si;
+
+		if (scan_n < 2u) {
+			scan_n++;
+			for (si = 0; si < ARRAY_SIZE(se); si++) {
+				u32 e = se[si], gi[3], gw[3];
+
+				if (e * 3u + 2u >= 4096u)
+					continue;
+				gsp_phys_mme_iram_read3(bar0, e, gi);
+				gsp_phys_mme_iram_read3(bar0, 3u * e, gw);
+				pr_info("vgsp-gr: MME-IRAM-SCAN %s e=0x%x pack=%08x,%08x,%08x instr=%08x,%08x,%08x word=%08x,%08x,%08x\n",
+					tag, e,
+					gsp_phys_gr_mme_ir_pack[e * 3u],
+					gsp_phys_gr_mme_ir_pack[e * 3u + 1u],
+					gsp_phys_gr_mme_ir_pack[e * 3u + 2u],
+					gi[0], gi[1], gi[2],
+					gw[0], gw[1], gw[2]);
+			}
+		}
+	}
 	if (!checked || match == checked) {
 		if (gate_pass_n < 8u) {
 			gate_pass_n++;
@@ -23498,6 +26227,35 @@ static bool gsp_phys_gr_mme_iram_gate(void __iomem *bar0, u32 h_object,
 			tag, h_object, gen, base_sel, checked, match, zero,
 			bad_slot, bad_entry, checked_to_bad,
 			got0, got1, got2, exp0, exp1, exp2, gate_run_n);
+	}
+	/*
+	 * r96 RECARRY-RECONCILE: an all-zero readback against a COMPLETED
+	 * pack is not a per-entry readback artefact - it means the live
+	 * context lost the whole image (the in-game channel family recycles
+	 * per fire, and r85b showed zero=54 with the completion record still
+	 * standing).  The advisory escape may tolerate individual
+	 * mismatches, never an empty IRAM: releasing the calls there parks
+	 * the MME at the first macro fetch (pc=931/0x3a3, ir=0).  Fail
+	 * closed so the caller rewinds and the r96 gate-recarry reloads the
+	 * pack.
+	 */
+	if (advisory_ok && checked && zero == checked &&
+	    READ_ONCE(gsp_phys_gr_mme_pack_done_gen) != 0u &&
+	    READ_ONCE(gsp_phys_rmcall_gr_mme_gate_recarry)) {
+		static u32 empty_log;
+
+		if (empty_log < 16u) {
+			empty_log++;
+			pr_warn("vgsp-gr: MME-IRAM-GATE EMPTY %s h=0x%x gen=%u (all %u checked entries zero with a completed pack; advisory escape refused)\n",
+				tag, h_object, gen, checked);
+		}
+		return false;
+	}
+	if (advisory_ok &&
+	    READ_ONCE(gsp_phys_rmcall_gr_mme_iram_gate_advisory)) {
+		pr_warn("vgsp-gr: MME-IRAM-GATE ADVISORY %s gen=%u: treating the mismatch as a readback artefact (live_gen promoted; the draw is the referee)\n",
+			tag, gen);
+		return true;
 	}
 	return false;
 }
@@ -24475,6 +27233,25 @@ MODULE_PARM_DESC(sema_gl_mme_track,
 	"SET_MME_SHADOW_RAM_CONTROL mode emitted before each replayed window (0=TRACK filtering off (default); 1=TRACK_WITH_FILTER; 2=PASSTHROUGH; 3=REPLAY; -1=off)");
 
 /*
+ * r162 DRAW-STATE census support. The census reads the C597 method-shadow
+ * RAM, which only records methods in TRACK/TRACK_WITH_FILTER mode. The
+ * client's own world window carries 0x124=PASSTHROUGH runs (the driver's
+ * clear idiom), so a verbatim replay leaves the shadow stale and the
+ * post-retire census reads the previous context's values (the observed
+ * 1024x768/0xcf). When the census is enabled, replay with
+ * TRACK_WITH_FILTER and drop the window's own 0x124 runs so the shadow
+ * actually captures the state the class consumes. Diagnostic-only: gated
+ * by sema_gl_draw_state, and the retire-edge sample is the authoritative
+ * one (the post-OK sample can run after a guest-channel context switch).
+ */
+static int gsp_phys_gr_mme_track_mode(void)
+{
+	if (READ_ONCE(gsp_phys_rmcall_gr_draw_state))
+		return 1;
+	return READ_ONCE(gsp_phys_rmcall_gr_mme_track);
+}
+
+/*
  * mme-pc513: shadow-control ordering ahead of the MME seeds.
  *
  * The MME fixed-CB scratch (0x3460), the d19 selector (0x3464) and the
@@ -24519,6 +27296,58 @@ module_param_named(sema_gl_mme_sa_rearm, gsp_phys_rmcall_gr_mme_sa_rearm,
 		   bool, 0644);
 MODULE_PARM_DESC(sema_gl_mme_sa_rearm,
 	"Re-emit LOAD_MME_START_ADDRESS_RAM pairs before each replayed window so CALL_MME_MACRO resolves to the captured SA entries (default 1; 0 = pre-arm resolution, A/B)");
+
+/*
+ * r76l SA ARM ALL: publish the complete host START-ADDRESS RAM table
+ * before every replayed window, not only the slots the window calls.
+ *
+ * Motivation: the packed prelude writes the captured SA pairs once per
+ * capture generation, and a pair for a slot with IR entry 0 was skipped
+ * (`sa_ent[j]` truthiness). The engine's SA[0] is therefore whatever the
+ * stale/pre-arm state held. A stale slot 0 pointing into the macro
+ * program makes every CALL(0) (the window's SETUP_FIXED_CONST call) jump
+ * into the wrong body and park with a clean ESR and macro_addr=0 - the
+ * r76k16 pc=931 shape. Arming every present entry (entry 0 included) from
+ * the host table every launch makes the engine's table unambiguous.
+ * Bounded to 64 pairs (192 words).
+ */
+static bool gsp_phys_rmcall_gr_mme_sa_arm_all;
+module_param_named(sema_gl_mme_sa_arm_all,
+		   gsp_phys_rmcall_gr_mme_sa_arm_all, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_sa_arm_all,
+	"Re-emit every present START-ADDRESS RAM pair (entry 0 included) before each replayed window, so the engine SA table matches the host capture table (default 0; A/B against the stale-pre-arm park)");
+
+/*
+ * r76l CALL CENSUS: walk the POST-DROP emitted 3D window and log every
+ * CALL_MME_MACRO/MME_DATA run header it still carries with the host SA
+ * entry and whether that entry is resident. A ONE_INC run is ONE call:
+ * its first data word goes to the macro method and the rest feed the
+ * macro data port (the same rule the 0x114 IR upload follows), so its
+ * interior method words are parameters, not calls. This is the receipt
+ * that tells a method-level call apart from a code-level/fall-through
+ * entry into a macro body: a park whose slot has no call here is not a
+ * window call.
+ */
+static bool gsp_phys_rmcall_gr_mme_call_census;
+module_param_named(sema_gl_mme_call_census,
+		   gsp_phys_rmcall_gr_mme_call_census, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_call_census,
+	"Log every CALL run header of the post-drop emitted 3D window with its host SA entry (default 0; bounded per boot)");
+
+/*
+ * r76l BLANK MASK: replace a slot's packed macro body with the two-NOP
+ * end-noop stub at its own IR entry (in place, no SA re-point). This is
+ * the only safe way to neutralize an entry the engine reaches by a
+ * code-level call or by fall-through from the preceding macro body: an
+ * SA re-point cannot catch those. The body is rewritten in the pack image
+ * before emission; the slot's SA entry stays the client's own.
+ */
+static u64 gsp_phys_rmcall_gr_mme_blank_mask;
+module_param_named(sema_gl_mme_blank_mask,
+		   gsp_phys_rmcall_gr_mme_blank_mask, ullong, 0644);
+MODULE_PARM_DESC(sema_gl_mme_blank_mask,
+	"Slots whose packed macro body is overwritten in place with the end-noop stub at the slot's own IR entry (u64 bitmask; default 0)");
+static u32 gsp_phys_gr_mme_blank_log;
 
 /*
  * The same stubbed-slot predicate the launch builder applies (see the
@@ -24829,6 +27658,125 @@ static u32 gsp_phys_gr_mme_iram_gate_fails;
 static u32 gsp_phys_rmcall_gr_mme_iram_gate_max = 24u;
 
 /*
+ * r129 LOST-PACK-RETIRE: a completed pack that the strict IRAM readback
+ * finds lost across a context change (MME-REVERIFY FAIL) used to leave the
+ * lane in a deadlock. The in-game client window carries only a partial pack
+ * prefix, so the pack gate defers it; the MISS-RETRY tick then re-offers
+ * that same dropped window (a full launch poll each time), and the
+ * host-initiated golden pack-carry - the only mechanism that can rebuild
+ * the full deterministic 3198-word image from the game family's partial
+ * capture - never fires because an unoffered client candidate always stands
+ * in front of it. Meanwhile every deferred window re-emits the prefix and
+ * the next timeout's park-force wipes the context, so the pack can never
+ * become resident and the client retries forever.
+ *
+ * The episode is bounded. From the failing readback until the pack is
+ * resident (or GSP_PHYS_GR_MME_LOSTPACK_MS elapse):
+ *   - the sema service retires a deferred client launch through the
+ *     existing software-completion path instead of re-arming its retry
+ *     (the launch itself still runs the proven LOAD-ONLY carrier shape,
+ *     so its emission is kept and its guest release is authored);
+ *   - the pack carrier may pre-empt an unoffered client candidate (it is
+ *     the only lane that can restore the program);
+ *   - the submit's own multi-entry re-publish ladder is skipped on the
+ *     first timeout (the launch cannot run against a partial program).
+ * Pack completion clears the episode; the deadline falls back to the
+ * pre-r129 retry behaviour (fail-safe, never a new hang).
+ */
+#define GSP_PHYS_GR_MME_LOSTPACK_MS 30000u
+static bool gsp_phys_rmcall_gr_mme_lostpack = true;
+module_param_named(sema_gl_mme_lostpack, gsp_phys_rmcall_gr_mme_lostpack,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_lostpack,
+	"While a kept MME pack is lost after the strict reverify, retire deferred client windows through software completion and let the golden pack-carry re-emission own the lane (default 1; 0 = legacy retry-forever)");
+static bool gsp_phys_gr_mme_lostpack_on;
+static u32 gsp_phys_gr_mme_lostpack_gen;
+static unsigned long gsp_phys_gr_mme_lostpack_j;
+static u32 gsp_phys_gr_mme_lostpack_n;
+
+static void gsp_phys_gr_mme_lostpack_begin(u32 gen, const char *why)
+{
+	WRITE_ONCE(gsp_phys_gr_mme_lostpack_on, true);
+	WRITE_ONCE(gsp_phys_gr_mme_lostpack_gen, gen);
+	WRITE_ONCE(gsp_phys_gr_mme_lostpack_j, jiffies);
+	WRITE_ONCE(gsp_phys_gr_mme_lostpack_n, 0);
+	pr_info("vgsp-gr: MME-LOSTPACK begin gen=%u h=0x%x reason=%s (golden re-emission owns the lane)\n",
+		gen, READ_ONCE(gsp_phys_gr_mme_pack_total_h),
+		why ? why : "lost");
+}
+
+static void gsp_phys_gr_mme_lostpack_end(const char *why)
+{
+	unsigned long j;
+
+	if (!READ_ONCE(gsp_phys_gr_mme_lostpack_on))
+		return;
+	j = READ_ONCE(gsp_phys_gr_mme_lostpack_j);
+	WRITE_ONCE(gsp_phys_gr_mme_lostpack_on, false);
+	pr_info("vgsp-gr: MME-LOSTPACK end gen=%u reason=%s retired=%u waited_ms=%lu\n",
+		READ_ONCE(gsp_phys_gr_mme_lostpack_gen),
+		why ? why : "unspecified",
+		READ_ONCE(gsp_phys_gr_mme_lostpack_n),
+		jiffies_to_msecs(jiffies - j));
+}
+
+/* True while the lost-pack episode owns the lane (see the comment above). */
+bool gsp_phys_gr_mme_lostpack_active(void)
+{
+	unsigned long j;
+
+	if (!READ_ONCE(gsp_phys_rmcall_gr_mme_lostpack) ||
+	    !READ_ONCE(gsp_phys_gr_mme_lostpack_on))
+		return false;
+	if (READ_ONCE(gsp_phys_gr_mme_pack_done_gen) != 0u)
+		return false;
+	j = READ_ONCE(gsp_phys_gr_mme_lostpack_j);
+	return !time_after(jiffies,
+			   j + msecs_to_jiffies(GSP_PHYS_GR_MME_LOSTPACK_MS));
+}
+
+/* Account one client launch retired inside the episode (receipt only). */
+static void gsp_phys_gr_mme_lostpack_note(void)
+{
+	if (!READ_ONCE(gsp_phys_gr_mme_lostpack_on))
+		return;
+	WRITE_ONCE(gsp_phys_gr_mme_lostpack_n,
+		   READ_ONCE(gsp_phys_gr_mme_lostpack_n) + 1u);
+}
+
+/*
+ * r96 RECARRY-RECONCILE: arm the deterministic golden pack re-emission from
+ * word 0 on a windowless pack-carry launch. Shared by the genuine context
+ * wipe (gsp_phys_gr_ctx_wipe_latches), the IRAM-gate failure (the live
+ * context lost the completed image) and the partial-pack owner re-register.
+ * The values are the same forced-golden pack a completed load proved; the
+ * carrier take validates the live cursor/load handle again before firing.
+ * Returns true when a carrier is now armed.
+ */
+static bool gsp_phys_gr_mme_recarry_arm(const char *why)
+{
+	u32 rec_h = READ_ONCE(gsp_phys_gr_mme_pack_total_h);
+	u32 rec_total = READ_ONCE(gsp_phys_gr_mme_pack_total);
+	u32 rec_gen = READ_ONCE(gsp_phys_gr_mme_pack_total_gen);
+	u64 rec_push = READ_ONCE(gsp_phys_gr_mme_pack_total_push);
+
+	if (!READ_ONCE(gsp_phys_rmcall_gr_mme_wipe_recarry) ||
+	    !READ_ONCE(gsp_phys_rmcall_gr_mme_pack_carry) ||
+	    rec_total < 3u || rec_total > 4096u ||
+	    !rec_h || (rec_h & 0xfffff000u) != 0xbeef0000u ||
+	    !gsp_phys_gr_golden_ready())
+		return false;
+	WRITE_ONCE(gsp_phys_gr_mme_pack_load_h, rec_h);
+	WRITE_ONCE(gsp_phys_gr_mme_pack_load_words, 0);
+	WRITE_ONCE(gsp_phys_gr_mme_pack_off, 0);
+	gsp_phys_gr_mme_carry_arm(true, 0, rec_total, rec_gen, rec_h, rec_push);
+	pr_info("vgsp-gr: MME-WIPE-RECARRY h=0x%x gen=%u ir_words=%u push=0x%llx reason=%s (context lost; golden pack re-emission armed)\n",
+		rec_h, rec_gen, rec_total,
+		(unsigned long long)rec_push, why ? why : "unspecified");
+	return true;
+}
+
+/*
  * SESSION 153-CONTINUED-107: gate decision shared by both IRAM-gate call
  * sites (see gsp_phys_gr_mme_iram_gate). The readback failed, so hold the
  * calls and owe a full re-emission. Clearing the prelude latch makes the
@@ -24839,6 +27787,8 @@ static u32 gsp_phys_rmcall_gr_mme_iram_gate_max = 24u;
  */
 static void gsp_phys_gr_mme_iram_gate_fail(void)
 {
+	u32 had_done = READ_ONCE(gsp_phys_gr_mme_pack_done_gen);
+
 	gsp_phys_gr_mme_iram_gate_fails++;
 	gsp_phys_gr_mme_carry_cancel("iram-gate-fail");
 	gsp_phys_gr_mme_release_cancel("iram-gate-fail");
@@ -24853,6 +27803,15 @@ static void gsp_phys_gr_mme_iram_gate_fail(void)
 	WRITE_ONCE(gsp_phys_gr_mme_pack_done_gen, 0);
 	WRITE_ONCE(gsp_phys_gr_mme_pack_done_ch, 0);
 	/*
+	 * r96 RECARRY-RECONCILE: the gate has just voided the completion
+	 * record because the live context lost the image.  The wipe-recarry
+	 * is exactly the mechanism that reloads it host-side, so keep it
+	 * (re-armed from word 0) instead of leaving the lane with no
+	 * program and every client window dropped by MME-PACK-GATE.
+	 */
+	if (READ_ONCE(gsp_phys_rmcall_gr_mme_gate_recarry))
+		(void)gsp_phys_gr_mme_recarry_arm("iram-gate-fail");
+	/*
 	 * CONT-118: residency is unproven again, so a settled release armed
 	 * for this generation is void; the re-emission re-earns it.
 	 */
@@ -24864,6 +27823,14 @@ static void gsp_phys_gr_mme_iram_gate_fail(void)
 	WRITE_ONCE(gsp_phys_gr_mme_window_hold_gen, 0);
 	WRITE_ONCE(gsp_phys_gr_mme_window_hold_h, 0);
 	WRITE_ONCE(gsp_phys_gr_mme_strict_holds, 0);
+	/*
+	 * r129: a COMPLETED pack that this gate has just voided is the
+	 * lost-pack class (a partial pack is the normal load-in-progress
+	 * state and keeps the legacy deferral). The episode lets the gold
+	 * re-emission own the lane and retires the windows it would gate.
+	 */
+	if (had_done)
+		gsp_phys_gr_mme_lostpack_begin(had_done, "kept-pack-lost");
 }
 
 module_param_named(sema_gl_mme_iram_gate_max,
@@ -24902,6 +27869,34 @@ module_param_named(sema_gl_attr_prelude, gsp_phys_rmcall_gr_attr_prelude,
 		   bool, 0644);
 MODULE_PARM_DESC(sema_gl_attr_prelude,
 	"Preplay the captured client attr/pipeline runs (0x1100..0x11fc, 0x2000..0x205c, relocation applied) ahead of the first 3D window replays of a capture generation (default 1)");
+
+/*
+ * r154: bounded dump of the patched attr/pipeline prelude. The world-draw
+ * windows carry no SET_VERTEX_ATTRIBUTE_A (0x1160) runs of their own; the
+ * position/uv attribute state reaches the class only through this prelude
+ * (or a previous window's sticky state). Logging its method/value words
+ * proves which attribute record the replay channel actually programmed.
+ * Host-only, default off, at most 128 words / 4 generations per boot.
+ */
+static bool gsp_phys_rmcall_gr_attr_dump;
+module_param_named(sema_gl_attr_dump, gsp_phys_rmcall_gr_attr_dump,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_attr_dump,
+	"Dump the patched attr/pipeline prelude words after relocation (default 0; host-only diagnostic)");
+static u32 gsp_phys_gr_attr_dump_gens;
+
+/*
+ * r154 ATTR-BANK mode: prepend the client's own SET_VERTEX_ATTRIBUTE_A
+ * bank (0x1160..) to a draw-bearing 3D window. 0 = off; 1 = sticky bank
+ * captured from the client's admitted windows (gsp_sema_gl_attr_bank);
+ * 2 = the minimal position-only bank (A0 stream 0 offset 0 R32G32B32
+ * float, A1..A15 INACTIVE). See the emit site in build_gr_launch.
+ */
+static u32 gsp_phys_rmcall_gr_attr_bank;
+module_param_named(sema_gl_attr_bank, gsp_phys_rmcall_gr_attr_bank,
+		   uint, 0644);
+MODULE_PARM_DESC(sema_gl_attr_bank,
+	"Re-assert the client SET_VERTEX_ATTRIBUTE_A bank before draw-bearing 3D windows (0=off, 1=sticky client bank, 2=minimal A0 position bank; default 0)");
 
 /*
  * CONT-120 (r1451): drop the attr-prelude's SET_PIPELINE_SHADER(2) runs
@@ -25173,11 +28168,24 @@ static void gsp_phys_gr_ctx_wipe_latches(void)
 	WRITE_ONCE(gsp_phys_gr_mme_pairs_gen, 0);
 	WRITE_ONCE(gsp_phys_gr_mme_pair_open, false);
 	WRITE_ONCE(gsp_phys_gr_mme_pair_open_split, 0);
+	WRITE_ONCE(gsp_phys_gr_mme_pair_dirty, false);
 	WRITE_ONCE(gsp_phys_gr_mme_pair_open_entry, false);
 	WRITE_ONCE(gsp_phys_gr_mme_pair_open_entry_split, 0);
 	WRITE_ONCE(gsp_phys_gr_mme_window_hold_gen, 0);
 	WRITE_ONCE(gsp_phys_gr_mme_window_hold_h, 0);
 	WRITE_ONCE(gsp_phys_gr_mme_strict_holds, 0);
+	/*
+	 * r86 MME-WIPE-RECARRY (see the pack_total comment): after the wipe
+	 * the next client window owes the pack, but at V_Init those windows
+	 * are texture uploads that never carry it.  Arm the deterministic
+	 * golden pack on the windowless carrier so the fresh context gets
+	 * the program back; the pack-carry take validates live cursor,
+	 * load handle and golden readiness (a stale record cancels, never
+	 * fires).  r96: the same helper serves the IRAM-gate failure and the
+	 * partial-pack owner recycle (see gsp_phys_gr_mme_recarry_arm).
+	 */
+	(void)gsp_phys_gr_mme_recarry_arm("ctx-wipe");
+
 }
 
 /*
@@ -25208,6 +28216,7 @@ static void gsp_phys_gr_ctx_wipe_latches(void)
 void gsp_phys_gr_mme_chan_ctx_reset(u32 h)
 {
 	bool keep_latch = false;
+	bool recarry_owed = false;
 	u32 pack_done_gen, prelude_gen;
 	static bool latch_keep_logged;
 
@@ -25223,12 +28232,29 @@ void gsp_phys_gr_mme_chan_ctx_reset(u32 h)
 	if (h != READ_ONCE(gsp_phys_gr_mme_pack_load_h) &&
 	    h != READ_ONCE(gsp_phys_gr_mme_pack_done_h))
 		return;
+	/*
+	 * r96 RECARRY-RECONCILE: a PARTIAL packed image whose owner channel
+	 * re-registers is where the wipe-recarry chain died before: the
+	 * client recycles its family per fire, this reset cancelled the
+	 * armed carrier at off=2880/3198 (r85b), and the lane never
+	 * completed the pack.  The new incarnation may hold a fresh (empty)
+	 * IRAM, so restart the deterministic golden load from word 0 on the
+	 * host carrier instead of voiding the only reload mechanism.  A
+	 * complete pack keeps the eng43/c579 keep-latch shape below.
+	 */
+	recarry_owed = READ_ONCE(gsp_phys_rmcall_gr_mme_gate_recarry) &&
+		       READ_ONCE(gsp_phys_rmcall_gr_mme_keep_partial_across_recycle) &&
+		       READ_ONCE(gsp_phys_gr_mme_pack_done_gen) == 0u &&
+		       READ_ONCE(gsp_phys_gr_mme_pack_off) != 0u;
 	gsp_phys_gr_mme_carry_cancel("chan-ctx-reset");
 	/*
 	 * The per-incarnation release state is always cancelled: a new
 	 * incarnation must not fire a saved-window release the old one armed.
 	 */
 	gsp_phys_gr_mme_release_cancel("chan-ctx-reset");
+	if (recarry_owed && gsp_phys_gr_mme_recarry_arm("chan-ctx-reset"))
+		pr_info("vgsp-gr: MME-RECARRY-KEEP h=0x%x off=0 (partial pack; carrier re-armed across the recycle)\n",
+			h);
 	/*
 	 * eng43: sema_gl_mme_keep_done_across_recycle=1 - the re-register
 	 * recycles the client handle but leaves the GR engine context (and
@@ -25258,6 +28284,15 @@ void gsp_phys_gr_mme_chan_ctx_reset(u32 h)
 		prelude_gen = READ_ONCE(gsp_phys_gr_mme_prelude_gen);
 		if (pack_done_gen && pack_done_gen == prelude_gen) {
 			keep_latch = true;
+			/*
+			 * r85: the recycle premise (the GR context and its
+			 * IRAM image survive the handle recycle) is not
+			 * universal - r84b's in-game family lost it. Keep
+			 * the record but require a strict readback on the
+			 * next idle 3D build; a miss rewinds and re-emits.
+			 */
+			WRITE_ONCE(gsp_phys_gr_mme_reverify_gen,
+				   pack_done_gen);
 			if (!latch_keep_logged) {
 				latch_keep_logged = true;
 				pr_info("vgsp-gr: MME-LATCH-KEEP gen=%u h=0x%x (pack complete; keep done across recycle)\n",
@@ -25618,6 +28653,29 @@ MODULE_PARM_DESC(sema_gl_mme_load_only_any,
 	"Drop every 3D window while the split MME pack is partial (not only windows with a detected CALL run), so no window executes against a truncated macro image (default 0 = r1786 gate)");
 
 /*
+ * r76r NO-CALL WINDOW SKIP (the r76q3 next-defect fallback).
+ *
+ * The r76q3 boot admitted the 650-word state window (which the r76q
+ * resync turned into a short zero/data block with only CALL(0) runs) and
+ * then the 71-word clear/state window. Both were no-CALL in the MME
+ * macro space and both were submitted with the pack resident; the FE FIFO
+ * then read 0x07071602 forever. The handoff's fallback is explicit: when
+ * the FE cannot be drained, skip the small no-call windows entirely and
+ * drive the saved draw window directly. The CLEAR-PIN path still emits a
+ * dropped window's colour-clear runs (0xd80..0xd8c/0x19d0), so a skipped
+ * clear window keeps its pixels; only its incidental state is left out
+ * and the following draw push re-sends the state it needs.
+ *
+ * Beef GL draw lane only (0xbeef*). Default 0 = legacy (A/B); the
+ * campaign enables it.
+ */
+static bool gsp_phys_rmcall_gr_win_skip_nocall;
+module_param_named(sema_gl_win_skip_nocall,
+		   gsp_phys_rmcall_gr_win_skip_nocall, bool, 0644);
+MODULE_PARM_DESC(sema_gl_win_skip_nocall,
+	"Skip (windowless carrier + CLEAR-PIN) a beef 3D window with no CALL_MME_MACRO/DATA run, so a small clear/state window cannot park the FE ahead of the draw (default 0 = legacy)");
+
+/*
  * r1487 STREAM-DAMAGE: a client 3D section is sliced into method-aligned
  * chunks replayed as separate launches (svc_gl_stream_chunks). The channel
  * state accumulates across those launches, so a chunk that is *dropped*
@@ -25644,6 +28702,14 @@ struct gsp_phys_gr_stream_damage {
 	u64 push_va;
 	u32 rel;
 	bool valid;
+	/*
+	 * r169 LOAD-CARRY: the only drop recorded for this push is a slice
+	 * that was carried to the next entry (not lost). The record is
+	 * cleared when that exact slice is emitted, so the later slices run
+	 * their CALL runs again; any second drop of the push clears the flag
+	 * and the record then behaves exactly like the r1487 one.
+	 */
+	bool carried;
 };
 static struct gsp_phys_gr_stream_damage
 	gsp_phys_gr_stream_damage[GSP_PHYS_GR_STREAM_DAMAGE_SLOTS];
@@ -25665,7 +28731,8 @@ static bool gsp_phys_gr_stream_damaged(u64 push_va, u32 rel)
 	return false;
 }
 
-static void gsp_phys_gr_stream_damage_note(u64 push_va, u32 rel)
+static void gsp_phys_gr_stream_damage_note(u64 push_va, u32 rel,
+					   bool carried)
 {
 	u32 i;
 
@@ -25674,6 +28741,12 @@ static void gsp_phys_gr_stream_damage_note(u64 push_va, u32 rel)
 			&gsp_phys_gr_stream_damage[i];
 
 		if (d->valid && d->push_va == push_va) {
+			/*
+			 * r169: a re-drop of the same carried slice keeps the
+			 * carry; any other drop of this push is a real loss.
+			 */
+			if (!carried || rel != d->rel)
+				d->carried = false;
 			if (rel < d->rel)
 				d->rel = rel;
 			return;
@@ -25683,7 +28756,32 @@ static void gsp_phys_gr_stream_damage_note(u64 push_va, u32 rel)
 	    GSP_PHYS_GR_STREAM_DAMAGE_SLOTS;
 	gsp_phys_gr_stream_damage[i].push_va = push_va;
 	gsp_phys_gr_stream_damage[i].rel = rel;
+	gsp_phys_gr_stream_damage[i].carried = carried;
 	gsp_phys_gr_stream_damage[i].valid = true;
+}
+
+/*
+ * r169 LOAD-CARRY: the carried slice (push, rel) was just emitted. When it
+ * is the only recorded drop of its push, the state it carries reaches the
+ * channel in order again, so the damage record is cleared. Returns true
+ * when a record was cleared.
+ */
+static bool gsp_phys_gr_stream_damage_carry_done(u64 push_va, u32 rel)
+{
+	u32 i;
+
+	for (i = 0; i < GSP_PHYS_GR_STREAM_DAMAGE_SLOTS; i++) {
+		struct gsp_phys_gr_stream_damage *d =
+			&gsp_phys_gr_stream_damage[i];
+
+		if (d->valid && d->push_va == push_va) {
+			if (!d->carried || d->rel != rel)
+				return false;
+			d->valid = false;
+			return true;
+		}
+	}
+	return false;
 }
 
 static void gsp_phys_gr_stream_damage_clear(u64 push_va)
@@ -25696,6 +28794,254 @@ static void gsp_phys_gr_stream_damage_clear(u64 push_va)
 
 		if (d->valid && d->push_va == push_va)
 			d->valid = false;
+	}
+}
+
+/*
+ * r169 LOAD-CARRY: never lose a client 3D window to a load-only MME carrier.
+ *
+ * Evidence (r167b, glburn clear push 0x422983c): the launch entered with the
+ * split pack partial, so the r1797 pack-only room made it a load-only
+ * carrier BEFORE the r1786 pack gate ran. The gate publishes the r1792
+ * deferral verdict only when it is the one that drops the window, so this
+ * drop was silent: BLOCK-DUMP #2 words=1742 win_off=1733 carried the final
+ * pack part and the release tail but none of the 89-word clear window
+ * (RT0/RT1 binds, SET_COLOR_CLEAR_VALUE, CLEAR_SURFACE <- 0x3c), and the
+ * tail still targeted the client's release word, so the engine wrote the
+ * client payload (ch_rel=0x20) from a block that never ran the clear. The
+ * launch reported OK, the service completed the client and nothing ever
+ * re-offered the window (no WINDOW-DEFER / MISS-RETRY). The same silent
+ * drop of in-game slices left STREAM-DAMAGE records that held the CALL runs
+ * of every later slice of the push.
+ *
+ * Modes (sema_gl_mme_load_carry):
+ *   0  legacy drop;
+ *   1  same block when safe, else the next entry (default). Same block:
+ *      this launch carried the final pack part (pack complete, prelude
+ *      latched), the window is the push's last slice, carries a colour
+ *      clear and no draw, and the block plus the window stays inside the
+ *      block cap. The window is emitted after the load with every
+ *      CALL_MME_MACRO/DATA run held (the r1222 completing-launch shape);
+ *      the client release tail follows the window, as in any window
+ *      launch. Next entry: every other pack-reason drop. The carrier keeps
+ *      the load-only shape, but its release tail and poll move to the
+ *      module semaphore (the client word stays untouched by the engine),
+ *      the launch is reported deferred + carried so the service re-arms
+ *      the same window and offers it before any other candidate of the
+ *      channel, the carried slice's damage record clears when it is
+ *      emitted, and - for sema_gl_mme_load_carry_ms - the GL decode
+ *      hold-apply leaves that push's release to the engine and the r129
+ *      lost-pack policy does not retire the carried window;
+ *   2  next entry only.
+ * Never applies to the no-call skip, host carriers or release carriers.
+ */
+static u32 gsp_phys_rmcall_gr_mme_load_carry = 1u;
+module_param_named(sema_gl_mme_load_carry,
+		   gsp_phys_rmcall_gr_mme_load_carry, uint, 0644);
+MODULE_PARM_DESC(sema_gl_mme_load_carry,
+	"Carry a client 3D window a load-only MME carrier would drop for a pack reason: 0 = legacy drop, 1 = same block after the final pack part when it is a clear-only last slice that fits (calls held), else the next entry with the carrier released on the module semaphore, 2 = next entry only (default 1)");
+
+static u32 gsp_phys_rmcall_gr_mme_load_carry_ms = 3000u;
+module_param_named(sema_gl_mme_load_carry_ms,
+		   gsp_phys_rmcall_gr_mme_load_carry_ms, uint, 0644);
+MODULE_PARM_DESC(sema_gl_mme_load_carry_ms,
+	"How long a window carried to the next entry keeps first offer on its channel, keeps its push's client release unauthored by the GL decode hold-apply and is exempt from the lost-pack retire (ms, clamped to 10000; 0 = none of these; default 3000)");
+
+/* Why a launch became a load-only carrier (r169 LOAD-CARRY eligibility). */
+#define GSP_PHYS_GR_LO_ROOM	0x01u	/* r1797 pack-only room */
+#define GSP_PHYS_GR_LO_NOCALL	0x02u	/* r76r no-call skip */
+#define GSP_PHYS_GR_LO_EMIT	0x04u	/* r76k13 load-only emit */
+#define GSP_PHYS_GR_LO_GATE	0x08u	/* r1786 pack gate */
+#define GSP_PHYS_GR_LO_IRAM	0x10u	/* CONT-107 IRAM gate */
+#define GSP_PHYS_GR_LO_CARRIER	0x20u	/* host-initiated carrier */
+#define GSP_PHYS_GR_LO_CARRY	(GSP_PHYS_GR_LO_ROOM | GSP_PHYS_GR_LO_EMIT | \
+				 GSP_PHYS_GR_LO_GATE | GSP_PHYS_GR_LO_IRAM)
+/* Room kept for the release tail, END and pad behind a same-block window. */
+#define GSP_PHYS_GR_CARRY_SAME_MARGIN	32u
+/* Trailing push words after a slice that still make it the last slice. */
+#define GSP_PHYS_GR_CARRY_LAST_REST	16u
+#define GSP_PHYS_GR_CARRY_LOG_MAX	32u
+
+/*
+ * Why the CALL runs of an emitted window are held (MME-CALL-HOLD why=). The
+ * receipt used to say "not latched" for every reason; r167b's in-game holds
+ * were all STREAM-DAMAGE holds with the latch valid.
+ */
+#define GSP_PHYS_GR_HOLD_LATCH		0x001u
+#define GSP_PHYS_GR_HOLD_FIRST		0x002u
+#define GSP_PHYS_GR_HOLD_SETTLE		0x004u
+#define GSP_PHYS_GR_HOLD_FE		0x008u
+#define GSP_PHYS_GR_HOLD_CARRIER	0x010u
+#define GSP_PHYS_GR_HOLD_DAMAGE		0x020u
+#define GSP_PHYS_GR_HOLD_GLOBAL		0x040u
+#define GSP_PHYS_GR_HOLD_FOREIGN	0x080u
+#define GSP_PHYS_GR_HOLD_IRAM		0x100u
+#define GSP_PHYS_GR_HOLD_CALL57		0x200u
+#define GSP_PHYS_GR_HOLD_CARRY		0x400u
+
+static const char *gsp_phys_gr_hold_why_name(u32 why)
+{
+	static const char *const names[] = {
+		"latch", "first-upload", "settle", "fe-busy", "carrier",
+		"stream-damage", "global", "foreign", "iram-gate",
+		"call57-cb", "carry-same",
+	};
+	u32 i;
+
+	for (i = 0; i < ARRAY_SIZE(names); i++)
+		if (why & (1u << i))
+			return names[i];
+	return "none";
+}
+
+/* Per submit (reset with the deferral verdict): this build carried its window. */
+static bool gsp_phys_gr_last_carry_next;
+static u32 gsp_phys_gr_carry_log;
+static DEFINE_SPINLOCK(gsp_phys_gr_carry_lock);
+static struct {
+	bool valid;
+	bool emitted;
+	u32 h_object;
+	u64 push_va;
+	u32 rel;
+	u32 window;
+	unsigned long at;
+} gsp_phys_gr_carry_pend;
+
+static u32 gsp_phys_gr_carry_ms(void)
+{
+	return min_t(u32, READ_ONCE(gsp_phys_rmcall_gr_mme_load_carry_ms),
+		     10000u);
+}
+
+/* Remember the window this build carried to the next entry. */
+static void gsp_phys_gr_carry_pend_note(u32 h, u64 push, u32 rel, u32 window)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&gsp_phys_gr_carry_lock, flags);
+	/* A re-carry of the same slice keeps its first timestamp (bound). */
+	if (!gsp_phys_gr_carry_pend.valid ||
+	    gsp_phys_gr_carry_pend.h_object != h ||
+	    gsp_phys_gr_carry_pend.push_va != push ||
+	    gsp_phys_gr_carry_pend.rel != rel)
+		gsp_phys_gr_carry_pend.at = jiffies;
+	gsp_phys_gr_carry_pend.valid = true;
+	gsp_phys_gr_carry_pend.emitted = false;
+	gsp_phys_gr_carry_pend.h_object = h;
+	gsp_phys_gr_carry_pend.push_va = push;
+	gsp_phys_gr_carry_pend.rel = rel;
+	gsp_phys_gr_carry_pend.window = window;
+	spin_unlock_irqrestore(&gsp_phys_gr_carry_lock, flags);
+}
+
+/*
+ * The carried window (h, push, rel) is emitted by this build. Returns the
+ * milliseconds it waited since it was carried, or -1 when it is not the
+ * pending carry.
+ */
+static long gsp_phys_gr_carry_pend_emit(u32 h, u64 push, u32 rel)
+{
+	unsigned long flags;
+	long waited = -1;
+
+	spin_lock_irqsave(&gsp_phys_gr_carry_lock, flags);
+	if (gsp_phys_gr_carry_pend.valid && !gsp_phys_gr_carry_pend.emitted &&
+	    gsp_phys_gr_carry_pend.h_object == h &&
+	    gsp_phys_gr_carry_pend.push_va == push &&
+	    gsp_phys_gr_carry_pend.rel == rel) {
+		gsp_phys_gr_carry_pend.emitted = true;
+		waited = (long)jiffies_to_msecs(jiffies -
+						gsp_phys_gr_carry_pend.at);
+	}
+	spin_unlock_irqrestore(&gsp_phys_gr_carry_lock, flags);
+	return waited;
+}
+
+/* A launch that emitted the carried window retired: the carry is over. */
+static void gsp_phys_gr_carry_pend_retire(u32 h, u64 push)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&gsp_phys_gr_carry_lock, flags);
+	if (gsp_phys_gr_carry_pend.valid && gsp_phys_gr_carry_pend.emitted &&
+	    gsp_phys_gr_carry_pend.h_object == h &&
+	    gsp_phys_gr_carry_pend.push_va == push)
+		gsp_phys_gr_carry_pend.valid = false;
+	spin_unlock_irqrestore(&gsp_phys_gr_carry_lock, flags);
+}
+
+/*
+ * Service-side predicate (see the LOAD-CARRY comment): true while the window
+ * of (h_object, push_va) was carried to a later entry and the bound has not
+ * expired. Fail-open: the bound, mode 0 or a retired carry return false.
+ */
+bool gsp_phys_gr_load_carry_pending(u32 h_object, u64 push_va)
+{
+	unsigned long flags;
+	u32 ms = gsp_phys_gr_carry_ms();
+	bool hit = false;
+
+	if (!READ_ONCE(gsp_phys_rmcall_gr_mme_load_carry) || !ms ||
+	    !h_object || !push_va)
+		return false;
+	spin_lock_irqsave(&gsp_phys_gr_carry_lock, flags);
+	if (gsp_phys_gr_carry_pend.valid &&
+	    gsp_phys_gr_carry_pend.h_object == h_object &&
+	    gsp_phys_gr_carry_pend.push_va == push_va &&
+	    time_before(jiffies, gsp_phys_gr_carry_pend.at +
+				 msecs_to_jiffies(ms)))
+		hit = true;
+	spin_unlock_irqrestore(&gsp_phys_gr_carry_lock, flags);
+	return hit;
+}
+
+/*
+ * Words of the captured push behind this slice (U32_MAX when the slice
+ * cannot be located in the push): a value at or below
+ * GSP_PHYS_GR_CARRY_LAST_REST makes it the last slice of its section, so
+ * holding its CALL runs cannot starve a later slice of the same push.
+ */
+static u32 gsp_phys_gr_carry_rest(const struct gsp_phys_gr_submit *req)
+{
+	u32 off;
+
+	if (!req || !req->raw || !req->stream || req->stream < req->raw)
+		return U32_MAX;
+	off = (u32)(req->stream - req->raw);
+	if (off > req->raw_words || req->stream_n > req->raw_words - off)
+		return U32_MAX;
+	return req->raw_words - off - req->stream_n;
+}
+
+/*
+ * r169 LOAD-CARRY: choose the channel-release word the submit polls after a
+ * build. A carried (next-entry) carrier wrote its tail to the module
+ * semaphore, so the poll follows it; any other build polls the client
+ * target the submit resolved before its first build (gsp_phys_gr_carry_rel0;
+ * static like the bounce tables - the single-inflight ordered work item is
+ * the only caller).
+ */
+static struct {
+	u64 hpa;
+	u32 off;
+	u32 want;
+	bool ahead;
+} gsp_phys_gr_carry_rel0;
+
+static void gsp_phys_gr_carry_poll_target(u64 *hpa, u32 *off, u32 *want,
+					  bool *ahead)
+{
+	if (READ_ONCE(gsp_phys_gr_last_carry_next)) {
+		*hpa = 0;
+		*off = 0;
+		*want = GSP_PHYS_RMCALL_GR_SEM_PAYLOAD;
+		*ahead = false;
+	} else {
+		*hpa = gsp_phys_gr_carry_rel0.hpa;
+		*off = gsp_phys_gr_carry_rel0.off;
+		*want = gsp_phys_gr_carry_rel0.want;
+		*ahead = gsp_phys_gr_carry_rel0.ahead;
 	}
 }
 
@@ -25852,6 +29198,96 @@ static u32 gsp_phys_gr_reportsem_scratch(u32 *w, u32 n, u32 h_object,
 	return fixed;
 }
 
+/*
+ * r76p WINDOW CB SELECTOR TRANSLATION (see the raw r76o bisect).
+ *
+ * The r76o raw lane proved the CALL(57) stall is the CONTENT of its
+ * constant-buffer selector: the same window prefix RETIRES when methods
+ * 0x2380..0x238c point at a mapped ladder page, and parks when they
+ * point at the client's guest VA (0x1da0000), which the replayed
+ * channel's GMMU cannot fetch.  The host already aliases the 7-page
+ * fixed-CB region for its own seed (sema_gl_mme_cb_alias), but the
+ * CLIENT window carries its own 0x2380..0x238c writes and they land
+ * AFTER the seed, so the untranslated VA wins.  Translate the client's
+ * selector in place through the same alias builder (resolved pages,
+ * dummy zero page for an unresolvable tail) so LOAD_CONSTANT_BUFFER
+ * (macro 57) can complete.  A/B: sema_gl_win_cb_xlat=0 keeps verbatim.
+ */
+static bool gsp_phys_rmcall_gr_win_cb_xlat = true;
+module_param_named(sema_gl_win_cb_xlat, gsp_phys_rmcall_gr_win_cb_xlat,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_win_cb_xlat,
+	"Translate the replayed window's SET_CONSTANT_BUFFER_SELECTOR VA through the 7-page CB alias (default 1; 0 = verbatim)");
+
+static u32 gsp_phys_gr_win_cb_xlat_pass(u32 *w, u32 n,
+					 const struct gsp_phys_gr_submit *req)
+{
+	u32 r = 0, c_pos = 0, b_pos = 0, off_pos = 0;
+	u32 c_val = 0, b_val = 0;
+	u64 va, abase = 0;
+
+	if (!w || !n || !req)
+		return 0;
+	while (r < n) {
+		u32 h = w[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0x1fffu;
+		u32 m0 = (h & 0xfffu) << 2;
+		u32 span = 1u, i;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if ((op == 1u || op == 3u || op == 5u) && span > 1u) {
+			u32 nk = (op == 5u) ? 1u : span - 1u;
+
+			for (i = 0; i < nk; i++) {
+				u32 m = (op == 1u) ? m0 + 4u * i : m0;
+
+				if (m == 0x2384u) {
+					b_pos = r + 1u + i;
+					b_val = w[b_pos];
+				} else if (m == 0x2388u) {
+					c_pos = r + 1u + i;
+					c_val = w[c_pos];
+				} else if (m == 0x238cu) {
+					off_pos = r + 1u + i;
+				}
+			}
+		}
+		r += span;
+	}
+	if (!c_pos || !c_val)
+		return 0;
+	va = ((u64)(b_val & 0xffu) << 32) | (u64)c_val;
+	if (!gsp_phys_gr_cb_alias_locked(req, va, 7u, &abase))
+		return 0;
+	w[c_pos] = (u32)abase;
+	if (b_pos)
+		w[b_pos] = (u32)(abase >> 32) & 0xffu;
+	pr_info_ratelimited("vgsp-gr: WIN-CB-XLAT va=0x%llx -> 0x%llx off=0x%x h=0x%x push=0x%llx\n",
+		va, abase, off_pos ? w[off_pos] & 0xffffu : 0u,
+		req->h_object, req->push_va);
+	return 1;
+}
+
+/*
+ * r79a C597 METHOD GAP: the direct-GL window interleaves its program/hash
+ * data with the method stream.  One such block begins with 0x200d00a0,
+ * which the FIFO grammar decodes as op 1, count 13, method 0x280 - a
+ * bounded, plausible run under the r76r anchor rule.  C597 defines no
+ * method in 0x280..0x2b4 (clc597.h jumps from 0x27c
+ * INVALIDATE_RASTER_CACHE_NO_WFI to 0x2b8 SET_COLOR_RENDER_TO_ZETA_SURFACE),
+ * so the FE receives an undefined method after the DRAW_IAB and stops
+ * before the release.  The 13 words are the client's data, not C597
+ * methods; the anchor and resync must classify them as data so the next
+ * real header (the 0x800 RT bind) is kept.
+ */
+static bool gsp_phys_gr_c597_method_gap(u32 m)
+{
+	return m >= 0x280u && m < 0x2b8u;
+}
+
 static bool gsp_phys_gr_hdr_plausible(const u32 *w, u32 n)
 {
 	u32 h, op, cnt, m;
@@ -25862,6 +29298,8 @@ static bool gsp_phys_gr_hdr_plausible(const u32 *w, u32 n)
 	op = (h >> 29) & 7u;
 	cnt = (h >> 16) & 0xfffu;
 	m = (h & 0x1fffu) << 2;
+	if (gsp_phys_gr_c597_method_gap(m))
+		return false;
 	/* CONT.569: op 4's upper field is the immediate, not a run count. */
 	if (op == 4u)
 		return m <= 0x3ffcu;
@@ -25869,7 +29307,280 @@ static bool gsp_phys_gr_hdr_plausible(const u32 *w, u32 n)
 	       m <= 0x3ffcu;
 }
 
+/*
+ * r76r METHOD-STREAM ANCHOR: the mid-window resync must not stop on a SASS
+ * word that happens to decode as a method header. In particular 0x80000000
+ * is a SASS CALL, not CALL_MME_MACRO: a real CALL_MME header carries the
+ * macro method in 0x3800..0x39fc. The r76q resync anchored on the SASS CALL
+ * and kept three zero-argument CALL(0) words as the whole window. For every
+ * other op the head-trim rule applies unchanged.
+ */
+static bool gsp_phys_gr_win_anchor(const u32 *w, u32 n)
+{
+	u32 h, op, m;
+
+	if (!w || !n)
+		return false;
+	h = w[0];
+	op = (h >> 29) & 7u;
+	m = (h & 0x1fffu) << 2;
+	if (op == 4u)
+		/*
+		 * op 4 is the IMM/CALL encoding. The direct-GL windows use
+		 * it for ordinary state writes (m=0x1958/0x1338/...), so
+		 * only the SASS CALL with m==0 (0x80000000) is data. Keep
+		 * every real method address; drop only the sub-0x100
+		 * (reserved/NOP) space and the r79a C597 data gap.
+		 */
+		return m >= 0x100u && m <= 0x3ffcu &&
+		       !gsp_phys_gr_c597_method_gap(m);
+	return gsp_phys_gr_hdr_plausible(w, n);
+}
+
+/*
+ * r168 SEGMENT-CLEAN. The PBDMA decodes consecutive GPFIFO segments as ONE
+ * method stream: a header whose data count is not satisfied inside its own
+ * segment keeps consuming the next fetched words (END_PB_SEGMENT pad words
+ * and the next entry's block included) as data, and an op-7 word in a header
+ * position ends the segment there (everything after it, release tail
+ * included, is skipped). Live evidence: after the r167b entry following a
+ * long block the decoder sat in an INC_ONCE 0x114 run with 0x6f words
+ * remaining at the segment end, and the same header/count carried into the
+ * next entry (0x6b) and the one after it; nine emitted blocks carried a
+ * captured op-7 word (e75d2810) in their host prepends ahead of the window.
+ *
+ * Every GR block the host publishes must therefore end on a method boundary
+ * with its own END_PB_SEGMENT and must not carry a stray op-7 header:
+ *  - a run truncated at the end of its source with no continuation is
+ *    trimmed back to the last complete method (PB-SEG-TRIM);
+ *  - a run the window slicer cut across two launches is closed at the split
+ *    (count rewritten to the data actually included) and the next slice of
+ *    the same window starts with a re-issued header for the remainder
+ *    (PB-SEG-CLEAN); methods whose context every launch's host prepend
+ *    rewrites (MME RAM ports, constant-buffer selector/load, macro
+ *    call/data, inline upload, report semaphore) cannot be resumed after
+ *    that prepend, so their split run is trimmed and the remainder words at
+ *    the head of the next slice are skipped instead of being decoded as
+ *    headers;
+ *  - an op-7 header ahead of the block's own terminator is removed
+ *    (PB-SEG-EARLY-END).
+ * Default 1; 0 restores the historical bytes.
+ */
+static bool gsp_phys_gr_pb_seg_clean = true;
+module_param_named(sema_gl_pb_seg_clean, gsp_phys_gr_pb_seg_clean, bool,
+		   0644);
+MODULE_PARM_DESC(sema_gl_pb_seg_clean,
+	"End every published GR pushbuffer segment on a method boundary: trim truncated runs, close/re-issue runs split across window slices, drop stray END_PB_SEGMENT headers (default 1; 0 = historical bytes)");
+
+/* Result of one exact method-stream walk (hardware grammar, 13-bit counts). */
+struct gsp_phys_pb_seg {
+	u32 end;	/* index of the op-7 header that ended the walk, or n */
+	u32 hdr_at;	/* open: index of the unsatisfied header */
+	u32 hdr;	/* open: that header */
+	u32 cnt;	/* open: its declared data count */
+	u32 have;	/* open: data words present after it */
+	u32 bad;	/* first header that is not a plausible method, or n */
+	bool ended;	/* an op-7 header was decoded */
+	bool open;	/* the last header's count runs past n */
+};
+
+/*
+ * Data words carried by one header word. SEC_OP 1/3/5 carry bits 28:16;
+ * the legacy GRP0 INC / GRP2 NON_INC (TERT_OP 0) carry bits 28:18; IMMD,
+ * the subdevice-mask ops, RESERVED6 and END_PB_SEGMENT are single words.
+ */
+static u32 gsp_phys_gr_pb_seg_cnt(u32 h)
+{
+	u32 op = (h >> 29) & 7u;
+
+	if (op == 1u || op == 3u || op == 5u)
+		return (h >> 16) & 0x1fffu;
+	if ((op == 0u || op == 2u) && !((h >> 16) & 3u))
+		return (h >> 18) & 0x7ffu;
+	return 0;
+}
+
+/* A header the window resync would also accept as a real method. */
+static bool gsp_phys_gr_pb_seg_plausible(u32 h)
+{
+	u32 op = (h >> 29) & 7u;
+	u32 m = (h & 0xfffu) << 2;
+	u32 cnt = (h >> 16) & 0x1fffu;
+
+	if (!h)
+		return true;		/* GRP0 count-0 NOP */
+	if (h & 0x1000u)
+		return false;		/* reserved address bit */
+	if (op == 4u)
+		return m >= 0x100u && !gsp_phys_gr_c597_method_gap(m);
+	if (op == 1u || op == 3u || op == 5u)
+		return cnt && cnt <= 0x400u && !gsp_phys_gr_c597_method_gap(m);
+	return false;
+}
+
+static void gsp_phys_gr_pb_seg_walk(const u32 *w, u32 n,
+				    struct gsp_phys_pb_seg *s)
+{
+	u32 i = 0;
+
+	memset(s, 0, sizeof(*s));
+	s->end = n;
+	s->bad = n;
+	while (w && i < n) {
+		u32 h = w[i];
+		u32 cnt;
+
+		if (((h >> 29) & 7u) == 7u) {
+			s->ended = true;
+			s->end = i;
+			return;
+		}
+		if (s->bad == n && !gsp_phys_gr_pb_seg_plausible(h))
+			s->bad = i;
+		cnt = gsp_phys_gr_pb_seg_cnt(h);
+		if (cnt && (u64)i + 1u + cnt > n) {
+			s->open = true;
+			s->hdr_at = i;
+			s->hdr = h;
+			s->cnt = cnt;
+			s->have = n - i - 1u;
+			return;
+		}
+		i += 1u + cnt;
+	}
+}
+
+/* The header closing an open run after `inc` data words. */
+static u32 gsp_phys_gr_pb_seg_close_hdr(u32 h, u32 inc)
+{
+	return (h & ~0x1fff0000u) | ((inc & 0x1fffu) << 16);
+}
+
+/*
+ * The re-issued header for the remainder of run `h` after `used` data words:
+ * INC advances the method address by the consumed words, NON_INC keeps it,
+ * INC_ONCE becomes NON_INC at address+1 once its first word was consumed.
+ * 0 when the run cannot be resumed (IMMD/legacy forms, address overflow).
+ */
+static u32 gsp_phys_gr_pb_seg_reissue_hdr(u32 h, u32 used, u32 rem)
+{
+	u32 op = (h >> 29) & 7u;
+	u32 a = h & 0xfffu;
+
+	if (!rem || rem > 0x1fffu)
+		return 0;
+	if (op == 1u) {
+		a += used;
+	} else if (op == 5u) {
+		if (used) {
+			op = 3u;
+			a += 1u;
+		}
+	} else if (op != 3u) {
+		return 0;
+	}
+	if (a > 0xfffu)
+		return 0;
+	return (op << 29) | (rem << 16) | (h & 0xe000u) | a;
+}
+
+/*
+ * Methods whose state the next launch's host prepend rewrites before a
+ * resumed remainder could run (every replayed block re-seeds the MME shadow
+ * RAM control and scratch, re-points the constant-buffer selector/offset and
+ * may upload MME code): a split run of these cannot be resumed.
+ */
+static bool gsp_phys_gr_pb_seg_cont_safe(u32 h)
+{
+	u32 m = (h & 0xfffu) << 2;
+
+	if ((h >> 13) & 7u)
+		return false;
+	if (m >= 0x0110u && m <= 0x0124u)	/* WFI, MME RAM ports */
+		return false;
+	if (m >= 0x0180u && m <= 0x01bcu)	/* inline-to-memory upload */
+		return false;
+	if (m >= 0x1b00u && m <= 0x1b0cu)	/* report semaphore */
+		return false;
+	if (m >= 0x2380u && m <= 0x23fcu)	/* CB selector/offset/load */
+		return false;
+	if (m >= 0x3800u && m <= 0x39fcu)	/* MME macro call/data */
+		return false;
+	return true;
+}
+
+static u32 gsp_phys_gr_pb_seg_trim_log;
+static u32 gsp_phys_gr_pb_seg_endfix_log;
+
+static void gsp_phys_gr_pb_seg_trim_note(const char *src, u32 at, u32 hdr,
+					 u32 cnt, u32 have, u32 h_object,
+					 u64 push_va)
+{
+	if (gsp_phys_gr_pb_seg_trim_log >= 32u)
+		return;
+	gsp_phys_gr_pb_seg_trim_log++;
+	pr_info("vgsp-gr: PB-SEG-TRIM src=%s at=%u hdr=%08x cnt=%u have=%u dropped=%u h=0x%x push=0x%llx (truncated run cut back to the last complete method)\n",
+		src, at, hdr, cnt, have, have + 1u, h_object,
+		(unsigned long long)push_va);
+}
+
+/*
+ * Block-level guarantee, run on the emitted content right before the release
+ * tail: drop op-7 headers (they would end the segment ahead of the release)
+ * and trim a run whose data count overruns the content. Returns the new
+ * content length; *win_off is moved down by the words removed ahead of it.
+ */
+static u32 gsp_phys_gr_pb_seg_clean_content(u32 *pb, u32 n, u32 *win_off,
+					    u32 h_object, u64 push_va)
+{
+	struct gsp_phys_pb_seg s;
+	u32 guard = 0;
+
+	if (!READ_ONCE(gsp_phys_gr_pb_seg_clean) || !pb || !n)
+		return n;
+	for (;;) {
+		gsp_phys_gr_pb_seg_walk(pb, n, &s);
+		if (s.ended && guard++ < 64u) {
+			u32 at = s.end;
+
+			if (gsp_phys_gr_pb_seg_endfix_log < 16u) {
+				gsp_phys_gr_pb_seg_endfix_log++;
+				pr_info("vgsp-gr: PB-SEG-EARLY-END src=block at=%u word=%08x region=%s words=%u h=0x%x push=0x%llx (op-7 header removed; the segment now ends at its own terminator)\n",
+					at, pb[at],
+					(win_off && at >= *win_off) ?
+						"window" : "prepend",
+					n, h_object,
+					(unsigned long long)push_va);
+			}
+			memmove(&pb[at], &pb[at + 1u],
+				(size_t)(n - at - 1u) * 4u);
+			n--;
+			if (win_off && at < *win_off)
+				(*win_off)--;
+			continue;
+		}
+		break;
+	}
+	if (s.open) {
+		gsp_phys_gr_pb_seg_trim_note("block", s.hdr_at, s.hdr, s.cnt,
+					     s.have, h_object, push_va);
+		n = s.hdr_at;
+		if (win_off && *win_off > n)
+			*win_off = n;
+	}
+	return n;
+}
+
 static bool gsp_phys_gr_surf_alias_ready(void);
+/*
+ * r83a: surface aliases for the grain the engine actually writes through.
+ * See gsp_phys_gr_surf_alias_for_target and
+ * gsp_phys_gr_surface_alias_ensure_locked.
+ */
+static u64 gsp_phys_gr_surface_alias_ensure_locked(
+	const struct gsp_phys_gr_submit *req, u64 va, u32 w, u32 h, u32 fmt);
+static bool gsp_phys_gr_surf_alias_for_target(u64 t, u64 *alias_out,
+					      u64 *npages_out);
 
 
 /*
@@ -25896,6 +29607,37 @@ module_param_named(sema_gl_win_tail_trim, gsp_phys_gr_win_tail_trim, bool,
 		   0644);
 MODULE_PARM_DESC(sema_gl_win_tail_trim,
 	"Trim the emitted 3D window at the last complete FIFO run boundary (default 1; 0 = legacy bytes)");
+
+/*
+ * r76q WINDOW DATA-BLOCK RESYNC.
+ *
+ * The direct-GL push interleaves the client's constant/vertex DATA with the
+ * method stream: the window can start with a real RT bind run followed by a
+ * raw data block whose first word decodes as an overrunning op-1 run (the
+ * r76q whole-window replay's 650-word window became `window=7` at
+ * WIN-TAIL-TRIM because word 7 is 0x3f800000).  Truncating there loses the
+ * CALL/draw region that follows the data, so the lane only ever replays the
+ * RT bind and never stores.  The data is not method stream - the macros
+ * fetch it through their operand VAs - so resync past the unparseable block
+ * to the next plausible method header instead of cutting the window.  This
+ * is the same header-plausibility rule the data-led head trim uses, applied
+ * mid-window.  Bounded (512 words per resync, 64 drops) and knob-gated;
+ * the default keeps the historical truncation.
+ */
+static bool gsp_phys_gr_win_resync;
+module_param_named(sema_gl_win_resync, gsp_phys_gr_win_resync, bool, 0644);
+MODULE_PARM_DESC(sema_gl_win_resync,
+	"Resync the emitted 3D window past client data blocks to the next plausible method header instead of truncating at the first unparseable word (default 0 = historical truncation)");
+/*
+ * r79d GL-WIN-TAIL: the E4 synthetic DRAW_IAB appended after a non-CALL(0)
+ * client window (the GZDoom shape) sits at the window tail. The client's last
+ * method run is often truncated at the capture boundary and its declared span
+ * crosses into the appended block, so the resync walked the synthetic words
+ * as run data and dropped the draw. The backend publishes the appended
+ * block's word count here; the resync compacts only the client region and
+ * carries the tail block verbatim. 0 = no tail block (CALL(0) site or none).
+ */
+static u32 gsp_phys_gr_win_ia_tail_n;
 
 /*
  * r1785 diagnostics for the first-3D-window PBDMA PBENTRY wedge:
@@ -25950,6 +29692,52 @@ static bool gsp_phys_gr_window_has_mme_call(const u32 *win, u32 n)
 }
 
 /*
+ * r165 PHASE E: a pure client clear window (colour-target bind +
+ * SET_COLOR_CLEAR_VALUE 0xd80..0xd8c + CLEAR_SURFACE 0x19d0 + release)
+ * carries no MME CALL run. The NO-CALL skip would turn it into a windowless
+ * carrier and defer its clear to CLEAR-PIN, which pins the runs onto the
+ * A080 target rather than the client's own back buffer. Detect the clear
+ * trigger so such a window replays VERBATIM with the client's own RT bind /
+ * colour / mask: the client's clear methods execute exactly as sent (no
+ * synthesis, no retarget). Default 1; 0 restores the legacy no-call skip.
+ */
+static bool gsp_phys_rmcall_gr_clear_nocall_exempt = true;
+module_param_named(sema_gl_clear_nocall_exempt,
+		   gsp_phys_rmcall_gr_clear_nocall_exempt, bool, 0644);
+MODULE_PARM_DESC(sema_gl_clear_nocall_exempt,
+	"Replay a clear-bearing (0x19d0) no-CALL window verbatim instead of the windowless carrier + CLEAR-PIN (default 1; 0 = legacy no-call skip)");
+
+static bool gsp_phys_gr_window_has_clear(const u32 *win, u32 n)
+{
+	u32 r = 0;
+
+	if (!win)
+		return false;
+	while (r < n) {
+		u32 h = win[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0x1fffu;
+		u32 m0 = (h & 0xfffu) << 2;
+		u32 span = 1u, k;
+
+		if ((op <= 3u || op == 5u) && cnt && r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if (op == 4u && m0 == 0x19d0u)
+			return true;
+		if (op == 1u || op == 3u || op == 5u) {
+			for (k = 0; k < span; k++) {
+				if (k && op != 1u && op != 3u)
+					break;
+				if (m0 + 4u * k == 0x19d0u)
+					return true;
+			}
+		}
+		r += span;
+	}
+	return false;
+}
+
+/*
  * r1792 PACK-DEFER verdict: the r1786 pack gate dropped this launch's
  * client 3D window (the pack was partial at entry or stayed partial after
  * this launch's own emission). The launch still runs as the pack-advancing
@@ -25958,6 +29746,596 @@ static bool gsp_phys_gr_window_has_mme_call(const u32 *win, u32 n)
  * once the pack is resident. Reset per submit, published in the result.
  */
 static bool gsp_phys_gr_last_window_deferred;
+
+/*
+ * r76n FIRST-WINDOW BISECT: the r76m2 first real 3D window is fetched
+ * whole by the PBDMA (pbfetch at block end) but the FE reads
+ * grfifo=0x...1602 (count=22, read==write) and never executes the release
+ * tail, so ch_rel stays 0 and the single-inflight GP_GET never frees.
+ * Window-call dropping, blanking and the synthetic DRAW_IAB were already
+ * proven irrelevant; the remaining suspects are in-window method families
+ * (the r76m2 block: FLUSH_PENDING_WRITES 0x1144, the 0x2000..0x205c
+ * pipeline/program binds, the long zero runs, the client MME CALL(0) and
+ * the synthetic DRAW_IAB data runs). This filter compacts the FINAL
+ * emitted window (after every hold/elision/patch pass, before the host
+ * release tail) so a live boot can A/B one family at a time:
+ *
+ *   bit 0x0001  drop FLUSH_PENDING_WRITES (0x1144)
+ *   bit 0x0002  drop the 0x2000..0x205c pipeline/program-bind family
+ *   bit 0x0004  drop op-0 zero header words (the long zero tail)
+ *   bit 0x0008  drop the colour-target family 0x800..0x87c
+ *   bit 0x0010  drop the MME state seed (0x3400..0x34fc/0x2380..0x239c)
+ *   bit 0x0020  drop CALL_MME_MACRO/DATA runs (0x3800..0x39fc)
+ *   bit 0x0040  drop the window clip writes 0x194c/0x197c
+ *   bit 0x0080  drop the MME load/SA method family 0x114..0x124
+ *   bit 0x0100  truncate the window at the first zero header
+ *
+ * Dropping happens on the exact bytes the FE walks; the release tail is
+ * appended after the filter, so completion still has to land. The dump
+ * prints the surviving window length so the evidence can be matched to
+ * the BLOCK-DUMP bytes.
+ */
+static u32 gsp_phys_gr_win_drop_fams;
+module_param_named(sema_gl_win_drop_fams, gsp_phys_gr_win_drop_fams,
+		   uint, 0644);
+MODULE_PARM_DESC(sema_gl_win_drop_fams,
+	"First-3D-window emission bisect: drop method families from the FINAL emitted window (bitmask; 0 = unchanged)");
+
+static bool gsp_phys_gr_win_fam_drop(u32 h, u32 span, u32 mask)
+{
+	u32 op = (h >> 29) & 7u;
+	u32 m0 = (h & 0xfffu) << 2;
+	u32 mend = m0 + 4u * (span - 1u);
+
+	if (h == 0u)
+		return (mask & 0x0004u) != 0u;
+	if (op != 0u && op != 1u && op != 3u && op != 4u && op != 5u)
+		return false;
+	/*
+	 * Only drop runs wholly inside the target family: a run that merely
+	 * overlaps the family start/end carries unrelated methods and dropping
+	 * it would misalign the FE method stream (r76n: a 17-word 0x1100 run
+	 * ending at 0x1144 was dropped and the survivor began mid-run).
+	 */
+	if ((mask & 0x0001u) && m0 == 0x1144u && mend == 0x1144u)
+		return true;
+	if ((mask & 0x0002u) && m0 >= 0x2000u && mend <= 0x205cu)
+		return true;
+	if ((mask & 0x0008u) && m0 >= 0x0800u && mend <= 0x087cu)
+		return true;
+	if ((mask & 0x0010u) &&
+	    ((m0 >= 0x3400u && mend <= 0x34fcu) ||
+	     (m0 >= 0x2380u && mend <= 0x239cu)))
+		return true;
+	if ((mask & 0x0020u) && m0 >= 0x3800u && mend <= 0x39fcu)
+		return true;
+	if ((mask & 0x0040u) && (m0 == 0x194cu || m0 == 0x197cu))
+		return true;
+	if ((mask & 0x0080u) && m0 >= 0x114u && mend <= 0x124u)
+		return true;
+	return false;
+}
+
+static u32 gsp_phys_gr_win_filter_final(u32 *pb, u32 n, u32 off)
+{
+	u32 mask = READ_ONCE(gsp_phys_gr_win_drop_fams);
+	u32 r, w, dropped = 0;
+	u32 d114 = 0xffffffffu, d124 = 0xffffffffu;
+
+	/*
+	 * r162: the DRAW-STATE census needs the replay to stay in
+	 * TRACK_WITH_FILTER mode (see gsp_phys_gr_mme_track_mode), so drop
+	 * the window's own 0x114..0x124 shadow-control runs when it is on.
+	 * The prelude's 0x124=1 sits before off and is preserved.
+	 */
+	if (READ_ONCE(gsp_phys_rmcall_gr_draw_state))
+		mask |= 0x0080u;
+	if (!mask || off >= n)
+		return n;
+	r = w = off;
+	while (r < n) {
+		u32 h = pb[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0x1fffu;
+		u32 span = 1u;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if ((mask & 0x0100u) && h == 0u) {
+			dropped += n - r;
+			r = n;
+			break;
+		}
+		if (gsp_phys_gr_win_fam_drop(h, span, mask)) {
+			/*
+			 * r162c: name the shadow-control values this drop
+			 * removes. 0x124 picks TRACK/TRACK_WITH_FILTER/
+			 * PASSTHROUGH; the client world blocks carry a
+			 * PASSTHROUGH run whose removal is required for the
+			 * DRAW-STATE census to see the window's own state.
+			 */
+			u32 m0 = (h & 0x1fffu) << 2;
+			u32 j;
+
+			for (j = 0; j + 1u < span; j++) {
+				u32 dj = pb[r + 1u + j];
+				u32 mj = m0 + 4u * j;
+
+				if (mj > 0x124u)
+					break;
+				if (mj == 0x114u)
+					d114 = dj;
+				if (mj == 0x124u)
+					d124 = dj;
+			}
+			dropped += span;
+			r += span;
+			continue;
+		}
+		if (w != r)
+			memmove(&pb[w], &pb[r], (size_t)span * 4u);
+		w += span;
+		r += span;
+	}
+	if (dropped) {
+		static u32 filter_log;
+
+		if (filter_log < 16u) {
+			filter_log++;
+			pr_info("vgsp-gr: WIN-FILTER mask=0x%x off=%u window=%u->%u dropped=%u first=%08x %08x d114=%08x d124=%08x\n",
+				mask, off, n - off, w - off, dropped,
+				pb[off], off + 1u < w ? pb[off + 1u] : 0u,
+				d114, d124);
+		}
+	}
+	return w;
+}
+
+/*
+ * r81 MME MACRO TRANSLATION (sema_gl_mme_xlat): re-express the window's
+ * executed MME macros as the exact class-method streams their own driver
+ * microcode emits (kernel/golden-mme-tu104.h, the same words the client
+ * uploads), so the per-frame constant upload and the DRAW_IAB draw no
+ * longer depend on the MME method-output pipe.  The parked windows show
+ * the MME at its post-macro PC (slot 58) with CPU_SADDR/CPU_UPPER STALLED
+ * while the FE method FIFO is full; the protocols A/Bs (CALL drops, WAIT
+ * drop, TRACK mode, chunking) name the macro-emitted method path, not the
+ * macro body, as the blocked side.  The translation is 1:1 with the
+ * emitted methods, not a synthetic draw:
+ *
+ *   CALL(0)  SETUP_FIXED_CONST       left to the MME (safe alone in r80k)
+ *   CALL(57) LOAD_CONSTANT_BUFFER    NON_INC LOAD_CONSTANT_BUFFER(0)
+ *                                    writes for the call's count/data
+ *   CALL(58) LOAD_CONSTANT_BUFFER_OFFSET   one 0x238c write
+ *   CALL(34) DRAW_IAB                BEGIN/SET_VERTEX_ARRAY_START/
+ *                                    DRAW_VERTEX_ARRAY/END per count,
+ *                                    including the NV9097_BEGIN fake
+ *                                    begin/end split modes (30:29/24).
+ *
+ * Unknown macro runs are copied verbatim (fail open; the knob is the A/B).
+ */
+static bool gsp_phys_rmcall_gr_mme_xlat;
+module_param_named(sema_gl_mme_xlat, gsp_phys_rmcall_gr_mme_xlat, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_xlat,
+	"Translate the replayed window's CALL(57)/CALL(58)/CALL(34) MME macros into the exact class methods the driver macro bodies emit, instead of executing them on the MME (default 0; A/B)");
+/*
+ * r164: the SET_PER_PASS macro (CALL_MME_MACRO 0x3980) carries
+ * [pass][real method][value] and conditionally emits the real class
+ * method when the ZPREPASS_ENABLE scratch equals the pass. The client's
+ * captured command lists only carry pass 0 (the driver's own pushbuffer
+ * decoder asserts it), so the xlat pass can re-express that form as the
+ * method write directly. Separate knob so the raw MME macro path can
+ * still be observed with sema_gl_mme_xlat=1 (A/B).
+ */
+static bool gsp_phys_rmcall_gr_mme_xlat_perpass = true;
+module_param_named(sema_gl_mme_xlat_perpass,
+		   gsp_phys_rmcall_gr_mme_xlat_perpass, bool, 0644);
+MODULE_PARM_DESC(sema_gl_mme_xlat_perpass,
+	"Translate pass-0 SET_PER_PASS (0x3980) macro runs into their real class method write in the xlat pass (default 1; 0 = leave the macro on the MME)");
+
+static u32 gsp_phys_gr_mme_xlat_out[GSP_PHYS_RMCALL_GR_METHOD_WORDS];
+
+static inline void gsp_phys_gr_mme_xlat_put(u32 *o, u32 *on, u32 method,
+					     u32 val)
+{
+	o[(*on)++] = (1u << 29) | (1u << 16) | ((method >> 2) & 0xfffu);
+	o[(*on)++] = val;
+}
+
+/* Two-word INC run: the vertex-stream LOCATION/SIZE pairs. */
+static inline void gsp_phys_gr_mme_xlat_put2(u32 *o, u32 *on, u32 method,
+					     u32 hi, u32 lo)
+{
+	o[(*on)++] = (1u << 29) | (2u << 16) | ((method >> 2) & 0xfffu);
+	o[(*on)++] = hi;
+	o[(*on)++] = lo;
+}
+
+static u32 gsp_phys_gr_mme_xlat_window(const u32 *in, u32 n, u32 *out,
+				       u32 out_max)
+{
+	u32 r = 0, o = 0;
+	u32 cb_a = 0, cb_b = 0, cb_c = 0;
+	bool have_cb = false;
+
+	/*
+	 * r82: the client's own selector group 0x2380..0x2388 has already
+	 * been rewritten through the CB alias by the win_cb_xlat pass. The
+	 * translated CALL(57) writes need that selector in place *before*
+	 * they execute. CALL(0) is an IMMD macro; left on the MME its
+	 * emitted selector lands after the direct writes and the class
+	 * raises EC 0x3 at 0x2390 (INVALID_OPERATION). Pre-scan the whole
+	 * window for the aliased group so every CALL(0) can be re-emitted
+	 * as its direct selector + offset.
+	 */
+	for (r = 0; r < n; ) {
+		u32 h = in[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0x1fffu;
+		u32 m0 = (h & 0xfffu) << 2;
+		u32 span = 1u, k;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if (span > 1u) {
+			for (k = 0; k < span - 1u; k++) {
+				u32 m = (op == 1u) ? m0 + 4u * k : m0;
+				u32 v = in[r + 1u + k];
+
+				if (m == 0x2380u) {
+					cb_a = v;
+					have_cb = true;
+				} else if (m == 0x2384u) {
+					cb_b = v;
+				} else if (m == 0x2388u) {
+					cb_c = v;
+				}
+			}
+		}
+		r += span;
+	}
+	r = 0;
+	while (r < n) {
+		u32 h = in[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0x1fffu;
+		u32 m = (h & 0xfffu) << 2;
+		u32 span = 1u, k;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if (op == 4u && m == 0x3800u) {
+			/*
+			 * CALL(0) SETUP_FIXED_CONST: the immediate is the
+			 * constant-buffer byte offset (imm << 2). Re-emit
+			 * the client's aliased selector (when the window
+			 * carries one) and the offset so the following
+			 * direct LOAD_CONSTANT_BUFFER writes target a
+			 * mapped buffer. Without a window group the
+			 * prelude's MME-CB-STATE selector is already the
+			 * host-aliased fixed-CB group, so emit only the
+			 * offset update: leaving CALL(0) on the MME races
+			 * its emitted selector past the direct writes and
+			 * the class raises EC 0x3 at 0x2390.
+			 */
+			u32 addr = ((h >> 16) & 0x1fffu) << 2;
+
+			if (have_cb) {
+				if (o + 8u > out_max)
+					return 0;
+				gsp_phys_gr_mme_xlat_put(out, &o, 0x2380u,
+							 cb_a);
+				gsp_phys_gr_mme_xlat_put(out, &o, 0x2384u,
+							 cb_b);
+				gsp_phys_gr_mme_xlat_put(out, &o, 0x2388u,
+							 cb_c);
+				gsp_phys_gr_mme_xlat_put(out, &o, 0x238cu,
+							 addr);
+			} else {
+				if (o + 2u > out_max)
+					return 0;
+				gsp_phys_gr_mme_xlat_put(out, &o, 0x238cu,
+							 addr);
+			}
+		} else if (op == 5u && m == 0x39c8u && cnt >= 1u) {
+			/*
+			 * CALL(57) LOAD_CONSTANT_BUFFER_BUG2548370:
+			 * input = [count][data...]; the fast path emits
+			 * count LOAD_CONSTANT_BUFFER(0) writes and lets the
+			 * class advance its own constant-buffer offset.
+			 */
+			u32 count = in[r + 1u];
+
+			if (count > cnt - 1u)
+				count = cnt - 1u;
+			if (!count)
+				goto xlat_next;
+			if (o + 1u + count > out_max)
+				return 0;
+			out[o++] = (3u << 29) | (count << 16) |
+				   (0x2390u >> 2);
+			for (k = 0; k < count; k++)
+				out[o++] = in[r + 2u + k];
+		} else if (op == 5u && m == 0x39d0u && cnt >= 1u) {
+			/* CALL(58) LOAD_CONSTANT_BUFFER_OFFSET. */
+			if (o + 2u > out_max)
+				return 0;
+			gsp_phys_gr_mme_xlat_put(out, &o, 0x238cu,
+						 in[r + 1u]);
+		} else if (op == 5u && m == 0x3980u && cnt >= 3u &&
+			   READ_ONCE(gsp_phys_rmcall_gr_mme_xlat_perpass)) {
+			/*
+			 * r164 SET_PER_PASS: input = [pass][real method]
+			 * [value]; the macro emits the real class method
+			 * only when the ZPREPASS_ENABLE scratch equals the
+			 * pass. The client's captured command lists only
+			 * ever carry pass 0 (the driver's own pushbuffer
+			 * decoder asserts exactly that), so re-express the
+			 * pass-0 form as the method write directly instead
+			 * of leaving a conditional MME macro in the window.
+			 * Any other pass or an implausible method is copied
+			 * verbatim (fail open, same as the other unknown
+			 * macros).
+			 */
+			u32 pass = in[r + 1u];
+			u32 meth = in[r + 2u];
+			u32 val = in[r + 3u];
+
+			if (pass == 0u && meth >= 0x100u && meth < 0x3800u &&
+			    !(meth & 3u)) {
+				if (o + 2u > out_max)
+					return 0;
+				gsp_phys_gr_mme_xlat_put(out, &o, meth, val);
+			} else {
+				if (o + span > out_max)
+					return 0;
+				for (k = 0; k < span; k++)
+					out[o + k] = in[r + k];
+				o += span;
+			}
+		} else if (op == 5u && m == 0x3910u && cnt >= 2u) {
+			/*
+			 * CALL(34) DRAW_IAB: input = [modeFlags]
+			 * [numVertexCounts][counts...]; per draw the body
+			 * emits BEGIN/SET_VERTEX_ARRAY_START/
+			 * DRAW_VERTEX_ARRAY/END with first/count deltas and
+			 * the fake begin/end split modes.
+			 */
+			u32 mode_flags = in[r + 1u];
+			u32 nv = in[r + 2u];
+			u32 first = 0, kk;
+			bool fake;
+
+			if (!nv || nv > cnt - 2u || nv > 64u ||
+			    o + nv * 8u > out_max)
+				return 0;
+			fake = (mode_flags & 0x4000u) != 0;
+			for (kk = 0; kk < nv; kk++) {
+				u32 mode = mode_flags & 0xfu;
+				u32 c = in[r + 3u + kk];
+
+				if (kk + 1u == nv) {
+					u32 ff = mode_flags & 0xc000u;
+
+					if (ff == 0xc000u)
+						mode |= 0x41000000u;
+					else if (ff == 0x4000u)
+						mode |= 0x61000000u;
+					else if (ff == 0x8000u)
+						mode |= 0x20000000u;
+				} else if (fake) {
+					mode |= 0x61000000u;
+					fake = false;
+					mode_flags &= ~0x4000u;
+				}
+				gsp_phys_gr_mme_xlat_put(out, &o, 0x1618u,
+							 mode);
+				gsp_phys_gr_mme_xlat_put(out, &o, 0xd74u,
+							 first);
+				gsp_phys_gr_mme_xlat_put(out, &o, 0xd78u,
+							 c - first);
+				gsp_phys_gr_mme_xlat_put(out, &o, 0x1614u, 0);
+				first = c;
+			}
+		} else if (op == 5u && m == 0x3810u && cnt >= 5u) {
+			/*
+			 * CALL(2) VERTEX_STREAM_TURING: input =
+			 * [j][limit_hi][limit_lo][offset_hi][offset_lo].
+			 * VertexStreamTuring.nmm emits, per stream:
+			 *   SET_VERTEX_STREAM_A_LOCATION_A(j)  0x1c04+j*16
+			 *     <- (offset_hi & 0xff), offset_lo
+			 *   SET_VERTEX_STREAM_SIZE_A(j)        0x0600+j*8
+			 *     <- ((limit-offset) >> 32) & 0xff,
+			 *	 (u32)(limit-offset)   (clamped at 0)
+			 * The offset is the post-relocation VA already in
+			 * the captured payload; leaving the call on the MME
+			 * leaves a per-frame draw stream location at 0 and
+			 * the PE faults at VA 0 (r82p probe).
+			 */
+			u32 j = in[r + 1u];
+			u64 lim64 = ((u64)in[r + 2u] << 32) |
+				    (u64)in[r + 3u];
+			u64 off64 = ((u64)in[r + 4u] << 32) |
+				    (u64)in[r + 5u];
+			u64 sz64 = (lim64 > off64) ? (lim64 - off64) : 0u;
+
+			if (j >= 16u) {
+				if (o + span > out_max)
+					return 0;
+				for (k = 0; k < span; k++)
+					out[o + k] = in[r + k];
+				o += span;
+			} else {
+				if (o + 6u > out_max)
+					return 0;
+				gsp_phys_gr_mme_xlat_put2(out, &o,
+					0x1c04u + j * 16u,
+					in[r + 4u] & 0xffu, in[r + 5u]);
+				gsp_phys_gr_mme_xlat_put2(out, &o,
+					0x0600u + j * 8u,
+					(u32)(sz64 >> 32) & 0xffu,
+					(u32)sz64);
+			}
+		} else {
+			if (o + span > out_max)
+				return 0;
+			for (k = 0; k < span; k++)
+				out[o + k] = in[r + k];
+			o += span;
+		}
+xlat_next:
+		r += span;
+	}
+	return o;
+}
+
+/* r77: defined after the surface-alias bookkeeping (below). */
+static void gsp_phys_gr_rt_audit(u32 *w, u32 n,
+				 const struct gsp_phys_gr_submit *req);
+
+/*
+ * r169 LOAD-CARRY: does the window write the pipeline program/shader bind
+ * space [0x2000, 0x2400)? Such state is validated against the program the
+ * DS fetches (the r1372 same-block poison class), so a window that carries
+ * it never rides the IRAM-load block.
+ */
+static bool gsp_phys_gr_carry_has_shader_binds(const u32 *w, u32 n)
+{
+	u32 r = 0;
+
+	while (r < n) {
+		u32 h = w[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0x1fffu;
+		u32 m0 = (h & 0x1fffu) << 2;
+		u32 span = 1u, mend;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		/*
+		 * INC writes m0..m0+4*(cnt-1), INC_ONCE m0 then m0+4, every
+		 * other op m0 only.
+		 */
+		mend = (op == 1u && span > 1u) ? m0 + 4u * (span - 2u) :
+		       (op == 5u && span > 2u) ? m0 + 4u : m0;
+		if (op <= 5u && m0 < 0x2400u && mend >= 0x2000u)
+			return true;
+		r += span;
+	}
+	return false;
+}
+
+/*
+ * r169 LOAD-CARRY decision for a window the builder is about to drop for a
+ * pack reason (see the sema_gl_mme_load_carry comment). Returns true when
+ * the window rides THIS block after the load (same); false carries it to
+ * the next entry, which publishes the deferral + carry verdict and records
+ * the pending carry here. One bounded receipt per decision. Kept out of the
+ * builder (and at six arguments) so the builder's stack frame does not grow;
+ * lo_why carries GSP_PHYS_GR_LO_EMITTED when this launch emitted prelude/pack
+ * words, and the block cap is clamped exactly like the builder's.
+ */
+#define GSP_PHYS_GR_LO_EMITTED	0x80u
+static noinline bool gsp_phys_gr_carry_decide(
+	const struct gsp_phys_gr_submit *req, const u32 *win3d, u32 win3d_n,
+	u32 lo_why, u32 pl_gen, u32 used)
+{
+	u32 mode = READ_ONCE(gsp_phys_rmcall_gr_mme_load_carry);
+	u32 block_cap = READ_ONCE(gsp_phys_rmcall_gr_block_cap);
+	u32 rest = gsp_phys_gr_carry_rest(req);
+	bool draw = gsp_phys_gr_win_world_draw(win3d, win3d_n, NULL);
+	bool clear = gsp_phys_gr_window_has_clear(win3d, win3d_n);
+	bool done = (lo_why & GSP_PHYS_GR_LO_EMITTED) &&
+		    !gsp_phys_gr_mme_pack_partial() &&
+		    READ_ONCE(gsp_phys_gr_mme_pack_done_gen) != 0u;
+	bool latch = pl_gen &&
+		     READ_ONCE(gsp_phys_gr_mme_prelude_gen) == pl_gen &&
+		     READ_ONCE(gsp_phys_gr_mme_prelude_h) == req->h_object;
+	const char *why = NULL;
+	bool same;
+
+	if (block_cap < 64u || block_cap > GSP_PHYS_RMCALL_GR_METHOD_WORDS)
+		block_cap = GSP_PHYS_RMCALL_GR_METHOD_WORDS;
+	if (block_cap > GSP_PHYS_RMCALL_GR_METHOD_WORDS - 128u)
+		block_cap = GSP_PHYS_RMCALL_GR_METHOD_WORDS - 128u;
+	if (mode != 1u)
+		why = "mode-next";
+	else if ((lo_why & (GSP_PHYS_GR_LO_EMIT | GSP_PHYS_GR_LO_IRAM)) ||
+		 READ_ONCE(gsp_phys_rmcall_gr_mme_iram_gate))
+		why = "load-gate";	/* those gates exist to keep it apart */
+	else if (!done)
+		why = "pack-partial";
+	else if (!latch)
+		why = "not-latched";
+	else if (draw)
+		why = "draw";
+	else if (!clear)
+		why = "no-clear";
+	else if (gsp_phys_gr_carry_has_shader_binds(win3d, win3d_n))
+		why = "shader-binds";
+	else if (rest > GSP_PHYS_GR_CARRY_LAST_REST)
+		why = "not-last-slice";
+	else if (used + win3d_n + GSP_PHYS_GR_CARRY_SAME_MARGIN > block_cap)
+		why = "no-room";
+	same = !why;
+	if (same) {
+		/* The window runs in this block: it is not deferred. */
+		WRITE_ONCE(gsp_phys_gr_last_window_deferred, false);
+	} else {
+		WRITE_ONCE(gsp_phys_gr_last_window_deferred, true);
+		WRITE_ONCE(gsp_phys_gr_last_carry_next, true);
+		gsp_phys_gr_carry_pend_note(req->h_object, req->push_va,
+					    req->stream_rel, win3d_n);
+	}
+	if (gsp_phys_gr_carry_log < GSP_PHYS_GR_CARRY_LOG_MAX) {
+		gsp_phys_gr_carry_log++;
+		pr_info("vgsp-gr: MME-LOAD-CARRY-WINDOW push=0x%llx h=0x%x window=%u rel=%u mode=%s why=%s lo=0x%x clear=%u draw=%u done=%u latch=%u used=%u cap=%u rest=%u rel_target=%s lostpack=%u\n",
+			(unsigned long long)req->push_va, req->h_object,
+			win3d_n, req->stream_rel, same ? "same" : "next",
+			why ? why : "eligible", lo_why, clear ? 1u : 0u,
+			draw ? 1u : 0u, done ? 1u : 0u, latch ? 1u : 0u,
+			used, block_cap, rest,
+			same ? "client-after-window" : "module",
+			gsp_phys_gr_mme_lostpack_active() ? 1u : 0u);
+	}
+	return same;
+}
+
+/*
+ * r169 LOAD-CARRY: this build emitted a window. When it is the window an
+ * earlier load-only carrier carried to the next entry, name it
+ * (MME-LOAD-CARRY-DONE, bounded) and clear its push's damage record when
+ * the carried slice was that push's only drop.
+ */
+static noinline void gsp_phys_gr_carry_done_note(
+	const struct gsp_phys_gr_submit *req, u32 win3d_n, u32 words,
+	bool calls_held, u32 hold_why)
+{
+	static u32 carry_done_log;
+	long waited = gsp_phys_gr_carry_pend_emit(req->h_object,
+						  req->push_va,
+						  req->stream_rel);
+	bool dmg;
+
+	if (waited < 0)
+		return;
+	dmg = gsp_phys_gr_stream_damage_carry_done(req->push_va,
+						   req->stream_rel);
+	if (carry_done_log < GSP_PHYS_GR_CARRY_LOG_MAX) {
+		carry_done_log++;
+		pr_info("vgsp-gr: MME-LOAD-CARRY-DONE push=0x%llx h=0x%x rel=%u window=%u words=%u waited_ms=%ld calls=%s hold=%s damage_cleared=%u\n",
+			(unsigned long long)req->push_va, req->h_object,
+			req->stream_rel, win3d_n, words, waited,
+			calls_held ? "held" : "released",
+			calls_held ? gsp_phys_gr_hold_why_name(hold_why) :
+				     "none",
+			dmg ? 1u : 0u);
+	}
+}
 
 static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 					   const struct gsp_phys_gr_submit *req,
@@ -26017,35 +30395,184 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 	 * on a complete FIFO run.
 	 */
 	if (win3d && win3d_n > 1u && READ_ONCE(gsp_phys_gr_win_tail_trim)) {
-		u32 i = 0, safe = 0;
+		if (READ_ONCE(gsp_phys_gr_win_resync)) {
+			/*
+			 * The caller's window buffer is the per-launch
+			 * writable stream_patch; compact the surviving
+			 * runs in place so the draw region after a data
+			 * block is preserved (see the knob comment).
+			 */
+			u32 *w = (u32 *)win3d;
+			u32 full_n = win3d_n;
+			u32 tail_n = READ_ONCE(gsp_phys_gr_win_ia_tail_n);
+			u32 wlim;
+			u32 r = 0, o = 0, dropped = 0, resyncs = 0;
 
-		while (i < win3d_n) {
-			u32 h = win3d[i];
-			u32 op = (h >> 29) & 7u;
-			u32 cnt = (h >> 16) & 0x1fffu;
-			u32 span = 1u;
+			/* r79d: the appended synthetic draw is carried verbatim;
+			 * only the client region is compacted. */
+			if (tail_n > full_n)
+				tail_n = 0;
+			wlim = full_n - tail_n;
+			while (r < wlim) {
+				u32 h = w[r];
+				u32 op = (h >> 29) & 7u;
+				u32 cnt = (h >> 16) & 0x1fffu;
+				u32 m = (h & 0x1fffu) << 2;
+				u32 span = 1u;
+				bool ok;
 
-			if (op == 6u || op == 7u)
-				break;	/* reserved encoding / end of segment */
-			if (op == 1u || op == 3u || op == 5u) {
-				if ((u64)i + 1u + (u64)cnt > (u64)win3d_n)
-					break;	/* truncated run */
-				span = 1u + cnt;
+				/*
+				 * r76r: the mid-window scan MUST use the
+				 * same anchor rule as the head trim. The
+				 * r76q version accepted op 0/2 headers
+				 * (any nonzero method), so a raw SASS or
+				 * zero-filled data block was kept as
+				 * "methods": the 650-word window became
+				 * 86 words of zero method-0 writes plus
+				 * CALL(0), which parked the FE at
+				 * grfifo=07071602. A zero/op-0 header is
+				 * data, not an anchor; only a real run
+				 * (op 1/3/5 with a bounded count) or an
+				 * immediate CALL (op 4) may start the
+				 * method stream.
+				 */
+				if (op == 1u || op == 3u || op == 5u) {
+					ok = cnt && cnt <= 0x400u &&
+					     (u64)r + 1u + (u64)cnt <=
+						     (u64)wlim &&
+					     m <= 0x3ffcu &&
+					     !gsp_phys_gr_c597_method_gap(m);
+					if (ok)
+						span = 1u + cnt;
+				} else if (op == 4u) {
+					/*
+					 * A SASS CALL (0x80000000) is
+					 * not a method. Only the MME
+					 * macro method range may anchor.
+					 */
+					ok = m >= 0x100u && m <= 0x3ffcu &&
+					     !gsp_phys_gr_c597_method_gap(m);
+				} else {
+					ok = false;
+				}
+				if (!ok) {
+					u32 skip = 1u;
+					u32 s;
+					u32 lim = wlim;
+					/*
+					 * r82p: a non-anchor FIFO run's
+					 * DATA words are data, not method
+					 * headers. The 0x200d00a0 gap
+					 * header (op 1, cnt 13, m=0x280)
+					 * carries the client's SASS block;
+					 * restarting the scan at r+1 made
+					 * the resync anchor on the data
+					 * word 0x8c6a8e72, which decodes
+					 * as an op-4 CALL(57). The MME
+					 * then executed it as a macro call
+					 * (data 0xc6a) and the channel
+					 * faulted (HCE_DBG0 0x39c8,
+					 * HCE_DBG1 0xc6a), so the whole
+					 * chunk never retired. Skip the
+					 * complete run (header + count
+					 * data words) before looking for
+					 * the next anchor.
+					 */
+					if ((op == 1u || op == 3u || op == 5u) &&
+					    cnt && cnt <= 0x400u &&
+					    (u64)r + 1u + (u64)cnt <=
+						    (u64)wlim)
+						skip = 1u + cnt;
+					s = r + skip;
+					/*
+					 * r76r: the data block can be
+					 * longer than the old 512-word
+					 * scan window (the 650-word
+					 * window's SASS/constant block
+					 * is ~450 words). Scan the
+					 * rest of the window so the
+					 * draw region is never cut
+					 * off behind a long block.
+					 */
+
+					while (s < lim &&
+					       !gsp_phys_gr_win_anchor(
+						       &w[s], wlim - s))
+						s++;
+					if (s >= lim) {
+						dropped += wlim - r;
+						r = wlim;
+						break;
+					}
+					if (resyncs < 8u)
+						pr_info("vgsp-gr: WIN-RESYNC-ANCHOR h=0x%x push=0x%llx from=%u to=%u hdr=%08x op=%u m=%x\n",
+							req->h_object,
+							(unsigned long long)
+								req->push_va,
+							r, s, w[s],
+							(w[s] >> 29) & 7u,
+							(w[s] & 0x1fffu) << 2);
+					dropped += s - r;
+					resyncs++;
+					r = s;
+					continue;
+				}
+				if (o != r)
+					memmove(&w[o], &w[r],
+						(size_t)span * 4u);
+				o += span;
+				r += span;
 			}
-			i += span;
-			safe = i;
-		}
-		if (safe && safe < win3d_n) {
-			static u32 tt_log;
-
-			if (tt_log < 16u) {
-				tt_log++;
-				pr_info("vgsp-gr: WIN-TAIL-TRIM h=0x%x push=0x%llx old=%u new=%u\n",
-					req->h_object,
-					(unsigned long long)req->push_va,
-					win3d_n, safe);
+			if (tail_n) {
+				if (o != wlim)
+					memmove(&w[o], &w[wlim],
+						(size_t)tail_n * 4u);
+				o += tail_n;
 			}
-			win3d_n = safe;
+			if (dropped || o != full_n) {
+				static u32 rs_log;
+
+				if (rs_log < 16u) {
+					rs_log++;
+					pr_info("vgsp-gr: WIN-RESYNC h=0x%x push=0x%llx old=%u new=%u resync=%u dropped=%u tail=%u\n",
+						req->h_object,
+						(unsigned long long)req->push_va,
+						full_n, o, resyncs,
+						dropped, tail_n);
+				}
+				win3d_n = o;
+			}
+		} else {
+			u32 i = 0, safe = 0;
+
+			while (i < win3d_n) {
+				u32 h = win3d[i];
+				u32 op = (h >> 29) & 7u;
+				u32 cnt = (h >> 16) & 0x1fffu;
+				u32 span = 1u;
+
+				if (op == 6u || op == 7u)
+					break;	/* reserved encoding / end of segment */
+				if (op == 1u || op == 3u || op == 5u) {
+					if ((u64)i + 1u + (u64)cnt > (u64)win3d_n)
+						break;	/* truncated run */
+					span = 1u + cnt;
+				}
+				i += span;
+				safe = i;
+			}
+			if (safe && safe < win3d_n) {
+				static u32 tt_log;
+
+				if (tt_log < 16u) {
+					tt_log++;
+					pr_info("vgsp-gr: WIN-TAIL-TRIM h=0x%x push=0x%llx old=%u new=%u\n",
+						req->h_object,
+						(unsigned long long)req->push_va,
+						win3d_n, safe);
+				}
+				win3d_n = safe;
+			}
 		}
 	}
 
@@ -26066,6 +30593,15 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 		/* r1807/r1808: this launch binds TURING_A on subchannel 0. */
 		WRITE_ONCE(gsp_phys_gr_last_launch_3d, true);
 		WRITE_ONCE(gsp_phys_gr_3d_seen, true);
+		/*
+		 * r169 LOAD-CARRY: a rebuild inside the same submit (outcome
+		 * retry) re-decides the carry; withdraw the previous build's
+		 * carry and the deferral it published.
+		 */
+		if (READ_ONCE(gsp_phys_gr_last_carry_next)) {
+			WRITE_ONCE(gsp_phys_gr_last_carry_next, false);
+			WRITE_ONCE(gsp_phys_gr_last_window_deferred, false);
+		}
 		/*
 		 * SESSION 153-CONTINUED-53: MME context-setup prelude (see the
 		 * sema_gl_mme_prelude knob above). Preplay the captured client
@@ -26089,6 +30625,16 @@ static u32 gsp_phys_rmcall_build_gr_launch(u32 *pb,
 		bool latch_before = false;
 		bool stream_damaged = false;
 		bool pack_was_partial = false;
+		bool client_img_same = false;
+		/*
+		 * r169 LOAD-CARRY: why this launch became load-only and why
+		 * its CALL runs are held (see the GSP_PHYS_GR_LO_* and
+		 * GSP_PHYS_GR_HOLD_* bits). A same-block carry is the
+		 * GSP_PHYS_GR_HOLD_CARRY bit; a next-entry carry is
+		 * gsp_phys_gr_last_carry_next (both set only by the carry
+		 * decision below, so no extra locals live across the build).
+		 */
+		u16 lo_why = 0, hold_why = 0;
 		bool carrier = req && req->mme_carrier;
 		bool release = req && req->mme_release;
 		u32 pre_words_out = 0;
@@ -26409,6 +30955,24 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		    (req->h_object & 0xfffff000u) == 0xbeef0000u) {
 			pl = gsp_sema_mme_prelude_get(&pl_n, &pl_gen);
 			/*
+			 * r164 CLIENT-IMAGE REGEN: prove a later capture
+			 * generation is the same completed client image
+			 * (append-only capture prefix + unchanged client SA
+			 * table). client_live_gen makes gen_resident() accept
+			 * this generation; client_img_same keeps the pack
+			 * cursor and lets the PACK-REGEN branch publish the
+			 * latch instead of rewinding/re-emitting.
+			 */
+			if (pl && pl_n && pl_gen &&
+			    gsp_phys_gr_mme_client_capture_same(pl, pl_n)) {
+				WRITE_ONCE(gsp_phys_gr_mme_client_live_gen,
+					   pl_gen);
+				client_img_same = true;
+			} else {
+				WRITE_ONCE(gsp_phys_gr_mme_client_live_gen,
+					   0);
+			}
+			/*
 			 * eng89k: the beef client's MME upload is absent on
 			 * some boots (c963: no sema-mme-prelude capture at
 			 * all), so pl_n==0 and the old `pl_n && pl_gen`
@@ -26438,6 +31002,37 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 			 * elision extension's install proof).
 			 */
 			gsp_phys_gr_mme_launch_gen = pl_gen;
+			/*
+			 * r127 GEN-REVERIFY: the pack cursor and completion
+			 * record are kept across a generation bump (the golden
+			 * image is deterministic), but a new capture generation
+			 * on a recycled/re-registered channel can run on an
+			 * engine context that lost the IRAM image (r126: gen 7
+			 * ran the gen-6 pack, the held CALL left the shader
+			 * state unset and the draw PE-faulted at VA 0). Arm the
+			 * strict readback on the first idle build of a changed
+			 * generation while a complete pack is kept: a resident
+			 * image passes and changes nothing, a lost one rewinds
+			 * and re-emits (the window is deferred, never faulted).
+			 */
+			if (pl_gen &&
+			    READ_ONCE(gsp_phys_gr_mme_pack_done_gen) &&
+			    pl_gen != READ_ONCE(gsp_phys_gr_mme_pack_done_gen) &&
+			    READ_ONCE(gsp_phys_gr_mme_prelude_gen) ==
+				    READ_ONCE(gsp_phys_gr_mme_pack_done_gen) &&
+			    !READ_ONCE(gsp_phys_gr_mme_reverify_gen)) {
+				static u32 gen_reverify_log;
+
+				WRITE_ONCE(gsp_phys_gr_mme_reverify_gen,
+					   READ_ONCE(gsp_phys_gr_mme_pack_done_gen));
+				if (gen_reverify_log < 32u) {
+					gen_reverify_log++;
+					pr_info("vgsp-gr: MME-REVERIFY-ARM gen=%u cur=%u (capture generation changed; verify the kept pack on this idle build) h=0x%x push=0x%llx\n",
+						READ_ONCE(gsp_phys_gr_mme_pack_done_gen),
+						pl_gen, req->h_object,
+						(unsigned long long)req->push_va);
+				}
+			}
 			/*
 			 * SESSION 153-CONTINUED-72: with keep_mask bits set a
 			 * kept macro can execute, and it needs the MME program
@@ -26532,10 +31127,11 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 					 * restart a multi-part pack (c437 gen
 					 * 2->5 rewinded part 2 to part 1).
 					 */
-					if (!(READ_ONCE(
+					if (!((READ_ONCE(
 						     gsp_phys_rmcall_gr_mme_pack_keep_gen) &&
 					      READ_ONCE(
-						     gsp_phys_rmcall_gr_mme_golden_force))) {
+						     gsp_phys_rmcall_gr_mme_golden_force)) ||
+					     client_img_same)) {
 						gsp_phys_gr_mme_carry_cancel("gen-rewind");
 						gsp_phys_gr_mme_release_cancel("gen-rewind");
 						WRITE_ONCE(gsp_phys_gr_mme_pack_off, 0);
@@ -26932,6 +31528,17 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		    (u32)(p - pb) + 2u < GSP_PHYS_RMCALL_GR_METHOD_WORDS) {
 			static u32 mme_track_first_log;
 
+			/*
+			 * r162c: KEEP THE RAW PARAM HERE. The r162c guest
+			 * cycle proved that emitting the census override
+			 * (TRACK_WITH_FILTER, 1) before the MME seeds makes
+			 * the deferred publish emit nothing (PUBLISH-ROLLBACK
+			 * pack=3198/1) and every in-game world window is
+			 * replayed without retiring. The pre-seed write must
+			 * stay PASSTHROUGH (the raw sema_gl_mme_track=2 the
+			 * working recipe uses); the late emission below still
+			 * writes the census override before the window.
+			 */
 			*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM << 29) |
 			       (1u << 16) | (0x124u >> 2);
 			*p++ = (u32)READ_ONCE(gsp_phys_rmcall_gr_mme_track);
@@ -27495,8 +32102,78 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		 */
 		if (!carrier && !release && pack_was_partial &&
 		    (gsp_phys_gr_window_has_mme_call(win3d, win3d_n) ||
-		     READ_ONCE(gsp_phys_rmcall_gr_mme_load_only_any)))
+		     READ_ONCE(gsp_phys_rmcall_gr_mme_load_only_any))) {
 			mme_load_only = true;
+			lo_why |= GSP_PHYS_GR_LO_ROOM;
+		}
+		/*
+		 * r76r NO-CALL WINDOW SKIP: a beef 3D window whose run set
+		 * carries no CALL_MME_MACRO/DATA (the r76q3 650/71-word
+		 * state windows) cannot produce a draw. Dropping it takes
+		 * the proven windowless carrier shape and keeps its
+		 * colour-clear runs via CLEAR-PIN; the next draw push
+		 * re-sends the state it needs. This is the handoff's
+		 * fallback so a small fragment cannot park the FE ahead of
+		 * the draw.
+		 */
+		if (!carrier && !release && win3d && win3d_n &&
+		    READ_ONCE(gsp_phys_rmcall_gr_win_skip_nocall) &&
+		    READ_ONCE(gsp_phys_gr_mme_pack_done_gen) != 0u &&
+		    (gsp_phys_gr_beef_lane(req->h_object) ||
+		     win3d_n <= 128u) &&
+		    !gsp_phys_gr_window_has_mme_call(win3d, win3d_n) &&
+		    !(READ_ONCE(gsp_phys_rmcall_gr_clear_nocall_exempt) &&
+		      gsp_phys_gr_window_has_clear(win3d, win3d_n))) {
+			if (!mme_load_only) {
+				static u32 skip_nocall_log;
+
+				skip_nocall_log++;
+				if (skip_nocall_log <= 16u)
+					pr_info("vgsp-gr: WIN-SKIP-NOCALL h=0x%x push=0x%llx window=%u (no MME CALL run; windowless carrier + clear-pin)\n",
+						req->h_object,
+						(unsigned long long)req->push_va,
+						win3d_n);
+			}
+			mme_load_only = true;
+			lo_why |= GSP_PHYS_GR_LO_NOCALL;
+		}
+		if (!carrier && !release && emit_prelude &&
+		    READ_ONCE(gsp_phys_rmcall_gr_mme_load_only_emit)) {
+			mme_load_only = true;
+			lo_why |= GSP_PHYS_GR_LO_EMIT;
+		}
+		/*
+		 * r85 MME-REVERIFY (see the gsp_phys_gr_mme_reverify_gen
+		 * comment): a completion record that survived a channel
+		 * re-register is only a claim. Before this launch decides the
+		 * emission cursor, prove the image is still in the live
+		 * context. Idle-only: the debug-port read while the MME runs
+		 * redirects its fetch (r82); a running MME keeps the pending
+		 * verification for the next idle build.
+		 */
+		if (win3d && win3d_n &&
+		    READ_ONCE(gsp_phys_gr_mme_reverify_gen) &&
+		    READ_ONCE(gsp_phys_rmcall_gr_mme_reverify)) {
+			void __iomem *rbar0 = gsp_phys_gpu_bar0();
+			u32 rg = READ_ONCE(gsp_phys_gr_mme_reverify_gen);
+
+			if (rbar0 &&
+			    !(ioread32(rbar0 + 0x004044b4u) & 0x00100000u)) {
+				WRITE_ONCE(gsp_phys_gr_mme_reverify_gen, 0);
+				if (!gsp_phys_gr_mme_iram_gate(rbar0,
+							       req->h_object,
+							       rg, "reverify",
+							       false)) {
+					pr_warn("vgsp-gr: MME-REVERIFY FAIL h=0x%x gen=%u (completed pack lost across the context change; rewinding for a full re-emission) push=0x%llx\n",
+						req->h_object, rg,
+						(unsigned long long)req->push_va);
+					gsp_phys_gr_mme_iram_gate_fail();
+				} else {
+					pr_info("vgsp-gr: MME-REVERIFY pass h=0x%x gen=%u (packed program resident)\n",
+						req->h_object, rg);
+				}
+			}
+		}
 		if (emit_prelude) {
 			u32 g0 = pl_gen, g1 = 0, sdrop = 0, pwords = 0;
 			u32 doff = READ_ONCE(gsp_phys_gr_mme_pre_emit_off);
@@ -27530,7 +32207,35 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 
 				memset(gsp_phys_gr_mme_ir_pack, 0,
 				       sizeof(gsp_phys_gr_mme_ir_pack));
-				while (r < pl_n) {
+				if (READ_ONCE(gsp_phys_rmcall_gr_mme_golden_synth)) {
+					u32 sj, q;
+
+					for (sj = 0; sj < 64u; sj++) {
+						u32 gent, gn;
+						const u32 *gw;
+
+						if (!gsp_phys_gr_golden_slot(sj, &gent,
+									     &gw, &gn))
+							continue;
+						for (q = 0;
+						     q < gn &&
+						     gent * 3u + q < 4096u;
+						     q++)
+							gsp_phys_gr_mme_ir_pack[
+								gent * 3u + q] = gw[q];
+						if (gent * 3u + gn > maxa)
+							maxa = gent * 3u + gn;
+						sa_mask |= 1ull << sj;
+						sa_ent[sj] = gent;
+					}
+					pr_info("vgsp-gr: MME-GOLDEN-SYNTH words=%u slots=%u maxa=%u h=0x%x push=0x%llx\n",
+						maxa,
+						(u32)hweight64(sa_mask),
+						maxa, req->h_object,
+						(unsigned long long)req->push_va);
+				}
+				while (!READ_ONCE(gsp_phys_rmcall_gr_mme_golden_synth) &&
+				       r < pl_n) {
 					u32 h = pl[r];
 					u32 op = (h >> 29) & 7u;
 					u32 cnt = (h >> 16) & 0xfffu;
@@ -27557,8 +32262,8 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 						/*
 						 * CONT-100 units fix: `ptr` is an
 						 * MME INSTRUCTION address (the
-						 * driver advances codeOffset by
-						 * codeSize/3, mmeDownload.cpp),
+						 * upload advances codeOffset by
+						 * codeSize/3),
 						 * and each instruction is 3 IR
 						 * words stored at 3*ptr..3*ptr+2.
 						 * Indexing the contiguous word
@@ -27818,6 +32523,57 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 					}
 				}
 				/*
+				 * r76l BLANK MASK: overwrite the packed body
+				 * at the slot's own IR entry with the end-noop
+				 * stub. Unlike an SA re-point this catches an
+				 * entry the engine reaches by a code-level
+				 * call or by fall-through from the preceding
+				 * macro body (slot 57 ends at 0x3a2 without
+				 * end_next, so it runs into slot 58 at 0x3a3).
+				 */
+				if (READ_ONCE(gsp_phys_rmcall_gr_mme_blank_mask)) {
+					u64 bm = READ_ONCE(
+						gsp_phys_rmcall_gr_mme_blank_mask);
+					u32 bj;
+
+					for (bj = 0; bj < 64u; bj++) {
+						u32 e, off, q, next = 4096u;
+						u64 nm;
+						u32 kk3;
+
+						if (!(bm & (1ull << bj)))
+							continue;
+						if (!(sa_mask & (1ull << bj)))
+							continue;
+						e = sa_ent[bj];
+						off = e * 3u;
+						if (off + 6u > 4096u)
+							continue;
+						for (q = 0; q < 6u; q++)
+							gsp_phys_gr_mme_ir_pack[off + q] =
+								gsp_phys_gr_mme_stub_code[q];
+						nm = sa_mask & ~(1ull << bj);
+						for (kk3 = 0; kk3 < 64u; kk3++)
+							if ((nm & (1ull << kk3)) &&
+							    sa_ent[kk3] > e &&
+							    sa_ent[kk3] < next)
+								next = sa_ent[kk3];
+						if (next > e &&
+						    3u * (next - e) < 24u)
+							for (q = 6; q < 3u * (next - e); q++)
+								gsp_phys_gr_mme_ir_pack[off + q] = 0;
+						if (off + 6u > maxa)
+							maxa = off + 6u;
+						if (gsp_phys_gr_mme_blank_log < 16u) {
+							gsp_phys_gr_mme_blank_log++;
+							pr_info("vgsp-gr: MME-BLANK slot=%u entry=0x%x word=%u (body -> end-noop; SA pair kept) maxa=%u h=0x%x push=0x%llx\n",
+								bj, e, off, maxa,
+								req->h_object,
+								(unsigned long long)req->push_va);
+						}
+					}
+				}
+				/*
 				 * CONT.568 slot-0 A/B (sema_gl_mme_slot0_entry):
 				 * apply AFTER the golden overlay/blank passes
 				 * so the forced entry is what both the emitted
@@ -27865,12 +32621,55 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 					u32 sel = READ_ONCE(
 						gsp_phys_rmcall_gr_mme_call_sel);
 					u32 cli0 = 0;
+					/*
+					 * r121 SA-LOCKOUT: the stub decision is
+					 * per-LLAUNCH, but gsp_sema_mme_sa_force()
+					 * mutates the ENGINE-GLOBAL SA[0] for every
+					 * later launch.  The old predicate also
+					 * required the CURRENT window to carry the
+					 * GZDoom CALL(0) word; a prelude carrier (or
+					 * an early setup chunk) without it then
+					 * installed the stub and permanently pointed
+					 * SA[0] at the end-noop.  The later real draw
+					 * window (CALL(0) imm=0xd48) resolved to that
+					 * stub with cov=0 and was held: r119/r121
+					 * `MME-STUB-BODY entry=0x4c2 (was=0x0)` then
+					 * every `MME-CALL-SEL-HELD reason=stub-body`.
+					 *
+					 * The stub only exists to keep an
+					 * UNCOVERED client body from executing.  When
+					 * the capture covers SA[0] and the packed body
+					 * is not the stub, the client's own body is
+					 * always the safe choice and must survive any
+					 * number of non-draw launches.  Keep it
+					 * independent of the current window shape; a
+					 * body that is not covered still gets the
+					 * fail-closed stub exactly as before.
+					 */
 					bool keep_client =
 						sel == 1u &&
 						gsp_phys_gr_mme_client_slot0(
-							&cli0) &&
-						gsp_phys_gr_mme_window_has_gzdoom_call0(
-							win3d, win3d_n);
+							&cli0);
+					/*
+					 * r121: if an earlier launch in this boot
+					 * already forced SA[0] to the stub, publish
+					 * the client entry again on this build so
+					 * the per-launch SA re-arm restores it.
+					 * client_slot0() reads the preserved client
+					 * table, so the restore is driven by the
+					 * capture, never by the host's own rewrite.
+					 */
+					if (keep_client) {
+						u32 sa_now[64];
+						u64 sa_now_mask =
+							gsp_sema_mme_sa_get(sa_now,
+									    64);
+
+						if ((sa_now_mask & 1ull) &&
+						    sa_now[0] != cli0)
+							gsp_sema_mme_sa_force(0,
+									      cli0);
+					}
 					/*
 					 * r86 CALL-SEL: do not repoint SA[0]
 					 * at the end-noop when the client's
@@ -27944,6 +32743,77 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 						gsp_phys_gr_mme_irpatch_off] =
 						gsp_phys_gr_mme_irpatch_val;
 				}
+				/*
+				 * r76j GL-lane park: terminate the linear
+				 * setup run at the measured stall PC (see
+				 * sema_gl_mme_park_pc).  The stub is the same
+				 * end-noop pair the SA[0] lane uses.  This
+				 * only helps once the GR block is fetched;
+				 * r76j2 showed the stub in MME-REGS while the
+				 * launch still did not fetch (GP_GET frozen).
+				 */
+				if (READ_ONCE(gsp_phys_rmcall_gr_mme_park_pc) !=
+				    0xffffffffu) {
+					static u32 park_patch_log;
+					u32 ppc = READ_ONCE(
+						gsp_phys_rmcall_gr_mme_park_pc);
+					u32 pw = ppc * 3u;
+					u32 body[9];
+					u32 bn = 0;
+					u32 pb_mode = READ_ONCE(
+						gsp_phys_rmcall_gr_mme_park_body);
+
+					if (pb_mode) {
+						u32 off = READ_ONCE(
+							gsp_phys_gr_mme_cb_off) &
+							0xffffu;
+
+						bn = gsp_phys_gr_mme_park_body_build(
+							body, off, pb_mode);
+					}
+					if (!bn && pb_mode) {
+						if (park_patch_log < 8u) {
+							park_patch_log++;
+							pr_warn("vgsp-gr: MME-PARK-BODY-SKIP pc=%u mode=%u (unknown mode; using end-noop)\n",
+								ppc, pb_mode);
+						}
+					}
+					if (pw + (bn ? bn : 6u) <=
+					    ARRAY_SIZE(gsp_phys_gr_mme_ir_pack)) {
+						u32 q;
+
+						if (bn) {
+							for (q = 0; q < bn; q++)
+								gsp_phys_gr_mme_ir_pack[pw + q] =
+									body[q];
+							if (maxa < pw + bn)
+								maxa = pw + bn;
+							if (park_patch_log < 8u) {
+								park_patch_log++;
+								pr_info("vgsp-gr: MME-PARK-BODY pc=%u word=%u mode=%u off=0x%x words=%u w0..2=%08x %08x %08x maxa=%u h=0x%x push=0x%llx\n",
+									ppc, pw, pb_mode,
+									READ_ONCE(gsp_phys_gr_mme_cb_off) & 0xffffu,
+									bn, body[0], body[1],
+									body[2], maxa,
+									req->h_object,
+									(unsigned long long)req->push_va);
+							}
+						} else {
+							for (q = 0; q < 6u; q++)
+								gsp_phys_gr_mme_ir_pack[pw + q] =
+									gsp_phys_gr_mme_stub_code[q];
+							if (maxa < pw + 6u)
+								maxa = pw + 6u;
+							if (park_patch_log < 8u) {
+								park_patch_log++;
+								pr_info("vgsp-gr: MME-PARK-PATCH pc=%u word=%u (end-noop over the stalled instruction) maxa=%u h=0x%x push=0x%llx\n",
+									ppc, pw, maxa,
+									req->h_object,
+									(unsigned long long)req->push_va);
+							}
+						}
+					}
+				}
 				for (kk = 0; kk < 64u; kk++)
 					if ((sa_mask & (1ull << kk)) &&
 					    sa_ent[kk])
@@ -27969,7 +32839,7 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 						gsp_phys_gr_mme_pack_off);
 					bool sa_done = READ_ONCE(
 						gsp_phys_gr_mme_pack_sa);
-					u32 left, chunk;
+					u32 left, chunk, load_start;
 					bool can;
 
 					/*
@@ -28018,6 +32888,112 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 					}
 					if (can) {
 						pp = p;
+						load_start = poff;
+						if (READ_ONCE(gsp_phys_rmcall_gr_mme_pack_perslot) &&
+						    !sa_done && poff == 0u) {
+							u32 sj, sk, pnext, pbody;
+							u32 ps_need = 0;
+							u32 ir_limit = maxa / 3u;
+
+							for (sj = 0; sj < 64u; sj++) {
+								if (!(sa_mask & (1ull << sj)) ||
+								    !sa_ent[sj])
+									continue;
+								if (sa_ent[sj] * 3u >= maxa)
+									continue;
+								pnext = ir_limit;
+								for (sk = 0; sk < 64u; sk++) {
+									if (sk == sj ||
+									    !(sa_mask & (1ull << sk)) ||
+									    !sa_ent[sk])
+										continue;
+									if (sa_ent[sk] > sa_ent[sj] &&
+									    sa_ent[sk] < pnext)
+										pnext = sa_ent[sk];
+								}
+								if (pnext <= sa_ent[sj])
+									pnext = sa_ent[sj] + 1u;
+								pbody = 3u * (pnext - sa_ent[sj]);
+								if (sa_ent[sj] * 3u + pbody > maxa)
+									pbody = maxa - sa_ent[sj] * 3u;
+								if (READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force)) {
+									u32 gent, gn;
+									const u32 *gw;
+
+									if (gsp_phys_gr_golden_slot(sj, &gent, &gw, &gn) &&
+									    gent == sa_ent[sj] && gn &&
+									    gn < pbody)
+										pbody = gn;
+								}
+								ps_need += 5u + pbody;
+							}
+							if (ps_need && ps_need <= room) {
+								for (sj = 0; sj < 64u; sj++) {
+									if (!(sa_mask & (1ull << sj)) ||
+									    !sa_ent[sj])
+										continue;
+									if (sa_ent[sj] * 3u >= maxa)
+										continue;
+									pnext = ir_limit;
+									for (sk = 0; sk < 64u; sk++) {
+										if (sk == sj ||
+										    !(sa_mask & (1ull << sk)) ||
+										    !sa_ent[sk])
+											continue;
+										if (sa_ent[sk] > sa_ent[sj] &&
+										    sa_ent[sk] < pnext)
+											pnext = sa_ent[sk];
+									}
+									if (pnext <= sa_ent[sj])
+										pnext = sa_ent[sj] + 1u;
+									pbody = 3u * (pnext - sa_ent[sj]);
+									if (sa_ent[sj] * 3u + pbody > maxa)
+										pbody = maxa - sa_ent[sj] * 3u;
+									if (READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force)) {
+										u32 gent, gn;
+										const u32 *gw;
+
+										if (gsp_phys_gr_golden_slot(sj, &gent, &gw, &gn) &&
+										    gent == sa_ent[sj] && gn &&
+										    gn < pbody)
+											pbody = gn;
+									}
+									if (pbody < 3u)
+										continue;
+									*pp++ = ((u32)
+										 GSP_PHYS_RMCALL_METHOD_IMM
+										 << 29) |
+										(2u << 16) |
+										(0x11cu >> 2);
+									*pp++ = sj;
+									*pp++ = sa_ent[sj];
+									*pp++ = ((u32)
+										 GSP_PHYS_RMCALL_METHOD_ONEINC
+										 << 29) |
+										((pbody + 1u) << 16) |
+										(0x114u >> 2);
+									*pp++ = sa_ent[sj];
+									memcpy(pp,
+									       &gsp_phys_gr_mme_ir_pack[sa_ent[sj] * 3u],
+									       (size_t)pbody * 4u);
+									pp += pbody;
+								}
+								poff = maxa;
+								sa_done = true;
+								WRITE_ONCE(
+								 gsp_phys_gr_mme_pack_sa,
+								 true);
+								WRITE_ONCE(
+								 gsp_phys_gr_mme_pack_off,
+								 poff);
+								pr_info("vgsp-gr: MME-PACK-PERSLOT slots=%u words=%u maxa=%u h=0x%x push=0x%llx\n",
+									npair,
+									(u32)(pp - p),
+									maxa,
+									req->h_object,
+									(unsigned long long)req->push_va);
+							}
+						}
 						if (!sa_done) {
 							for (kk = 0; kk < 64u;
 							     kk++) {
@@ -28040,25 +33016,36 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 							 gsp_phys_gr_mme_pack_sa,
 							 true);
 						}
-						chunk = maxa - poff;
-						if (chunk > left - 2u)
-							chunk = left - 2u;
-						chunk -= chunk % 3u;
-						if (chunk >= 3u) {
+						while (poff < maxa) {
+							u32 run = maxa - poff;
+							u32 run_max = READ_ONCE(
+								gsp_phys_rmcall_gr_mme_ir_run_max);
+
+							if (!run_max)
+								run_max = GSP_PHYS_GR_MME_IR_RUN_MAX;
+							if (run > run_max)
+								run = run_max;
+							run -= run % 3u;
+							if (run < 3u || run + 2u > left)
+								break;
 							*pp++ = ((u32)
-							 GSP_PHYS_RMCALL_METHOD_ONEINC
-							 << 29) |
-							 ((chunk + 1u) << 16) |
-							 (0x114u >> 2);
+								 GSP_PHYS_RMCALL_METHOD_ONEINC
+								 << 29) |
+								 ((run + 1u) << 16) |
+								 (0x114u >> 2);
 							*pp++ = poff / 3u;
 							memcpy(pp,
 							       &gsp_phys_gr_mme_ir_pack[poff],
-							       (size_t)chunk * 4u);
-							pp += chunk;
-							poff += chunk;
+							       (size_t)run * 4u);
+							pp += run;
+							left -= run + 2u;
+							poff += run;
 							WRITE_ONCE(
 							 gsp_phys_gr_mme_pack_off,
 							 poff);
+						}
+						chunk = poff - load_start;
+						if (chunk >= 3u) {
 							/*
 							 * eng40: contiguous-load
 							 * accounting (see
@@ -28112,6 +33099,61 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 								WRITE_ONCE(
 								 gsp_phys_gr_mme_pack_done_ch,
 								 req->h_object);
+								/*
+								 * r164 CLIENT-IMAGE
+								 * REGEN: freeze the
+								 * capture prefix and the
+								 * client SA table this
+								 * completed pack was built
+								 * from.
+								 */
+								if (pl && pl_n) {
+									WRITE_ONCE(
+									 gsp_phys_gr_mme_pack_cap_n,
+									 pl_n);
+									WRITE_ONCE(
+									 gsp_phys_gr_mme_pack_cap_hash,
+									 gsp_phys_gr_mme_cap_hash(
+										pl, pl_n));
+									WRITE_ONCE(
+									 gsp_phys_gr_mme_pack_cap_sa_mask,
+									 gsp_sema_mme_sa_client_get(
+										gsp_phys_gr_mme_pack_cap_sa,
+										64));
+								}
+								gsp_phys_gr_mme_lostpack_end("pack-complete");
+								/*
+								 * r86: remember the
+								 * completed pack so a
+								 * context wipe can
+								 * re-arm the carrier.
+								 */
+								if (READ_ONCE(
+								 gsp_phys_gr_mme_pack_done_h) ==
+								    req->h_object) {
+									WRITE_ONCE(
+									 gsp_phys_gr_mme_pack_total,
+									 maxa);
+									WRITE_ONCE(
+									 gsp_phys_gr_mme_pack_total_h,
+									 req->h_object);
+									WRITE_ONCE(
+									 gsp_phys_gr_mme_pack_total_gen,
+									 pl_gen);
+									WRITE_ONCE(
+									 gsp_phys_gr_mme_pack_total_push,
+									 req->push_va);
+								}
+								/*
+								 * r85: the break gate
+								 * may skip while the MME
+								 * is running, so arm a
+								 * strict readback for the
+								 * next idle 3D build.
+								 */
+								WRITE_ONCE(
+								 gsp_phys_gr_mme_reverify_gen,
+								 pl_gen);
 							}
 						}
 						pwords = (u32)(pp - p);
@@ -28205,15 +33247,158 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 						}
 					} else if (split && maxa >= 3u) {
 						/*
-						 * Split mode never falls back
-						 * to the raw drain: an
+						 * Split mode never falls
+						 * back to the raw drain: an
 						 * un-emittable chunk simply
 						 * waits for a launch with
 						 * room (the cursor is
 						 * untouched; the prelude
 						 * latch stays unset so the
 						 * calls stay held).
+						 *
+						 * r158 PACK-REGEN: the
+						 * cursor can already sit at
+						 * the end of the deterministic
+						 * golden image (poff >= maxa)
+						 * while a new client capture
+						 * generation arrives. The old
+						 * branch emitted nothing and
+						 * left pack_done_gen pinned to
+						 * the previous generation, so
+						 * every CALL in every window
+						 * stayed held for the rest of
+						 * the boot (r158a: gen 8, all
+						 * world chunks windowless, 5
+						 * swaps in 240 s). The golden
+						 * overlay makes the image
+						 * generation-independent and
+						 * gen_resident() already
+						 * accepts the kept pack for a
+						 * later generation: publish
+						 * the completion and the
+						 * prelude latch for THIS
+						 * generation so the next
+						 * calls-bearing window runs
+						 * against the resident image
+						 * instead of being held until
+						 * the next context wipe.
 						 */
+						if (poff >= maxa &&
+						    maxa >= 3u &&
+						    (READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force) ||
+						     client_img_same) &&
+						    gsp_phys_gr_mme_gen_resident(
+							    pl_gen)) {
+							static u32 pack_regen_log;
+
+							gsp_phys_gr_mme_carry_complete(
+								req->h_object,
+								pl_gen, maxa);
+							WRITE_ONCE(
+							 gsp_phys_gr_mme_pack_done_gen,
+							 pl_gen);
+							WRITE_ONCE(
+							 gsp_phys_gr_mme_pack_done_h,
+							 req->h_object);
+							WRITE_ONCE(
+							 gsp_phys_gr_mme_prelude_gen,
+							 pl_gen);
+							WRITE_ONCE(
+							 gsp_phys_gr_mme_prelude_h,
+							 req->h_object);
+							if (READ_ONCE(
+							     gsp_phys_rmcall_gr_mme_live_at_complete)) {
+								WRITE_ONCE(
+								 gsp_phys_gr_mme_live_gen,
+								 pl_gen);
+								WRITE_ONCE(
+								 gsp_phys_gr_mme_pending_gen,
+								 0);
+							}
+							gsp_phys_gr_mme_release_arm(
+								req->h_object,
+								req->push_va,
+								pl_gen);
+							if (pack_regen_log < 16u) {
+								pack_regen_log++;
+								pr_info("vgsp-gr: MME-PACK-REGEN gen=%u pack=%u poff=%u maxa=%u h=0x%x push=0x%llx (%s image already resident; completion/latch moved to this capture generation)\n",
+									pl_gen,
+									READ_ONCE(
+									 gsp_phys_gr_mme_pack_done_gen),
+									poff, maxa,
+									req->h_object,
+									req->push_va,
+									client_img_same ?
+										"client" :
+										"golden");
+							}
+							/*
+							 * r163 MME-CLIENT-IMG:
+							 * name the resident image
+							 * behind the client's world
+							 * draw macro calls. Those
+							 * windows call
+							 * CALL_MME_MACRO(48) with
+							 * byte offsets into the MME
+							 * IR (0xdc0/0xdc4/0xdc8/
+							 * 0x156c/0x15bc/0x187c). If
+							 * the pack at those words
+							 * is the golden overlay and
+							 * not the client's captured
+							 * image, the draw executes
+							 * the wrong code. Also dump
+							 * the client SA entries
+							 * 48/49 and the words at
+							 * SA[48]. Bounded to four
+							 * draw-bearing regens.
+							 */
+							{
+								static u32 img_log;
+								u32 wo = 0;
+
+								if (img_log < 4u &&
+								    win3d &&
+								    win3d_n &&
+								    gsp_phys_gr_win_world_draw(
+									win3d,
+									win3d_n,
+									&wo) && wo) {
+									u32 sa_ent[64];
+									u64 sa_mask;
+									u32 wi = wo >> 2;
+									u32 s48, s48a = 0;
+									u32 g0 = 0, g1 = 0, g2 = 0;
+
+									img_log++;
+									sa_mask = gsp_sema_mme_sa_get(
+										sa_ent,
+										64);
+									s48 = (sa_mask &
+									       (1ULL << 48)) ?
+									      sa_ent[48] : 0;
+									if (s48 &&
+									    s48 * 3u + 2u <
+									    ARRAY_SIZE(gsp_phys_gr_mme_ir_pack)) {
+										g0 = gsp_phys_gr_mme_ir_pack[s48 * 3u];
+										g1 = gsp_phys_gr_mme_ir_pack[s48 * 3u + 1u];
+										g2 = gsp_phys_gr_mme_ir_pack[s48 * 3u + 2u];
+									}
+									s48a = (sa_mask &
+										(1ULL << 49)) ?
+									       sa_ent[49] : 0;
+									pr_info("vgsp-gr: MME-CLIENT-IMG h=0x%x push=0x%llx off=0x%x img=%08x,%08x,%08x sa48=0x%x sa48img=%08x,%08x,%08x sa49=0x%x covered48=%u maxa=%u gen=%u\n",
+										req->h_object,
+										req->push_va,
+										wo,
+										gsp_phys_gr_mme_ir_pack[wi],
+										gsp_phys_gr_mme_ir_pack[wi + 1u],
+										gsp_phys_gr_mme_ir_pack[wi + 2u],
+										s48, g0, g1, g2, s48a,
+										s48 ? (u32)gsp_sema_mme_ir_covered(s48) : 0u,
+										maxa, pl_gen);
+								}
+							}
+						}
 						packed = true;
 					}
 				}
@@ -28230,6 +33415,26 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 
 				if (doff + span > pl_n)
 					span = pl_n - doff;
+				/*
+				 * r168 SEGMENT-CLEAN: a run whose data the
+				 * capture end cuts (13-bit count) is never
+				 * emitted as a lone header; drop the tail so
+				 * the block keeps its method alignment.
+				 */
+				if (READ_ONCE(gsp_phys_gr_pb_seg_clean) &&
+				    (op == 1u || op == 3u || op == 5u) &&
+				    ((h >> 16) & 0x1fffu) &&
+				    (u64)doff + 1u + ((h >> 16) & 0x1fffu) >
+					    (u64)pl_n) {
+					gsp_phys_gr_pb_seg_trim_note(
+						"mme-prelude", doff, h,
+						(h >> 16) & 0x1fffu,
+						pl_n - doff - 1u,
+						req->h_object, req->push_va);
+					sdrop += pl_n - doff;
+					doff = pl_n;
+					break;
+				}
 				if (READ_ONCE(gsp_phys_rmcall_gr_sdm_drop) &&
 				    h && (op == 0u || op == 2u || op == 6u)) {
 					sdrop += span;
@@ -28343,6 +33548,57 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 						(pwords > pl_n) ?
 							"pack-in-emitted-block" :
 							"only-prelude-list");
+					if (READ_ONCE(gsp_phys_gr_mme_pack_dump) &&
+					    gsp_phys_gr_mme_pack_dump_n == 0u) {
+						static const u32 de[] = {
+							0x232u, 0x265u,
+							0x364u, 0x3a3u,
+						};
+						u32 di, dj;
+
+						gsp_phys_gr_mme_pack_dump_n++;
+						pr_info("vgsp-gr: MME-PACK-DUMP h=0x%x pwords=%u block=%u win=%u\n",
+							req->h_object, pwords,
+							el, win3d_n);
+						for (di = 0; di < ARRAY_SIZE(de); di++) {
+							u32 dee = de[di];
+							u32 dw[3];
+							u32 dhit = 0xffffffffu;
+
+							if (dee * 3u + 2u >= 4096u)
+								continue;
+							dw[0] = gsp_phys_gr_mme_ir_pack[dee * 3u];
+							dw[1] = gsp_phys_gr_mme_ir_pack[dee * 3u + 1u];
+							dw[2] = gsp_phys_gr_mme_ir_pack[dee * 3u + 2u];
+							for (dj = 0; dj + 2u < el; dj++) {
+								if (eb[dj] == dw[0] &&
+								    eb[dj + 1u] == dw[1] &&
+								    eb[dj + 2u] == dw[2]) {
+									dhit = dj;
+									break;
+								}
+							}
+							pr_info("vgsp-gr: MME-PACK-DUMP entry=0x%x off=%u pack=%08x,%08x,%08x block_at=%d\n",
+								dee, dee * 3u,
+								dw[0], dw[1], dw[2],
+								(dhit == 0xffffffffu) ?
+									-1 : (int)dhit);
+						}
+						for (dj = 0; dj + 2u < el; dj++) {
+							u32 h = eb[dj];
+							u32 dop = (h >> 29) & 7u;
+							u32 dcnt = (h >> 16) & 0x1fffu;
+							u32 dm = (h & 0xfffu) << 2;
+
+							if (dop != GSP_PHYS_RMCALL_METHOD_ONEINC ||
+							    dm != 0x114u || dcnt < 2u ||
+							    dj + 2u + dcnt > el)
+								continue;
+							pr_info("vgsp-gr: MME-PACK-DUMP run at=%u cnt=%u ptr=0x%x body=%u\n",
+								dj, dcnt, eb[dj + 1u],
+								dcnt - 1u);
+						}
+					}
 				}
 				/*
 				 * SESSION 153-CONTINUED-70: one full dump of the
@@ -28427,8 +33683,31 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 						READ_ONCE(gsp_phys_gr_mme_pack_done_gen),
 						win3d_n,
 						(unsigned long long)req->push_va);
+				/*
+				 * r136b PARTIAL-PACK-STALL: a partial pack
+				 * whose host continuation is enabled cannot
+				 * finish while an unoffered client candidate
+				 * owns the single-inflight lane (the carrier
+				 * gate refuses with reason=client-candidate,
+				 * the deferred window is re-armed forever and
+				 * the client's GL fence never completes -
+				 * r136c: 1536/3198, draw held at MAP01).
+				 * Open the existing lost-pack policy for this
+				 * partial state: the deferred window is
+				 * retired through software completion and the
+				 * golden carrier owns the lane to finish the
+				 * pack. Bounded by the lost-pack deadline; a
+				 * stalled carrier falls back to the legacy
+				 * retry, never a new hang.
+				 */
+				if (READ_ONCE(gsp_phys_gr_mme_pack_done_gen) == 0u &&
+				    READ_ONCE(gsp_phys_rmcall_gr_mme_pack_carry) &&
+				    !gsp_phys_gr_mme_lostpack_active())
+					gsp_phys_gr_mme_lostpack_begin(
+						0, "pack-partial-stall");
 			}
 			mme_load_only = true;
+			lo_why |= GSP_PHYS_GR_LO_GATE;
 		}
 		/*
 		 * SESSION 153-CONTINUED-107: prelude-only LOAD carriers while
@@ -28455,11 +33734,6 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		    READ_ONCE(gsp_phys_rmcall_gr_mme_hold_calls) &&
 		    pl && pl_gen &&
 		    !gsp_phys_gr_mme_iram_gate_giveup()) {
-			bool latch_now =
-				(pl_gen ==
-				 READ_ONCE(gsp_phys_gr_mme_prelude_gen) &&
-				 req->h_object ==
-				 READ_ONCE(gsp_phys_gr_mme_prelude_h));
 			bool live_now =
 				(READ_ONCE(gsp_phys_rmcall_gr_mme_live_skip) &&
 				 gsp_phys_gr_mme_gen_resident(pl_gen));
@@ -28474,10 +33748,27 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 			 * Only the final-part launch (pre_done) and the
 			 * legacy default keep the windowless carrier shape.
 			 */
-			if (!(latch_now && live_now) &&
+			/*
+			 * r76q: residency, not the per-generation latch, is
+			 * the 3D-window gate.  gsp_phys_gr_mme_gen_resident()
+			 * already accepts the engine-resident golden pack for
+			 * a later capture generation (r1788), but requiring
+			 * `latch_now` (the current generation's prelude was
+			 * emitted) dropped every later generation's window to
+			 * a load-only carrier even though the pack was live.
+			 * Those carriers wedge the FE (r76q1b: 222-word
+			 * windowless block at grfifo=08081602), which then
+			 * starves the pack loader for the rest of the boot.
+			 * A launch that emits the final part itself still
+			 * keeps live_now false until its poll promotes it, so
+			 * the same-launch r1222 hold is unchanged.
+			 */
+			if (!live_now &&
 			    (!READ_ONCE(gsp_phys_rmcall_gr_mme_partial_keep_window) ||
-			     pre_done))
+			     pre_done)) {
 				mme_load_only = true;
+				lo_why |= GSP_PHYS_GR_LO_IRAM;
+			}
 		}
 		/*
 		 * Host-initiated carrier: windowless LOAD-ONLY by construction
@@ -28486,8 +33777,10 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		 * keeps the launch in this 3D branch and gives the block
 		 * arithmetic a nonzero window size.
 		 */
-		if (carrier)
+		if (carrier) {
 			mme_load_only = true;
+			lo_why |= GSP_PHYS_GR_LO_CARRIER;
+		}
 		/*
 		 * SESSION 153-CONTINUED-82: hold real CALL runs until the
 		 * prelude latch for this generation+channel is set (see the
@@ -28569,6 +33862,14 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 						  !(rg == pl_gen &&
 						    rh == req->h_object &&
 						    strict_ok));
+				if (!latch_after)
+					hold_why |= GSP_PHYS_GR_HOLD_LATCH;
+				if (pre_words_out && !latch_before)
+					hold_why |= GSP_PHYS_GR_HOLD_FIRST;
+				if (settle && !(rg == pl_gen &&
+						rh == req->h_object &&
+						strict_ok))
+					hold_why |= GSP_PHYS_GR_HOLD_SETTLE;
 				/*
 				 * r1447: the arming launch - latch valid, no
 				 * emission, release not yet armed - also drops
@@ -28655,6 +33956,7 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 			    !gsp_phys_gr_fe_idle()) {
 				mme_hold_calls = true;
 				mme_hold_fe_busy = true;
+				hold_why |= GSP_PHYS_GR_HOLD_FE;
 			}
 		}
 		/*
@@ -28663,8 +33965,10 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		 * if the latch/release heuristics would release them on this
 		 * launch.
 		 */
-		if (carrier)
+		if (carrier) {
 			mme_hold_calls = true;
+			hold_why |= GSP_PHYS_GR_HOLD_CARRIER;
+		}
 		/*
 		 * eng40/eng42: post-completion re-arm. Once the packed
 		 * program completed (deterministic golden image), the engine
@@ -28686,7 +33990,8 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 		 */
 		if (mme_hold_calls && pre_words_out == 0 &&
 		    READ_ONCE(gsp_phys_rmcall_gr_mme_pack_keep_gen) &&
-		    READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force) &&
+		    (READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force) ||
+		     client_img_same) &&
 		    (READ_ONCE(gsp_phys_gr_mme_pack_done_h) == req->h_object ||
 		     (READ_ONCE(gsp_phys_rmcall_gr_mme_rearm_any_ch) &&
 		      READ_ONCE(gsp_phys_gr_mme_pack_done_gen) != 0u))) {
@@ -28700,6 +34005,8 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 				READ_ONCE(gsp_phys_rmcall_gr_mme_golden_force) &&
 				pack_gen &&
 				READ_ONCE(gsp_phys_gr_mme_live_gen) == pack_gen;
+			bool pack_gen_client = client_img_same && pack_gen &&
+				pl_gen && pack_gen < pl_gen;
 			static u32 pack_rearm_log;
 
 			/*
@@ -28713,7 +34020,7 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 			 * that same golden generation.
 			 */
 			if (!pack_gen_match && !pack_gen_later &&
-			    !pack_gen_golden) {
+			    !pack_gen_golden && !pack_gen_client) {
 				if (pack_rearm_log < 8u) {
 					pack_rearm_log++;
 					pr_info("vgsp-gr: MME-PACK-REARM-SKIP reason=gen-mismatch gen=%u done=%u h=0x%x push=0x%llx (calls stay held)\n",
@@ -28745,6 +34052,7 @@ if (gsp_phys_gr_slot_kept(j, sa_mask,
 					(unsigned long long)req->push_va);
 			}
 			mme_hold_calls = false;
+			hold_why = 0;
 			/*
 			 * eng89o: the pack just completed, so the channel now
 			 * holds the resident program and this launch's CALL
@@ -28782,6 +34090,63 @@ pack_rearm_done:
 					req->stream_rel, win3d_n);
 			}
 			mme_hold_calls = true;
+			hold_why |= GSP_PHYS_GR_HOLD_DAMAGE;
+		}
+		/*
+		 * r76m ENGINE-GLOBAL MME CALL GATE (see the
+		 * sema_gl_mme_hold_calls_global comment). The per-channel
+		 * latch does not cover a lane with no captured prelude
+		 * (the X/DDX channel, pl=0) while the beef carrier is still
+		 * loading the shared IRAM; that macro fetch is the
+		 * pc=513/mac=0xf1 priv-error poison class. Hold every
+		 * channel's CALL runs until a pack completion is on record.
+		 */
+		if (!mme_hold_calls && !release && !carrier && win3d &&
+		    win3d_n &&
+		    READ_ONCE(gsp_phys_rmcall_gr_mme_hold_calls_global) &&
+		    READ_ONCE(gsp_phys_rmcall_gr_mme_hold_calls) &&
+		    (gsp_phys_gr_mme_pack_partial() ||
+		     READ_ONCE(gsp_phys_gr_mme_pack_done_gen) == 0u) &&
+		    gsp_phys_gr_window_has_mme_call(win3d, win3d_n)) {
+			static u32 glob_hold_log;
+
+			mme_hold_calls = true;
+			hold_why |= GSP_PHYS_GR_HOLD_GLOBAL;
+			if (glob_hold_log < 16u) {
+				glob_hold_log++;
+				pr_info("vgsp-gr: MME-CALL-GLOBAL-HOLD h=0x%x window=%u partial=%u pack_done_gen=%u (shared IRAM not resident; calls held) push=0x%llx\n",
+					req->h_object, win3d_n,
+					gsp_phys_gr_mme_pack_partial() ? 1u : 0u,
+					READ_ONCE(gsp_phys_gr_mme_pack_done_gen),
+					(unsigned long long)req->push_va);
+			}
+		}
+		/*
+		 * r76r FOREIGN-CHANNEL CALL HOLD: after a pack completion,
+		 * the golden image is resident in the completing channel's
+		 * context. A different channel (the X/DDX lane with no
+		 * captured prelude) must not execute its CALL runs against
+		 * it; hold them and let only the owner run the draw.
+		 */
+		if (!mme_hold_calls && !release && !carrier && win3d &&
+		    win3d_n &&
+		    READ_ONCE(gsp_phys_rmcall_gr_mme_hold_calls_foreign) &&
+		    READ_ONCE(gsp_phys_rmcall_gr_mme_hold_calls) &&
+		    READ_ONCE(gsp_phys_gr_mme_pack_done_gen) != 0u &&
+		    req->h_object != READ_ONCE(gsp_phys_gr_mme_pack_done_h) &&
+		    gsp_phys_gr_window_has_mme_call(win3d, win3d_n)) {
+			static u32 foreign_hold_log;
+
+			mme_hold_calls = true;
+			hold_why |= GSP_PHYS_GR_HOLD_FOREIGN;
+			if (foreign_hold_log < 16u) {
+				foreign_hold_log++;
+				pr_info("vgsp-gr: MME-CALL-FOREIGN-HOLD h=0x%x window=%u owner=0x%x pack_done_gen=%u (image is in the owner context; calls held) push=0x%llx\n",
+					req->h_object, win3d_n,
+					READ_ONCE(gsp_phys_gr_mme_pack_done_h),
+					READ_ONCE(gsp_phys_gr_mme_pack_done_gen),
+					(unsigned long long)req->push_va);
+			}
 		}
 		/*
 		 * SESSION 153-CONTINUED-107: IRAM readback gate (see the
@@ -28804,8 +34169,9 @@ pack_rearm_done:
 
 			if (gbar0 &&
 			    !gsp_phys_gr_mme_iram_gate(gbar0, req->h_object,
-						       pl_gen, "build")) {
+						       pl_gen, "build", true)) {
 				mme_hold_calls = true;
+				hold_why |= GSP_PHYS_GR_HOLD_IRAM;
 				gsp_phys_gr_mme_iram_gate_fail();
 			}
 		}
@@ -28820,6 +34186,8 @@ pack_rearm_done:
 			mme_load_only = false;
 			mme_hold_window = false;
 			mme_hold_calls = false;
+			lo_why = 0;
+			hold_why = 0;
 		}
 		/*
 		 * mme-pc513: fail-closed CALL(57) guard (see the
@@ -28863,6 +34231,7 @@ pack_rearm_done:
 				static u32 call57_guard_log;
 
 				mme_hold_calls = true;
+				hold_why |= GSP_PHYS_GR_HOLD_CALL57;
 				if (call57_guard_log < 16u) {
 					call57_guard_log++;
 					pr_info("vgsp-gr: MME-CALL57-CB-HELD h=0x%x window=%u (no CB state this launch; CALL(57) run held) push=0x%llx\n",
@@ -29007,6 +34376,43 @@ pack_rearm_done:
 				if (off + span > attr_pre_n)
 					span = attr_pre_n - off;
 				/*
+				 * r168 SEGMENT-CLEAN: the attr capture admits
+				 * any word whose low bits fall in its address
+				 * window, so a captured op-7 word (r167b:
+				 * e75d2810, r166b: fffd081d) arrived here as a
+				 * one-word "run" and ended the segment ahead
+				 * of the window and the release tail. Drop it
+				 * like the SDM words (cursor advances; the
+				 * drop is permanent). A run truncated by the
+				 * snapshot end is never emitted as a lone
+				 * header: the snapshot has no continuation.
+				 */
+				if (READ_ONCE(gsp_phys_gr_pb_seg_clean) &&
+				    op == 7u) {
+					if (gsp_phys_gr_pb_seg_endfix_log < 16u) {
+						gsp_phys_gr_pb_seg_endfix_log++;
+						pr_info("vgsp-gr: PB-SEG-EARLY-END src=attr at=%u word=%08x gen=%u h=0x%x push=0x%llx (captured op-7 word dropped from the attr prelude)\n",
+							off, hdr,
+							READ_ONCE(gsp_phys_gr_attr_pre_gen),
+							req->h_object,
+							req->push_va);
+					}
+					off += 1u;
+					continue;
+				}
+				if (READ_ONCE(gsp_phys_gr_pb_seg_clean) &&
+				    (op == 1u || op == 3u || op == 5u) &&
+				    ((hdr >> 16) & 0x1fffu) &&
+				    (u64)off + 1u + ((hdr >> 16) & 0x1fffu) >
+					    (u64)attr_pre_n) {
+					gsp_phys_gr_pb_seg_trim_note("attr",
+						off, hdr, (hdr >> 16) & 0x1fffu,
+						attr_pre_n - off - 1u,
+						req->h_object, req->push_va);
+					off = attr_pre_n;
+					break;
+				}
+				/*
 				 * SESSION 153-CONTINUED-59: the same SDM
 				 * sanitize as the MME prelude (see
 				 * gsp_phys_rmcall_gr_sdm_drop); the cursor
@@ -29072,16 +34478,67 @@ pack_rearm_done:
 			}
 		}
 		/*
+		 * r154 ATTR-BANK: re-assert the client's own
+		 * SET_VERTEX_ATTRIBUTE_A(0..N) bank before a draw-bearing 3D
+		 * window. The big in-game windows carry the stream formats
+		 * but no 0x1160 run; the class state they inherit can be
+		 * clobbered by another replayed channel's attribute writes
+		 * (observed: A0 inactive 0x25e00040), which leaves the
+		 * position attribute with no fetch and the draw stores
+		 * nothing. Mode 1 replays the sticky bank captured from the
+		 * client's admitted windows; mode 2 emits the minimal
+		 * position-only bank (A0 stream 0 offset 0 R32G32B32 float,
+		 * A1..A15 INACTIVE). Host-authored state, values are the
+		 * client's own shape / the proven synthetic-DRAW_IAB shape.
+		 */
+		if (READ_ONCE(gsp_phys_rmcall_gr_attr_bank) && win3d_n) {
+			u32 bank[16];
+			u32 mask = 0, agen = 0, n = 0, i, hdr, words;
+			bool have = false;
+
+			if (READ_ONCE(gsp_phys_rmcall_gr_attr_bank) == 1u &&
+			    gsp_sema_gl_attr_bank(bank, &mask, &agen) &&
+			    (mask & 1u)) {
+				have = true;
+				for (i = 0; i < 16u; i++)
+					if (mask & (1u << i))
+						n = i + 1u;
+				for (i = 0; i < n; i++)
+					if (!(mask & (1u << i)))
+						bank[i] = 0x38200040u;
+			} else if (READ_ONCE(gsp_phys_rmcall_gr_attr_bank) == 2u) {
+				have = true;
+				n = 16u;
+				bank[0] = 0x38400000u;
+				for (i = 1; i < n; i++)
+					bank[i] = 0x38200040u;
+			}
+			words = have ? 1u + n : 0u;
+			if (have && n &&
+			    (u32)(p - pb) + words + win3d_n + 2u + 8u <
+				    block_cap) {
+				hdr = (1u << 29) | (n << 16) |
+				      ((0x1160u >> 2) & 0xfffu);
+				*p++ = hdr;
+				for (i = 0; i < n; i++)
+					*p++ = bank[i];
+				pr_info("vgsp-gr: ATTR-BANK emitted mode=%u n=%u A0=0x%08x gen=%u mask=0x%x window=%u h=0x%x push=0x%llx\n",
+					READ_ONCE(gsp_phys_rmcall_gr_attr_bank),
+					n, bank[0], agen, mask, win3d_n,
+					req->h_object, req->push_va);
+			}
+		}
+		/*
 		 * SESSION 153-CONTINUED-84: shadow-RAM mode before the window
 		 * (see the sema_gl_mme_track comment). METHOD_TRACK (0) is
 		 * emitted by default so the repeated CALL/DATA parameter
 		 * writes are not swallowed by the redundant-method filter.
 		 */
-		if (READ_ONCE(gsp_phys_rmcall_gr_mme_track) >= 0 &&
+		if (gsp_phys_gr_mme_track_mode() >= 0 &&
 		    p + 2u <= pb + GSP_PHYS_RMCALL_GR_METHOD_WORDS) {
 			*p++ = ((u32)GSP_PHYS_RMCALL_METHOD_IMM << 29) |
 			       (1u << 16) | (0x124u >> 2);
-			*p++ = (u32)READ_ONCE(gsp_phys_rmcall_gr_mme_track);
+			*p++ = (u32)gsp_phys_gr_mme_track_mode();
 		}
 		/*
 		 * SESSION 153-CONTINUED-84: SA re-arm BEFORE the window.
@@ -29105,6 +34562,7 @@ pack_rearm_done:
 		 * engine's stale SA[34]: c776 ran mac=0x33/0x0/0x39).
 		 */
 		if (READ_ONCE(gsp_phys_rmcall_gr_mme_sa_rearm) ||
+		    READ_ONCE(gsp_phys_rmcall_gr_mme_sa_arm_all) ||
 		    (release &&
 		     READ_ONCE(gsp_phys_rmcall_gr_mme_release_sa_arm))) {
 			u32 sa_ent[64];
@@ -29143,8 +34601,37 @@ pack_rearm_done:
 			 */
 			gsp_phys_gr_mme_sa_golden_fill();
 			sa_mask = gsp_sema_mme_sa_get(sa_ent, 64);
+			/*
+			 * r76l: arm every present entry (entry 0 included)
+			 * from the host table when requested, so the engine's
+			 * SA table cannot keep a stale/pre-arm mapping. The
+			 * window-call loop below is then redundant.
+			 */
+			if (READ_ONCE(gsp_phys_rmcall_gr_mme_sa_arm_all)) {
+				u32 aj;
+
+				for (aj = 0; aj < 64u && rearm < 64u; aj++) {
+					if (!(sa_mask & (1ull << aj)))
+						continue;
+					if (aj && !sa_ent[aj])
+						continue;
+					*p++ = ((u32)
+						GSP_PHYS_RMCALL_METHOD_IMM
+						<< 29) |
+					       (2u << 16) |
+					       (0x11cu >> 2);
+					*p++ = aj;
+					*p++ = sa_ent[aj];
+					rearm++;
+				}
+				pr_info("vgsp-gr: MME-SA-ARM-ALL %u slot(s) from the host table (SA[0]=0x%x) h=0x%x push=0x%llx\n",
+					rearm,
+					(sa_mask & 1ull) ? sa_ent[0] : 0xffffffffu,
+					req->h_object, req->push_va);
+			}
 			r = 0;
-			while (r < win3d_n && rearm < 32u) {
+			while (!READ_ONCE(gsp_phys_rmcall_gr_mme_sa_arm_all) &&
+			       r < win3d_n && rearm < 32u) {
 				u32 h = win3d[r];
 				u32 op = (h >> 29) & 7u;
 				u32 cnt = (h >> 16) & 0xfffu;
@@ -29152,14 +34639,24 @@ pack_rearm_done:
 					     op == 5u) && cnt &&
 					    r + 1u + cnt <= win3d_n) ?
 					   1u + cnt : 1u;
-				u32 mb = (h & 0xfffu) << 2;
+				u32 m0 = (h & 0xfffu) << 2;
+				u32 nk = 0, k;
 
-				if (mb >= 0x3800u && mb <= 0x39fcu) {
+				if (op == 1u || op == 3u)
+					nk = span - 1u;
+				else if (op == 4u || op == 5u)
+					nk = 1u;
+				for (k = 0; k < nk; k++) {
+					u32 mb = m0 + 4u * k;
+
+					if (!(mb >= 0x3800u && mb <= 0x39fcu))
+						continue;
+					{
 					u32 j = (mb - 0x3800u) / 8u;
 
 					if (j < 64u &&
 					    (sa_mask & (1ull << j)) &&
-					    sa_ent[j]) {
+					    (!j || sa_ent[j])) {
 						*p++ = ((u32)
 							GSP_PHYS_RMCALL_METHOD_IMM
 							<< 29) |
@@ -29168,6 +34665,7 @@ pack_rearm_done:
 						*p++ = j;
 						*p++ = sa_ent[j];
 						rearm++;
+					}
 					}
 				}
 				r += span;
@@ -29289,6 +34787,33 @@ pack_rearm_done:
 			mme_hold_window = false;
 		}
 		/*
+		 * r169 LOAD-CARRY (see sema_gl_mme_load_carry): a client window
+		 * this launch would drop for a pack reason is carried, never
+		 * lost. Same block: only when this launch carried the final
+		 * pack part (complete + latched), the window is the push's last
+		 * slice with a colour clear and no draw, and it fits under the
+		 * block cap; its CALL runs are all held below. Next entry:
+		 * everything else - the carrier stays windowless, its release
+		 * tail moves to the module semaphore (below) and the launch is
+		 * published deferred + carried.
+		 */
+		if (mme_load_only && !mme_hold_window && !carrier && !release &&
+		    win3d && win3d_n &&
+		    (lo_why & GSP_PHYS_GR_LO_CARRY) &&
+		    !(lo_why & (GSP_PHYS_GR_LO_NOCALL |
+				GSP_PHYS_GR_LO_CARRIER)) &&
+		    (req->h_object & 0xfffff000u) == 0xbeef0000u &&
+		    READ_ONCE(gsp_phys_rmcall_gr_mme_load_carry) &&
+		    gsp_phys_gr_carry_decide(req, win3d, win3d_n,
+					     lo_why | (pre_words_out ?
+						GSP_PHYS_GR_LO_EMITTED : 0u),
+					     pl_gen, (u32)(p - pb))) {
+			/* Same block: the window rides after the load. */
+			mme_load_only = false;
+			mme_hold_calls = true;
+			hold_why |= GSP_PHYS_GR_HOLD_CARRY;
+		}
+		/*
 		 * r1453 PAIR-CHAIN: the window was already drained in the
 		 * submit path (after the SPH-BIND/SURF-PRELUDE prepends,
 		 * once per launch - see gsp_phys_gr_pair_chain_fix). The
@@ -29307,42 +34832,145 @@ pack_rearm_done:
 			 * clear left with the window and the readback
 			 * stayed black). Only the two clear methods are
 			 * copied; nothing else of the window is replayed.
+			 *
+			 * r169 LOAD-CARRY: a carried window keeps its own
+			 * clear (it runs whole on the next entry, against its
+			 * own colour targets), so no pin is made for it.
 			 */
 			if (READ_ONCE(gsp_phys_rmcall_gr_clear_pin) && win3d &&
-			    win3d_n &&
+			    win3d_n && !READ_ONCE(gsp_phys_gr_last_carry_next) &&
+			    !(mme_load_only &&
+			      READ_ONCE(gsp_phys_rmcall_gr_carrier_bare)) &&
 			    (req->h_object & 0xfffff000u) == 0xbeef0000u &&
 			    READ_ONCE(gsp_phys_gr_surf_alias_pref) &&
 			    gsp_phys_gr_surf_alias_ready()) {
-				u32 r = 0, w = 0, lim;
+				u32 w = 0, lim, cn = 0;
 				u32 used = (u32)(p - pb);
+				u32 clr[GSP_PHYS_GR_CLEAR_SAVE_WORDS];
+				const u32 *csrc;
+				const char *csname;
 
 				lim = block_cap > used + 8u ?
 				      block_cap - used : 0u;
-				while (r < win3d_n && lim) {
-					u32 h = win3d[r];
-					u32 op = (h >> 29) & 7u;
-					u32 cnt = (h >> 16) & 0xfffu;
-					u32 span = 1u, m0, mend;
+				/*
+				 * r85: resolve the clear runs BEFORE the
+				 * bind. The bind alone changes no pixel
+				 * (r84b: every CLEAR-PIN was exactly the
+				 * 11-word bind), so a pin that cannot carry
+				 * at least one clear run must be deferred to
+				 * a later carrier instead of pretending to
+				 * clear. The last client clear seen on any 3D
+				 * window is the fallback when this window's
+				 * resynced chunk no longer carries it.
+				 */
+				cn = gsp_phys_gr_clear_runs_copy(
+					clr, GSP_PHYS_GR_CLEAR_SAVE_WORDS,
+					win3d, win3d_n);
+				csrc = clr;
+				csname = "window";
+				if (!cn) {
+					cn = READ_ONCE(gsp_phys_gr_clear_save_n);
+					if (cn > GSP_PHYS_GR_CLEAR_SAVE_WORDS)
+						cn = 0;
+					csrc = gsp_phys_gr_clear_save;
+					csname = "saved";
+				}
+				/*
+				 * r78 RT0-BIND-IN-CLEAR: the pinned clear
+				 * window carries no 0x800 bind of its own, so
+				 * it inherited the previous RT (the guest FBO
+				 * VA 0x41b1000) and the A080 surface never
+				 * saw the store. Bind the configured target
+				 * (sema_gl_rt0_target, the A080 display
+				 * surface) ahead of the pinned clear runs so
+				 * the clear lands on the display surface.
+				 */
+				if (cn &&
+				    READ_ONCE(gsp_phys_rmcall_gr_rt0_bind) &&
+				    lim) {
+					u64 tva = READ_ONCE(gsp_phys_gr_rt0_target);
+					u32 tw = READ_ONCE(gsp_phys_gr_rt0_w);
+					u32 th = READ_ONCE(gsp_phys_gr_rt0_h);
+					u32 tf = READ_ONCE(gsp_phys_gr_rt0_fmt);
+					u32 tm = READ_ONCE(gsp_phys_gr_rt0_mem);
+					bool ttd = READ_ONCE(gsp_phys_gr_rt0_td);
+					u32 bn = ttd ? 11u : 9u;
 
-					if ((op == 1u || op == 3u || op == 5u) &&
-					    cnt && r + 1u + cnt <= win3d_n)
-						span = 1u + cnt;
-					m0 = (h & 0xfffu) << 2;
-					mend = m0 + 4u * (span - 1u);
-					if ((op == 1u || op == 3u) &&
-					    ((m0 >= 0xd80u && mend <= 0xd8cu) ||
-					     (m0 == 0x19d0u && mend == 0x19d0u)) &&
-					    w + span <= lim) {
-						memcpy(&p[w], &win3d[r],
-						       (size_t)span * 4u);
-						w += span;
+					if (tva && tw && th &&
+					    w + bn + cn <= lim) {
+						/*
+						 * r83a: bind the SURFACE
+						 * ALIAS, not the raw guest
+						 * VA. The raw target is
+						 * resolved by the engine's
+						 * own (possibly stale or
+						 * shared) page table, so
+						 * the clear could land in
+						 * guest RAM (the r82u
+						 * 0xff000000 perf-slab
+						 * corruption). The alias
+						 * is the contiguous A080
+						 * shadow run the present
+						 * path reads.
+						 */
+						u64 btva =
+							gsp_phys_gr_surface_alias_ensure_locked(
+								req, tva, tw,
+								th, tf);
+
+						if (!btva)
+							btva = tva;
+						p[w++] = ttd ? 0x20080200u :
+							      0x20060200u;
+						p[w++] = (u32)(btva >> 32) & 0xffu;
+						p[w++] = (u32)btva & 0xfffffffcU;
+						p[w++] = tw;
+						p[w++] = th;
+						p[w++] = tf;
+						p[w++] = tm;
+						if (ttd) {
+							p[w++] = 1u;
+							p[w++] = 0u;
+						}
+						p[w++] = 0x20010487u;
+						p[w++] = 0x0fac6881u;
+						memcpy(&p[w], csrc,
+						       (size_t)cn * 4u);
+						w += cn;
+						pr_info("vgsp-gr: CLEAR-RT0-BIND target=0x%llx emit=0x%llx %ux%u fmt=0x%x h=0x%x push=0x%llx (%s)\n",
+							(unsigned long long)tva,
+							(unsigned long long)btva,
+							tw, th, tf,
+							req->h_object,
+							(unsigned long long)req->push_va,
+							btva != tva ?
+							"alias" : "raw");
+					} else if (lim) {
+						static u32 pin_defer_log;
+
+						if (pin_defer_log < 8u) {
+							pin_defer_log++;
+							pr_info("vgsp-gr: CLEAR-PIN defer h=0x%x window=%u clear=%u room=%u used=%u (bind+clear do not fit; next carrier)\n",
+								req->h_object,
+								win3d_n, cn,
+								lim, used);
+						}
 					}
-					r += span;
+				} else {
+					static u32 pin_noclear_log;
+
+					if (pin_noclear_log < 8u) {
+						pin_noclear_log++;
+						pr_info("vgsp-gr: CLEAR-PIN skip h=0x%x window=%u (no clear run in the window or the saved set; bind alone stores nothing) push=0x%llx\n",
+							req->h_object, win3d_n,
+							(unsigned long long)req->push_va);
+					}
 				}
 				if (w) {
 					p += w;
-					pr_info("vgsp-gr: CLEAR-PIN emitted %u word(s) from window=%u (%s) h=0x%x push=0x%llx\n",
-						w, win3d_n,
+					pr_info("vgsp-gr: CLEAR-PIN emitted %u word(s) bind=%u clear=%u src=%s room=%u from window=%u (%s) h=0x%x push=0x%llx\n",
+						w, w - cn, cn, csname, lim,
+						win3d_n,
 						mme_hold_window ?
 						"window-hold" : "load-only",
 						req->h_object, req->push_va);
@@ -29354,16 +34982,24 @@ pack_rearm_done:
 			 * chunks of the same client section hold their CALL
 			 * runs instead of executing a macro against the lost
 			 * state (see the damage table comment).
+			 *
+			 * r169 LOAD-CARRY: a carried slice is recorded too
+			 * (a later slice that overtakes it still holds its
+			 * calls), but marked carried, so the record clears the
+			 * moment the carried slice itself is emitted.
 			 */
 			gsp_phys_gr_stream_damage_note(req->push_va,
-						       req->stream_rel);
+				req->stream_rel,
+				READ_ONCE(gsp_phys_gr_last_carry_next));
 			if (gsp_phys_gr_stream_damage_notes < 32u) {
 				gsp_phys_gr_stream_damage_notes++;
-				pr_info("vgsp-gr: STREAM-DAMAGE-NOTE h=0x%x push=0x%llx rel=%u window=%u (%s)\n",
+				pr_info("vgsp-gr: STREAM-DAMAGE-NOTE h=0x%x push=0x%llx rel=%u window=%u (%s%s)\n",
 					req->h_object, req->push_va,
 					req->stream_rel, win3d_n,
 					mme_hold_window ? "window-hold" :
-					"load-only");
+					"load-only",
+					READ_ONCE(gsp_phys_gr_last_carry_next) ?
+						", carried" : "");
 			}
 			/*
 			 * r1465 PAIR-ORPHAN-DROP: the FE consumed none of
@@ -29484,8 +35120,14 @@ pack_rearm_done:
 				 * safe to execute; keep it in the emitted
 				 * window so MME-EXEC-CALL can select slot 34
 				 * and the FE can run DRAW_IAB (mac=0x22).
+				 *
+				 * r169 LOAD-CARRY: never in a same-block carry
+				 * - the pack was loaded by this very block
+				 * (the r1222 rule holds every call).
 				 */
-				if (iscall && draw_keep_ok && m0 == 0x3910u &&
+				if (iscall && draw_keep_ok &&
+				    !(hold_why & GSP_PHYS_GR_HOLD_CARRY) &&
+				    m0 == 0x3910u &&
 				    READ_ONCE(gsp_phys_gr_mme_draw_owed) &&
 				    READ_ONCE(gsp_phys_gr_mme_draw_last_h) ==
 						req->h_object &&
@@ -29516,6 +35158,7 @@ pack_rearm_done:
 				 * still owns them).
 				 */
 				if (iscall && draw_keep_ok &&
+				    !(hold_why & GSP_PHYS_GR_HOLD_CARRY) &&
 				    READ_ONCE(gsp_phys_rmcall_gr_mme_call_sel) &&
 				    gsp_phys_gr_mme_slot_covered(m0)) {
 					if (held_log < 8u) {
@@ -29539,9 +35182,24 @@ pack_rearm_done:
 				w += span;
 				r += span;
 			}
+			/*
+			 * r169: name the actual hold reason(s) (why= is the
+			 * first decision, mask= every GSP_PHYS_GR_HOLD_* bit
+			 * that applied); the old text said "not latched" for
+			 * every reason, including STREAM-DAMAGE holds with the
+			 * latch valid.
+			 */
 			if (held)
-				pr_info("vgsp-gr: MME-CALL-HOLD %u word(s) of real CALL runs held (prelude gen=%u not latched for h=0x%x; window=%u->%u) push=0x%llx%s\n",
-					held, pl_gen, req->h_object,
+				pr_info("vgsp-gr: MME-CALL-HOLD %u word(s) of real CALL runs held (why=%s mask=0x%x prelude gen=%u latched=%u for h=0x%x; window=%u->%u) push=0x%llx%s\n",
+					held,
+					gsp_phys_gr_hold_why_name(hold_why),
+					hold_why, pl_gen,
+					(pl_gen &&
+					 READ_ONCE(gsp_phys_gr_mme_prelude_gen) ==
+						 pl_gen &&
+					 READ_ONCE(gsp_phys_gr_mme_prelude_h) ==
+						 req->h_object) ? 1u : 0u,
+					req->h_object,
 					win3d_n, w, req->push_va,
 					mme_hold_fe_busy ?
 						" [FE-not-idle (CONT-104)]" : "");
@@ -29550,8 +35208,13 @@ pack_rearm_done:
 			 * its capture so the held CALL runs can be re-emitted
 			 * after the pack completes. If the pack is already
 			 * complete this very launch can arm it too.
+			 *
+			 * r169 LOAD-CARRY: not for a same-block carry. That
+			 * window is a clear-only last slice that already ran
+			 * here; replaying it later would re-clear the client's
+			 * target after the client has drawn on.
 			 */
-			if (held) {
+			if (held && !(hold_why & GSP_PHYS_GR_HOLD_CARRY)) {
 				gsp_phys_gr_mme_release_save(req, held, win3d_n,
 							     pl_gen);
 				gsp_phys_gr_mme_release_arm(req->h_object,
@@ -29681,6 +35344,18 @@ pack_rearm_done:
 clear_first_done:
 			;
 		}
+		/*
+		 * r169 LOAD-CARRY: this build emitted the window an earlier
+		 * load-only carrier carried to the next entry. Name it, and
+		 * clear the push's damage record when that carried slice was
+		 * its only drop (the later slices then run their calls again).
+		 */
+		if (!mme_load_only && !mme_hold_window &&
+		    (u32)(p - pb) > win_emit_off &&
+		    READ_ONCE(gsp_phys_rmcall_gr_mme_load_carry))
+			gsp_phys_gr_carry_done_note(req, win3d_n,
+						    (u32)(p - pb) - win_emit_off,
+						    mme_hold_calls, hold_why);
 		/*
 		 * r1454 PAIR-CHAIN-ENTRY-ELIDE: a window that ENTERS with a
 		 * BEGIN..END pair already open (carried from the previous
@@ -29915,7 +35590,28 @@ clear_first_done:
 						 * DRAW_VERTEX_ARRAY push can
 						 * execute on a live engine.
 						 */
-						bool elide = stub || sel >= 3u ||
+						/*
+						 * r141 mode 4: the held-CALL lane's
+						 * state-gated release. The body may
+						 * run only when every input the
+						 * campaign names is in THIS launch:
+						 * DS/CB state emitted, the VS/attr
+						 * prelude emitted, the packed MME
+						 * program resident for this capture
+						 * generation, and the client capture
+						 * covering SA[0]. Missing any one
+						 * keeps the previous hold (and names
+						 * it in the HELD receipt).
+						 */
+						bool state_ok = mme_cb_state_ok &&
+							attr_pre_n > 0u &&
+							gsp_phys_gr_mme_gen_resident(
+								pl_gen);
+						bool mode4 = (sel == 4u);
+						bool elide = stub || sel == 3u ||
+							(mode4 && (!state_ok ||
+								   !client_body)) ||
+							sel > 4u ||
 							(sel < 2u &&
 							 !client_body);
 						u64 hash = READ_ONCE(
@@ -29941,13 +35637,19 @@ clear_first_done:
 							if (gsp_phys_gr_mme_call_sel_log <
 							    32u) {
 								gsp_phys_gr_mme_call_sel_log++;
-								pr_info("vgsp-gr: MME-CALL-SEL-HELD slot=0 addr=0x%x reason=%s hash=0x%016llx h=0x%x push=0x%llx rel=%u\n",
+								pr_info("vgsp-gr: MME-CALL-SEL-HELD slot=0 addr=0x%x reason=%s state=%u cb=%u vs=%u cov=%u hash=0x%016llx h=0x%x push=0x%llx rel=%u\n",
 									addr,
-									sel >= 3u ?
+									sel == 3u ?
 									"mode3-hold-all" :
+									(mode4 ?
+									"mode4-state-gate" :
 									(stub ?
 									"stub-body" :
-									"client-body-absent"),
+									"client-body-absent")),
+									state_ok ? 1u : 0u,
+									mme_cb_state_ok ? 1u : 0u,
+									attr_pre_n ? 1u : 0u,
+									client_body ? 1u : 0u,
 									(unsigned long long)hash,
 									req->h_object,
 									(unsigned long long)req->push_va,
@@ -30077,6 +35779,15 @@ clear_first_done:
 					(u32)(p - pb) - win_emit_off,
 					req->h_object, req->push_va);
 		/*
+		 * r76p: the client's own CB selector lands after the host's
+		 * seed; translate it in place so macro 57 can fetch the CB
+		 * from a mapped alias instead of the un-mapped guest VA.
+		 */
+		if (READ_ONCE(gsp_phys_rmcall_gr_win_cb_xlat) &&
+		    (u32)(p - pb) > win_emit_off)
+			gsp_phys_gr_win_cb_xlat_pass(&pb[win_emit_off],
+					(u32)(p - pb) - win_emit_off, req);
+		/*
 		 * r1453 PAIR-CHAIN: the install proof for the held-call
 		 * elision extension. Recomputed from the FINAL emitted window
 		 * (after the CALL/pair elision branches above), so a launch
@@ -30089,6 +35800,18 @@ clear_first_done:
 				gsp_phys_gr_pair_present(&pb[win_emit_off],
 					(u32)(p - pb) - win_emit_off);
 		/*
+		 * r76n: first-window emission bisect. Compacts the FINAL
+		 * window bytes (after every hold/elision/patch pass) so the
+		 * FE walks exactly the A/B shape; the release tail below is
+		 * appended after the filter and still has to land.
+		 */
+		if ((u32)(p - pb) > win_emit_off) {
+			u32 fn = gsp_phys_gr_win_filter_final(pb,
+					(u32)(p - pb), win_emit_off);
+
+			p = pb + fn;
+		}
+		/*
 		 * SESSION 153-CONTINUED-84: the SA re-arm block used to be
 		 * emitted HERE (after the window). It was moved ahead of the
 		 * window above; see that block's comment for the r1236
@@ -30096,6 +35819,101 @@ clear_first_done:
 		 * needs it cannot help that call, and the per-launch
 		 * prelude re-emission re-clobbers it before the next window.
 		 */
+		/*
+		 * r77: constrain the window's own colour-target stores to
+		 * the captured surface alias before the release tail is
+		 * appended (see gsp_phys_gr_rt_audit).
+		 */
+		if ((u32)(p - pb) > win_emit_off)
+			gsp_phys_gr_rt_audit(pb + win_emit_off,
+					     (u32)(p - pb) - win_emit_off,
+					     req);
+		/*
+		 * r162c: fingerprint the A080 display alias's BAR1 range
+		 * before the doorbell (the world block's RT0/RT1 target).
+		 */
+		if ((u32)(p - pb) > win_emit_off)
+			gsp_phys_gr_rt_wit_capture(pb + win_emit_off,
+					(u32)(p - pb) - win_emit_off, req);
+		/*
+		 * r166 Phase F: sentinel-fill the bound RT0/scene-FBO target
+		 * with a known non-black pattern before the doorbell so a
+		 * client black clear/store is visible as an any-change delta.
+		 * r168: the RT-IDENTITY witness runs on the same final bytes
+		 * (engine alias page vs owner / resolver / CE reader pages),
+		 * and a dropped window names its colour targets instead of
+		 * leaving the sentinel silent.
+		 */
+		if ((u32)(p - pb) > win_emit_off) {
+			gsp_phys_gr_rt_identity(pb + win_emit_off,
+					(u32)(p - pb) - win_emit_off, req,
+					true);
+			gsp_phys_gr_sentinel_capture(pb + win_emit_off,
+					(u32)(p - pb) - win_emit_off, req);
+		} else if (mme_load_only || mme_hold_window) {
+			gsp_phys_gr_rt_identity(win3d, win3d_n, req, false);
+			gsp_phys_gr_sentinel_skip_dropped(win3d, win3d_n, req,
+					!mme_load_only ? "window-hold" :
+					READ_ONCE(gsp_phys_gr_last_carry_next) ?
+						"carried-next" : "load-only");
+		}
+		/*
+		 * r81: translate the final window's MME macro runs into the
+		 * exact class methods their bodies emit (see the knob
+		 * comment above). Runs after every append/reorder pass so
+		 * the synthetic DRAW_IAB tail is translated with the client
+		 * runs, and before the release tail so the FE walks only
+		 * class methods for the draw/constant path.
+		 */
+		if (READ_ONCE(gsp_phys_rmcall_gr_mme_xlat) &&
+		    (u32)(p - pb) > win_emit_off) {
+			u32 on = (u32)(p - pb) - win_emit_off;
+			u32 room = GSP_PHYS_RMCALL_GR_METHOD_WORDS -
+				   win_emit_off - 16u;
+			u32 nn = gsp_phys_gr_mme_xlat_window(
+					&pb[win_emit_off], on,
+					gsp_phys_gr_mme_xlat_out, room);
+
+			if (nn && nn <= room) {
+				static u32 xlat_log;
+
+				memcpy(&pb[win_emit_off],
+				       gsp_phys_gr_mme_xlat_out,
+				       (size_t)nn * 4u);
+				p = pb + win_emit_off + nn;
+				if (xlat_log < 16u) {
+					xlat_log++;
+					pr_info("vgsp-gr: MME-XLAT h=0x%x push=0x%llx window=%u->%u (macro runs replaced by their emitted class methods)\n",
+						req->h_object,
+						(unsigned long long)req->push_va,
+						on, nn);
+				}
+			}
+		}
+		/*
+		 * r168 SEGMENT-CLEAN: the content (host prepends + window)
+		 * must end on a method boundary and carry no op-7 header,
+		 * so the release tail and the terminator below are decoded
+		 * as methods, never as a previous run's data and never cut
+		 * off by an early END_PB_SEGMENT (see
+		 * gsp_phys_gr_pb_seg_clean_content).
+		 */
+		p = pb + gsp_phys_gr_pb_seg_clean_content(pb, (u32)(p - pb),
+							  &win_emit_off,
+							  req->h_object,
+							  req->push_va);
+		/*
+		 * r169 LOAD-CARRY: a carrier whose window was carried to the
+		 * next entry must not write the client's release word - the
+		 * window it guards has not run. Its tail (and the submit's
+		 * poll, see gsp_phys_gr_carry_poll_target) use the module
+		 * semaphore; the client word is written by the engine when
+		 * the carried window's own entry retires.
+		 */
+		if (READ_ONCE(gsp_phys_gr_last_carry_next)) {
+			sem_va = GSP_PHYS_RMCALL_VA_SEM + 4u;
+			sem_payload = GSP_PHYS_RMCALL_GR_SEM_PAYLOAD;
+		}
 		/*
 		 * r1801: the release tail must ride the subchannel whose class
 		 * this block just bound (SET_OBJECT C597 on subchannel 0). The
@@ -30212,6 +36030,9 @@ clear_first_done:
 				}
 			}
 		}
+		WRITE_ONCE(gsp_phys_gr_last_nodraw,
+			   mme_load_only || mme_hold_window ||
+			   !gsp_phys_gr_window_has_mme_call(win3d, win3d_n));
 		return (u32)(p - pb);
 	}
 
@@ -30328,6 +36149,7 @@ clear_first_done:
 					(win3d && win3d_n) ?
 						gsp_phys_rmcall_gr_3d_release_d() :
 						GSP_PHYS_RMCALL_GR_SEM_RELEASE_D);
+	WRITE_ONCE(gsp_phys_gr_last_nodraw, false);
 	return (u32)(p - pb);
 }
 
@@ -32225,14 +38047,22 @@ static noinline void gsp_phys_gr_pbdma_p0_log(const char *tag, u32 h_object,
 	if (!bar0 || p0_log >= 256u)
 		return;
 	p0_log++;
-	pbf = ioread32(bar0 + 0x00400054u);
-	pbfhi = ioread32(bar0 + 0x00400058u);
+	/*
+	 * The PBDMA0 register window is at BAR0 0x40000 on TU104, not
+	 * 0x400000 (a read of 0x400000 on this part returns the 0xbadf5040
+	 * hardware sentinel on every access; the live idle PBDMA reads
+	 * gp_put=gp_get=gp_fetch=2 with a valid PB_FETCH).  The words at
+	 * 0x400504 (PFIFO/GR FIFO status) and the SKED/FECS blocks are
+	 * 0x4xxxxx-based and stay as they are.
+	 */
+	pbf = ioread32(bar0 + 0x00040054u);
+	pbfhi = ioread32(bar0 + 0x00040058u);
 	fetch64 = ((u64)(pbfhi & 0xffu) << 32) | (u64)(pbf & ~3u);
 	pr_info("vgsp-gr: GFX-FETCH %s h=0x%x slot=%u P0 gp_put=%u gp_get=%u gp_fetch=%u pbfetch=0x%llx block_va=0x%llx..0x%llx (%s)\n",
 		tag, h_object, slot,
-		ioread32(bar0 + 0x00400000u),
-		ioread32(bar0 + 0x00400014u),
-		ioread32(bar0 + 0x00400050u), fetch64,
+		ioread32(bar0 + 0x00040000u),
+		ioread32(bar0 + 0x00040014u),
+		ioread32(bar0 + 0x00040050u), fetch64,
 		(unsigned long long)GSP_PHYS_RMCALL_VA_PB,
 		(unsigned long long)GSP_PHYS_RMCALL_VA_PB +
 			(u64)gsp_phys_gr_last_words * 4u,
@@ -32243,6 +38073,28 @@ static noinline void gsp_phys_gr_pbdma_p0_log(const char *tag, u32 h_object,
 			 fetch64 < (u64)GSP_PHYS_RMCALL_VA_PB +
 				   (u64)gsp_phys_gr_last_words * 4u ?
 				"mid-block" : "outside-block"));
+}
+
+/*
+ * r76k2: has PBDMA0 fetched the last published block to its end?  The
+ * measured r76k2 carrier (3462 words) read PB_FETCH exactly at
+ * VA_PB + words*4 with GP_GET advanced, i.e. the engine had walked every
+ * method-block word.  Read-only; one call per poll at most.
+ */
+static bool gsp_phys_gr_pbdma0_walked(void)
+{
+	void __iomem *bar0 = gsp_phys_gpu_bar0();
+	u32 words = READ_ONCE(gsp_phys_gr_last_words);
+	u64 fetch64;
+	u32 pbf, pbfhi;
+
+	if (!bar0 || !words)
+		return false;
+	pbf = ioread32(bar0 + 0x00040054u);
+	pbfhi = ioread32(bar0 + 0x00040058u);
+	fetch64 = ((u64)(pbfhi & 0xffu) << 32) | (u64)(pbf & ~3u);
+	return fetch64 >= (u64)GSP_PHYS_RMCALL_VA_PB +
+			  (u64)words * 4u;
 }
 
 /*
@@ -32296,8 +38148,20 @@ gsp_phys_gr_poll_break_log(u32 w0, u32 want_qmd, u32 w1, u32 since_us,
 		usr_gpget != sub->gpget ? "engine-fetched" :
 					  "GP_GET-frozen (software ack)");
 	gsp_phys_gr_pbdma_p0_log("break", h_object, sub->slot);
+	/*
+	 * r85: the poll-break IRAM gate owns the pending->live promotion
+	 * whenever it is enabled. Promoting here cleared pending_gen BEFORE
+	 * the gate at the poll-break site could read the live IRAM, so a
+	 * completed pack was declared resident without any readback (r84b:
+	 * pack gen 7 completed at 222842, the beef channel re-registered at
+	 * 222853 into an empty context, and the next build gate read zero=54
+	 * at 222858 while live_gen had already been promoted). Promote here
+	 * only on the legacy path where the break gate is disabled.
+	 */
 	if (usr_gpget != sub->gpget &&
-	    READ_ONCE(gsp_phys_gr_mme_pending_gen)) {
+	    READ_ONCE(gsp_phys_gr_mme_pending_gen) &&
+	    !(READ_ONCE(gsp_phys_rmcall_gr_mme_iram_gate) &&
+	      READ_ONCE(gsp_phys_rmcall_gr_mme_iram_gate_break))) {
 		WRITE_ONCE(gsp_phys_gr_mme_live_gen,
 			   READ_ONCE(gsp_phys_gr_mme_pending_gen));
 		WRITE_ONCE(gsp_phys_gr_mme_pending_gen, 0);
@@ -32374,6 +38238,7 @@ static noinline void gsp_phys_gr_state_rb_log(u32 h_object)
 	void __iomem *bar0 = gsp_phys_gpu_bar0();
 	bool beef = (h_object & 0xfffff000u) == 0xbeef0000u;
 	u32 fed0, fed1, fed2, fed3, esr, info, ir2, trap, data, ds, gf;
+	u32 macst;
 	/*
 	 * SESSION 153-CONTINUED-91: with the DS HWW report mask cleared
 	 * (sema_ds_mask_clear) a SPH validation miss latches in DS_HWW_ESR
@@ -32412,11 +38277,14 @@ static noinline void gsp_phys_gr_state_rb_log(u32 h_object)
 	data = ioread32(bar0 + 0x00400708u);
 	ds = ioread32(bar0 + 0x00405840u);
 	gf = ioread32(bar0 + 0x00400504u);
-	pr_info("vgsp-gr: GR-STATE retire h=0x%x fed=%08x,%08x,%08x,%08x (pc0=%u mac0=0x%x gen0=%u) mme_esr=%08x info=%08x ir=%08x trap=%08x(mthd=0x%x mmegen=%u) data=%08x ds=%08x grfifo=%08x\n",
+	/* r76m: the stuck-vs-idle witness (see gsp_phys_mme_regs_log). */
+	macst = ioread32(bar0 + 0x004044b4u);
+	pr_info("vgsp-gr: GR-STATE retire h=0x%x fed=%08x,%08x,%08x,%08x (pc0=%u mac0=0x%x gen0=%u) mme_esr=%08x info=%08x ir=%08x trap=%08x(mthd=0x%x mmegen=%u) data=%08x ds=%08x grfifo=%08x macst=%08x(mpc=%u mac=0x%x run=%u)\n",
 		h_object, fed0, fed1, fed2, fed3,
 		fed0 & 0xfffu, (fed0 >> 12) & 0x3ffu, (fed0 >> 31) & 1u,
 		esr, info, ir2, trap, trap & 0x3ffcu, (trap >> 20) & 1u,
-		data, ds, gf);
+		data, ds, gf, macst, macst & 0xfffu,
+		(macst >> 12) & 0xffu, (macst >> 20) & 1u);
 	pr_info("vgsp-gr: GR-STATE sph h=0x%x ds2=%08x sph=%08x,%08x,%08x,%08x,%08x,%08x sphU=%02x,%02x,%02x,%02x,%02x,%02x rr=%08x,%08x\n",
 		h_object, ioread32(bar0 + 0x00405848u),
 		sph[0], sph[1], sph[2], sph[3], sph[4], sph[5],
@@ -32956,15 +38824,1548 @@ struct gsp_phys_gr_surf_keep {
 	 * see the new page in this launch's set.
 	 */
 	u32 gen;
+	/*
+	 * vdisp: bounded alias-rebuild failures per surface. The rebuild
+	 * consumes a never-reused PTE line before it can prove every page
+	 * resolves; a rebuild that keeps failing (a re-created virtual
+	 * surface whose tail pages are not in the launch set) used to retry
+	 * on every window and drain the whole scratch pool, leaving every
+	 * later alias unmapped. Cap the attempts and keep the last good
+	 * alias instead.
+	 */
+	u32 fail;
+	/*
+	 * r118: last-use stamp for bounded LRU eviction. The table used to
+	 * stop at 8 entries for the whole boot; a GZDoom session creates
+	 * more live colour targets than that (the screen, the HDR scene
+	 * FBO, 216x162 shadow/mirror surfaces, the 1296x847 window FBO),
+	 * so the in-game targets built after the table filled were aliased
+	 * for one launch but never tracked: the operand rewrite could not
+	 * find them and the store bracket refused their copy-outs. Keep a
+	 * use stamp so a full table replaces its coldest entry (never the
+	 * captured A080 surface).
+	 */
+	u32 seq;
+	/*
+	 * r128 GEOM-GATE: the declared colour-target geometry this alias was
+	 * built for. A later bind that targets this VA (or this alias range)
+	 * with a different geometry can only execute safely when its true
+	 * footprint still fits the tracked span. A calls-bearing bind with NO
+	 * decodable geometry is the r127 kernel-memory wild-write class: its
+	 * 0x800 offset pair is aliased but the matching 0x808 width/height/
+	 * format run never executes before the held CALL, so the engine
+	 * keeps the previous surface's width/pitch (e.g. the 1920-pitch
+	 * screen) and stores past the 1280x720 RT alias. gw==0 means the
+	 * geometry was not recorded (debugfs seeding); such an entry keeps
+	 * the legacy span-only check.
+	 */
+	u32 gw;
+	u32 gh;
+	u32 gfmt;
+	/*
+	 * r168 identity bookkeeping. mapped is the PTE run the alias builder
+	 * actually wrote (declared pages + block-linear tail + slack, 0 on an
+	 * entry seeded before r168); binds counts emitted windows that bound
+	 * this target (the CE reader witness names a readback that ran before
+	 * any of them); id_alias/id_own0 key the bounded RT-IDENTITY record
+	 * (alias run + live owner page 0) so a rebuild or an owner remap is
+	 * reported again.
+	 */
+	u64 mapped;
+	u32 binds;
+	u64 id_alias;
+	u64 id_own0;
 };
-static struct gsp_phys_gr_surf_keep gsp_phys_gr_surf[4];
+#define GSP_PHYS_GR_SURF_MAX	32u
+static struct gsp_phys_gr_surf_keep gsp_phys_gr_surf[GSP_PHYS_GR_SURF_MAX];
 static u32 gsp_phys_gr_surf_n;
+static u32 gsp_phys_gr_surf_seq;	/* r118: LRU stamp source */
 static u32 gsp_phys_gr_surf_rebuild_n;	/* r14: bounded alias rebuilds/boot */
+
+/*
+ * r83a: per-target surface-alias lookup. The r77 audit resolved the
+ * redirect target from the CURRENT capture VA (gsp_sema_surf_va_get)
+ * only. In-game the captured surface is a client FBO while the colour
+ * binds the engine executes name the long-lived X screen VA
+ * (0x121000000), whose alias was built at X start under an older
+ * capture. The audit therefore saw `alias=0x0 pages=0` and left the
+ * synthesized CLEAR-RT0-BIND targeting the raw guest VA - a page the
+ * engine's own walk may resolve through a stale/shared mapping to guest
+ * RAM (the r82t/r82u 0xff000000 perf-slab corruption). Resolve the
+ * alias from the BIND TARGET itself: an entry whose surface VA equals
+ * the target, or a target already inside a known alias range.
+ */
+static bool gsp_phys_gr_surf_alias_for_target(u64 t, u64 *alias_out,
+					      u64 *npages_out)
+{
+	u32 di, n = READ_ONCE(gsp_phys_gr_surf_n);
+
+	for (di = 0; di < n && di < ARRAY_SIZE(gsp_phys_gr_surf); di++) {
+		const struct gsp_phys_gr_surf_keep *s =
+			&gsp_phys_gr_surf[di];
+
+		if (!s->alias || !s->npages)
+			continue;
+		if (t >= s->alias &&
+		    t < s->alias + (s->npages << 12)) {
+			if (alias_out)
+				*alias_out = s->alias;
+			if (npages_out)
+				*npages_out = s->npages;
+			return true;
+		}
+		if (s->va == t) {
+			if (alias_out)
+				*alias_out = s->alias;
+			if (npages_out)
+				*npages_out = s->npages;
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * r162c: fingerprint the BAR1 pages behind the A080 display alias at a
+ * world launch's submit and retire. The world block binds RT0/RT1 to the
+ * display surface's engine alias; those PTEs name emulated-VRAM pages
+ * (BAR1 0x200000..), not guest RAM, so the GUEST-WIT cannot see a world
+ * store at all. A nonzero delta here is the engine store the present path
+ * consumes; a zero delta means the launch stored elsewhere (or nowhere).
+ * Diagnostic-only, bounded per boot.
+ */
+static int gsp_phys_gr_rt_wit;
+module_param_named(sema_gl_rt_wit, gsp_phys_gr_rt_wit, int, 0644);
+MODULE_PARM_DESC(sema_gl_rt_wit,
+	"Fingerprint the A080 display alias BAR1 range before/after each draw-bearing replayed window (default 0; diagnostic, 16 launches/boot)");
+static u64 gsp_phys_gr_rt_wit_fb;
+static u32 gsp_phys_gr_rt_wit_len;
+static u32 gsp_phys_gr_rt_wit_pre_nz;
+static u32 gsp_phys_gr_rt_wit_pre_nzw;
+static u32 gsp_phys_gr_rt_wit_pre_fnz;
+static u64 gsp_phys_gr_rt_wit_pre_hash;
+static u32 gsp_phys_gr_rt_wit_active;
+static u32 gsp_phys_gr_rt_wit_n;
+static u32 gsp_phys_gr_rt_wit_macst_pre;
+static u32 gsp_phys_gr_rt_wit_off_pre;
+
+static void gsp_phys_gr_bar1_fp(u64 fb, u32 len, u32 *nz_out, u64 *hash_out,
+				u32 *nzw_out, u32 *fnz_out)
+{
+	u8 *buf;
+	u32 off = 0, nz = 0, nzw = 0, fnz = 0;
+	u64 h = 0xcbf29ce484222325ULL;
+
+	*nz_out = 0;
+	*hash_out = 0;
+	*nzw_out = 0;
+	*fnz_out = 0;
+	buf = kmalloc(16384, GFP_KERNEL);
+	if (!buf)
+		return;
+	while (off < len) {
+		u32 i, n = min_t(u32, 16384u, len - off);
+		int got = gsp_sema_service_vidmem_read(fb + off, buf, n);
+
+		if (got <= 0)
+			break;
+		n = (u32)got;
+		for (i = 0; i < n; i++)
+			h = (h ^ buf[i]) * 0x100000001b3ULL;
+		for (i = 0; i + 3u < n; i += 4u) {
+			u32 v;
+
+			memcpy(&v, buf + i, 4);
+			if (v) {
+				nzw++;
+				if (!fnz)
+					fnz = off + i;
+			}
+		}
+		for (i = 0; i < n; i++)
+			if (buf[i])
+				nz++;
+		off += n;
+	}
+	kfree(buf);
+	*nz_out = nz;
+	*hash_out = h;
+	*nzw_out = nzw;
+	*fnz_out = fnz;
+}
+
+static void gsp_phys_gr_rt_wit_capture(const u32 *w, u32 n,
+				       const struct gsp_phys_gr_submit *req);
+
+/*
+ * r163 RT-WIT GATE: fingerprint only draw-bearing windows.
+ *
+ * r162c spent the 16-launch fingerprint budget on the pre-game X/DDX setup
+ * launches (they bind the same A080 screen alias), so the in-game world
+ * windows were never watched once the game started. The world draw is an
+ * MME macro call: NVC597_CALL_MME_MACRO(48) runs (ONEINC m=0x3980) whose
+ * CALL_MME_DATA(48) word names a byte offset into the client's MME
+ * instruction image (0xdc0/0xdc4/0xdc8/0x156c/0x15bc/0x187c). The X/DDX
+ * setup carries only the 0x130c offset, so this predicate separates the
+ * lanes exactly. A window carrying a BEGIN/vertex/index method
+ * (0x1618/0xd74/0xd78/0x17c8/0x17dc) is draw-bearing too.
+ *
+ * Returns true for a draw-bearing window and stores the first world macro
+ * offset found in *off_out (0 when the window matched by method marker).
+ */
+static bool gsp_phys_gr_win_world_draw(const u32 *w, u32 n, u32 *off_out)
+{
+	static const u32 world_offs[] = {
+		0x0dc0u, 0x0dc4u, 0x0dc8u, 0x156cu, 0x15bcu, 0x187cu,
+	};
+	bool marker = false;
+	u32 r = 0, found = 0;
+
+	if (off_out)
+		*off_out = 0;
+	while (r < n) {
+		u32 h = w[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0x1fffu;
+		u32 m0 = (h & 0x1fffu) << 2;
+		u32 span = 1u, k;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if (op == 4u) {
+			if (m0 == 0x1618u || m0 == 0xd74u || m0 == 0xd78u ||
+			    m0 == 0x17c8u || m0 == 0x17dcu)
+				marker = true;
+		} else if (op == 1u || op == 3u || op == 5u) {
+			/* span includes the run header; data is k < span-1. */
+			for (k = 0; k + 1u < span; k++) {
+				u32 m;
+
+				if (k == 0u)
+					m = m0;
+				else if (op == 3u)
+					m = m0;
+				else if (op == 5u)
+					m = m0 + 4u;
+				else
+					m = m0 + 4u * k;
+				if (m == 0x1618u || m == 0xd74u ||
+				    m == 0xd78u || m == 0x17c8u ||
+				    m == 0x17dcu)
+					marker = true;
+				if (m == 0x3984u && !found) {
+					u32 v = w[r + 1u + k], oi;
+
+					for (oi = 0;
+					     oi < ARRAY_SIZE(world_offs);
+					     oi++) {
+						if (v == world_offs[oi]) {
+							found = v;
+							break;
+						}
+					}
+				}
+			}
+		}
+		r += span;
+	}
+	if (off_out)
+		*off_out = found;
+	return marker || found;
+}
+
+static void gsp_phys_gr_rt_wit_capture(const u32 *w, u32 n,
+				       const struct gsp_phys_gr_submit *req)
+{
+	u64 ta = 0, tn = 0, t = 0;
+	u32 r, wq = 0, hq = 0, fq = 0, bpp, len, nz, nzw, fnz;
+	u64 fb, h;
+
+	if (!READ_ONCE(gsp_phys_gr_rt_wit) || !w || !n)
+		return;
+	if (gsp_phys_gr_rt_wit_n >= 16u)
+		return;
+	if (!gsp_phys_gr_win_world_draw(w, n, &gsp_phys_gr_rt_wit_off_pre))
+		return;
+	if (!gsp_phys_gr_surf_alias_for_target(0x121000000ULL,
+					       &ta, &tn) ||
+	    !ta || !tn)
+		return;
+	for (r = 0; r < n;) {
+		u32 hd = w[r];
+		u32 op = (hd >> 29) & 7u;
+		u32 cnt = (hd >> 16) & 0x1fffu;
+		u32 m0 = (hd & 0x1fffu) << 2;
+		u32 span = 1u, i;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if (op == 1u && span >= 3u) {
+			for (i = 0; i < span - 1u; i++) {
+				u32 m = m0 + 4u * i;
+				u32 di = r + 1u + i, rem = cnt - i;
+
+				if (m != 0x800u && m != 0x840u)
+					continue;
+				if (di + 1u >= n)
+					continue;
+				if (rem >= 6u) {
+					wq = w[di + 2u];
+					hq = w[di + 3u];
+					fq = w[di + 4u];
+				} else if (rem == 2u &&
+					   r + span + 5u <= n) {
+					u32 nh = w[r + span];
+					u32 nop = (nh >> 29) & 7u;
+					u32 ncnt = (nh >> 16) & 0x1fffu;
+					u32 naddr = (nh & 0x1fffu) << 2;
+
+					if (nop == 1u && naddr == m + 8u &&
+					    ncnt >= 4u &&
+					    r + span + 1u + ncnt <= n) {
+						wq = w[r + span + 1u];
+						hq = w[r + span + 2u];
+						fq = w[r + span + 3u];
+					}
+				}
+				if (!wq || !hq || wq > 8192u || hq > 8192u ||
+				    !(fq == 0xe6u || fq == 0xd5u ||
+				      fq == 0xcau))
+					continue;
+				t = ((u64)(w[di] & 0xffu) << 32) |
+				    (u64)(w[di + 1u] & 0xfffffffcu);
+				if ((t >= ta && t < ta + (tn << 12)) ||
+				    t == 0x121000000ULL)
+					goto found;
+			}
+		}
+		r += span;
+	}
+	return;
+found:
+	fb = 0x200000ULL + (t == 0x121000000ULL ?
+			    0ULL : (t - ta));
+	bpp = (fq == 0xcau) ? 8u : 4u;
+	len = wq * hq * bpp;
+	if (len > 0x870000u - (u32)(fb - 0x200000ULL))
+		len = 0x870000u - (u32)(fb - 0x200000ULL);
+	if (len < 4096u)
+		len = 4096u;
+	gsp_phys_gr_bar1_fp(fb, len, &nz, &h, &nzw, &fnz);
+	gsp_phys_gr_rt_wit_fb = fb;
+	gsp_phys_gr_rt_wit_len = len;
+	gsp_phys_gr_rt_wit_pre_nz = nz;
+	gsp_phys_gr_rt_wit_pre_nzw = nzw;
+	gsp_phys_gr_rt_wit_pre_fnz = fnz;
+	gsp_phys_gr_rt_wit_pre_hash = h;
+	gsp_phys_gr_rt_wit_macst_pre = 0;
+	{
+		void __iomem *mbar0 = gsp_phys_gpu_bar0();
+
+		if (mbar0)
+			gsp_phys_gr_rt_wit_macst_pre =
+				ioread32(mbar0 + 0x004044b4u);
+	}
+	gsp_phys_gr_rt_wit_active = 1;
+	pr_info("vgsp-gr: RT-WIT pre push=0x%llx t=0x%llx fb=0x%llx %ux%u fmt=0x%x bytes=%u nz=%u nzw=%u fnz=%u hash=%016llx h=0x%x world=0x%x xlat=%u macst=%08x(pc=%u mac=0x%x run=%u)\n",
+		req ? (unsigned long long)req->push_va : 0ULL,
+		(unsigned long long)t, (unsigned long long)fb,
+		wq, hq, fq, len, nz, nzw, fnz,
+		(unsigned long long)h, req ? req->h_object : 0u,
+		gsp_phys_gr_rt_wit_off_pre,
+		READ_ONCE(gsp_phys_rmcall_gr_mme_xlat) ? 1u : 0u,
+		gsp_phys_gr_rt_wit_macst_pre,
+		gsp_phys_gr_rt_wit_macst_pre & 0xfffu,
+		(gsp_phys_gr_rt_wit_macst_pre >> 12) & 0xffu,
+		(gsp_phys_gr_rt_wit_macst_pre >> 20) & 1u);
+	/*
+	 * r164 WORLD-IMG: name the resident image behind the window's
+	 * CALL_MME_MACRO(48) runs (SET_PER_PASS; its SA entry 0x337 is
+	 * client-covered and equal to the golden body) and count how many
+	 * 0x3980 runs the window carries. Read-only, bounded to the RT-WIT
+	 * budget; distinguishes "macro missing/held" from "macro ran but
+	 * the real method is state, not a draw".
+	 */
+	{
+		static u32 img_log;
+		u32 sa_ent[64];
+		u64 sa_mask = gsp_sema_mme_sa_get(sa_ent, 64);
+		u32 s48 = (sa_mask & (1ULL << 48)) ? sa_ent[48] : 0xffffffffu;
+		u32 s49 = (sa_mask & (1ULL << 49)) ? sa_ent[49] : 0xffffffffu;
+		u32 g0 = 0, g1 = 0, g2 = 0, runs = 0, rr = 0;
+
+		if (s48 != 0xffffffffu && s48 * 3u + 2u <
+		    ARRAY_SIZE(gsp_phys_gr_mme_ir_pack)) {
+			g0 = gsp_phys_gr_mme_ir_pack[s48 * 3u];
+			g1 = gsp_phys_gr_mme_ir_pack[s48 * 3u + 1u];
+			g2 = gsp_phys_gr_mme_ir_pack[s48 * 3u + 2u];
+		}
+		while (rr < n) {
+			u32 hh = w[rr];
+			u32 oop = (hh >> 29) & 7u;
+			u32 ccnt = (hh >> 16) & 0x1fffu;
+			u32 mm = (hh & 0xfffu) << 2;
+			u32 sspan = 1u;
+
+			if ((oop == 1u || oop == 3u || oop == 5u) && ccnt &&
+			    rr + 1u + ccnt <= n)
+				sspan = 1u + ccnt;
+			if ((oop == 4u && mm == 0x3980u) ||
+			    ((oop == 1u || oop == 3u || oop == 5u) &&
+			     mm == 0x3980u))
+				runs++;
+			rr += sspan;
+		}
+		if (img_log < 16u) {
+			img_log++;
+			pr_info("vgsp-gr: MME-WORLD-IMG h=0x%x push=0x%llx off=0x%x runs3980=%u sa48=0x%x cov48=%u img48=%08x,%08x,%08x sa49=0x%x cov49=%u xlat_pp=%u\n",
+				req ? req->h_object : 0u,
+				(unsigned long long)(req ? req->push_va : 0u),
+				gsp_phys_gr_rt_wit_off_pre, runs,
+				s48,
+				s48 != 0xffffffffu ?
+					(u32)gsp_sema_mme_ir_covered(s48) : 0u,
+				g0, g1, g2, s49,
+				s49 != 0xffffffffu ?
+					(u32)gsp_sema_mme_ir_covered(s49) : 0u,
+				READ_ONCE(gsp_phys_rmcall_gr_mme_xlat_perpass) ?
+					1u : 0u);
+		}
+	}
+}
+
+static void gsp_phys_gr_rt_wit_report(const char *when, u64 push_va)
+{
+	u32 nz, nzw, fnz, macst = 0, esr = 0, info = 0;
+	u64 h;
+	void __iomem *mbar0;
+
+	if (!gsp_phys_gr_rt_wit_active)
+		return;
+	gsp_phys_gr_bar1_fp(gsp_phys_gr_rt_wit_fb, gsp_phys_gr_rt_wit_len,
+			    &nz, &h, &nzw, &fnz);
+	/*
+	 * r163 MME-DRAW-WIT: the macro status and fault registers are the
+	 * only safe way to see whether the window's CALL_MME_MACRO(48)
+	 * runs reached the engine with the client image (macst MACRO
+	 * names the slot that ran last; ESR/INFO name a macro fetch
+	 * fault). Read-only; the IRAM debug port is not touched here.
+	 */
+	mbar0 = gsp_phys_gpu_bar0();
+	if (mbar0) {
+		macst = ioread32(mbar0 + 0x004044b4u);
+		esr = ioread32(mbar0 + 0x00404490u);
+		info = ioread32(mbar0 + 0x00404494u);
+	}
+	pr_info("vgsp-gr: RT-WIT %s push=0x%llx fb=0x%llx bytes=%u nz_pre=%u nz_post=%u nzw_pre=%u nzw_post=%u fnz_pre=%u fnz_post=%u hash_pre=%016llx hash_post=%016llx changed=%u world=0x%x xlat=%u macst_pre=%08x macst_post=%08x(pc=%u mac=0x%x run=%u) esr=%08x info=%08x(pc=%u mac=0x%x)\n",
+		when, (unsigned long long)push_va,
+		(unsigned long long)gsp_phys_gr_rt_wit_fb,
+		gsp_phys_gr_rt_wit_len,
+		gsp_phys_gr_rt_wit_pre_nz, nz,
+		gsp_phys_gr_rt_wit_pre_nzw, nzw,
+		gsp_phys_gr_rt_wit_pre_fnz, fnz,
+		(unsigned long long)gsp_phys_gr_rt_wit_pre_hash,
+		(unsigned long long)h,
+		(gsp_phys_gr_rt_wit_pre_hash != h) ? 1u : 0u,
+		gsp_phys_gr_rt_wit_off_pre,
+		READ_ONCE(gsp_phys_rmcall_gr_mme_xlat) ? 1u : 0u,
+		gsp_phys_gr_rt_wit_macst_pre, macst,
+		macst & 0xfffu, (macst >> 12) & 0xffu,
+		(macst >> 20) & 1u,
+		esr, info, info & 0xfffu, (info >> 12) & 0xffu);
+	gsp_phys_gr_rt_wit_active = 0;
+	gsp_phys_gr_rt_wit_n++;
+}
+
+/*
+ * r128 GEOM-GATE: the tracked entry behind a bind target. A target is
+ * either the surface VA itself or an address already inside an alias
+ * range (the emitted window normally carries the alias after the patch
+ * pass). Returns NULL when the target is untracked; the caller then has
+ * only the fallback alias to validate against.
+ */
+static const struct gsp_phys_gr_surf_keep *
+gsp_phys_gr_surf_find_for_target(u64 t)
+{
+	u32 i, n = READ_ONCE(gsp_phys_gr_surf_n);
+
+	for (i = 0; i < n && i < ARRAY_SIZE(gsp_phys_gr_surf); i++) {
+		const struct gsp_phys_gr_surf_keep *s = &gsp_phys_gr_surf[i];
+
+		if (!s->alias || !s->npages)
+			continue;
+		if (t >= s->alias && t < s->alias + ((u64)s->npages << 12))
+			return s;
+		if (s->va == t)
+			return s;
+	}
+	return NULL;
+}
+
+/*
+ * r168: writable twin of gsp_phys_gr_surf_find_for_target for the identity
+ * bookkeeping (bind counter, record keys). Called with gsp_phys_rm_lock held.
+ */
+static struct gsp_phys_gr_surf_keep *gsp_phys_gr_surf_find_mut(u64 t)
+{
+	u32 i, n = READ_ONCE(gsp_phys_gr_surf_n);
+
+	for (i = 0; i < n && i < ARRAY_SIZE(gsp_phys_gr_surf); i++) {
+		struct gsp_phys_gr_surf_keep *s = &gsp_phys_gr_surf[i];
+
+		if (!s->alias || !s->npages)
+			continue;
+		if (t >= s->alias && t < s->alias + ((u64)s->npages << 12))
+			return s;
+		if (s->va == t)
+			return s;
+	}
+	return NULL;
+}
+
+static bool gsp_phys_gr_geom_bind_read(const u32 *win, u32 n, u32 off,
+				       u64 *va, u32 *w, u32 *h, u32 *fmt,
+				       u32 *td, u32 *apitch, u32 *mem);
+
+/*
+ * r168: block-linear footprint of a colour target, in pages.
+ *
+ * SET_COLOR_TARGET_MEMORY selects the layout: BLOCK_WIDTH [3:0] (log2
+ * GOBs, must be one GOB for a 2D target), BLOCK_HEIGHT [7:4] (log2 GOBs),
+ * BLOCK_DEPTH [11:8], LAYOUT [12] (1 = pitch). A GOB is 64 bytes x 8 rows,
+ * blocks are one GOB wide and stacked in rows, so the surface occupies
+ * ROUNDUP(w * bpp, 64) x ROUNDUP(h, 8 << block_height) bytes - more than
+ * w * h * bpp whenever the height is not a block multiple. Measured binds
+ * (mem 0x40 = 16-GOB blocks): 80x191 fmt 0xe6 spans 20 pages (15 declared),
+ * 1280x720 fmt 0xca spans 1920 pages (1800 declared). The engine's raster
+ * walk stores into that whole span, so the rows of the last block row live
+ * past the declared page count. Returns 0 for a pitch target, a multi-GOB
+ * block width/depth, an array or an implausible block height (callers keep
+ * the declared footprint). An absent MEMORY word decodes as 0 and is
+ * treated the same way.
+ */
+static u64 gsp_phys_gr_bl_pages(u32 w, u32 h, u32 fmt, u32 mem, u32 td)
+{
+	u64 rowb, rows, bh;
+
+	if (!w || !h || w > 8192u || h > 8192u || td > 1u || !mem)
+		return 0;
+	if ((mem & 0x1000u) || (mem & 0xfu) || ((mem >> 8) & 0xfu))
+		return 0;
+	bh = (mem >> 4) & 0xfu;
+	if (bh > 5u)
+		return 0;
+	rowb = ALIGN((u64)w * (fmt == 0xcau ? 8u : 4u), 64ULL);
+	rows = ALIGN((u64)h, 8ULL << bh);
+	return (rowb * rows + GSP_PHYS_PAGE_SIZE - 1) >> 12;
+}
+
+/* r168: decode one programmed surface-alias PTE (defined after the dummy). */
+static bool gsp_phys_gr_alias_pte_hpa(u64 ava, u64 *hpa_out, bool *dummy_out);
+
+/*
+ * r166 Phase F: sentinel/any-change witness (see the forward-decl comment).
+ *
+ * The client world block clears RT0 TO BLACK (SET_COLOR_CLEAR_VALUE 0xd80 =
+ * black, CLEAR_SURFACE 0x19d0 mask 0x3c). A nonzero-byte witness reports
+ * changed=0 for that legitimate store, and even a full-content hash is blind
+ * when the target was already black. The sentinel host-fills the bound target
+ * with a known position-dependent non-black pattern BEFORE the launch, then
+ * at retire counts the bytes that differ from the pattern:
+ *   delta == 0            -> NO-STORE   (client stored nothing)
+ *   delta > 0, nz == 0    -> BLACK-STORE (client black clear/store executed)
+ *   delta > 0, nz > 0     -> STORE      (client stored non-black content)
+ * The existing RT-WIT nonzero/hash witness stays as the secondary signal.
+ * Diagnostic-only: gated by sema_gl_rt_sentinel (default 0), bounded per boot.
+ * Assumes sema_gl_clear_probe=0 (a host magenta clear would itself be a store).
+ */
+static int gsp_phys_gr_rt_sentinel;
+module_param_named(sema_gl_rt_sentinel, gsp_phys_gr_rt_sentinel, int, 0644);
+MODULE_PARM_DESC(sema_gl_rt_sentinel,
+	"Sentinel-fill the bound RT0 display target and tracked 0xca scene FBO before a draw/clear-bearing launch and count bytes differing from the pattern at retire (default 0; any-change witness)");
+
+/*
+ * r168 SENTINEL COVERAGE. The r167b cycle produced no kind2 (tracked
+ * guest-RAM colour target) record at all, for two different reasons:
+ *  - the glburn clear push's only build was an MME load-only carrier: its
+ *    89-word window (RT0 0x800/0x808 bind + 0xd80 + 0x19d0) was dropped,
+ *    the emitted region was empty and the capture never ran. That case is
+ *    now named by SENTINEL-SKIP (no store can be observed for a window the
+ *    engine never received);
+ *  - every GZDoom window that bound the tracked 1280x720 fmt 0xca scene
+ *    FBO had its CALL_MME_MACRO runs held, so it carried neither a draw
+ *    marker nor a clear and failed the window predicate.
+ * With sema_gl_rt_sentinel_k2any=1 a kind2 target is armed on every emitted
+ * window that binds it; the record carries draw=/clear= so a NO-STORE on a
+ * window without either reads as "nothing executable reached the target".
+ * kind1 (the BAR1 display alias) keeps the draw/clear predicate unchanged.
+ */
+static bool gsp_phys_gr_rt_sentinel_k2any = true;
+module_param_named(sema_gl_rt_sentinel_k2any, gsp_phys_gr_rt_sentinel_k2any,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_rt_sentinel_k2any,
+	"Arm the kind2 (tracked guest-RAM colour target) sentinel on any emitted window that binds the target, not only draw/clear-bearing windows (default 1; only active with sema_gl_rt_sentinel)");
+
+/*
+ * r168: a kind2 fill writes guest-visible pages (the client's own back
+ * buffer / FBO). A pattern the engine does not overwrite would otherwise be
+ * read back by the client as a patterned non-black frame. The pages are
+ * copied before the fill and, after the verdict, every byte that still holds
+ * the pattern gets its pre-fill value back (engine stores are kept), so the
+ * witness cannot manufacture frame content. Default 1.
+ */
+static bool gsp_phys_gr_rt_sentinel_restore = true;
+module_param_named(sema_gl_rt_sentinel_restore,
+		   gsp_phys_gr_rt_sentinel_restore, bool, 0644);
+MODULE_PARM_DESC(sema_gl_rt_sentinel_restore,
+	"After the kind2 sentinel verdict restore every byte the engine left holding the pattern to its pre-fill value (default 1)");
+
+#define GSP_PHYS_GR_SENT_MAX		2u
+#define GSP_PHYS_GR_SENT_PAGES_MAX	2048u
+#define GSP_PHYS_GR_SENT_BUDGET		64u
+/* Position-dependent, non-black in every word (high bytes 0xA5). */
+#define GSP_PHYS_GR_SENT_WORD(i)	(0xA5A50000u | ((u32)(i) & 0xffffu))
+#define GSP_PHYS_GR_SENT_BYTE(o)	\
+	((u8)(GSP_PHYS_GR_SENT_WORD((o) >> 2) >> (8u * ((o) & 3u))))
+
+struct gsp_phys_gr_sent_target {
+	u32 kind;	/* 1 = BAR1 emulated VRAM, 2 = guest RAM pages */
+	u64 base;	/* kind1: BAR1 fb offset; kind2: surface guest VA */
+	u64 t;		/* the bind target VA */
+	u32 len;	/* footprint bytes */
+	u32 w, h, fmt;
+	u32 nhpa;
+	/*
+	 * Page source of the first filled page: 0 = captured-surface
+	 * resolver (legacy), 1 = owner-VAS proof (r167), 3 = the programmed
+	 * alias PTE, i.e. exactly the page the engine stores to (r168).
+	 */
+	u32 owner_src;
+	u64 hpa0;	/* r167: first filled engine HPA (verification) */
+	u32 draw, clear;	/* r168: window carried a draw marker / clear */
+	u32 npte;		/* r168: pages taken from the alias PTE */
+	u32 ndummy;		/* r168: pages skipped (zero-page PTE) */
+	u32 ndrift;		/* r168: alias PTE != owner-VAS page (skipped) */
+	u8 *snap;		/* r168: pre-fill copy for the restore */
+	u16 pidx[GSP_PHYS_GR_SENT_PAGES_MAX];	/* r168: surface page index */
+	u64 hpa[GSP_PHYS_GR_SENT_PAGES_MAX];
+};
+static struct gsp_phys_gr_sent_target gsp_phys_gr_sent[GSP_PHYS_GR_SENT_MAX];
+static u32 gsp_phys_gr_sent_nt;
+static u32 gsp_phys_gr_sent_n;
+static u32 gsp_phys_gr_sent_active;
+
+static void gsp_phys_gr_sent_fill(struct gsp_phys_gr_sent_target *s)
+{
+	u32 i;
+
+	if (s->kind == 1u) {
+		u8 *buf = kmalloc(16384, GFP_KERNEL);
+		u32 off = 0;
+
+		if (!buf)
+			return;
+		while (off < s->len) {
+			u32 n = min_t(u32, 16384u, s->len - off), j;
+
+			for (j = 0; j + 4u <= n; j += 4u)
+				put_unaligned_le32(
+					GSP_PHYS_GR_SENT_WORD((off + j) >> 2),
+					buf + j);
+			for (; j < n; j++)
+				buf[j] = (u8)(GSP_PHYS_GR_SENT_WORD(
+					(off + j) >> 2) >> (8u * (j & 3u)));
+			gsp_sema_service_vidmem_write(s->base + off, buf, n);
+			off += n;
+		}
+		kfree(buf);
+	} else {
+		for (i = 0; i < s->nhpa; i++) {
+			u8 *p = (u8 *)__va(s->hpa[i]);
+			u32 pbase = (u32)s->pidx[i] << 12, j;
+			u32 n;
+
+			if (!p || pbase >= s->len)
+				continue;
+			n = min_t(u32, 4096u, s->len - pbase);
+			/* r168: keep the pre-fill bytes for the restore */
+			if (s->snap)
+				memcpy(s->snap + ((size_t)i << 12), p, n);
+			for (j = 0; j + 4u <= n; j += 4u)
+				put_unaligned_le32(
+					GSP_PHYS_GR_SENT_WORD((pbase + j) >> 2),
+					p + j);
+			for (; j < n; j++)
+				p[j] = GSP_PHYS_GR_SENT_BYTE(pbase + j);
+		}
+	}
+}
+
+/* Read back one target and count bytes differing from the sentinel pattern. */
+static void gsp_phys_gr_sent_scan(const struct gsp_phys_gr_sent_target *s,
+				  u32 *delta_out, u32 *nz_out, u64 *hash_out,
+				  u32 *first_out, u32 *last_out)
+{
+	u32 delta = 0, nz = 0, first = 0xffffffffu, last = 0;
+	u64 h = 0xcbf29ce484222325ULL;
+	u32 i;
+
+	*delta_out = 0; *nz_out = 0; *hash_out = 0;
+	*first_out = 0; *last_out = 0;
+	if (s->kind == 1u) {
+		u8 *buf = kmalloc(16384, GFP_KERNEL);
+		u32 off = 0;
+
+		if (!buf)
+			return;
+		while (off < s->len) {
+			u32 n = min_t(u32, 16384u, s->len - off), j;
+			int got = gsp_sema_service_vidmem_read(s->base + off,
+							       buf, n);
+
+			if (got <= 0)
+				break;
+			n = (u32)got;
+			for (j = 0; j < n; j++) {
+				u32 gi = (off + j) >> 2;
+				u8 want = (u8)(GSP_PHYS_GR_SENT_WORD(gi) >>
+					       (8u * ((off + j) & 3u)));
+
+				h = (h ^ buf[j]) * 0x100000001b3ULL;
+				if (buf[j])
+					nz++;
+				if (buf[j] != want) {
+					delta++;
+					if (first == 0xffffffffu)
+						first = off + j;
+					last = off + j;
+				}
+			}
+			off += n;
+		}
+		kfree(buf);
+	} else {
+		for (i = 0; i < s->nhpa; i++) {
+			const u8 *p = (const u8 *)__va(s->hpa[i]);
+			u32 pbase = (u32)s->pidx[i] << 12, j;
+			u32 n;
+
+			if (!p || pbase >= s->len)
+				continue;
+			n = min_t(u32, 4096u, s->len - pbase);
+			for (j = 0; j < n; j++) {
+				u8 want = GSP_PHYS_GR_SENT_BYTE(pbase + j);
+
+				h = (h ^ p[j]) * 0x100000001b3ULL;
+				if (p[j])
+					nz++;
+				if (p[j] != want) {
+					delta++;
+					if (first == 0xffffffffu)
+						first = pbase + j;
+					last = pbase + j;
+				}
+			}
+		}
+	}
+	*delta_out = delta; *nz_out = nz; *hash_out = h;
+	*first_out = (first == 0xffffffffu) ? 0 : first; *last_out = last;
+}
+
+/*
+ * r168: put back every kind2 word the engine left holding the pattern (see
+ * sema_gl_rt_sentinel_restore). The comparison is per 32-bit word: pattern
+ * words always carry 0xA5A5 in their high half, so an engine store of any
+ * real pixel value (a black clear included) never matches, while single
+ * pattern bytes can (the low bytes are zero for small word indices). Words
+ * that differ from the pattern are the engine's own stores and are kept.
+ */
+static void gsp_phys_gr_sent_restore(struct gsp_phys_gr_sent_target *s,
+				     u32 *restored_out, u32 *kept_out)
+{
+	u32 i, restored = 0, kept = 0;
+
+	for (i = 0; s->snap && i < s->nhpa; i++) {
+		u8 *p = (u8 *)__va(s->hpa[i]);
+		const u8 *o = s->snap + ((size_t)i << 12);
+		u32 pbase = (u32)s->pidx[i] << 12, j, n;
+
+		if (!p || pbase >= s->len)
+			continue;
+		n = min_t(u32, 4096u, s->len - pbase);
+		for (j = 0; j + 4u <= n; j += 4u) {
+			if (get_unaligned_le32(p + j) ==
+			    GSP_PHYS_GR_SENT_WORD((pbase + j) >> 2)) {
+				memcpy(p + j, o + j, 4);
+				restored += 4u;
+			} else {
+				kept += 4u;
+			}
+		}
+		for (; j < n; j++) {
+			if (p[j] == GSP_PHYS_GR_SENT_BYTE(pbase + j)) {
+				p[j] = o[j];
+				restored++;
+			} else {
+				kept++;
+			}
+		}
+	}
+	*restored_out = restored;
+	*kept_out = kept;
+}
+
+static void gsp_phys_gr_sentinel_report(const char *when, u64 push_va)
+{
+	u32 i;
+
+	if (!gsp_phys_gr_sent_active)
+		return;
+	for (i = 0; i < gsp_phys_gr_sent_nt; i++) {
+		struct gsp_phys_gr_sent_target *s = &gsp_phys_gr_sent[i];
+		u32 delta, nz, first, last;
+		u64 h;
+		const char *verdict;
+
+		gsp_phys_gr_sent_scan(s, &delta, &nz, &h, &first, &last);
+		verdict = !delta ? "NO-STORE" :
+			  (!nz ? "BLACK-STORE" : "STORE");
+		pr_info("vgsp-gr: SENTINEL %s push=0x%llx kind=%u t=0x%llx base=0x%llx %ux%u fmt=0x%x bytes=%u delta=%u nz=%u hash=%016llx first=0x%x last=0x%x verdict=%s\n",
+			when, (unsigned long long)push_va, s->kind,
+			(unsigned long long)s->t, (unsigned long long)s->base,
+			s->w, s->h, s->fmt, s->len, delta, nz,
+			(unsigned long long)h, first, last, verdict);
+		if (s->kind == 2u && s->snap) {
+			u32 restored = 0, kept = 0;
+
+			gsp_phys_gr_sent_restore(s, &restored, &kept);
+			pr_info("vgsp-gr: SENTINEL-RESTORE %s push=0x%llx kind=2 base=0x%llx pages=%u restored=%u kept=%u (pre-fill bytes put back where the engine did not store)\n",
+				when, (unsigned long long)push_va,
+				(unsigned long long)s->base, s->nhpa,
+				restored, kept);
+		}
+		if (s->snap) {
+			vfree(s->snap);
+			s->snap = NULL;
+		}
+	}
+	gsp_phys_gr_sent_active = 0;
+	gsp_phys_gr_sent_nt = 0;
+}
+
+/* r167: the owner-gate knob is defined below; the sentinel must resolve the
+ * engine's actual write target the same way the alias PTE builder does.
+ */
+static bool gsp_phys_rmcall_gr_surf_owner_gate;
+
+/* r168: bounded receipts for a tracked target the sentinel could not arm. */
+static u32 gsp_phys_gr_sent_skip_log;
+/* r168: push of the armed capture (named by a superseded report). */
+static u64 gsp_phys_gr_sent_push;
+
+static void gsp_phys_gr_sent_skip_note(const struct gsp_phys_gr_submit *req,
+				       const char *why, u64 t,
+				       const struct gsp_phys_gr_surf_keep *sk,
+				       u32 w, u32 h, u32 fmt)
+{
+	if (gsp_phys_gr_sent_skip_log >= 16u)
+		return;
+	gsp_phys_gr_sent_skip_log++;
+	pr_info("vgsp-gr: SENTINEL-SKIP push=0x%llx h=0x%x reason=%s t=0x%llx va=0x%llx alias=0x%llx %ux%u fmt=0x%x (no kind2 record for this colour target on this launch)\n",
+		req ? (unsigned long long)req->push_va : 0ULL,
+		req ? req->h_object : 0u, why, (unsigned long long)t,
+		sk ? (unsigned long long)sk->va : 0ULL,
+		sk ? (unsigned long long)sk->alias : 0ULL, w, h, fmt);
+}
+
+/*
+ * r168: the window of this launch was dropped before emission (MME
+ * load-only carrier or window hold), so no store can reach any colour
+ * target it binds. Name the tracked targets so a missing kind2 record is
+ * attributable (r167b glburn: the clear push's only build was a load-only
+ * carrier). Read-only; walks the raw client window.
+ */
+static void gsp_phys_gr_sentinel_skip_dropped(const u32 *w, u32 n,
+				const struct gsp_phys_gr_submit *req,
+				const char *why)
+{
+	u32 r = 0;
+
+	if (!READ_ONCE(gsp_phys_gr_rt_sentinel) || !w || !n)
+		return;
+	while (r < n && gsp_phys_gr_sent_skip_log < 16u) {
+		u32 hd = w[r], op = (hd >> 29) & 7u;
+		u32 cnt = (hd >> 16) & 0x1fffu;
+		u32 m0 = (hd & 0x1fffu) << 2, span = 1u;
+		u32 bw = 0, bh = 0, bf = 0, td = 0, ap = 0, mem = 0;
+		u64 t = 0;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if (op == 1u && (m0 == 0x800u || m0 == 0x840u) &&
+		    gsp_phys_gr_geom_bind_read(w, n, r, &t, &bw, &bh, &bf,
+					       &td, &ap, &mem)) {
+			const struct gsp_phys_gr_surf_keep *sk =
+				gsp_phys_gr_surf_find_for_target(t);
+			char reason[40];
+
+			if (sk && sk->va != 0x121000000ULL) {
+				scnprintf(reason, sizeof(reason),
+					  "window-dropped(%s)", why);
+				gsp_phys_gr_sent_skip_note(req, reason, t, sk,
+							   bw, bh, bf);
+			}
+		}
+		r += span;
+	}
+}
+
+static void gsp_phys_gr_sentinel_capture(const u32 *w, u32 n,
+				 const struct gsp_phys_gr_submit *req)
+{
+	u64 ta = 0, tn = 0;
+	bool a080_ok, k1_ok, k2_ok;
+	u32 draw, clear;
+	u32 r;
+
+	if (!READ_ONCE(gsp_phys_gr_rt_sentinel) || !w || !n)
+		return;
+	/*
+	 * r168: a previous capture whose launch never reached a report site
+	 * (pre-doorbell refusal or publish deferral) is closed first, so its
+	 * kind2 pattern is restored before anything is filled again.
+	 */
+	if (gsp_phys_gr_sent_active)
+		gsp_phys_gr_sentinel_report("superseded",
+					    gsp_phys_gr_sent_push);
+	if (gsp_phys_gr_sent_n >= GSP_PHYS_GR_SENT_BUDGET) {
+		static u32 budget_log;
+
+		if (!budget_log) {
+			budget_log = 1;
+			gsp_phys_gr_sent_skip_note(req, "budget", 0, NULL, 0,
+						   0, 0);
+		}
+		return;
+	}
+	draw = gsp_phys_gr_win_world_draw(w, n, NULL) ? 1u : 0u;
+	clear = gsp_phys_gr_window_has_clear(w, n) ? 1u : 0u;
+	k1_ok = draw || clear;
+	k2_ok = k1_ok || READ_ONCE(gsp_phys_gr_rt_sentinel_k2any);
+	if (!k2_ok)
+		return;
+	a080_ok = gsp_phys_gr_surf_alias_for_target(0x121000000ULL, &ta, &tn)
+		  && ta && tn;
+	gsp_phys_gr_sent_nt = 0;
+	for (r = 0; r < n && gsp_phys_gr_sent_nt < GSP_PHYS_GR_SENT_MAX;) {
+		u32 hd = w[r];
+		u32 op = (hd >> 29) & 7u;
+		u32 cnt = (hd >> 16) & 0x1fffu;
+		u32 m0 = (hd & 0x1fffu) << 2;
+		u32 span = 1u;
+		u64 t = 0, gva = 0;
+		u32 wq = 0, hq = 0, fq = 0, bpp, len, k;
+		u32 gw = 0, gh = 0, gf = 0, gtd = 0, gap = 0, gmem = 0;
+		struct gsp_phys_gr_sent_target *s;
+		const struct gsp_phys_gr_surf_keep *sk;
+		bool dup = false;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if (op == 1u && m0 == 0x800u) {
+			if (!gsp_phys_gr_rt_bind_read(w, n, r, &t, &wq, &hq,
+						      &fq)) {
+				r += span;
+				continue;
+			}
+		} else if (op == 1u && m0 == 0x840u && cnt >= 6u &&
+			   r + 6u < n) {
+			t = ((u64)(w[r + 1u] & 0xffu) << 32) |
+			    (u64)(w[r + 2u] & 0xfffffffcu);
+			wq = w[r + 3u]; hq = w[r + 4u]; fq = w[r + 5u];
+		} else {
+			r += span;
+			continue;
+		}
+		if (!wq || !hq || wq > 8192u || hq > 8192u ||
+		    !(fq == 0xe6u || fq == 0xd5u || fq == 0xcau)) {
+			r += span;
+			continue;
+		}
+		/* r168: the MEMORY word (block-linear footprint) */
+		(void)gsp_phys_gr_geom_bind_read(w, n, r, &gva, &gw, &gh, &gf,
+						 &gtd, &gap, &gmem);
+		bpp = (fq == 0xcau) ? 8u : 4u;
+		len = wq * hq * bpp;
+		s = &gsp_phys_gr_sent[gsp_phys_gr_sent_nt];
+		memset(s, 0, sizeof(*s));
+		s->t = t; s->w = wq; s->h = hq; s->fmt = fq;
+		s->draw = draw; s->clear = clear;
+		if (a080_ok &&
+		    ((t >= ta && t < ta + (tn << 12)) ||
+		     t == 0x121000000ULL)) {
+			/* kind1 keeps the r166 draw/clear predicate */
+			if (!k1_ok) {
+				r += span;
+				continue;
+			}
+			s->kind = 1u;
+			s->base = 0x200000ULL +
+				  (t == 0x121000000ULL ? 0ULL : (t - ta));
+			if (len > 0x870000u - (u32)(s->base - 0x200000ULL))
+				len = 0x870000u - (u32)(s->base - 0x200000ULL);
+			s->len = len;
+		} else {
+			u64 bl, cover;
+
+			sk = gsp_phys_gr_surf_find_for_target(t);
+			if (!sk || !sk->va || !sk->npages) {
+				r += span;
+				continue;
+			}
+			/*
+			 * r168: the footprint is the block-linear span when
+			 * the bind names one (the last block row lives past
+			 * w*h*bpp), bounded by the PTE run the alias
+			 * actually maps.
+			 */
+			cover = sk->mapped ? sk->mapped : sk->npages;
+			bl = gsp_phys_gr_bl_pages(wq, hq, fq, gmem, gtd);
+			if (bl && (bl << 12) > len)
+				len = (u32)min_t(u64, bl << 12, 0x7fffffffULL);
+			if (len > (u32)min_t(u64, cover, 0x7ffffULL) << 12)
+				len = (u32)min_t(u64, cover, 0x7ffffULL) << 12;
+			if (len > GSP_PHYS_GR_SENT_PAGES_MAX << 12)
+				len = GSP_PHYS_GR_SENT_PAGES_MAX << 12;
+			s->kind = 2u;
+			s->base = sk->va;
+			s->len = len;
+			for (k = 0; k < cover &&
+				     k < GSP_PHYS_GR_SENT_PAGES_MAX &&
+				     (k << 12) < len; k++) {
+				struct gsp_sema_gr_reloc rr;
+				u64 pv = sk->va + ((u64)k << 12);
+				u64 hpa = 0;
+				bool dummy = false;
+				u32 how;
+
+				/*
+				 * r168: watch exactly the page the ENGINE
+				 * stores to - the programmed alias PTE - and
+				 * only when the submitting channel's own VAS
+				 * names the same page: the fill then never
+				 * touches a page the guest does not map at
+				 * this VA (a stale alias over a freed/reused
+				 * page, or a non-owner tail page), and such a
+				 * page is counted as drift instead. A
+				 * zero-page PTE (owner miss / unresolved tail)
+				 * is never filled: that page is shared. With
+				 * no readable PTE the r167 owner proof is the
+				 * fallback; the r166 captured-surface resolver
+				 * is the last resort only with the owner gate
+				 * off.
+				 */
+				if (gsp_phys_gr_alias_pte_hpa(
+					    sk->alias + ((u64)k << 12),
+					    &hpa, &dummy) && hpa) {
+					u64 oh = 0;
+
+					if (dummy) {
+						s->ndummy++;
+						continue;
+					}
+					if (READ_ONCE(gsp_phys_rmcall_gr_surf_owner_gate) &&
+					    req &&
+					    (gsp_sema_gr_surf_owner_prove(
+						     req->h_object, pv, &oh,
+						     NULL) || oh != hpa)) {
+						s->ndrift++;
+						continue;
+					}
+					how = 3u;
+				} else if (READ_ONCE(gsp_phys_rmcall_gr_surf_owner_gate) &&
+					   req &&
+					   !gsp_sema_gr_surf_owner_prove(
+						   req->h_object, pv, &hpa,
+						   NULL) && hpa) {
+					how = 1u;
+				} else if (!READ_ONCE(gsp_phys_rmcall_gr_surf_owner_gate) &&
+					   !gsp_sema_gr_surf_resolve(pv, &rr) &&
+					   rr.hpa && rr.ap == 1u) {
+					hpa = rr.hpa;
+					how = 0u;
+				} else {
+					continue;
+				}
+				if (!pfn_valid((unsigned long)(hpa >> PAGE_SHIFT)))
+					continue;
+				if (!s->nhpa) {
+					s->hpa0 = hpa;
+					s->owner_src = how;
+				}
+				if (how == 3u)
+					s->npte++;
+				s->pidx[s->nhpa] = (u16)k;
+				s->hpa[s->nhpa++] = hpa;
+			}
+			if (!s->nhpa) {
+				char reason[48];
+
+				scnprintf(reason, sizeof(reason),
+					  "no-pages(dummy=%u,drift=%u)",
+					  s->ndummy, s->ndrift);
+				gsp_phys_gr_sent_skip_note(req, reason, t, sk,
+							   wq, hq, fq);
+				r += span;
+				continue;
+			}
+		}
+		for (k = 0; k < gsp_phys_gr_sent_nt; k++)
+			if (gsp_phys_gr_sent[k].kind == s->kind &&
+			    gsp_phys_gr_sent[k].base == s->base)
+				dup = true;
+		if (dup) {
+			r += span;
+			continue;
+		}
+		if (s->kind == 2u && READ_ONCE(gsp_phys_gr_rt_sentinel_restore)) {
+			s->snap = vmalloc((size_t)s->nhpa << 12);
+			if (!s->snap) {
+				/* never leave an unrestorable pattern behind */
+				gsp_phys_gr_sent_skip_note(req, "no-snapshot",
+							   t, NULL, wq, hq,
+							   fq);
+				r += span;
+				continue;
+			}
+		}
+		gsp_phys_gr_sent_fill(s);
+		pr_info("vgsp-gr: SENTINEL-PRE push=0x%llx kind=%u t=0x%llx base=0x%llx %ux%u fmt=0x%x bytes=%u pages=%u owner_src=%u hpa0=0x%llx draw=%u clear=%u pte=%u dummy=%u drift=%u restore=%u (host-filled non-black pattern before the launch)\n",
+			req ? (unsigned long long)req->push_va : 0ULL,
+			s->kind, (unsigned long long)s->t,
+			(unsigned long long)s->base, wq, hq, fq, s->len,
+			s->nhpa, s->owner_src, (unsigned long long)s->hpa0,
+			s->draw, s->clear, s->npte, s->ndummy, s->ndrift,
+			s->snap ? 1u : 0u);
+		gsp_phys_gr_sent_nt++;
+		r += span;
+	}
+	if (gsp_phys_gr_sent_nt) {
+		gsp_phys_gr_sent_active = 1;
+		gsp_phys_gr_sent_n++;
+		gsp_phys_gr_sent_push = req ? req->push_va : 0ULL;
+	}
+}
+
+/*
+ * r168 RT-IDENTITY: which physical page does each party name for a tracked
+ * (non-display) colour target? For the sampled pages of every target an
+ * emitted window binds:
+ *   eng - the programmed alias PTE: the page the engine stores to;
+ *   own - the submitting channel's own VAS walk: the page the guest's GPU
+ *         page tables map at that VA (the alias builder's owner proof);
+ *   srf - gsp_sema_gr_surf_resolve: the captured-bind VAS first, then the
+ *         VA-keyed chain (r167: answers 0x12c928000 for glburn page 0 while
+ *         the owner VAS maps 0x12b74e000);
+ *   rd  - the CE readback copy-source order on this channel's turn (what
+ *         the guest's glReadPixels / present copy is served from);
+ *   pmp - the CE pump operand order (pins, scanned map, newest VAS walk).
+ * verdict: MATCH; MISMATCH = engine page != reader page (stores invisible
+ * to the readback); DRIFT = alias page != live owner page (re-created or
+ * freed target behind a cached alias); SURFDIV = captured-surface resolver
+ * disagrees with the owner; PUMPDIV = pump operand page != engine page.
+ * Sampled pages: 0, middle, last declared, first page past the declaration
+ * and the last block-linear page. One record per (target, alias run, live
+ * owner page 0), bounded per boot (sema_gl_rt_identity). Read-only; also
+ * counts the windows binding each tracked target (CE reader witness).
+ */
+static u32 gsp_phys_gr_rt_identity_budget = 24u;
+module_param_named(sema_gl_rt_identity, gsp_phys_gr_rt_identity_budget, uint,
+		   0644);
+MODULE_PARM_DESC(sema_gl_rt_identity,
+	"Bounded RT-IDENTITY records per boot comparing the engine alias PTE page, the owner-VAS page, the captured-surface resolver page and the CE reader pages of each tracked colour target an emitted window binds (default 24; 0 = off)");
+static u32 gsp_phys_gr_rt_identity_n;
+
+static void gsp_phys_gr_rt_identity_one(struct gsp_phys_gr_surf_keep *s,
+					const struct gsp_phys_gr_submit *req,
+					u32 bw, u32 bh, u32 bf, u32 mem, u32 td,
+					bool emitted)
+{
+	u64 decl = s->npages, mapped = s->mapped ? s->mapped : s->npages;
+	u64 bl = gsp_phys_gr_bl_pages(bw, bh, bf, mem, td);
+	u64 own0 = 0, ks[5];
+	u32 vas = 0, nk = 0, i, j;
+
+	if (gsp_phys_gr_rt_identity_n >=
+	    READ_ONCE(gsp_phys_gr_rt_identity_budget))
+		return;
+	(void)gsp_sema_gr_surf_owner_prove(req->h_object, s->va, &own0, &vas);
+	if (s->id_alias == s->alias && s->id_own0 == own0)
+		return;
+	s->id_alias = s->alias;
+	s->id_own0 = own0;
+	gsp_phys_gr_rt_identity_n++;
+	ks[nk++] = 0;
+	if (decl > 2u)
+		ks[nk++] = decl / 2u;
+	if (decl > 1u)
+		ks[nk++] = decl - 1u;
+	if (decl < mapped)
+		ks[nk++] = decl;
+	if (bl > decl + 1u)
+		ks[nk++] = bl - 1u;
+	pr_info("vgsp-gr: RT-IDENTITY h=0x%x push=0x%llx va=0x%llx %ux%u fmt=0x%x mem=0x%x decl=%llu bl=%llu mapped=%llu alias=0x%llx vas=0x%x binds=%u emitted=%u%s\n",
+		req->h_object, (unsigned long long)req->push_va,
+		(unsigned long long)s->va, bw, bh, bf, mem,
+		(unsigned long long)decl, (unsigned long long)bl,
+		(unsigned long long)mapped, (unsigned long long)s->alias,
+		vas, s->binds, emitted ? 1u : 0u,
+		bl > mapped ? " BL-UNMAPPED (block-linear rows past the alias run)" :
+			      "");
+	for (i = 0; i < nk; i++) {
+		u64 k = ks[i], pv = s->va + (k << 12);
+		u64 eng = 0, own = 0, rd = 0, pmp = 0;
+		u32 rd_src = 0, pmp_src = 0;
+		struct gsp_sema_gr_reloc rr;
+		bool dummy = false, eng_ok;
+		char vbuf[64];
+		u32 vn = 0;
+
+		for (j = 0; j < i; j++)
+			if (ks[j] == k)
+				break;
+		if (j < i)
+			continue;
+		memset(&rr, 0, sizeof(rr));
+		eng_ok = k < mapped &&
+			 gsp_phys_gr_alias_pte_hpa(s->alias + (k << 12), &eng,
+						   &dummy);
+		(void)gsp_sema_gr_surf_owner_prove(req->h_object, pv, &own,
+						   NULL);
+		if (gsp_sema_gr_surf_resolve(pv, &rr))
+			memset(&rr, 0, sizeof(rr));
+		(void)gsp_sema_gr_reader_probe(req->h_object, pv, &rd, &rd_src,
+					       &pmp, &pmp_src);
+		vbuf[0] = '\0';
+		if (!eng_ok)
+			vn += scnprintf(vbuf + vn, sizeof(vbuf) - vn, "NOPTE,");
+		else if (dummy)
+			vn += scnprintf(vbuf + vn, sizeof(vbuf) - vn, "DUMMY,");
+		else {
+			if (rd && rd != eng)
+				vn += scnprintf(vbuf + vn, sizeof(vbuf) - vn,
+						"MISMATCH,");
+			if (own && own != eng)
+				vn += scnprintf(vbuf + vn, sizeof(vbuf) - vn,
+						"DRIFT,");
+			if (pmp && pmp != eng)
+				vn += scnprintf(vbuf + vn, sizeof(vbuf) - vn,
+						"PUMPDIV,");
+		}
+		if (rr.hpa && own && rr.hpa != own)
+			vn += scnprintf(vbuf + vn, sizeof(vbuf) - vn, "SURFDIV,");
+		if (!vn)
+			vn = scnprintf(vbuf, sizeof(vbuf), "MATCH,");
+		vbuf[vn - 1] = '\0';
+		pr_info("vgsp-gr: RT-IDENTITY  k=%llu va=0x%llx eng=0x%llx(%s) own=0x%llx srf=0x%llx/pa0x%llx/ap%u rd=0x%llx(%s) pmp=0x%llx(%s) verdict=%s\n",
+			(unsigned long long)k, (unsigned long long)pv,
+			(unsigned long long)eng,
+			!eng_ok ? "nopte" : (dummy ? "dummy" : "pte"),
+			(unsigned long long)own, (unsigned long long)rr.hpa,
+			(unsigned long long)rr.pa, rr.ap,
+			(unsigned long long)rd,
+			gsp_sema_gr_reader_src_name(rd_src),
+			(unsigned long long)pmp,
+			gsp_sema_gr_reader_src_name(pmp_src), vbuf);
+	}
+}
+
+/*
+ * emitted: the window reaches the engine on this launch (counts a bind);
+ * false for a dropped window (the raw client binds are still compared, so
+ * the identity of a target is reported even when its clear never runs).
+ */
+static void gsp_phys_gr_rt_identity(const u32 *w, u32 n,
+				    const struct gsp_phys_gr_submit *req,
+				    bool emitted)
+{
+	struct gsp_phys_gr_surf_keep *seen[4];
+	u32 nseen = 0, r = 0;
+
+	if (!w || !n || !req)
+		return;
+	while (r < n) {
+		u32 hd = w[r], op = (hd >> 29) & 7u;
+		u32 cnt = (hd >> 16) & 0x1fffu;
+		u32 m0 = (hd & 0x1fffu) << 2, span = 1u, k;
+		u32 bw = 0, bh = 0, bf = 0, td = 0, ap = 0, mem = 0;
+		struct gsp_phys_gr_surf_keep *s;
+		u64 t = 0;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if (op != 1u || (m0 != 0x800u && m0 != 0x840u) ||
+		    !gsp_phys_gr_geom_bind_read(w, n, r, &t, &bw, &bh, &bf,
+						&td, &ap, &mem)) {
+			r += span;
+			continue;
+		}
+		s = gsp_phys_gr_surf_find_mut(t);
+		if (s) {
+			for (k = 0; k < nseen; k++)
+				if (seen[k] == s)
+					break;
+			if (k == nseen) {
+				if (nseen < ARRAY_SIZE(seen))
+					seen[nseen++] = s;
+				if (emitted)
+					s->binds++;
+				if (s->va != 0x121000000ULL &&
+				    READ_ONCE(gsp_phys_gr_rt_identity_budget))
+					gsp_phys_gr_rt_identity_one(s, req, bw,
+								    bh, bf,
+								    mem, td,
+								    emitted);
+			}
+		}
+		r += span;
+	}
+}
+
+/*
+ * r77 engine-write audit (host-only first, see the r76r guest panic).
+ *
+ * Every alias PTE the render-target walk can reach is a write target once
+ * the draw's colour target is bound. The captured vGPU display surface is
+ * the X screen: its FB aperture starts at 0x200000 and the 1920x1080 span
+ * ends below 0xa0e000 (declared pages + pitch padding). The alias builder
+ * resolves each page through the owner-VAS surface resolver, so the audit
+ * compares every resolved FB page against that window and against the
+ * first page's contiguity. A page that disagrees is replaced by the module
+ * zero page (it can no longer accept an engine store) and is counted. The
+ * audit is read-only apart from that replacement; strict rejection is the
+ * default for the campaign.
+ */
+#define GSP_PHYS_GR_A080_FB_LO		0x200000ULL
+#define GSP_PHYS_GR_A080_FB_HI		0xa0e000ULL
+#define GSP_PHYS_GR_A080_SURFACE_VA	0x121000000ULL
+
+/*
+ * r118: find or allocate a tracking slot for a surface VA. Called with
+ * gsp_phys_rm_lock held. An existing entry for the VA is returned (the
+ * caller decides whether to rebuild it); otherwise an empty slot is used
+ * and, when the table is full, the coldest entry that is neither the
+ * captured virtual-display surface nor the A080 screen is evicted. The
+ * eviction only ever drops a *tracking* record: the alias PTEs it built
+ * stay consumed (fetch lines are never reused), so the engine cannot
+ * reach a stale VA through them; a later store to the evicted span is
+ * refused again, which is the fail-closed direction.
+ */
+static struct gsp_phys_gr_surf_keep *
+gsp_phys_gr_surf_slot_locked(u64 va)
+{
+	u32 i, n = READ_ONCE(gsp_phys_gr_surf_n);
+	struct gsp_phys_gr_surf_keep *victim = NULL;
+	u64 cap_va = 0;
+
+	for (i = 0; i < n && i < GSP_PHYS_GR_SURF_MAX; i++) {
+		if (gsp_phys_gr_surf[i].va == va)
+			return &gsp_phys_gr_surf[i];
+	}
+	if (n < GSP_PHYS_GR_SURF_MAX) {
+		memset(&gsp_phys_gr_surf[n], 0, sizeof(gsp_phys_gr_surf[n]));
+		WRITE_ONCE(gsp_phys_gr_surf_n, n + 1u);
+		return &gsp_phys_gr_surf[n];
+	}
+	(void)gsp_sema_surf_va_get(&cap_va, NULL);
+	for (i = 0; i < n && i < GSP_PHYS_GR_SURF_MAX; i++) {
+		struct gsp_phys_gr_surf_keep *s = &gsp_phys_gr_surf[i];
+
+		if (s->va == GSP_PHYS_GR_A080_SURFACE_VA ||
+		    (cap_va && s->va == cap_va))
+			continue;
+		if (!victim || s->seq < victim->seq)
+			victim = s;
+	}
+	if (victim) {
+		pr_info("vgsp-gr: SURFACE evict va=0x%llx seq=%u (table full n=%u) for va=0x%llx\n",
+			victim->va, victim->seq, n, va);
+		memset(victim, 0, sizeof(*victim));
+	}
+	return victim;
+}
+
+static bool gsp_phys_rmcall_gr_surf_write_audit = true;
+module_param_named(sema_gl_surf_write_audit,
+		   gsp_phys_rmcall_gr_surf_write_audit, bool, 0644);
+MODULE_PARM_DESC(sema_gl_surf_write_audit,
+	"Audit every resolved surface-alias page against the captured A080 FB window (0x200000..0xa0e000) and reject out-of-range engine write targets (default 1)");
+static bool gsp_phys_rmcall_gr_surf_write_reject = true;
+module_param_named(sema_gl_surf_write_reject,
+		   gsp_phys_rmcall_gr_surf_write_reject, bool, 0644);
+MODULE_PARM_DESC(sema_gl_surf_write_reject,
+	"Replace an out-of-window surface-alias page with the module zero page instead of mapping it (default 1; 0 = audit only)");
+/*
+ * r136: live owner-VAS proof for the direct surface-alias store path.
+ *
+ * The bounce copy-out has a write guard, but the engine stores through the
+ * surface alias PTEs directly. For every non-display surface page the PTE
+ * must name exactly the page the submitting channel's own VAS maps at that
+ * VA. The VA-keyed general chain is not an owner proof: the r135 boot built
+ * the in-game 1296x847 client FBO (VA 0x1217d8000) entirely from it
+ * (reloc=1104) and the engine's stores corrupted guest memory. A page with
+ * no live owner proof is mapped to the module zero page (fail closed), and
+ * the forecast MCE/Bad-rss class cannot happen through this path. Default 1;
+ * sema_gl_surf_owner_gate=0 restores the pre-r136 chain for an A/B.
+ */
+static bool gsp_phys_rmcall_gr_surf_owner_gate = true;
+module_param_named(sema_gl_surf_owner_gate,
+		   gsp_phys_rmcall_gr_surf_owner_gate, bool, 0644);
+MODULE_PARM_DESC(sema_gl_surf_owner_gate,
+	"Prove every non-display surface-alias page through the submitting channel's own VAS before the engine may store through it; map the zero page on a miss (default 1)");
+
+/*
+ * r168 OWNER TAIL: the owner proof covered only the declared pages
+ * (k < w*h*bpp/4K). The rest of the PTE run - the block-linear tail and the
+ * 32-page slack - was resolved by resolvers that are not the owner: the
+ * captured-surface resolver for trusted builds (it walks the captured
+ * X-screen bind's VAS first; r167b census res=32 on both 1280x720 fmt 0xca
+ * FBOs) and the VA-keyed relocation chain otherwise (reloc=32 on the glburn
+ * 80x191 back buffer). For a client VA the captured-surface resolver names
+ * another process's page (r167b glburn page 0: owner pa 0x12b74e000,
+ * resolver pa 0x12c928000; 0x122558000 resolved to FB 0x558000, inside the
+ * X screen). Block-linear padding guarantees engine stores land in that
+ * tail (the last block row), so those pixels went to pages the client never
+ * reads. Prove the tail through the owner VAS too; a page the owner does not
+ * map is the zero page (fail closed). Non-display surfaces only; the A080
+ * display alias keeps its geometry-derived BAR1 pages. Default 1.
+ */
+static bool gsp_phys_rmcall_gr_surf_owner_tail = true;
+module_param_named(sema_gl_surf_owner_tail,
+		   gsp_phys_rmcall_gr_surf_owner_tail, bool, 0644);
+MODULE_PARM_DESC(sema_gl_surf_owner_tail,
+	"Owner-VAS prove the surface-alias tail (block-linear rows past w*h*bpp and the slack pages) like the declared pages; zero page on a miss (default 1; needs sema_gl_surf_owner_gate)");
+
+/*
+ * r168 BLOCK-LINEAR SPAN: the alias PTE run was sized from w*h*bpp + 32
+ * slack pages, but a block-linear colour target occupies
+ * ROUNDUP(w*bpp,64) x ROUNDUP(h, 8 << block_height) bytes (see
+ * gsp_phys_gr_bl_pages). For 1280x720 fmt 0xca that is 1920 pages against
+ * 1832 mapped: the last 88 pages of the bottom block row fell past the run
+ * (8 unwritten PTEs of the last line, then the NEXT alias's lines - r167b:
+ * 0x4930000 + 115 lines = 0x5060000, the SPH shader-image alias), i.e. the
+ * engine's stores for rows 640..719 at x >= 928 would fault or land in
+ * another surface's pages. Size the run from the
+ * block-linear footprint when the bind names one (pages owner-proven,
+ * zero page on a miss). The tracked declared page count is unchanged.
+ * Non-display surfaces only. Default 1.
+ */
+static bool gsp_phys_rmcall_gr_surf_bl_span = true;
+module_param_named(sema_gl_surf_bl_span, gsp_phys_rmcall_gr_surf_bl_span,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_surf_bl_span,
+	"Size a non-display surface-alias PTE run from the bind's block-linear footprint instead of w*h*bpp so the last block row never reaches the next alias (default 1)");
+/* r168: PTE run length of the last successful alias build (callers record it). */
+static u64 gsp_phys_gr_surf_last_mapped;
+
+struct gsp_phys_gr_surf_audit {
+	u64 va;
+	u64 pa0;
+	u32 npages;
+	u32 checked;
+	u32 bad;
+};
+static struct gsp_phys_gr_surf_audit gsp_phys_gr_surf_au;
+
+/*
+ * r86: 3D-lane store bracket. The A080 audit above only bounds the display
+ * surface alias. A 3D launch's copy-out targets are the launch's data recs;
+ * a rec whose VA is outside the captured surface span and the launch's
+ * program page is not a legal engine target. The r82u/r86 class proved the
+ * cost of leaving that open: an engine store landed in the guest heap and
+ * the client died on a GPU-VA write. Fail closed: skip the write, count it
+ * and log bounded. Default on for the campaign; A/B with 0.
+ */
+static bool gsp_phys_gr_store_bracket = true;
+module_param_named(sema_gr_store_bracket, gsp_phys_gr_store_bracket, bool,
+		   0644);
+MODULE_PARM_DESC(sema_gr_store_bracket,
+	"Bound 3D-lane copy-out targets to the tracked surface span and the launch's program page; refuse engine stores outside (default 1)");
+
+static bool gsp_phys_gr_store_target_bounded(const struct gsp_phys_gr_submit *req,
+					      u64 va)
+{
+	u64 sva = 0;
+	u32 sn = 0;
+	u32 i, n;
+
+	if (!READ_ONCE(gsp_phys_gr_store_bracket))
+		return true;
+	if (va >= GSP_PHYS_GR_A080_SURFACE_VA &&
+	    va < GSP_PHYS_GR_A080_SURFACE_VA +
+		 (GSP_PHYS_GR_A080_FB_HI - GSP_PHYS_GR_A080_FB_LO))
+		return true;
+	if (gsp_sema_surf_va_get(&sva, &sn) && sva && sn &&
+	    va >= sva && va < sva + ((u64)sn << 12))
+		return true;
+	/*
+	 * r117: a 3D window's colour targets are the surfaces the alias
+	 * scan registered (tracked by guest VA and page count, with the
+	 * engine-visible alias built from the same pages). The in-game
+	 * GZDoom draw renders into its own HDR FBOs there, not into the
+	 * display surface, so the r86 bracket refused every legitimate
+	 * copy-out and the client read stale FBO pages (black world).
+	 * Accept the tracked alias spans; anything else stays refused -
+	 * the open bracket reproduced the r82u/r86 guest-heap corruption
+	 * class live in r116 (MCE: Killing gzdoom ... hardware memory
+	 * corruption fault).
+	 */
+	n = READ_ONCE(gsp_phys_gr_surf_n);
+	for (i = 0; i < n && i < ARRAY_SIZE(gsp_phys_gr_surf); i++) {
+		if (!gsp_phys_gr_surf[i].npages)
+			continue;
+		if (va >= gsp_phys_gr_surf[i].va &&
+		    va < gsp_phys_gr_surf[i].va +
+			 (gsp_phys_gr_surf[i].npages << 12))
+			return true;
+	}
+	if (gsp_sema_gr_surf_recs(&sva, &sn) && sva && sn &&
+	    va >= sva && va < sva + ((u64)sn << 12))
+		return true;
+	if (req && req->prog_va &&
+	    (va & ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) ==
+	    (req->prog_va & ~(u64)(GSP_PHYS_PAGE_SIZE - 1)))
+		return true;
+	return false;
+}
 
 /* r14: the CLEAR-PIN needs a live contiguous surface alias to target. */
 static bool gsp_phys_gr_surf_alias_ready(void)
 {
 	return READ_ONCE(gsp_phys_gr_surf_n) != 0u;
+}
+
+/*
+ * vdisp HDR-TARGET (r105): colour-target bytes per pixel.
+ *
+ * The GZDoom OpenGL draw's own colour target is not the 32bpp display
+ * surface: the emitted final bind is `0x800..0x81c target=0x4820000
+ * 1280x720 fmt=0xca` - an RF16_GF16_BF16_AF16 (64-bit) HDR scene FBO.
+ * The alias/RT-audit paths only accepted the 32bpp formats 0xe6/0xd5, so
+ * this bind was never aliased and never audited: the engine stored
+ * through the raw guest VA 0x4820000 (the r82t/r101 guest-RAM corruption
+ * and the r103 draw wedge). Accept the HDR format and size the alias with
+ * its true 8-byte footprint; the same trusted-page builder then maps the
+ * FBO's live pages into the engine-visible scratch run.
+ */
+static u32 gsp_phys_gr_fmt_bpp(u32 fmt)
+{
+	return fmt == 0xca ? 8u : 4u;
 }
 
 /*
@@ -33073,6 +40474,903 @@ static u64 gsp_phys_gr_surf_dummy_dma_locked(void)
 }
 
 /*
+ * r168: decode the surface-alias PTE the builder programmed for one alias
+ * VA - the exact page the engine stores to. Alias VAs live in the scratch-PT
+ * windows (original 16 x 2 MB pool at rmcall_va_guest_pt, the 48-window
+ * extension at VA_GUEST_PT_EXT_BASE); each window's PT page holds one 8-byte
+ * PTE per 4 KB, encoded VALID | aperture | VOL in the low nibble and the
+ * page address >> 12 from bit 8 (gsp_phys_rmcall_pte). Lines are written
+ * once and never rewritten, so this lockless read is stable for any line
+ * the builder has finished. *dummy_out names the module zero page (owner
+ * miss / unresolved tail). False when the VA is outside the pools or the PTE
+ * is not valid.
+ */
+static bool gsp_phys_gr_alias_pte_hpa(u64 ava, u64 *hpa_out, bool *dummy_out)
+{
+	u64 base = boot_stage.rmcall_va_guest_pt, pte, win;
+	const u8 *pt;
+	u32 page, idx;
+
+	*hpa_out = 0;
+	if (dummy_out)
+		*dummy_out = false;
+	if (base && ava >= base &&
+	    ava < base + ((u64)GSP_PHYS_RMCALL_GUEST_PT_PAGES << 21))
+		page = (u32)((ava - base) >> 21);
+	else if (ava >= GSP_PHYS_RMCALL_VA_GUEST_PT_EXT_BASE &&
+		 ava < GSP_PHYS_RMCALL_VA_GUEST_PT_EXT_BASE +
+		       ((u64)GSP_PHYS_RMCALL_GUEST_PT_EXT_PAGES << 21))
+		page = GSP_PHYS_RMCALL_GUEST_PT_PAGES +
+		       (u32)((ava - GSP_PHYS_RMCALL_VA_GUEST_PT_EXT_BASE) >> 21);
+	else
+		return false;
+	win = gsp_phys_rmcall_guest_pt_win_va(page);
+	if (ava < win)
+		return false;
+	idx = (u32)((ava - win) >> 12);
+	if (idx >= GSP_PHYS_PAGE_SIZE / 8u)
+		return false;
+	pt = gsp_phys_rmcall_guest_pt_page_va(page);
+	if (!pt)
+		return false;
+	pte = get_unaligned_le64(pt + (size_t)idx * 8u);
+	if (!(pte & 1ULL))
+		return false;
+	*hpa_out = ((pte >> 8) & 0x3fffffffffULL) << 12;
+	if (dummy_out && gsp_phys_gr_surf_dummy.pages)
+		*dummy_out = *hpa_out ==
+			(u64)gsp_phys_chunk_page_dma(&gsp_phys_gr_surf_dummy, 0);
+	return true;
+}
+
+/*
+ * r168 CE reader witness support (gsp_phys_gpu.h): the engine page behind
+ * one VA of a tracked colour target, the target's base VA and how many
+ * emitted windows have bound it so far. Lockless read of the tracking table
+ * and of the never-rewritten alias PTE lines (sema service thread). Covers
+ * the PTE run the builder wrote (declared + block-linear tail + slack).
+ */
+bool gsp_phys_gr_surf_engine_page(u64 va, u64 *eng_hpa, u64 *surf_va,
+				  u32 *binds, bool *dummy)
+{
+	u32 i, n = READ_ONCE(gsp_phys_gr_surf_n);
+	u64 page = va & ~(u64)(GSP_PHYS_PAGE_SIZE - 1);
+
+	if (eng_hpa)
+		*eng_hpa = 0;
+	if (dummy)
+		*dummy = false;
+	for (i = 0; i < n && i < ARRAY_SIZE(gsp_phys_gr_surf); i++) {
+		const struct gsp_phys_gr_surf_keep *s = &gsp_phys_gr_surf[i];
+		u64 sva = READ_ONCE(s->va), alias = READ_ONCE(s->alias);
+		u64 np = READ_ONCE(s->mapped);
+		u64 h = 0;
+		bool d = false;
+
+		if (!np)
+			np = READ_ONCE(s->npages);
+		if (!sva || !alias || !np || page < sva ||
+		    page >= sva + (np << 12))
+			continue;
+		if (surf_va)
+			*surf_va = sva;
+		if (binds)
+			*binds = READ_ONCE(s->binds);
+		if (gsp_phys_gr_alias_pte_hpa(alias + (page - sva), &h, &d)) {
+			if (eng_hpa)
+				*eng_hpa = h;
+			if (dummy)
+				*dummy = d;
+		}
+		return true;
+	}
+	return false;
+}
+
+/*
+ * r77 RT0/RT1 write-target audit. The final emitted window is walked with
+ * the FIFO grammar; every 0x800/0x840 colour-target bind pair is decoded
+ * and its target VA compared with the captured surface's contiguous alias.
+ * A target outside that alias is a store the surface audit cannot bound
+ * (the raw client VA can name any guest page); when the captured alias is
+ * live the pair is redirected to the alias (page offset preserved for a
+ * captured-surface page, alias base otherwise) so the engine's writes are
+ * constrained to the A080 surface. r97 walks the whole emitted window, not
+ * just the state head, because the draw's colour-target group sits past
+ * the old 128-word cap; geometry validation keeps data words from aliasing
+ * the bind grammar. This runs on the final bytes, after the SURF
+ * prelude/alias preference, and never touches the CALL/data grammar.
+ */
+/*
+ * SESSION 153-CONTINUED-59: colour-target miss counter (declared ahead of the RT audit so an unbounded colour-target store can fail the launch
+ * closed through the same pre-doorbell MISS-ABORT; see the fuller comment
+ * at its reset site).
+ */
+static u32 gsp_phys_rmcall_gr_3d_miss_n;
+/*
+ * r130 MISS-VA witness: the pre-doorbell abort only printed a count, so
+ * the release carrier's two unresolvable operands could not be named
+ * (the RELOC-GAP-STAGE budget is boot-wide and exhausted by the time the
+ * in-game carrier runs). Record the first few distinct missed page VAs
+ * per 3D build and print them with the abort. Diagnostic only.
+ */
+#define GSP_PHYS_GR_MISS_WITNESS 4u
+static u64 gsp_phys_gr_miss_va[GSP_PHYS_GR_MISS_WITNESS];
+static u32 gsp_phys_gr_miss_va_n;
+
+static void gsp_phys_gr_miss_va_note(u64 page)
+{
+	u32 i, n = READ_ONCE(gsp_phys_gr_miss_va_n);
+
+	page &= ~(u64)(GSP_PHYS_PAGE_SIZE - 1);
+	for (i = 0; i < n && i < GSP_PHYS_GR_MISS_WITNESS; i++)
+		if (gsp_phys_gr_miss_va[i] == page)
+			return;
+	if (n >= GSP_PHYS_GR_MISS_WITNESS)
+		return;
+	gsp_phys_gr_miss_va[n] = page;
+	WRITE_ONCE(gsp_phys_gr_miss_va_n, n + 1u);
+}
+
+/*
+ * r128 GEOM-GATE: bound the ENGINE's colour-target store, not only the
+ * bounce copy-out.
+ *
+ * The r127 guest cycle proved the remaining wild-write class reaches guest
+ * kernel memory: a calls-bearing window aliases a colour-target offset pair
+ * (0x800/0x840) but its width/height/format group does not execute before
+ * the held CALL (dropped run, tail cut, or a bind that never carried one),
+ * so the engine keeps the PREVIOUS surface's width/format - the 1920-pitch
+ * 32bpp screen state - while storing through the 1280x720 64bpp FBO alias.
+ * The alias only covers the declared footprint, so the raster walk runs
+ * past the tracked span into pages the guest has since returned to the
+ * slab allocator.
+ *
+ * The gate walks the same FIFO grammar as the RT audit and, for every
+ * 0x800/0x840 bind that executes before the first CALL (0x3800..0x39fc):
+ *   1. requires a decodable w/h/fmt (same-run 0x800..0x805 or the adjacent
+ *      0x808.. split form) - a naked offset pair is deferred, because its
+ *      true pitch is whatever state the channel carried in;
+ *   2. resolves the tracked surface entry (by alias range or surface VA)
+ *      and requires the bind's true footprint - w * fmt_bpp * h, with an
+ *      array-layer bound when THIRD_DIMENSION/ARRAY_PITCH are present -
+ *      to fit the tracked span (declared pages + the alias slack tail);
+ *   3. for an untracked target (the audit would constrain it to the
+ *      configured display alias) requires the tracked fallback geometry to
+ *      match exactly and the footprint to fit.
+ * A bind that fails any check is counted and the whole launch is deferred
+ * through the existing pre-doorbell MISS-ABORT path (retry next forward,
+ * software completion when the retry episode expires; this gate itself
+ * never fails open). Default on; sema_gl_geom_gate=0 restores legacy
+ * submitted windows for an A/B.
+ */
+static bool gsp_phys_rmcall_gr_geom_gate = true;
+module_param_named(sema_gl_geom_gate, gsp_phys_rmcall_gr_geom_gate, bool,
+		   0644);
+MODULE_PARM_DESC(sema_gl_geom_gate,
+	"Defer a calls-bearing 3D window whose colour-target bind has no decodable geometry or whose footprint overflows the tracked surface span (default 1)");
+static u32 gsp_phys_rmcall_gr_geom_log = 16u;
+module_param_named(sema_gl_geom_log, gsp_phys_rmcall_gr_geom_log, uint, 0644);
+MODULE_PARM_DESC(sema_gl_geom_log,
+	"Bounded RT-GEOM receipts per boot (default 16; 0 = summary only)");
+
+static u64 gsp_phys_gr_geom_gate_n;
+static u32 gsp_phys_gr_geom_gate_log_n;
+static bool gsp_phys_gr_geom_pending;
+static u64 gsp_phys_gr_geom_abort_n;
+static u32 gsp_phys_gr_geom_abort_log_n;
+
+static bool gsp_phys_gr_fmt_supported(u32 fmt)
+{
+	return fmt == 0xe6u || fmt == 0xd5u || fmt == 0xca;
+}
+
+/*
+ * Decode a colour-target bind at win[off]. Shape support matches the audit
+ * and the alias builder: the single-run 0x800/0x840 group carries
+ * [upper, lower, w, h, fmt, mem, (third-dim), (array-pitch)]; the client's
+ * normal split shape is the adjacent 0x800 cnt=2 + 0x808 cnt=4..6 form.
+ * Returns false when the group carries no usable geometry (a naked offset
+ * pair is exactly the class this gate exists to catch).
+ */
+static bool gsp_phys_gr_geom_bind_read(const u32 *win, u32 n, u32 off,
+				       u64 *va, u32 *w, u32 *h, u32 *fmt,
+				       u32 *td, u32 *apitch, u32 *mem)
+{
+	u32 hdr = win[off];
+	u32 op = (hdr >> 29) & 7u;
+	u32 cnt = (hdr >> 16) & 0xfffu;
+	u32 addr = (hdr & 0x1fffu) << 2u;
+	u32 span, hdr2, op2, cnt2, addr2;
+
+	*w = 0;
+	*h = 0;
+	*fmt = 0;
+	*td = 0;
+	*apitch = 0;
+	*mem = 0;
+	if (op != 1u || (addr != 0x800u && addr != 0x840u) || cnt < 2u ||
+	    cnt > 12u || off + 1u + cnt > n)
+		return false;
+	*va = ((u64)(win[off + 1u] & 0xffu) << 32) |
+	      (u64)(win[off + 2u] & 0xfffff000u);
+	if (!*va)
+		return false;
+	if (cnt >= 4u) {
+		*w = win[off + 3u];
+		*h = win[off + 4u];
+		if (cnt >= 5u)
+			*fmt = win[off + 5u];
+		if (cnt >= 6u)
+			*mem = win[off + 6u];
+		if (cnt >= 7u)
+			*td = win[off + 7u];
+		if (cnt >= 8u)
+			*apitch = win[off + 8u];
+		return true;
+	}
+	span = 1u + cnt;
+	hdr2 = win[off + span];
+	op2 = (hdr2 >> 29) & 7u;
+	cnt2 = (hdr2 >> 16) & 0xfffu;
+	addr2 = (hdr2 & 0x1fffu) << 2u;
+	if (op2 != 1u || addr2 != addr + 8u || cnt2 < 4u || cnt2 > 6u ||
+	    off + span + 1u + cnt2 > n)
+		return false;
+	*w = win[off + span + 1u];
+	*h = win[off + span + 2u];
+	*fmt = win[off + span + 3u];
+	*mem = win[off + span + 4u];
+	if (cnt2 >= 5u)
+		*td = win[off + span + 5u];
+	if (cnt2 >= 6u)
+		*apitch = win[off + span + 6u];
+	return true;
+}
+
+static u64 gsp_phys_gr_geom_span(u32 w, u32 h, u32 fmt, u32 td, u32 apitch)
+{
+	u64 bpp = (u64)gsp_phys_gr_fmt_bpp(fmt);
+	u64 rows = h;
+
+	/* ARRAY_PITCH is the row distance between layers; a multi-layer
+	 * bind's last layer ends at (td-1)*apitch + h. */
+	if (td > 1u && apitch > h)
+		rows = (u64)(td - 1u) * (u64)apitch + (u64)h;
+	return (u64)w * bpp * rows;
+}
+
+/*
+ * r128 PERSISTED-TARGET: a calls-bearing window normally binds RT1
+ * (0x840) only and leaves RT0 (0x800) holding whatever the previous
+ * window set. The r127 wild write came through that inherited state: the
+ * pre-CALL clear/state executes against a target whose offset, pitch and
+ * format were never validated on this window. The engine's colour-target
+ * state is per channel and survives between windows, so re-assert a
+ * proven bind at the window head whenever the window does not bind a
+ * selector itself before its first CALL. The re-asserted bind is the last
+ * bind the gate validated for that selector (or, before any has been
+ * seen, the configured display surface), always emitted at the CURRENT
+ * tracked alias with an explicit geometry and memory word.
+ */
+struct gsp_phys_gr_rt_persist {
+	bool valid;
+	u64 va;
+	u64 alias;
+	u64 npages;
+	u32 w;
+	u32 h;
+	u32 fmt;
+	u32 mem;
+};
+/* [0] = 0x800 RT0, [1] = 0x840 RT1 */
+static struct gsp_phys_gr_rt_persist gsp_phys_gr_rt_pstate[2];
+static u64 gsp_phys_gr_surface_hpa_trusted(
+	const struct gsp_phys_gr_submit *req, u64 va);
+static u32 gsp_phys_gr_rt_persist_fix_n;
+static u32 gsp_phys_gr_rt_persist_log_n;
+
+static u32 gsp_phys_gr_rt_sel_slot(u32 m)
+{
+	return m == 0x840u ? 1u : 0u;
+}
+
+static void gsp_phys_gr_rt_persist_record(u32 m, u64 t, u32 w, u32 h,
+					  u32 fmt, u32 mem)
+{
+	const struct gsp_phys_gr_surf_keep *s =
+		gsp_phys_gr_surf_find_for_target(t);
+	struct gsp_phys_gr_rt_persist *p = &gsp_phys_gr_rt_pstate[
+		gsp_phys_gr_rt_sel_slot(m)];
+
+	if (!s)
+		return;
+	p->valid = true;
+	p->va = s->va;
+	p->alias = s->alias;
+	p->npages = s->npages;
+	p->w = w;
+	p->h = h;
+	p->fmt = fmt;
+	p->mem = mem;
+}
+
+/*
+ * Insert one 6-word colour-target bind at win[off], using the currently
+ * tracked alias for the stored surface VA. False when no tracked entry
+ * exists or the stored geometry no longer fits its span.
+ */
+static bool gsp_phys_gr_rt_reassert(u32 *win, u32 *np, u32 off, u32 m,
+				   const struct gsp_phys_gr_submit *req)
+{
+	struct gsp_phys_gr_rt_persist *p = &gsp_phys_gr_rt_pstate[
+		gsp_phys_gr_rt_sel_slot(m)];
+	const struct gsp_phys_gr_surf_keep *s;
+	u64 need, alias, nh;
+	u32 hdr;
+
+	if (!p->valid || !*np)
+		return false;
+	s = gsp_phys_gr_surf_find_for_target(p->va);
+	if (!s)
+		s = gsp_phys_gr_surf_find_for_target(p->alias);
+	if (!s)
+		return false;
+	/*
+	 * Liveness: the alias PTEs were built from the allocation's pages
+	 * at scan time. If the owner VAS now answers a different first
+	 * page (a re-created FBO) or refuses (a freed one), the alias
+	 * points at pages the guest may have returned to the allocator -
+	 * exactly the r127 kernel-slab corruption class. Refuse; the next
+	 * scan that sees the surface's own bind rebuilds the run.
+	 */
+	nh = gsp_phys_gr_surface_hpa_trusted(req, s->va);
+	if (!nh || (s->hpa0 && nh != s->hpa0))
+		return false;
+	alias = s->alias;
+	need = gsp_phys_gr_geom_span(p->w, p->h, p->fmt, 0, 0);
+	if (!p->w || !p->h || !need ||
+	    !gsp_phys_gr_fmt_supported(p->fmt) ||
+	    need > (((u64)s->npages + GSP_PHYS_GR_SURF_SLACK_PAGES) << 12))
+		return false;
+	if (*np + 7u > GSP_PHYS_RMCALL_GR_METHOD_WORDS)
+		return false;
+	memmove(&win[off + 7u], &win[off],
+		(size_t)(*np - off) * sizeof(u32));
+	hdr = 0x20060000u | (m >> 2);
+	win[off + 0u] = hdr;
+	win[off + 1u] = (u32)((alias >> 32) & 0xffu);
+	win[off + 2u] = (u32)alias & 0xfffffffcU;
+	win[off + 3u] = p->w;
+	win[off + 4u] = p->h;
+	win[off + 5u] = p->fmt;
+	win[off + 6u] = p->mem;
+	*np += 7u;
+	return true;
+}
+
+static bool gsp_phys_gr_rt_bound_mask(const u32 *win, u32 n, u32 *first_call)
+{
+	u32 r = 0, mask = 0, fc = n;
+
+	while (r < n) {
+		u32 hdr = win[r];
+		u32 op = (hdr >> 29) & 7u;
+		u32 cnt = (hdr >> 16) & 0xfffu;
+		u32 addr = (hdr & 0x1fffu) << 2u;
+		u32 span = 1u, k;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if (op == 1u || op == 3u || op == 5u) {
+			for (k = 0; k < span; k++) {
+				u32 m;
+
+				if (k && op != 1u && op != 3u)
+					break;
+				m = addr + 4u * k;
+				if (m >= 0x3800u && m <= 0x39fcu) {
+					fc = r;
+					break;
+				}
+			}
+		}
+		if (op == 1u && (addr == 0x800u || addr == 0x840u) &&
+		    r < fc)
+			mask |= addr == 0x840u ? 2u : 1u;
+		if (fc < n)
+			break;
+		r += span;
+	}
+	if (first_call)
+		*first_call = fc;
+	return fc < n ? mask : 0u;
+}
+
+/*
+ * Ensure both colour-target selectors are explicit before the first CALL
+ * of a calls-bearing window. Returns false when a selector has no trusted
+ * state to re-assert (the caller then defers the launch).
+ */
+static bool gsp_phys_gr_rt_persist_fixup(u32 *win, u32 *np,
+					 const struct gsp_phys_gr_submit *req)
+{
+	u32 first_call = 0, mask, need, m;
+	const struct gsp_phys_gr_surf_keep *seed;
+
+	mask = gsp_phys_gr_rt_bound_mask(win, *np, &first_call);
+	if (!first_call || first_call >= *np)
+		return true;	/* not calls-bearing: nothing inherits */
+	need = (~mask) & 3u;
+	if (!need)
+		return true;
+	/*
+	 * Nothing validated yet for a selector: seed it from the tracked
+	 * display surface so a clear cannot run against unknown state.
+	 */
+	seed = NULL;
+	for (m = 0x800u; m <= 0x840u && need; m += 0x40u) {
+		struct gsp_phys_gr_rt_persist *p =
+			&gsp_phys_gr_rt_pstate[gsp_phys_gr_rt_sel_slot(m)];
+
+		if (!(need & (m == 0x840u ? 2u : 1u)) || p->valid)
+			continue;
+		if (!seed) {
+			u64 t = READ_ONCE(gsp_phys_gr_rt0_target);
+
+			if (t)
+				seed = gsp_phys_gr_surf_find_for_target(t);
+		}
+		if (!seed)
+			return false;
+		p->valid = true;
+		p->va = seed->va;
+		p->alias = seed->alias;
+		p->npages = seed->npages;
+		p->w = seed->gw;
+		p->h = seed->gh;
+		p->fmt = seed->gfmt;
+		p->mem = 0x40u;
+	}
+	/* Insert RT1 first then RT0 so the final head order is RT0, RT1. */
+	for (m = 0x840u; m >= 0x800u; m -= 0x40u) {
+		if (!(need & (m == 0x840u ? 2u : 1u)))
+			continue;
+		if (!gsp_phys_gr_rt_reassert(win, np, 0u, m, req))
+			return false;
+	}
+	gsp_phys_gr_rt_persist_fix_n++;
+	if (gsp_phys_gr_rt_persist_log_n < READ_ONCE(gsp_phys_rmcall_gr_geom_log)) {
+		gsp_phys_gr_rt_persist_log_n++;
+		pr_info("vgsp-gr: RT-PERSIST-REASSERT h=0x%x push=0x%llx mask=0x%x need=0x%x window=%u (inherited colour-target state replaced by a tracked bind)\n",
+			req ? req->h_object : 0u,
+			req ? (unsigned long long)req->push_va : 0ULL,
+			mask, need, *np);
+	}
+	return true;
+}
+
+static void gsp_phys_gr_geom_note(u32 bind_off, u64 t, u32 w, u32 h,
+				  u32 fmt, u64 span, u64 alias,
+				  const struct gsp_phys_gr_surf_keep *s,
+				  const char *reason, u64 lim)
+{
+	gsp_phys_gr_geom_gate_n++;
+	gsp_phys_gr_geom_pending = true;
+	if (gsp_phys_gr_geom_gate_log_n < READ_ONCE(gsp_phys_rmcall_gr_geom_log)) {
+		gsp_phys_gr_geom_gate_log_n++;
+		pr_warn("vgsp-gr: RT-GEOM-GATE reason=%s off=%u t=0x%llx %ux%u fmt=0x%x span=0x%llx limit=0x%llx alias=0x%llx pages=%llu tracked=%ux%u/0x%x n=%llu (bind not allowed to reach the engine)\n",
+			reason, bind_off, (unsigned long long)t, w, h, fmt,
+			(unsigned long long)span, (unsigned long long)lim,
+			(unsigned long long)alias,
+			s ? (unsigned long long)s->npages : 0ULL,
+			s ? s->gw : 0u, s ? s->gh : 0u, s ? s->gfmt : 0u,
+			(unsigned long long)gsp_phys_gr_geom_gate_n);
+	}
+}
+
+/*
+ * Walk the window and gate every colour-target bind that executes before
+ * the first CALL. Returns the number of gated binds (0 = window allowed).
+ * Read-only: the RT audit still performs the accepted rewrites.
+ */
+static u32 gsp_phys_gr_rt_geom_validate(const u32 *win, u32 n,
+					const struct gsp_phys_gr_submit *req,
+					const char *where)
+{
+	u64 sva = 0, fb_va;
+	u32 sn = 0, r = 0, first_call = n, gated = 0;
+	u32 fw = 0, fh = 0, ff = 0;
+	bool has_calls;
+	const struct gsp_phys_gr_surf_keep *fb = NULL;
+
+	if (!READ_ONCE(gsp_phys_rmcall_gr_geom_gate) || !win || !n)
+		return 0;
+	/* First CALL run: binds after it do not execute while the CALL is
+	 * held, and a bind before it executes with the state left by the
+	 * previous windows - the inheritance this gate bounds. */
+	while (r < n) {
+		u32 hdr = win[r];
+		u32 op = (hdr >> 29) & 7u;
+		u32 cnt = (hdr >> 16) & 0xfffu;
+		u32 addr = (hdr & 0x1fffu) << 2u;
+		u32 span = 1u, k;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if (op == 1u || op == 3u || op == 5u) {
+			for (k = 0; k < span; k++) {
+				u32 m;
+
+				if (k && op != 1u && op != 3u)
+					break;
+				m = addr + 4u * k;
+				if (m >= 0x3800u && m <= 0x39fcu) {
+					first_call = r;
+					break;
+				}
+			}
+		}
+		if (first_call < n)
+			break;
+		r += span;
+	}
+	/*
+	 * r128: a non-calls window still sets the channel's persistent
+	 * colour-target state (the client's FBO setup pushes do), so learn
+	 * from it; only a calls-bearing window is gated. The fixup re-asserts
+	 * what this pass recorded before the next CLEAR/CALL executes.
+	 */
+	has_calls = first_call < n;
+	(void)gsp_sema_surf_va_get(&sva, &sn);
+	fb_va = READ_ONCE(gsp_phys_gr_rt0_target);
+	if (fb_va) {
+		fb = gsp_phys_gr_surf_find_for_target(fb_va);
+		if (fb) {
+			fw = fb->gw;
+			fh = fb->gh;
+			ff = fb->gfmt;
+		}
+	}
+	r = 0;
+	while (r < n && r <= first_call) {
+		u32 hdr = win[r];
+		u32 op = (hdr >> 29) & 7u;
+		u32 cnt = (hdr >> 16) & 0xfffu;
+		u32 addr = (hdr & 0x1fffu) << 2u;
+		u32 span = 1u;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if (op == 1u && (addr == 0x800u || addr == 0x840u)) {
+			u64 t = 0, span_bytes, lim;
+			u32 w = 0, h = 0, fmt = 0, td = 0, ap = 0, mem = 0;
+			const struct gsp_phys_gr_surf_keep *s;
+
+			if (!gsp_phys_gr_geom_bind_read(win, n, r, &t, &w, &h,
+							&fmt, &td, &ap, &mem)) {
+				u64 rva = 0;
+
+				/*
+				 * A naked offset pair is only dangerous
+				 * when it actually names a surface the
+				 * engine will store through; the address
+				 * words are still readable even though the
+				 * geometry decode failed.
+				 */
+				if (cnt >= 2u && r + 2u < n) {
+					rva = ((u64)(win[r + 1u] & 0xffu) <<
+					       32) |
+					      (u64)(win[r + 2u] &
+						    0xfffff000u);
+				}
+				if (rva && has_calls) {
+					s = gsp_phys_gr_surf_find_for_target(
+						rva);
+					if (s || fb) {
+						gsp_phys_gr_geom_note(
+							r, rva, 0, 0, 0, 0,
+							s ? s->alias :
+							      (fb ? fb->alias :
+								    0),
+							s, "no-geometry", 0);
+						gated++;
+					}
+				}
+			} else if (!gsp_phys_gr_fmt_supported(fmt) || !w ||
+				   !h || w > 8192u || h > 8192u) {
+				if (has_calls) {
+					gsp_phys_gr_geom_note(
+						r, t, w, h, fmt, 0, 0,
+						gsp_phys_gr_surf_find_for_target(
+							t),
+						"bad-geometry", 0);
+					gated++;
+				}
+			} else {
+				span_bytes = gsp_phys_gr_geom_span(w, h, fmt,
+								   td, ap);
+				s = gsp_phys_gr_surf_find_for_target(t);
+				if (s) {
+					lim = ((u64)s->npages +
+					       GSP_PHYS_GR_SURF_SLACK_PAGES)
+					      << 12;
+					if (span_bytes > lim) {
+						if (has_calls) {
+							gsp_phys_gr_geom_note(
+								r, t, w, h, fmt,
+								span_bytes,
+								s->alias, s,
+								"overflow",
+								lim);
+							gated++;
+						}
+					} else {
+						gsp_phys_gr_rt_persist_record(
+							addr,
+							s->va, w, h, fmt,
+							mem);
+					}
+				} else if (fb) {
+					lim = ((u64)fb->npages +
+					       GSP_PHYS_GR_SURF_SLACK_PAGES)
+					      << 12;
+					if ((fw && (fw != w || fh != h ||
+						    ff != fmt)) ||
+					    span_bytes > lim) {
+						if (has_calls) {
+							gsp_phys_gr_geom_note(
+								r, t, w, h, fmt,
+								span_bytes,
+								fb->alias, fb,
+								(fw && (fw != w ||
+									fh != h ||
+									ff != fmt)) ?
+									"fallback-geom" :
+									"overflow-fallback",
+								lim);
+							gated++;
+						}
+					} else {
+						gsp_phys_gr_rt_persist_record(
+							addr, fb->va, w, h,
+							fmt, mem);
+					}
+				} else {
+					if (has_calls) {
+						gsp_phys_gr_geom_note(
+							r, t, w, h, fmt,
+							span_bytes, 0, NULL,
+							"no-base", 0);
+						gated++;
+					}
+				}
+			}
+		}
+		r += span;
+	}
+	if (gated && READ_ONCE(gsp_phys_rmcall_gr_geom_log))
+		pr_info("vgsp-gr: RT-GEOM %s h=0x%x push=0x%llx gated=%u (calls-bearing window deferred before any engine store)\n",
+			where, req ? req->h_object : 0u,
+			req ? (unsigned long long)req->push_va : 0ULL, gated);
+	return gated;
+}
+
+static u32 gsp_phys_rmcall_gr_rt_audit_words = 2048u;
+module_param_named(sema_gl_rt_audit_words, gsp_phys_rmcall_gr_rt_audit_words,
+		   uint, 0644);
+MODULE_PARM_DESC(sema_gl_rt_audit_words,
+	"Words of the emitted 3D window scanned by the colour-target audit (default 2048; 128 restores the legacy head-only scan)");
+static u32 gsp_phys_rmcall_gr_rt_bind_log = 32u;
+module_param_named(sema_gl_rt_bind_log, gsp_phys_rmcall_gr_rt_bind_log,
+		   uint, 0644);
+MODULE_PARM_DESC(sema_gl_rt_bind_log,
+	"Per-launch bounded RT-BIND receipts for every colour-target bind the audit decodes (default 32; 0 = off)");
+static u32 gsp_phys_rmcall_gr_win_dump = 2u;
+module_param_named(sema_gl_win_dump, gsp_phys_rmcall_gr_win_dump, uint, 0644);
+MODULE_PARM_DESC(sema_gl_win_dump,
+	"3D emitted-window dump policy: 0=off, 1=every window, 2=draw-class windows only (default 2; the setup/constant windows are skipped so the 256-window budget reaches the draw)");
+
+static void gsp_phys_gr_rt_audit(u32 *w, u32 n,
+				 const struct gsp_phys_gr_submit *req)
+{
+	u64 sva = 0;
+	u32 sn = 0, r = 0, hits = 0, outside = 0, redir = 0, unbounded = 0;
+	u32 scan_n, bind_logged = 0;
+	u32 bind_budget = READ_ONCE(gsp_phys_rmcall_gr_rt_bind_log);
+
+	/*
+	 * r128: the FINAL emitted bytes (after the SURF/RT0 prepends, the
+	 * clear probe and the MME translation) must also pass the geometry
+	 * gate; the pre-build check sees the client window only. A gate hit
+	 * sets gsp_phys_gr_geom_pending and the submit path refuses the
+	 * launch after the build returns.
+	 */
+	if (w && n)
+		(void)gsp_phys_gr_rt_geom_validate(w, n, req, "final");
+	if (!READ_ONCE(gsp_phys_rmcall_gr_surf_write_audit) || !w || !n)
+		return;
+	/*
+	 * r97: the draw window is far larger than the state head. The
+	 * client's 13k-word draw push carries its colour-target group past
+	 * the old 128-word cap; the head bind seen there is the SURF
+	 * prelude, while the draw rebinds a client FBO later and the store
+	 * leaves the surface. Scan the whole emitted window by default,
+	 * but only treat a decoded 0x800/0x840 run as a bind when its
+	 * geometry is a plausible 32bpp surface (w/h/fmt), so constant and
+	 * SASS data words cannot alias the grammar. IMMD (op 5) payloads
+	 * are never decoded as addresses. sema_gl_rt_audit_words=128
+	 * restores the legacy head-only scan.
+	 */
+	scan_n = READ_ONCE(gsp_phys_rmcall_gr_rt_audit_words);
+	if (!scan_n)
+		scan_n = 128u;
+	if (scan_n > 4096u)
+		scan_n = 4096u;
+	scan_n = min_t(u32, n, scan_n);
+	(void)gsp_sema_surf_va_get(&sva, &sn);
+	while (r < scan_n) {
+		u32 h = w[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0x1fffu;
+		u32 m0 = (h & 0x1fffu) << 2;
+		u32 span = 1u, nk = 0, i;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if (op == 1u && span >= 3u) {
+			nk = span - 1u;
+			for (i = 0; i < nk; i++) {
+				u32 m = m0 + 4u * i;
+				u32 di = r + 1u + i;
+				u32 rem = cnt - i;
+				u32 wq = 0, hq = 0, fq = 0;
+				u32 hp, lp;
+				u64 t, ta = 0, tn = 0;
+				bool known;
+
+				if (m != 0x800u && m != 0x840u)
+					continue;
+				hp = di;
+				lp = hp + 1u;
+				if (lp >= n)
+					continue;
+				if (rem >= 6u) {
+					wq = w[di + 2u];
+					hq = w[di + 3u];
+					fq = w[di + 4u];
+				} else if (rem == 2u && r + span + 5u <= n) {
+					u32 nh = w[r + span];
+					u32 nop = (nh >> 29) & 7u;
+					u32 ncnt = (nh >> 16) & 0x1fffu;
+					u32 naddr = (nh & 0x1fffu) << 2;
+
+					if (nop == 1u && naddr == m + 8u &&
+					    ncnt >= 4u &&
+					    r + span + 1u + ncnt <= n) {
+						wq = w[r + span + 1u];
+						hq = w[r + span + 2u];
+						fq = w[r + span + 3u];
+					}
+				}
+				if (!wq || !hq || wq > 8192u || hq > 8192u ||
+				    !(fq == 0xe6u || fq == 0xd5u ||
+				      fq == 0xca))
+					continue;
+				t = ((u64)(w[hp] & 0xffu) << 32) |
+				    (u64)(w[lp] & 0xfffffffcu);
+				hits++;
+				if (bind_logged < bind_budget) {
+					bind_logged++;
+					pr_info("vgsp-gr: RT-BIND h=0x%x push=0x%llx idx=%u m=0x%x t=0x%llx %ux%u fmt=0x%x\n",
+						req ? req->h_object : 0u,
+						req ? (unsigned long long)req->push_va : 0ULL,
+						r, m,
+						(unsigned long long)t,
+						wq, hq, fq);
+				}
+				/*
+				 * r83a: resolve the alias from the BIND TARGET
+				 * (surface VA or an address inside a known
+				 * alias range), not from the current capture.
+				 * A target already inside an alias is
+				 * constrained and needs no rewrite.
+				 */
+				known = gsp_phys_gr_surf_alias_for_target(t, &ta,
+									  &tn);
+				if (known && t >= ta &&
+				    t < ta + (tn << 12))
+					continue;
+				outside++;
+				if (!known) {
+					/*
+					 * No alias for this target. Constrain
+					 * it to the configured display
+					 * surface's alias (the A080 shadow the
+					 * present path reads); build that
+					 * alias now when the boot never did.
+					 */
+					u64 cva = READ_ONCE(gsp_phys_gr_rt0_target);
+					u32 cw = READ_ONCE(gsp_phys_gr_rt0_w);
+					u32 ch = READ_ONCE(gsp_phys_gr_rt0_h);
+					u32 cf = READ_ONCE(gsp_phys_gr_rt0_fmt);
+
+					(void)gsp_phys_gr_surface_alias_ensure_locked(
+						req, cva, cw, ch, cf);
+					known = gsp_phys_gr_surf_alias_for_target(
+						cva, &ta, &tn);
+				}
+				if (outside <= 8u)
+					pr_warn("vgsp-gr: RT-AUDIT-OUT h=0x%x push=0x%llx m=0x%x t=0x%llx alias=0x%llx pages=%llu known=%u\n",
+						req ? req->h_object : 0u,
+						req ? (unsigned long long)req->push_va : 0ULL,
+						m, (unsigned long long)t,
+						(unsigned long long)ta,
+						(unsigned long long)tn,
+						known ? 1u : 0u);
+				if (known &&
+				    READ_ONCE(gsp_phys_rmcall_gr_surf_write_reject)) {
+					/*
+					 * r97: preserve the target's page
+					 * offset when it names a page of the
+					 * captured surface; a client FBO
+					 * outside that span still falls to
+					 * the alias base (the only engine
+					 * target the audit can bound).
+					 */
+					u64 nt = ta;
+
+					if (sva && sn && t >= sva &&
+					    t < sva + ((u64)sn << 12)) {
+						u64 o = t - sva;
+
+						if (o < (tn << 12))
+							nt = ta + o;
+					}
+					w[hp] = ((u32)(nt >> 32)) & 0xffu;
+					w[lp] = (u32)nt & 0xfffffffcu;
+					redir++;
+					if (redir <= 8u)
+						pr_info("vgsp-gr: RT-AUDIT-ALIAS h=0x%x push=0x%llx m=0x%x target=0x%llx -> 0x%llx (engine store constrained)\n",
+							req ? req->h_object : 0u,
+							req ? (unsigned long long)req->push_va : 0ULL,
+							m,
+							(unsigned long long)t,
+							(unsigned long long)nt);
+				} else {
+					/*
+					 * No surface alias can bound this
+					 * store. Fail closed through the
+					 * existing pre-doorbell MISS-ABORT:
+					 * submitting it would let the engine
+					 * write wherever its stale/shared
+					 * mapping points (the r82u guest
+					 * 0xff000000 corruption class).
+					 */
+					unbounded++;
+					gsp_phys_rmcall_gr_3d_miss_n++;
+					pr_warn("vgsp-gr: RT-AUDIT-UNBOUNDED h=0x%x push=0x%llx m=0x%x t=0x%llx (no surface alias; launch will be refused before the doorbell)\n",
+						req ? req->h_object : 0u,
+						req ? (unsigned long long)req->push_va : 0ULL,
+						m, (unsigned long long)t);
+				}
+			}
+		}
+		r += span;
+	}
+	if (hits)
+		pr_info("vgsp-gr: RT-AUDIT h=0x%x push=0x%llx hits=%u outside=%u redirected=%u unbounded=%u surface=0x%llx\n",
+			req ? req->h_object : 0u,
+			req ? (unsigned long long)req->push_va : 0ULL,
+			hits, outside, redir, unbounded,
+			(unsigned long long)sva);
+}
+
+/*
  * r929 v3 (Path A): relocate one 3D-window address operand to a shadow-pool
  * VA. The guest VAs the 3D methods name (uploads 0x1_214f8f00.., vertex,
  * program, tex pools) are installed in the ladder page tree by the Tier-1
@@ -33093,7 +41391,6 @@ static u64 gsp_phys_gr_surf_dummy_dma_locked(void)
  * engine cannot resolve, which is the r1104/r1105 lane-killing class.
  * sema_gl_miss_abort=0 restores the historical submit-anyway behaviour.
  */
-static u32 gsp_phys_rmcall_gr_3d_miss_n;
 static u64 gsp_phys_rmcall_gr_3d_junk_n;
 static bool gsp_phys_rmcall_gr_miss_abort = true;
 static u64 gsp_phys_gr_miss_abort_n;
@@ -33128,7 +41425,7 @@ static u32 gsp_phys_gr_wit_n;
 /* eng74: surface alias pages (guest VA + HPA) for the GUEST-WIT. The
  * surface alias scan maps the RT once per boot; the launch WIT capture
  * re-notes these pages so an RT store is visible on every launch. */
-#define GSP_PHYS_GR_SURF_WIT_MAX 2048u
+#define GSP_PHYS_GR_SURF_WIT_MAX 4096u
 static u64 gsp_phys_gr_surf_wit_va[GSP_PHYS_GR_SURF_WIT_MAX];
 static u64 gsp_phys_gr_surf_wit_pa[GSP_PHYS_GR_SURF_WIT_MAX];
 static u32 gsp_phys_gr_surf_wit_n;
@@ -33335,6 +41632,24 @@ static u32 gsp_phys_gr_wit_report(const char *where)
 				" - quiescent (engine-final writes)"); 
 	}
 	return changed;
+}
+
+/*
+ * r161 (diagnostic, read-only): run the same witness scan on a launch that
+ * timed out. The FE can execute the window and still fail to publish the
+ * release (the chid-4 fault class); without this scan the store evidence
+ * only exists on the retire path, so "the draw stored nothing" was never
+ * distinguishable from "the draw stored but never retired". Bounded to
+ * 8 launches per boot.
+ */
+static void gsp_phys_gr_wit_timeout_report(const char *where)
+{
+	static u32 timeout_wit_n;
+
+	if (timeout_wit_n >= 8u)
+		return;
+	timeout_wit_n++;
+	gsp_phys_gr_wit_report(where);
 }
 
 /*
@@ -33636,56 +41951,78 @@ static void gsp_phys_rmcall_gr_alias_cache_set_locked(u64 hpa, u64 va)
  * vertex, never a fault. Returns the line base VA; caller consumes one
  * shadow slot.
  */
+/*
+ * r147: the in-game VERTEX_STREAM pair names the whole client vertex
+ * buffer (base 0x4540000 / limit 0x8249000 in the r146 capture, a 61 MB
+ * range). The r1494 one-line window only covers 16 pages; a range larger
+ * than 64 KB fell back to the historical per-word pass, which relocated
+ * END and BASE to unrelated shadow lines and produced END < BASE, so the
+ * MME computed a zero/negative size and the VTG received no vertices.
+ * Clamp the mapped range to the configured prefix instead: map up to
+ * sema_gl_vstream_pages of the client buffer into consecutive scratch-PT
+ * lines and rewrite the pair to that contiguous window. The MME size is
+ * then the mapped prefix length (positive), and every vertex the draw
+ * fetches from the prefix resolves. Pages that do not resolve still map
+ * the zero page (a degenerate vertex, never a fault). Larger draws can
+ * A/B sema_gl_vstream_pages (one line = 16 pages / 64 KB).
+ *
+ * The mapping is cached per (base page, first-page HPA, page count): the
+ * in-game stream bind repeats every frame with the same client buffer, so
+ * a per-frame new line would exhaust the monotonic PT pool. A cache hit
+ * returns the identical never-rewritten line; a changed first page (the
+ * guest reallocated the buffer) misses and maps fresh.
+ */
+#define GSP_PHYS_GR_VSTREAM_CACHE 8u
+struct gsp_phys_gr_vstream_cache {
+	u64 base_page;
+	u64 hpa0;
+	u64 lva;
+	u32 npages;
+	u32 valid;
+};
+static struct gsp_phys_gr_vstream_cache
+	gsp_phys_gr_vstream_cache[GSP_PHYS_GR_VSTREAM_CACHE];
+static u32 gsp_phys_gr_vstream_cache_next;
+
+static bool gsp_phys_rmcall_gr_vstream_clamp = true;
+module_param_named(sema_gl_vstream_clamp, gsp_phys_rmcall_gr_vstream_clamp,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_vstream_clamp,
+	"Clamp a VERTEX_STREAM_TURING pair larger than sema_gl_vstream_pages pages to a contiguous mapped prefix instead of the per-word negative-length fallback (default 1)");
+
+static u32 gsp_phys_rmcall_gr_vstream_pages = 64u;
+module_param_named(sema_gl_vstream_pages, gsp_phys_rmcall_gr_vstream_pages,
+		   uint, 0644);
+MODULE_PARM_DESC(sema_gl_vstream_pages,
+	"Pages of the client vertex stream mapped into one contiguous scratch window (default 64 = 256 KB; one 64 KB PT line covers 16 pages)");
+
 static u64 gsp_phys_rmcall_gr_stream_line_locked(
 	const struct gsp_phys_gr_submit *req, u64 base_va, u64 end_va,
-	u32 slot)
+	u32 slot, u64 *mapped_end, u32 *mapped_pages)
 {
 	struct gsp_phys_boot_chunk *sh = &boot_stage.rmcall_gr_shadow;
 	u64 base_page = base_va & ~(u64)(GSP_PHYS_PAGE_SIZE - 1);
-	u64 end_page = (end_va - 1u) & ~(u64)(GSP_PHYS_PAGE_SIZE - 1);
-	u64 hpa[GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES];
-	u64 pte[GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES];
-	u64 fb_off[GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES];
-	bool real[GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES];
-	u64 va0, dummy = 0;
-	u32 npages, i, line, page, line_in_page, dummy_n = 0, vid_n = 0;
+	u32 want_pages = (u32)((((end_va - 1u) &
+				 ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) -
+				base_page) >> 12) + 1u;
+	u32 max_pages = READ_ONCE(gsp_phys_rmcall_gr_vstream_pages);
+	u32 npages, nlines, li, i, line, page, line_in_page;
+	u32 dummy_n = 0, vid_n = 0, ci;
+	u64 va0, dummy = 0, hpa0 = 0, fb0 = 0;
+	bool clamp;
 	u8 *pt;
 	int ret;
 
 	if (end_va <= base_va)
 		return 0;
-	npages = (u32)((end_page - base_page) >> 12) + 1u;
-	if (npages > GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES)
-		return 0;
-	for (i = 0; i < npages; i++) {
-		u64 pa = base_page + ((u64)i << 12);
-
-		real[i] = false;
-		fb_off[i] = 0;
-		/*
-		 * r1497: the active draw's vertex/index page resolves to a
-		 * vidmem page whose emulated shadow is empty. Point the
-		 * fetch line at the real FBMEM page (the guest's own page
-		 * table names the offset) instead of delivering zeros.
-		 */
-		if (gsp_phys_gr_fetch_vid_off_locked(pa, &fb_off[i])) {
-			pte[i] = gsp_phys_rmcall_gr_pte_leaf_vid(fb_off[i]);
-			hpa[i] = 0;
-			real[i] = true;
-			vid_n++;
-			continue;
-		}
-		hpa[i] = gsp_phys_rmcall_gr_stream_page_hpa_locked(req, pa);
-		if (!hpa[i]) {
-			if (!dummy)
-				dummy = gsp_phys_gr_surf_dummy_dma_locked();
-			if (!dummy)
-				return 0;
-			hpa[i] = dummy;
-			dummy_n++;
-		}
-		pte[i] = gsp_phys_rmcall_gr_pte_leaf(hpa[i]);
-	}
+	if (!max_pages)
+		max_pages = 1u;
+	if (max_pages > 1024u)
+		max_pages = 1024u;
+	clamp = want_pages > max_pages;
+	npages = clamp ? max_pages : want_pages;
+	nlines = (npages + GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES - 1u) /
+		 GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES;
 	if (!sh->pages) {
 		ret = gsp_phys_chunk_alloc(boot_stage.pdev, sh,
 					   GSP_PHYS_RMCALL_GR_SHADOW_PAGES);
@@ -33695,52 +42032,154 @@ static u64 gsp_phys_rmcall_gr_stream_line_locked(
 	}
 	if (slot >= sh->pages || !boot_stage.rmcall_va_guest_pt)
 		return 0;
-	line = boot_stage.rmcall_guest_pt_next_line;
-	if (line >= GSP_PHYS_RMCALL_GUEST_PT_TOTAL_LINES)
+	if (gsp_phys_gr_fetch_vid_off_locked(base_page, &fb0))
+		hpa0 = 0x8000000000000000ULL | fb0;
+	else
+		hpa0 = gsp_phys_rmcall_gr_stream_page_hpa_locked(req,
+								 base_page);
+	for (ci = 0; hpa0 && ci < GSP_PHYS_GR_VSTREAM_CACHE; ci++) {
+		struct gsp_phys_gr_vstream_cache *c =
+			&gsp_phys_gr_vstream_cache[ci];
+
+		if (!c->valid || c->base_page != base_page ||
+		    c->hpa0 != hpa0 || c->npages != npages)
+			continue;
+		*mapped_end = clamp ?
+			base_page + ((u64)npages << 12) : end_va;
+		*mapped_pages = npages;
+		return c->lva;
+	}
+	if (boot_stage.rmcall_guest_pt_next_line + nlines >
+	    GSP_PHYS_RMCALL_GUEST_PT_TOTAL_LINES)
 		return 0;
+	/*
+	 * Fill the consecutive scratch-PT lines. Each line holds 16 PTEs
+	 * and is written exactly once; lines are allocated monotonically
+	 * and never reused, so the GMMU's 128 B PTE-fetch cache can never
+	 * shadow a later mapping.
+	 */
+	for (li = 0; li < nlines; li++) {
+		u64 hpa[GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES];
+		u64 pte[GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES];
+		u64 fb_off[GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES];
+		bool real[GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES];
+		u32 np = npages - li * GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES;
+
+		if (np > GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES)
+			np = GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES;
+		line = boot_stage.rmcall_guest_pt_next_line + li;
+		page = line / GSP_PHYS_RMCALL_GUEST_PT_LINES_PER_PAGE;
+		line_in_page = line % GSP_PHYS_RMCALL_GUEST_PT_LINES_PER_PAGE;
+		ret = gsp_phys_rmcall_gr_scratch_win_install_locked(page);
+		if (ret)
+			goto fail;
+		pt = gsp_phys_rmcall_guest_pt_page_va(page);
+		if (!pt)
+			goto fail;
+		for (i = 0; i < np; i++) {
+			u64 pa = base_page +
+				 ((u64)(li * GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES
+					+ i) << 12);
+
+			real[i] = false;
+			fb_off[i] = 0;
+			/*
+			 * r1497: the active draw's vertex/index page
+			 * resolves to a vidmem page whose emulated shadow
+			 * is empty. Point the fetch line at the real FBMEM
+			 * page (the guest's own page table names the
+			 * offset) instead of delivering zeros.
+			 */
+			if (gsp_phys_gr_fetch_vid_off_locked(pa, &fb_off[i])) {
+				pte[i] = gsp_phys_rmcall_gr_pte_leaf_vid(
+					fb_off[i]);
+				hpa[i] = 0;
+				real[i] = true;
+				vid_n++;
+				continue;
+			}
+			hpa[i] = gsp_phys_rmcall_gr_stream_page_hpa_locked(
+				req, pa);
+			if (!hpa[i]) {
+				if (!dummy)
+					dummy = gsp_phys_gr_surf_dummy_dma_locked();
+				if (!dummy)
+					goto fail;
+				hpa[i] = dummy;
+				dummy_n++;
+			}
+			pte[i] = gsp_phys_rmcall_gr_pte_leaf(hpa[i]);
+		}
+		for (i = 0; i < np; i++)
+			put_unaligned_le64(pte[i], pt + (size_t)(
+				GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES *
+				line_in_page + i) * 8);
+		dma_wmb();
+		line = boot_stage.rmcall_guest_pt_next_line + li;
+		page = line / GSP_PHYS_RMCALL_GUEST_PT_LINES_PER_PAGE;
+		line_in_page = line % GSP_PHYS_RMCALL_GUEST_PT_LINES_PER_PAGE;
+		va0 = gsp_phys_rmcall_guest_pt_win_va(page) +
+		      ((u64)line_in_page << 16);
+		for (i = 0; i < np; i++)
+			if (!real[i])
+				gsp_phys_rmcall_gr_alias_cache_set_locked(
+					hpa[i],
+					va0 + ((u64)i << 12));
+	}
+	line = boot_stage.rmcall_guest_pt_next_line;
 	page = line / GSP_PHYS_RMCALL_GUEST_PT_LINES_PER_PAGE;
 	line_in_page = line % GSP_PHYS_RMCALL_GUEST_PT_LINES_PER_PAGE;
-	ret = gsp_phys_rmcall_gr_scratch_win_install_locked(page);
-	if (ret)
-		return 0;
-	pt = gsp_phys_rmcall_guest_pt_page_va(page);
-	if (!pt)
-		return 0;
-	for (i = 0; i < npages; i++)
-		put_unaligned_le64(pte[i], pt + (size_t)(
-					   GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES *
-					   line_in_page + i) * 8);
-	dma_wmb();
-	boot_stage.rmcall_guest_pt_next_line = line + 1u;
 	va0 = gsp_phys_rmcall_guest_pt_win_va(page) +
 	      ((u64)line_in_page << 16);
-	for (i = 0; i < npages; i++)
-		if (!real[i])
-			gsp_phys_rmcall_gr_alias_cache_set_locked(hpa[i],
-								  va0 + ((u64)i << 12));
+	boot_stage.rmcall_guest_pt_next_line = line + nlines;
+	if (hpa0) {
+		struct gsp_phys_gr_vstream_cache *c =
+			&gsp_phys_gr_vstream_cache[gsp_phys_gr_vstream_cache_next];
+
+		c->base_page = base_page;
+		c->hpa0 = hpa0;
+		c->lva = va0;
+		c->npages = npages;
+		c->valid = 1;
+		gsp_phys_gr_vstream_cache_next =
+			(gsp_phys_gr_vstream_cache_next + 1u) %
+			GSP_PHYS_GR_VSTREAM_CACHE;
+	}
 	{
 		static u32 stream_line_log;
-		u32 w[8] = { 0 }, k;
-		u64 hpa0 = hpa[0];
 
-		if (!real[0] &&
-		    pfn_valid((unsigned long)(hpa0 >> PAGE_SHIFT))) {
-			const u8 *p = (const u8 *)__va(
-				hpa0 + (base_va & (GSP_PHYS_PAGE_SIZE - 1)));
-
-			for (k = 0; k < 8u; k++)
-				w[k] = get_unaligned_le32(p + (size_t)k * 4u);
-		}
 		if (stream_line_log < 32u) {
+			u32 w[8] = { 0 }, k;
+
+			if (!(hpa0 & 0x8000000000000000ULL) &&
+			    pfn_valid((unsigned long)(hpa0 >> PAGE_SHIFT))) {
+				const u8 *p = (const u8 *)__va(
+					hpa0 + (base_va &
+						(GSP_PHYS_PAGE_SIZE - 1)));
+
+				for (k = 0; k < 8u; k++)
+					w[k] = get_unaligned_le32(
+						p + (size_t)k * 4u);
+			}
 			stream_line_log++;
-			pr_info("vgsp-gr: MME-VSTREAM-LINE h=0x%x base=0x%llx end=0x%llx pages=%u dummy=%u vid=%u fb0=0x%llx line=0x%llx hpa0=0x%llx first8=%08x %08x %08x %08x %08x %08x %08x %08x\n",
+			pr_info("vgsp-gr: MME-VSTREAM-LINE h=0x%x base=0x%llx end=0x%llx pages=%u/%u clamp=%u lines=%u dummy=%u vid=%u fb0=0x%llx line=0x%llx hpa0=0x%llx first8=%08x %08x %08x %08x %08x %08x %08x %08x\n",
 				req ? req->h_object : 0u, base_va, end_va,
-				npages, dummy_n, vid_n, fb_off[0], va0, hpa0,
+				npages, want_pages, clamp ? 1u : 0u, nlines,
+				dummy_n, vid_n, fb0, va0, hpa0,
 				w[0], w[1], w[2], w[3], w[4], w[5], w[6],
 				w[7]);
 		}
 	}
+	*mapped_end = clamp ? base_page + ((u64)npages << 12) : end_va;
+	*mapped_pages = npages;
 	return va0;
+fail:
+	/*
+	 * Never leave half-written lines that a later allocation could
+	 * reuse: the line range stays consumed even on failure.
+	 */
+	boot_stage.rmcall_guest_pt_next_line += nlines;
+	return 0;
 }
 
 /*
@@ -33851,6 +42290,55 @@ static bool gsp_phys_rmcall_gr_prog_keep_locked(void __iomem *bar0,
 	if (gsp_phys_rmcall_gr_map_va_locked(bar0, page, hpa, epoch))
 		return false;
 	gsp_phys_gr_sph_alias_receipt(page, va, va, hpa, "prog-guest");
+	return true;
+}
+
+/*
+ * r154 IDX-VID: map a read-only fetch operand (the SET_INDEX_BUFFER pair
+ * 0x17c8) through the FBMEM vid path when the guest VAS names its page in
+ * vidmem, exactly like the 0x3810 vertex streams. The in-game world draw
+ * is indexed (BEGIN 0x1618 + SET_INDEX_BUFFER 0x17c8 / E-F / END); its
+ * vertex and index pages are one small vidmem page (observed
+ * 0x4003000..: MME-VSTREAM-LINE vid=1 fb0=0x11b0000). The generic pair
+ * path resolves the guest VAS view (the emulated sys shadow, all zero for
+ * a vidmem page), so the engine read zero indices, every triangle
+ * collapsed and the draw stored nothing. Never used for a colour target:
+ * store operands must keep their tracked surface alias.
+ */
+static bool gsp_phys_rmcall_gr_3d_reloc_vid(u32 *up_w, u32 *lo_w,
+					    const struct gsp_phys_gr_submit *req,
+					    u32 *n_shadow)
+{
+	u64 va = ((u64)(*up_w & 0xffu) << 32) | (u64)(*lo_w & 0xfffffffcu);
+	u64 page = va & ~(u64)(GSP_PHYS_PAGE_SIZE - 1);
+	u64 fb_off = 0, mapped_end = 0, lva, shv;
+	u32 mapped_pages = 0;
+
+	if (!va || !page || !n_shadow)
+		return false;
+	if (!gsp_phys_gr_fetch_vid_off_locked(page, &fb_off))
+		return false;
+	if (*n_shadow >= GSP_PHYS_RMCALL_GR_SHADOW_PAGES)
+		return false;
+	lva = gsp_phys_rmcall_gr_stream_line_locked(req, page, page + 4u,
+						    *n_shadow, &mapped_end,
+						    &mapped_pages);
+	if (!lva)
+		return false;
+	(*n_shadow)++;
+	shv = lva | (va & (GSP_PHYS_PAGE_SIZE - 1));
+	*lo_w = (*lo_w & 0x3u) | ((u32)shv & 0xfffffffcu);
+	*up_w = (*up_w & ~0xffu) | ((u32)(shv >> 32) & 0xffu);
+	{
+		static u32 idxvid_log;
+
+		if (idxvid_log < 24u) {
+			idxvid_log++;
+			pr_info("vgsp-gr: PAIR-VID va=0x%llx fb=0x%llx -> 0x%llx pages=%u h=0x%x\n",
+				va, fb_off, shv, mapped_pages,
+				req ? req->h_object : 0u);
+		}
+	}
 	return true;
 }
 
@@ -34111,6 +42599,7 @@ alias_path:
 	 * (the submit path aborts pre-doorbell while the count is nonzero).
 	 */
 	gsp_phys_rmcall_gr_3d_miss_n++;
+	gsp_phys_gr_miss_va_note(page);
 	gsp_sema_demand_note(page);
 	return false;
 }
@@ -34535,6 +43024,7 @@ static void gsp_phys_gr_3d_mme_miss(u32 wv)
 	if (page >= 0x10000000ULL && page < 0x100000000ULL)
 		return;
 	gsp_phys_rmcall_gr_3d_miss_n++;
+	gsp_phys_gr_miss_va_note(page);
 	gsp_sema_demand_note(page);
 }
 
@@ -34562,6 +43052,24 @@ static u32 gsp_phys_rmcall_gr_3d_patch_window(const u32 *in, u32 n, u32 *out,
 		if ((op == 1 || op == 3 || op == 5) && cnt &&
 		    off + 1u + cnt <= n)
 			span = 1u + cnt;
+		/*
+		 * r168 SEGMENT-CLEAN: a real run whose data the input end cuts
+		 * (13-bit count) used to be copied as a lone header with its
+		 * full count, so the PBDMA consumed whatever the block carried
+		 * next as its data. Cut the input back to the last complete
+		 * method instead. Data-like headers keep the historical path
+		 * (the window resync owns them).
+		 */
+		if (READ_ONCE(gsp_phys_gr_pb_seg_clean) &&
+		    (op == 1 || op == 3 || op == 5) &&
+		    gsp_phys_gr_pb_seg_plausible(hdr) &&
+		    (u64)off + 1u + ((hdr >> 16) & 0x1fffu) > (u64)n) {
+			gsp_phys_gr_pb_seg_trim_note("patch", off, hdr,
+					(hdr >> 16) & 0x1fffu, n - off - 1u,
+					req ? req->h_object : 0u,
+					req ? req->push_va : 0ull);
+			break;
+		}
 		/*
 		 * SESSION 153-CONTINUED-52: drop METHOD WRITES aimed at a
 		 * non-zero subchannel. The glcore draw window ends with
@@ -34900,6 +43408,19 @@ static u32 gsp_phys_rmcall_gr_3d_patch_window(const u32 *in, u32 n, u32 *out,
 							addr, pva,
 							req->h_object);
 					}
+				} else if (addr == 0x17c8u) {
+					/* r154 IDX-VID: a vidmem index page
+					 * must use the FBMEM vid PTE (see
+					 * gsp_phys_rmcall_gr_3d_reloc_vid);
+					 * fall back to the generic chain for
+					 * a sys-memory index buffer. */
+					ok = gsp_phys_rmcall_gr_3d_reloc_vid(
+						&d[lo_i], &d[lo_i + 1], req,
+						n_shadow);
+					if (!ok)
+						ok = gsp_phys_rmcall_gr_3d_reloc(
+							&d[lo_i], &d[lo_i + 1],
+							req, n_shadow);
 				} else {
 					ok = gsp_phys_rmcall_gr_3d_reloc(
 						&d[lo_i], &d[lo_i + 1], req,
@@ -34954,25 +43475,47 @@ static u32 gsp_phys_rmcall_gr_3d_patch_window(const u32 *in, u32 n, u32 *out,
 				    !d[1] && !d[3]) {
 					u64 bva = (u64)d[4];
 					u64 eva = (u64)d[2];
-					u64 lva;
+					u64 lva, eva_map = 0;
+					u32 mpages = 0;
+					bool too_wide =
+						(eva - bva) >
+						((u64)READ_ONCE(
+						 gsp_phys_rmcall_gr_vstream_pages)
+						 << 12);
 
 					if (bva >= 0x10000u && eva > bva &&
-					    (eva - bva) <= 0x10000u &&
 					    !(bva & 3u) && !(eva & 3u) &&
+					    (!too_wide ||
+					     READ_ONCE(
+					      gsp_phys_rmcall_gr_vstream_clamp)) &&
 					    *n_shadow <
 						    GSP_PHYS_RMCALL_GR_SHADOW_PAGES &&
 					    (lva = gsp_phys_rmcall_gr_stream_line_locked(
 						     req, bva, eva,
-						     *n_shadow)) != 0) {
+						     *n_shadow, &eva_map,
+						     &mpages)) != 0) {
 						u64 bpage = bva &
 							~(u64)(GSP_PHYS_PAGE_SIZE - 1);
 
-						d[2] = (u32)(lva + (eva - bpage));
+						d[2] = (u32)(lva +
+							(eva_map - bpage));
 						d[4] = (u32)(lva + (bva &
 							(GSP_PHYS_PAGE_SIZE - 1)));
 						(*n_shadow)++;
 						stream_pair = true;
 						reloc += 2;
+						{
+							static u32 vsmap_log;
+
+							if (vsmap_log < 24u) {
+								vsmap_log++;
+								pr_info("vgsp-gr: MME-VSTREAM-MAP h=0x%x base=0x%llx end=0x%llx pages=%u mapped_end=0x%llx post_end=%08x:%08x post_base=%08x:%08x (r147 clamp)\n",
+									req ? req->h_object : 0u,
+									bva, eva, mpages,
+									eva_map, d[1],
+									d[2], d[3], d[4]);
+							}
+						}
 					}
 				}
 				for (wi = 0; wi < cnt; wi++) {
@@ -34982,6 +43525,21 @@ static u32 gsp_phys_rmcall_gr_3d_patch_window(const u32 *in, u32 n, u32 *out,
 
 					if (stream_pair &&
 					    (wi == 2u || wi == 4u))
+						continue;
+					/*
+					 * r82: CALL44/45 (SET_CONSTANT_BUFFER_
+					 * SELECTOR[_FOR_BINDING]) payload is
+					 * [size][address_upper][address_lower].
+					 * Only the lower word is a VA. The size
+					 * (e.g. 0x10000) and the upper byte must
+					 * stay verbatim: relocating the size put
+					 * an alias into SELECTOR_A_SIZE and the
+					 * class raised INVALID_UNUSED_FIELD (0xc)
+					 * on ChId 1 Class c597 Offset 0x2380
+					 * Data 0x48a0000, parking the draw.
+					 */
+					if ((addr == 0x3960u || addr == 0x3968u) &&
+					    wi < 2u)
 						continue;
 					if (wv < 0x10000u || (wv & 3u))
 						continue;
@@ -35145,6 +43703,78 @@ static u32 gsp_phys_rmcall_gr_3d_patch_window(const u32 *in, u32 n, u32 *out,
 }
 
 /*
+ * r77 engine-write audit for one surface-alias page. The captured A080
+ * display surface (the X screen at GPU VA 0x121000000) must resolve every
+ * declared page to the FB aperture inside 0x200000..0xa0e000. A page that
+ * resolves elsewhere is an engine write target outside the surface and is
+ * rejected (the caller maps the module zero page instead). Returns false
+ * only when the caller must substitute the zero page.
+ */
+static bool gsp_phys_gr_surf_audit_page(u64 surface_va, u64 pv, u32 k,
+					u32 npages)
+{
+	struct gsp_sema_gr_reloc r;
+	bool strict = surface_va == GSP_PHYS_GR_A080_SURFACE_VA;
+	bool ok = true;
+
+	if (!READ_ONCE(gsp_phys_rmcall_gr_surf_write_audit))
+		return true;
+	if (k == 0) {
+		memset(&gsp_phys_gr_surf_au, 0,
+		       sizeof(gsp_phys_gr_surf_au));
+		gsp_phys_gr_surf_au.va = surface_va;
+		gsp_phys_gr_surf_au.npages = npages;
+	}
+	gsp_phys_gr_surf_au.checked++;
+	if (gsp_sema_gr_surf_resolve(pv, &r) || !r.pa)
+		return true;	/* unresolved slack tail: caller dummies it */
+	if (strict) {
+		if (r.ap != 2 /* SVC_APERTURE_FB */ ||
+		    r.pa < GSP_PHYS_GR_A080_FB_LO ||
+		    r.pa >= GSP_PHYS_GR_A080_FB_HI)
+			ok = false;
+	}
+	if (!ok) {
+		gsp_phys_gr_surf_au.bad++;
+		if (gsp_phys_gr_surf_au.bad <= 16u)
+			pr_warn("vgsp-gr: SURF-WRITE-AUDIT va=0x%llx pv=0x%llx k=%u/%u pa=0x%llx ap=%u outside A080 window 0x%llx..0x%llx (reject=%u)\n",
+				surface_va, pv, k, npages, r.pa, r.ap,
+				GSP_PHYS_GR_A080_FB_LO,
+				GSP_PHYS_GR_A080_FB_HI,
+				READ_ONCE(gsp_phys_rmcall_gr_surf_write_reject) ?
+					1u : 0u);
+	}
+	if (k == 0)
+		gsp_phys_gr_surf_au.pa0 = r.pa;
+	return ok || !READ_ONCE(gsp_phys_rmcall_gr_surf_write_reject);
+}
+
+/*
+ * r80 (A080 alias layout): one engine page of the captured virtual-display
+ * surface. The A080 SET_SURFACE control fixes this surface's geometry
+ * (fb_offset 0x200000, pitch 7680, 1920x1080), so alias page k is FB page
+ * 0x200000 + k*4K and the engine target is the BAR1 shadow page that backs
+ * it. The guest VAS is not authoritative here: the r79l boot resolved the
+ * surface VA to guest VAs (ap=SYS, pa==va) or not at all, which put 523 of
+ * 2025 alias PTEs outside the window. Returns false when the page is past
+ * the window or the shadow page cannot be resolved.
+ */
+static bool gsp_phys_gr_surf_a080_page(u64 k, u64 *fb_off_out, u64 *hpa_out)
+{
+	u64 fb_off = GSP_PHYS_GR_A080_FB_LO + (k << 12);
+	u64 hpa = 0;
+
+	if (fb_off < GSP_PHYS_GR_A080_FB_LO ||
+	    fb_off >= GSP_PHYS_GR_A080_FB_HI)
+		return false;
+	if (gsp_sema_fb_shadow_hpa(fb_off, &hpa) || !hpa)
+		return false;
+	*fb_off_out = fb_off;
+	*hpa_out = hpa;
+	return true;
+}
+
+/*
  * SESSION 153-CONTINUED-27: alias-build for a big colour target. Consumes
  * ceil(npages/16) never-used scratch-PT fetch lines and writes one PTE per
  * surface page, so the whole surface is reachable through one CONTIGUOUS
@@ -35156,25 +43786,90 @@ static u32 gsp_phys_rmcall_gr_3d_patch_window(const u32 *in, u32 n, u32 *out,
  * never reused, so a half-written line can never be shadowed later);
  * the caller then falls back to the existing per-page path. Called with
  * gsp_phys_rm_lock held.
+ *
+ * r168: span_pages (0 = none) is the bind's block-linear footprint; with
+ * sema_gl_surf_bl_span the PTE run covers it (plus the slack) instead of
+ * the declared npages, and sema_gl_surf_owner_tail proves every page past
+ * the declaration through the owner VAS as well.
  */
 static bool gsp_phys_gr_surface_alias_locked(const struct gsp_phys_gr_submit *req,
-					     u64 va, u64 npages, u64 *alias_out,
-					     bool trusted)
+					     u64 va, u64 npages, u64 span_pages,
+					     u64 *alias_out, bool trusted)
 {
 	u64 map_pages = npages + GSP_PHYS_GR_SURF_SLACK_PAGES;
 	u32 nlines;
 	u32 base_line;
 	u32 i, j;
 	u64 first_va, last_va;
+	/*
+	 * r80: the captured A080 display surface is laid out by the A080
+	 * SET_SURFACE control, not by the guest VAS. r130: detect it by the
+	 * EXACT captured display VA, never by a VA span - every client FBO
+	 * in this driver shares the 0x1200xxxxx/0x1210xxxxx neighbourhood
+	 * (the 1296x847 window FBO at 0x1217d8000 fell inside the old
+	 * [0x121000000, +0x80e000) span and was aliased to the display's
+	 * own FB pages, which zeroed 1018/1072 of its pages and drew the
+	 * client window into the display tail). A client surface built
+	 * through the A080 geometry is the r127 wild-write/black-FBO class.
+	 */
+	/*
+	 * r130: the display is the fixed A080 screen VA only. Do NOT use
+	 * the captured colour-target VA: in-game the capture follows the
+	 * client's own 0xe6 window FBO (the 1296x847 surface), so it would
+	 * re-label that client FBO as the display and re-create the exact
+	 * span confusion this fix removes.
+	 */
+	bool a080 = va == GSP_PHYS_GR_A080_SURFACE_VA;
+	u64 a080_k0 = a080 ?
+		      ((va - GSP_PHYS_GR_A080_SURFACE_VA) >> 12) : 0;
+	/* r125 resolution census for a non-A080 (client FBO) alias: which
+	 * source supplied each PTE, and how many pages fell to the dummy. */
+	u32 n_res = 0, n_launch = 0, n_reloc = 0, n_dummy = 0, n_audit = 0;
+	/* r136 live owner-VAS proof census (direct store target). */
+	u32 n_owner = 0, n_owner_miss = 0;
+	/* r168 owner proof of the run past the declared pages. */
+	u32 n_tail_owner = 0, n_tail_miss = 0;
+	bool owner_tail = !a080 &&
+			  READ_ONCE(gsp_phys_rmcall_gr_surf_owner_gate) &&
+			  READ_ONCE(gsp_phys_rmcall_gr_surf_owner_tail);
 
+	if (!a080 && span_pages > npages &&
+	    READ_ONCE(gsp_phys_rmcall_gr_surf_bl_span))
+		map_pages = span_pages + GSP_PHYS_GR_SURF_SLACK_PAGES;
 	if (map_pages > 4096u)
 		map_pages = 4096u;
 	nlines = (u32)((map_pages +
 			GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES - 1) /
 		       GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES);
 	base_line = boot_stage.rmcall_guest_pt_next_line;
-	if (!nlines || base_line + nlines > GSP_PHYS_RMCALL_GUEST_PT_TOTAL_LINES)
+	/*
+	 * vdisp: a long surface run (a 1920x1080 alias is 129 lines) can
+	 * start in the original 16-page pool and end in the 48-page
+	 * extension. Those two pools are not VA-contiguous, so the run
+	 * would fail the span check and (by design) still consume its
+	 * lines. Skip the rest of the original pool and start the run at
+	 * the extension base instead; the extension is 1536 contiguous
+	 * lines, enough for the biggest surface.
+	 */
+	if (base_line < GSP_PHYS_RMCALL_GUEST_PT_PAGES *
+			 GSP_PHYS_RMCALL_GUEST_PT_LINES_PER_PAGE &&
+	    base_line + nlines > GSP_PHYS_RMCALL_GUEST_PT_PAGES *
+			 GSP_PHYS_RMCALL_GUEST_PT_LINES_PER_PAGE) {
+		base_line = GSP_PHYS_RMCALL_GUEST_PT_PAGES *
+			    GSP_PHYS_RMCALL_GUEST_PT_LINES_PER_PAGE;
+		boot_stage.rmcall_guest_pt_next_line = base_line;
+	}
+	if (!nlines || base_line + nlines > GSP_PHYS_RMCALL_GUEST_PT_TOTAL_LINES) {
+		static u32 alias_geom_log;
+
+		if (alias_geom_log < 16u) {
+			alias_geom_log++;
+			pr_info("vgsp-gr: SURFACE-ALIAS-GEOM va=0x%llx npages=%llu map=%llu base=%u nlines=%u total=%u (no lines)\n",
+				va, npages, map_pages, base_line, nlines,
+				GSP_PHYS_RMCALL_GUEST_PT_TOTAL_LINES);
+		}
 		return false;
+	}
 	first_va = gsp_phys_rmcall_guest_pt_win_va(
 			   base_line / GSP_PHYS_RMCALL_GUEST_PT_LINES_PER_PAGE) +
 		   ((u64)(base_line %
@@ -35185,8 +43880,18 @@ static bool gsp_phys_gr_surface_alias_locked(const struct gsp_phys_gr_submit *re
 		  ((u64)((base_line + nlines - 1u) %
 			 GSP_PHYS_RMCALL_GUEST_PT_LINES_PER_PAGE) << 16);
 	/* one contiguous run: never straddle a pool block boundary */
-	if (last_va != first_va + ((u64)(nlines - 1u) << 16))
+	if (last_va != first_va + ((u64)(nlines - 1u) << 16)) {
+		static u32 alias_span_log;
+
+		if (alias_span_log < 16u) {
+			alias_span_log++;
+			pr_info("vgsp-gr: SURFACE-ALIAS-SPAN va=0x%llx npages=%llu base=%u nlines=%u first=0x%llx last=0x%llx want_last=0x%llx (pool-boundary)\n",
+				va, npages, base_line, nlines, first_va,
+				last_va,
+				first_va + ((u64)(nlines - 1u) << 16));
+		}
 		return false;
+	}
 	/*
 	 * Consume the lines before writing: a failure mid-way leaves the
 	 * partially written lines consumed (never reused), so the monotonic
@@ -35200,20 +43905,146 @@ static bool gsp_phys_gr_surface_alias_locked(const struct gsp_phys_gr_submit *re
 		u32 lip = line % GSP_PHYS_RMCALL_GUEST_PT_LINES_PER_PAGE;
 		u8 *pt;
 
-		if (gsp_phys_rmcall_gr_scratch_win_install_locked(page))
+		if (gsp_phys_rmcall_gr_scratch_win_install_locked(page)) {
+			pr_info_ratelimited("vgsp-gr: SURFACE-ALIAS-INSTALL page=%u (control refused)\n",
+					    page);
 			return false;
+		}
 		pt = gsp_phys_rmcall_guest_pt_page_va(page);
-		if (!pt)
+		if (!pt) {
+			pr_info_ratelimited("vgsp-gr: SURFACE-ALIAS-PT page=%u va-null\n",
+					    page);
 			return false;
+		}
 		for (j = 0; j < GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES; j++) {
 			u64 k = (u64)i * GSP_PHYS_RMCALL_GUEST_PT_CACHE_PTES +
 				j;
 			u64 pv, hpa = 0;
 			u32 pi;
+			int src = 0;
 
 			if (k >= map_pages)
 				break;
 			pv = va + (k << 12);
+			/*
+			 * r80: the captured A080 display surface is laid out
+			 * by the A080 SET_SURFACE control, not by the guest
+			 * VAS. Derive each alias page from the window itself
+			 * and point it at the BAR1 shadow page the display
+			 * present path reads; the guest resolver is recorded
+			 * only as a diagnostic. This keeps the whole
+			 * 1920x1080 surface inside 0x200000..0xa0e000 even
+			 * when the surface VA maps to guest RAM or is not
+			 * mapped at all (r79l: 523/2025 rejected).
+			 */
+			if (a080) {
+				u64 fb_off = 0, ahpa = 0;
+
+				if (k == 0) {
+					memset(&gsp_phys_gr_surf_au, 0,
+					       sizeof(gsp_phys_gr_surf_au));
+					gsp_phys_gr_surf_au.va = va;
+					gsp_phys_gr_surf_au.npages =
+						(u32)npages;
+				}
+				if (k < npages)
+					gsp_phys_gr_surf_au.checked++;
+				if (gsp_phys_gr_surf_a080_page(a080_k0 + k,
+							       &fb_off,
+							       &ahpa)) {
+					static u32 a080_xlat_log;
+					struct gsp_sema_gr_reloc ra;
+
+					hpa = ahpa;
+					if (k < npages && k == 0)
+						gsp_phys_gr_surf_au.pa0 =
+							fb_off;
+					if (a080_xlat_log < 8u &&
+					    !gsp_sema_gr_surf_resolve(pv, &ra) &&
+					    ra.hpa &&
+					    (ra.ap != 2 /* FB */ ||
+					     ra.pa != fb_off)) {
+						a080_xlat_log++;
+						pr_info("vgsp-gr: SURF-A080-XLAT k=%llu va=0x%llx resolver pa=0x%llx ap=%u -> fb=0x%llx (A080 geometry wins)\n",
+							k, pv, ra.pa, ra.ap,
+							fb_off);
+					}
+				} else {
+					if (k < npages) {
+						gsp_phys_gr_surf_au.bad++;
+						if (gsp_phys_gr_surf_au.bad <= 16u)
+							pr_warn("vgsp-gr: SURF-WRITE-AUDIT va=0x%llx pv=0x%llx k=%llu/%llu outside A080 window 0x%llx..0x%llx (reject=%u)\n",
+								va, pv, k, npages,
+								GSP_PHYS_GR_A080_FB_LO,
+								GSP_PHYS_GR_A080_FB_HI,
+								READ_ONCE(gsp_phys_rmcall_gr_surf_write_reject) ?
+									1u : 0u);
+					}
+					hpa = gsp_phys_gr_surf_dummy_dma_locked();
+					if (!hpa)
+						return false;
+				}
+			}
+			/*
+			 * r136: live owner-VAS proof for the DIRECT store
+			 * path. The engine writes through these PTEs, so a
+			 * page the submitting channel's own page tables do
+			 * not name at this VA is not a legal target - the
+			 * VA-keyed chain can answer a previous allocation,
+			 * another client's page, or something the guest has
+			 * returned to the allocator (the r135 MCE/Bad-rss
+			 * class wrote the client FBO alias built entirely
+			 * from that chain). Owner-proofed pages are used as
+			 * answered; a miss is replaced by the module zero
+			 * page (fail closed, never fail open).
+			 */
+			if (!a080 && k < npages &&
+			    READ_ONCE(gsp_phys_rmcall_gr_surf_owner_gate) &&
+			    !hpa) {
+				u64 ohpa = 0;
+				u32 ovas = 0;
+
+				if (!gsp_sema_gr_surf_owner_prove(
+					    req->h_object, pv, &ohpa, &ovas)) {
+					hpa = ohpa;
+					src = 6;
+					n_owner++;
+				} else {
+					n_owner_miss++;
+					if (n_owner_miss <= 4u)
+						pr_warn("vgsp-gr: SURF-OWNER-MISS va=0x%llx pv=0x%llx k=%llu/%llu h=0x%x (page not in the submitting channel's VAS at this VA; engine store replaced by the zero page)\n",
+							va, pv, k, npages,
+							req->h_object);
+					hpa = gsp_phys_gr_surf_dummy_dma_locked();
+					if (!hpa)
+						return false;
+					src = 7;
+				}
+			}
+			/*
+			 * r168: the run past the declared pages (block-linear
+			 * tail + slack) is an engine store target too; it gets
+			 * the same owner proof instead of the captured-surface
+			 * resolver / VA-keyed chain below. A page the owner VAS
+			 * does not map is past the allocation: zero page.
+			 */
+			if (owner_tail && k >= npages && !hpa) {
+				u64 ohpa = 0;
+
+				if (!gsp_sema_gr_surf_owner_prove(
+					    req->h_object, pv, &ohpa, NULL) &&
+				    ohpa) {
+					hpa = ohpa;
+					src = 8;
+					n_tail_owner++;
+				} else {
+					hpa = gsp_phys_gr_surf_dummy_dma_locked();
+					if (!hpa)
+						return false;
+					src = 9;
+					n_tail_miss++;
+				}
+			}
 			/*
 			 * r14: a rebuild after a capture-generation change
 			 * must use the trusted surface resolver (the owner
@@ -35222,22 +44053,25 @@ static bool gsp_phys_gr_surface_alias_locked(const struct gsp_phys_gr_submit *re
 			 * req->pages and the VA-keyed layers can still answer
 			 * the previous allocation.
 			 */
-			if (trusted) {
+			if (!a080 && trusted && !hpa) {
 				struct gsp_sema_gr_reloc r;
 
 				if (!gsp_sema_gr_surf_resolve(pv, &r) &&
-				    r.hpa)
+				    r.hpa) {
 					hpa = r.hpa;
+					src = 1;
+				}
 			}
-			for (pi = 0; !hpa && pi < req->n_pages; pi++) {
+			for (pi = 0; !a080 && !hpa && pi < req->n_pages; pi++) {
 				if ((req->pages[pi].guest_va &
 				     ~(u64)(GSP_PHYS_PAGE_SIZE - 1)) == pv &&
 				    req->pages[pi].hpa) {
 					hpa = req->pages[pi].hpa;
+					src = 2;
 					break;
 				}
 			}
-			if (!hpa) {
+			if (!a080 && !hpa) {
 				struct gsp_sema_gr_reloc r;
 
 				if (gsp_sema_gr_reloc_resolve(pv, &r) ||
@@ -35247,15 +44081,50 @@ static bool gsp_phys_gr_surface_alias_locked(const struct gsp_phys_gr_submit *re
 					 * slack-tail page past the guest
 					 * allocation gets the dummy so the
 					 * engine's overdraw vanishes.
+					 *
+					 * vdisp: a trusted rebuild of the
+					 * virtual-display surface may see
+					 * a tail that only exists in the
+					 * emulated FB aperture (not in the
+					 * owner VAS system walk). Map the
+					 * unresolved tail to the dummy too
+					 * instead of draining the scratch
+					 * pool on a doomed rebuild; the
+					 * visible 1024x768 rect lives in
+					 * the first tracked pages.
 					 */
-					if (k < npages)
+					if (k < npages && !trusted) {
+						pr_info_ratelimited("vgsp-gr: SURFACE-ALIAS-RES pv=0x%llx k=%llu/%llu unpinned (strict)\n",
+								    pv, k, npages);
 						return false;
+					}
 					hpa = gsp_phys_gr_surf_dummy_dma_locked();
-					if (!hpa)
+					if (!hpa) {
+						pr_info_ratelimited("vgsp-gr: SURFACE-ALIAS-DUMMY pv=0x%llx k=%llu (alloc failed)\n",
+								    pv, k);
 						return false;
+					}
+					src = 4;
 				} else {
 					hpa = r.hpa;
+					src = 3;
 				}
+			}
+			/*
+			 * r77: the alias PTE is an engine write target. Audit
+			 * the declared pages against the captured A080 FB
+			 * window before the PTE is written; a page outside the
+			 * window is replaced by the module zero page so no
+			 * engine store can leave the surface. The A080 surface
+			 * is audited by the geometry-derived branch above.
+			 */
+			if (!a080 && k < npages &&
+			    !gsp_phys_gr_surf_audit_page(va, pv, (u32)k,
+							 (u32)npages)) {
+				hpa = gsp_phys_gr_surf_dummy_dma_locked();
+				if (!hpa)
+					return false;
+				src = 5;
 			}
 			/*
 			 * r18: the copy paths must read the captured
@@ -35263,7 +44132,7 @@ static bool gsp_phys_gr_surface_alias_locked(const struct gsp_phys_gr_submit *re
 			 * alias PTE names; the VA-keyed pin chain can hold
 			 * the guest's own duplicate page for the same VA.
 			 */
-			if (k < npages)
+			if (k < npages || src == 8)
 				gsp_sema_gr_surf_engine_note(pv, hpa);
 			put_unaligned_le64(
 				gsp_phys_rmcall_pte(hpa),
@@ -35271,6 +44140,16 @@ static bool gsp_phys_gr_surface_alias_locked(const struct gsp_phys_gr_submit *re
 						      lip +
 					      j) *
 					     8);
+			if (!a080) {
+				switch (src) {
+				case 1: n_res++; break;
+				case 2: n_launch++; break;
+				case 3: n_reloc++; break;
+				case 4: n_dummy++; break;
+				case 5: n_audit++; break;
+				default: break;
+				}
+			}
 			/* eng74: keep the RT pages for the WIT */
 			if (k < npages &&
 			    gsp_phys_gr_surf_wit_n <
@@ -35284,7 +44163,35 @@ static bool gsp_phys_gr_surface_alias_locked(const struct gsp_phys_gr_submit *re
 		}
 		dma_wmb();
 	}
+	if (!a080 && npages)
+		pr_info("vgsp-gr: SURFACE-ALIAS-RES-CENSUS va=0x%llx npages=%llu trusted=%u res=%u launch=%u reloc=%u dummy=%u audit=%u\n",
+			va, npages, trusted ? 1u : 0u, n_res, n_launch,
+			n_reloc, n_dummy, n_audit);
+	if (!a080 && npages &&
+	    READ_ONCE(gsp_phys_rmcall_gr_surf_owner_gate))
+		pr_info("vgsp-gr: SURF-OWNER-GATE va=0x%llx npages=%llu h=0x%x proved=%u miss=%u (engine stores constrained to live owner-VAS pages)\n",
+			va, npages, req->h_object, n_owner, n_owner_miss);
+	if (owner_tail && npages) {
+		static u32 tail_log;
+
+		if (tail_log < 32u) {
+			tail_log++;
+			pr_info("vgsp-gr: SURF-OWNER-TAIL va=0x%llx decl=%llu span=%llu mapped=%llu h=0x%x tail_proved=%u tail_zero=%u (alias run past the declared pages bound to the owner VAS)\n",
+				va, npages, span_pages, map_pages,
+				req->h_object, n_tail_owner, n_tail_miss);
+		}
+	}
+	if (gsp_phys_gr_surf_au.checked)
+		pr_info("vgsp-gr: SURF-WRITE-AUDIT va=0x%llx pages=%u checked=%u rejected=%u pa0=0x%llx window=0x%llx..0x%llx alias=0x%llx (engine PTEs constrained to the A080 surface)\n",
+			gsp_phys_gr_surf_au.va,
+			gsp_phys_gr_surf_au.npages,
+			gsp_phys_gr_surf_au.checked,
+			gsp_phys_gr_surf_au.bad,
+			gsp_phys_gr_surf_au.pa0,
+			GSP_PHYS_GR_A080_FB_LO, GSP_PHYS_GR_A080_FB_HI,
+			first_va);
 	*alias_out = first_va;
+	gsp_phys_gr_surf_last_mapped = map_pages;
 	return true;
 }
 
@@ -35416,7 +44323,6 @@ static bool gsp_phys_gr_rt_bind_read(const u32 *win, u32 n, u32 off,
 	u32 cnt = (hdr >> 16) & 0xfffu;
 	u32 addr = (hdr & 0x1fffu) << 2;
 	u32 span, hdr2, op2, cnt2, addr2;
-	bool d5 = gsp_sema_gl_rt0_fix(2u);
 
 	if (op != 1u || addr != 0x800u || cnt < 2u || cnt > 8u ||
 	    off + 1u + cnt > n)
@@ -35430,7 +44336,15 @@ static bool gsp_phys_gr_rt_bind_read(const u32 *win, u32 n, u32 off,
 		*fmt = cnt >= 5u ? win[off + 5] : 0u;
 		return true;
 	}
-	if (!d5 || off + span + 4u > n)
+	/*
+	 * r105 HDR-TARGET: the 0x800/0x808 split form is the client's
+	 * normal bind shape (and the only form the 1280x720 fmt 0xca HDR
+	 * scene FBO uses). Decode it regardless of the sema capture A/B
+	 * bit: this reader feeds the booter's read-only alias scan, so a
+	 * split bind can get its full contiguous run instead of the
+	 * single-page shadow the pair pass otherwise builds.
+	 */
+	if (off + span + 4u > n)
 		return false;
 	hdr2 = win[off + span];
 	op2 = (hdr2 >> 29) & 7u;
@@ -35481,11 +44395,70 @@ static u64 gsp_phys_gr_surface_hpa_trusted(const struct gsp_phys_gr_submit *req,
 	return gsp_phys_gr_surface_page_hpa(req, va);
 }
 
+/*
+ * r83a: ensure a surface alias exists for a colour-target bind. Reuses a
+ * cached entry for the same VA; otherwise builds one through the same
+ * builder the scan uses (geometry-derived for the A080 display surface,
+ * trusted owner-VAS pages for any other big surface) and caches it. Called
+ * with gsp_phys_rm_lock held. Returns 0 when the bind geometry is not a
+ * usable 32bpp surface or the builder cannot obtain/verify the run.
+ */
+static u64 gsp_phys_gr_surface_alias_ensure_locked(
+	const struct gsp_phys_gr_submit *req, u64 va, u32 w, u32 h, u32 fmt)
+{
+	u64 alias = 0, npages, bytes;
+	u32 i, n = READ_ONCE(gsp_phys_gr_surf_n);
+
+	if (!va || (va & 0xfffu) || !w || !h || w > 8192u || h > 8192u)
+		return 0;
+	if (!(fmt == 0xe6u || fmt == 0xca ||
+	      (gsp_sema_gl_rt0_fix(2u) && fmt == 0xd5u)))
+		return 0;
+	for (i = 0; i < n && i < ARRAY_SIZE(gsp_phys_gr_surf); i++) {
+		if (gsp_phys_gr_surf[i].va == va &&
+		    gsp_phys_gr_surf[i].alias &&
+		    gsp_phys_gr_surf[i].npages) {
+			gsp_phys_gr_surf[i].seq = ++gsp_phys_gr_surf_seq;
+			return gsp_phys_gr_surf[i].alias;
+		}
+	}
+	bytes = (u64)w * (u64)gsp_phys_gr_fmt_bpp(fmt) * (u64)h;
+	npages = (bytes + GSP_PHYS_PAGE_SIZE - 1) >> 12;
+	if (npages < 2u || npages > 4096u)
+		return 0;
+	if (!gsp_phys_gr_surface_alias_locked(req, va, npages, 0, &alias,
+					      true))
+		return 0;
+	{
+		struct gsp_phys_gr_surf_keep *s =
+			gsp_phys_gr_surf_slot_locked(va);
+
+		if (s) {
+			s->va = va;
+			s->alias = alias;
+			s->npages = npages;
+			s->mapped = gsp_phys_gr_surf_last_mapped;
+			s->hpa0 = gsp_phys_gr_surface_hpa_trusted(req, va);
+			s->gen = 0u;
+			s->fail = 0u;
+			s->seq = ++gsp_phys_gr_surf_seq;
+			s->gw = w;
+			s->gh = h;
+			s->gfmt = fmt;
+			pr_info("vgsp-gr: SURFACE alias ensure va=0x%llx pages=%llu (%ux%u fmt=0x%x) -> 0x%llx (engine store bound to the A080 shadow)\n",
+				va, npages, w, h, fmt, alias);
+		} else {
+			pr_info_ratelimited("vgsp-gr: SURFACE alias ensure va=0x%llx pages=%llu (no slot; alias 0x%llx used for this launch only)\n",
+				va, npages, alias);
+		}
+	}
+	return alias;
+}
+
 static void gsp_phys_gr_surface_alias_scan_locked(
 	const u32 *win, u32 n, const struct gsp_phys_gr_submit *req)
 {
 	u32 off = 0;
-	bool split = gsp_sema_gl_rt0_fix(2u);
 	bool d5 = gsp_sema_gl_rt0_fix(2u);
 	u64 cap_va = 0;
 	u32 cap_gen = 0;
@@ -35515,7 +44488,7 @@ static void gsp_phys_gr_surface_alias_scan_locked(
 			off++;
 			continue;
 		}
-		if (op == 1 && addr == 0x800u && cnt >= 2u && split)
+		if (op == 1 && addr == 0x800u && cnt >= 2u)
 			have = gsp_phys_gr_rt_bind_read(win, n, off, &va, &w, &h,
 							&fmt);
 		if (!have && op == 1 &&
@@ -35542,23 +44515,61 @@ static void gsp_phys_gr_surface_alias_scan_locked(
 			have = true;
 		}
 		if (have) {
-			u64 bytes, npages, alias = 0;
+			u64 bytes, npages, alias = 0, bl_span = 0;
 			u32 sdi;
 
 			if (!va || (va & 0xfffu) ||
-			    !(fmt == 0xe6u || (d5 && fmt == 0xd5u)) ||
+			    !(fmt == 0xe6u || fmt == 0xca ||
+			      (d5 && fmt == 0xd5u)) ||
 			    !w || !h || w > 8192u || h > 8192u)
 				goto next;
-			bytes = (u64)w * 4ull * (u64)h;
+			bytes = (u64)w * (u64)gsp_phys_gr_fmt_bpp(fmt) *
+				(u64)h;
 			npages = (bytes + GSP_PHYS_PAGE_SIZE - 1) >> 12;
 			if (npages < 2u || npages > 4096u)
 				goto next;
+			/*
+			 * r168: the bind's block-linear span (MEMORY word);
+			 * the alias run covers it (sema_gl_surf_bl_span).
+			 */
+			if (op == 1 && (addr == 0x800u || addr == 0x840u)) {
+				u64 gva = 0;
+				u32 gw = 0, gh = 0, gf = 0, gtd = 0, gap = 0;
+				u32 gmem = 0;
+
+				if (gsp_phys_gr_geom_bind_read(win, n, off, &gva,
+							       &gw, &gh, &gf,
+							       &gtd, &gap,
+							       &gmem) &&
+				    gva == va)
+					bl_span = gsp_phys_gr_bl_pages(w, h, fmt,
+								       gmem,
+								       gtd);
+			}
+			/*
+			 * vdisp: a replayed window carries the host's own
+			 * RT0 patch (the surface alias VA), not a guest
+			 * surface VA. Scanning it as a new surface aliased
+			 * the alias, failed, and (on a hot window) retried
+			 * on every build until the scratch line pool was
+			 * drained. Never treat an existing alias range as a
+			 * new surface.
+			 */
+			for (sdi = 0; sdi < gsp_phys_gr_surf_n; sdi++) {
+				if (gsp_phys_gr_surf[sdi].npages &&
+				    va >= gsp_phys_gr_surf[sdi].alias &&
+				    va < gsp_phys_gr_surf[sdi].alias +
+					 ((u64)gsp_phys_gr_surf[sdi].npages
+					  << 12))
+					goto next;
+			}
 			for (sdi = 0; sdi < gsp_phys_gr_surf_n; sdi++) {
 				if (gsp_phys_gr_surf[sdi].va != va)
 					continue;
 				/* r1510: content-gated screen code-heap
 				 * quarantine (no-op on a clean surface). */
 				(void)gsp_sema_surf_clean_restore(va, npages);
+				gsp_phys_gr_surf[sdi].seq = ++gsp_phys_gr_surf_seq;
 				/*
 				 * r13b/r14: same VA, new backing (a
 				 * recreated FBO/renderbuffer) -> the cached
@@ -35589,7 +44600,8 @@ static void gsp_phys_gr_surface_alias_scan_locked(
 						 gsp_phys_gr_surf[sdi].npages);
 
 					if ((gen_move || backing_move) &&
-					    gsp_phys_gr_surf_rebuild_n < 32u) {
+					    gsp_phys_gr_surf_rebuild_n < 32u &&
+					    gsp_phys_gr_surf[sdi].fail < 3u) {
 						u64 nalias = 0;
 						struct gsp_sema_gr_reloc rr;
 						bool owner_ok =
@@ -35598,6 +44610,7 @@ static void gsp_phys_gr_surface_alias_scan_locked(
 
 						if (gsp_phys_gr_surface_alias_locked(
 							    req, va, npages,
+							    bl_span,
 							    &nalias, true)) {
 							gsp_phys_gr_surf_rebuild_n++;
 							pr_info("vgsp-gr: SURFACE alias REBUILD va=0x%llx pages=%llu -> 0x%llx (backing 0x%llx -> 0x%llx gen %u -> %u trusted owner=%u)\n",
@@ -35612,8 +44625,14 @@ static void gsp_phys_gr_surface_alias_scan_locked(
 								nalias;
 							gsp_phys_gr_surf[sdi].npages =
 								npages;
+							gsp_phys_gr_surf[sdi].mapped =
+								gsp_phys_gr_surf_last_mapped;
 							gsp_phys_gr_surf[sdi].hpa0 =
 								nh;
+							gsp_phys_gr_surf[sdi].gw = w;
+							gsp_phys_gr_surf[sdi].gh = h;
+							gsp_phys_gr_surf[sdi].gfmt =
+								fmt;
 							/*
 							 * r16: only retire
 							 * the seed when the
@@ -35628,10 +44647,15 @@ static void gsp_phys_gr_surface_alias_scan_locked(
 							    owner_ok)
 								gsp_phys_gr_surf[sdi].gen =
 									cap_gen;
+							gsp_phys_gr_surf[sdi].fail = 0;
+							gsp_phys_gr_surf[sdi].seq =
+								++gsp_phys_gr_surf_seq;
 						} else {
-							pr_info("vgsp-gr: SURFACE alias REBUILD-FAILED va=0x%llx pages=%llu (no scratch lines; keep 0x%llx)\n",
+							gsp_phys_gr_surf[sdi].fail++;
+							pr_info("vgsp-gr: SURFACE alias REBUILD-FAILED va=0x%llx pages=%llu (no scratch lines/lenient tail; keep 0x%llx fail=%u)\n",
 								va, npages,
-								gsp_phys_gr_surf[sdi].alias);
+								gsp_phys_gr_surf[sdi].alias,
+								gsp_phys_gr_surf[sdi].fail);
 						}
 					}
 				}
@@ -35653,34 +44677,60 @@ static void gsp_phys_gr_surface_alias_scan_locked(
 			 * receipt every r14 winning boot carried.
 			 */
 			{
-				bool cap_now = va == cap_va && cap_gen != 0u;
+				/*
+				 * r105 HDR-TARGET: a 64-bit HDR colour
+				 * target is a live render target whose
+				 * current backing only the owner VAS can
+				 * answer, so build it trusted from the
+				 * first scan exactly like a captured
+				 * surface (a stale FBO allocation is the
+				 * guest-RAM corruption class).
+				 */
+				bool cap_now = (va == cap_va && cap_gen != 0u) ||
+					       fmt == 0xca;
+				static u32 alias_new_fail;
 
-				if (gsp_phys_gr_surface_alias_locked(req, va,
+				if (alias_new_fail >= 8u) {
+					/*
+					 * vdisp: a surface whose first
+					 * build keeps failing must not
+					 * consume the scratch line pool
+					 * on every window; keep the
+					 * per-page operand path.
+					 */
+				} else if (gsp_phys_gr_surface_alias_locked(
+								     req, va,
 								     npages,
+								     bl_span,
 								     &alias,
 								     cap_now)) {
-					if (gsp_phys_gr_surf_n <
-					    ARRAY_SIZE(gsp_phys_gr_surf)) {
-						gsp_phys_gr_surf[gsp_phys_gr_surf_n].va =
-							va;
-						gsp_phys_gr_surf[gsp_phys_gr_surf_n]
-							.alias = alias;
-						gsp_phys_gr_surf[gsp_phys_gr_surf_n]
-							.npages = npages;
-						gsp_phys_gr_surf[gsp_phys_gr_surf_n]
-							.hpa0 =
+					struct gsp_phys_gr_surf_keep *ns =
+						gsp_phys_gr_surf_slot_locked(va);
+					u64 mapped = gsp_phys_gr_surf_last_mapped;
+
+					if (ns) {
+						ns->va = va;
+						ns->alias = alias;
+						ns->npages = npages;
+						ns->mapped = mapped;
+						ns->hpa0 =
 							gsp_phys_gr_surface_hpa_trusted(
 								req, va);
-						gsp_phys_gr_surf[gsp_phys_gr_surf_n]
-							.gen = 0u;
-						gsp_phys_gr_surf_n++;
+						ns->gen = 0u;
+						ns->fail = 0u;
+						ns->seq = ++gsp_phys_gr_surf_seq;
+						ns->gw = w;
+						ns->gh = h;
+						ns->gfmt = fmt;
 					}
-					pr_info("vgsp-gr: SURFACE alias va=0x%llx pages=%llu (%ux%u fmt=0x%x) -> 0x%llx (contiguous shadow run; operands rewritten trusted=%u cap_gen=%u)\n",
+					pr_info("vgsp-gr: SURFACE alias va=0x%llx pages=%llu (%ux%u fmt=0x%x) -> 0x%llx (contiguous shadow run; operands rewritten trusted=%u cap_gen=%u tracked=%u)\n",
 						va, npages, w, h, fmt, alias,
-						cap_now ? 1u : 0u, cap_gen);
+						cap_now ? 1u : 0u, cap_gen,
+						ns ? 1u : 0u);
 				} else {
-					pr_info("vgsp-gr: SURFACE alias FAILED va=0x%llx (%ux%u fmt=0x%x): operands fall to the per-page path\n",
-						va, w, h, fmt);
+					alias_new_fail++;
+					pr_info("vgsp-gr: SURFACE alias FAILED va=0x%llx (%ux%u fmt=0x%x) n=%u: operands fall to the per-page path\n",
+						va, w, h, fmt, alias_new_fail);
 				}
 			}
 		}
@@ -35698,45 +44748,750 @@ next:
  * fetch address + length walks both. A short/absent page-2 plant leaves the
  * tail unwritten and the caller's bound check keeps such launches <= 4 KB.
  */
-static void gsp_phys_gr_pb_copy(const u32 *methods, u32 words)
+static bool gsp_phys_gr_pb_alt;
+static u64 gsp_phys_gr_pb_dma_for(u64 va)
 {
-	struct gsp_phys_boot_chunk *pb =
-		&boot_stage.rmcall_chunks[GSP_PHYS_RMCALL_BUF_PB];
+	if (va == GSP_PHYS_RMCALL_VA_PB2 && boot_stage.rmcall_gr_pb2.pages)
+		return (u64)gsp_phys_chunk_page_dma(&boot_stage.rmcall_gr_pb2, 0);
+	return (u64)gsp_phys_chunk_page_dma(
+		&boot_stage.rmcall_chunks[GSP_PHYS_RMCALL_BUF_PB], 0);
+}
+
+/*
+ * r139 PB-FETCH-RESET: restart the replay lane's method fetch pointer.
+ *
+ * Measured (r137/r138): after a short block retires, the next GPFIFO entry is
+ * fetched (PB_FETCH's sibling GP_FETCH advances) but PB_FETCH keeps pointing
+ * at the previous block's end, so the FE never starts the new block (WINPROBE
+ * pbfetch=0x101574=349*4 while the entry's e0 is 0x102000; PB-ALT's fresh
+ * start page did not help). The PBDMA PB_FETCH registers are documented RW
+ * (dev_pbdma.h: NV_PPBDMA_PB_FETCH/RW, PB_FETCH_HI with ADDR/LEVEL/SYNC/
+ * LENGTH), so before publishing an entry that starts at a different address
+ * than the current fetch pointer, and only while the PBDMA owns no pending
+ * fetch (GP_PUT == GP_GET), the pointer is moved to the entry's e0. The
+ * LENGTH field is written from the block length in dwords; the entry itself
+ * still carries the authoritative e0/e1, so this only removes the stale
+ * continuation the engine otherwise keeps.
+ *
+ * Scope: only start addresses inside the ladder's PB arena (VA_PB..VA_PB2+
+ * page). A pointer outside the arena is the probe/ladder path, where the
+ * entry's e0 is reloaded successfully, so nothing is written there. Default
+ * on; sema_gl_pb_fetch_reset=0 restores the r138 behaviour for an A/B.
+ *
+ * r169: DEFAULT OFF (GP-entry-only publish). The host register write is the
+ * common factor of every PB failure initiator in r166b/r167b/r168a:
+ *  - all 6 PBDMA INTR_0 bit-27 faults (intr 08000000: a register write to a
+ *    busy unit) came straight after an applied reset, 5 of them onto a
+ *    decoder still inside a segment or an open method;
+ *  - a reset onto an open method: exactly 4 words (one buffered-word set)
+ *    reach the method, then PB_FETCH freezes 32 words into the new entry
+ *    with length left (r166b 0xb->0x7 @0x101080 len 176; r167b and r168a
+ *    0x6f->0x6b @0x101080) - the lane never recovers;
+ *  - the previous-block replay (3/3: r166b #3, r167b #3, r168a #3) follows
+ *    an applied reset onto an idle decoder (r168a: e0000000/0 at the
+ *    doorbell): the short entry decodes the first N words of the previous
+ *    long block - bytes of VA_PB that are not at the entry's VA_PB2 start
+ *    (r168a), and in r166b bytes no longer in memory at all.
+ * The entry alone restarts the fetch when nothing writes the register:
+ * every first GR block of those runs (no reset: the pointer was outside the
+ * arena) walked to its own END_PB_SEGMENT, as did the r167b retry/probe
+ * entries published without a reset, and the CE lane's 312 back-to-back
+ * entries at one PB start VA on the same PBDMA completed the r168a context
+ * readback. With sema_gl_pb_quiesce_us != 0 a legacy write (=1) is further
+ * limited to our channel resident and idle on END_PB_SEGMENT.
+ */
+static bool gsp_phys_gr_pb_fetch_reset;
+module_param_named(sema_gl_pb_fetch_reset, gsp_phys_gr_pb_fetch_reset, bool,
+		   0644);
+MODULE_PARM_DESC(sema_gl_pb_fetch_reset,
+	"Host-write the PBDMA PB fetch pointer to a new block's e0 before the doorbell (default 0 = the GPFIFO entry restarts the fetch; 1 = r139 write, limited to an idle resident decoder when sema_gl_pb_quiesce_us != 0)");
+
+/*
+ * r144 PB TAIL FILL: the PBDMA prefetches whole fetch lines and its decoder
+ * can latch the instruction that follows a block's END_SEG. r143 measured
+ * the consequence: after a 194-word block the prefetch stood 10 dwords past
+ * the end; the following 58-word entry reset PB_FETCH but the prefetch
+ * resumed at the stale position, decoded an old 0x114 run (a0c10045), ran
+ * PB_FETCH_HI's length negative and wedged every later publish (gp=5/6,
+ * deferrals). The bytes after every block are host-owned (the ladder PB
+ * arena), so fill the remainder of both PB pages with END_SEG (a one-word
+ * terminator) instead of leaving the previous block's run there. Declared
+ * lengths are unchanged; this only removes the stale stream a speculative
+ * fetch can latch.
+ * Default on; sema_gl_pb_tail_fill=0 restores the r143 bytes.
+ */
+static bool gsp_phys_gr_pb_tail_fill = true;
+module_param_named(sema_gl_pb_tail_fill, gsp_phys_gr_pb_tail_fill, bool,
+		   0644);
+MODULE_PARM_DESC(sema_gl_pb_tail_fill,
+	"Fill the unused PB arena words after each emitted block with END_SEG so a speculative PBDMA prefetch cannot latch the previous block's stale method run (default 1)");
+
+/*
+ * r144 PB-FETCH-REASSERT: the r143 WINPROBE sequence showed the entry fetch
+ * itself could discard the publisher's PB_FETCH move: at +150 ms the pointer
+ * was at the new e0 with the new length, and after GP_FETCH advanced the
+ * prefetch resumed at the OLD stream offset with a negative length. Re-apply
+ * the move once at the engine-fetch edge (entry fetched, PB_FETCH outside
+ * the recorded block or the length already negative) and re-ring the
+ * doorbell. The block bytes are never rewritten, so this is a pointer-only
+ * recovery. Default on; sema_gl_pb_fetch_reassert=0 disables it.
+ */
+static bool gsp_phys_gr_pb_fetch_reassert = true;
+module_param_named(sema_gl_pb_fetch_reassert, gsp_phys_gr_pb_fetch_reassert,
+		   bool, 0644);
+MODULE_PARM_DESC(sema_gl_pb_fetch_reassert,
+	"Re-apply the PB fetch pointer once when the engine-fetch edge shows it outside the published block or with a negative length (default 1)");
+
+/*
+ * r167 PB FRESH-VA: the r166 in-game PB-FAULT storm was the PBDMA re-walking the
+ * PREVIOUS generation's bytes inside the new entry's length window. Every launch
+ * reused the same PB start VA (0x101000); the r139 fetch-reset moves the fetch
+ * POINTER but does not invalidate the engine's within-range prefetch/decode, and
+ * the r144 tail-fill only guards PAST-the-end prefetch. The fault decode proved
+ * it: hdrsh=a0c10045 (block #2 word 49, an MME shadow-RAM upload header absent
+ * from the emitted 160-word block #3) with pbcnt=193-110 and pbfetch at word 160
+ * = exactly the first 160 words of block #2 walked under entry-3's length. The
+ * codebase's own r137 note names the cure: a different start page on the next
+ * entry forces a fresh fetch. r139 disabled rotation in favour of the reset;
+ * reset alone races. Re-enable DETERMINISTIC rotation (pick the start page
+ * opposite the previous block's start) alongside reset+tail-fill so consecutive
+ * entries never share a start VA. Short (<= 1 page) blocks only; long blocks
+ * span the arena and keep the VA_PB start. Default on; sema_gl_pb_fresh_va=0
+ * restores the r139 same-VA behaviour for an A/B.
+ */
+static bool gsp_phys_gr_pb_fresh_va = true;
+module_param_named(sema_gl_pb_fresh_va, gsp_phys_gr_pb_fresh_va, bool, 0644);
+MODULE_PARM_DESC(sema_gl_pb_fresh_va,
+	"Rotate a short replay block to the PB start page opposite the previous block so the PBDMA cannot re-walk the previous generation at the same VA (default 1)");
+
+/*
+ * r145 PB LENGTH PAD (fetch-line size): the PBDMA fetches 64-byte
+ * (16-dword) lines and charges the whole line against PB_FETCH_HI's
+ * remaining LENGTH. r144 measured the consequence on a 150-word block:
+ * after the block ended the fetch pointer stood at word 160 and the length
+ * had underflowed by 10 (pbf_hi=0xffffb000); the next publish was refused
+ * (pending entry, hardware GP_GET unadvanced) and the lane wedged. Pad every
+ * emitted block's declared length to a multiple of 16 words with END_SEG so
+ * the last fetch line ends exactly at the block boundary. The padding is
+ * never executed (the block's own END_SEG precedes it) and the PB tail fill
+ * already marks it; this only makes the line accounting exact.
+ * Default on; sema_gl_pb_len_pad16=0 restores the r144 lengths.
+ */
+static bool gsp_phys_gr_pb_len_pad16 = true;
+module_param_named(sema_gl_pb_len_pad16, gsp_phys_gr_pb_len_pad16, bool,
+		   0644);
+MODULE_PARM_DESC(sema_gl_pb_len_pad16,
+	"Pad each emitted GR block length to a 16-dword PBDMA fetch line with END_SEG so the line accounting cannot underflow (default 1)");
+
+static u32 gsp_phys_gr_pb_pad16(u32 *methods, u32 words)
+{
+	u32 pad;
+
+	if (!READ_ONCE(gsp_phys_gr_pb_len_pad16) || !methods || !words)
+		return words;
+	pad = (16u - (words & 15u)) & 15u;
+	if (!pad)
+		return words;
+	if (words + pad > GSP_PHYS_RMCALL_GR_METHOD_WORDS)
+		return words;
+	while (pad--)
+		methods[words++] = 0xe0000000u;
+	return words;
+}
+
+/*
+ * r139 diagnostic: dump the head of the FINAL emitted method block (after
+ * every prepend/insert, before the pushbuffer copy) for the first few
+ * window-bearing launches. WINPROBE names the PB fetch offset; this names the
+ * words the FE actually sees at that offset, so a park at "word 32" can be
+ * attributed to a client run or a host prepend without another guess.
+ * Default 0; enable per boot with sema_gl_block_head=1.
+ */
+static bool gsp_phys_gr_block_head;
+module_param_named(sema_gl_block_head, gsp_phys_gr_block_head, bool, 0644);
+MODULE_PARM_DESC(sema_gl_block_head,
+	"Dump the first 64 words of the final emitted GR block for the first window launches (default 0; diagnostic)");
+
+/* PB_FETCH_HI: ADDR 7:0, LEVEL 9, SYNC 10, LENGTH 31:11 (dwords). */
+#define GSP_PHYS_PBDMA_PB_HI_ADDR_MASK	0x000000ffu
+#define GSP_PHYS_PBDMA_PB_HI_LENGTH_SHIFT	11
+
+static inline u64 gsp_phys_pbdma_pb_fetch64(void __iomem *bar0, u32 *hi_raw)
+{
+	u32 lo = ioread32(bar0 + GSP_PHYS_PBDMA0_PB_FETCH);
+	u32 hi = ioread32(bar0 + GSP_PHYS_PBDMA0_PB_FETCH_HI);
+
+	if (hi_raw)
+		*hi_raw = hi;
+	return ((u64)(hi & GSP_PHYS_PBDMA_PB_HI_ADDR_MASK) << 32) |
+	       (u64)(lo & ~3u);
+}
+
+/* Returns true only when PB_FETCH/PB_FETCH_HI were written. */
+static bool gsp_phys_gr_pb_fetch_reset_locked(void __iomem *bar0, u64 block_va,
+					      u32 words)
+{
+	u64 old_fetch;
+	u32 hi_raw, gp_put, gp_get, hi_new, lo_new, hi_rb, lo_rb;
+
+	if (!bar0 || !words)
+		return false;
+	/* Only the ladder's own PB arena; outside it the entry reload works. */
+	if (block_va < GSP_PHYS_RMCALL_VA_PB ||
+	    block_va >= GSP_PHYS_RMCALL_VA_PB2 + GSP_PHYS_PAGE_SIZE)
+		return false;
+	if (!READ_ONCE(gsp_phys_gr_pb_fetch_reset)) {
+		/*
+		 * r169 GP-entry-only publish: name the publishes the r139
+		 * write would have touched (pointer elsewhere in the arena),
+		 * so the A/B shows the entry restarting the fetch by itself.
+		 */
+		static u32 nowrite_log;
+
+		if (nowrite_log < 16u) {
+			hi_raw = 0;
+			old_fetch = gsp_phys_pbdma_pb_fetch64(bar0, &hi_raw);
+			if (old_fetch != block_va &&
+			    old_fetch >= GSP_PHYS_RMCALL_VA_PB &&
+			    old_fetch < GSP_PHYS_RMCALL_VA_PB2 +
+					GSP_PHYS_PAGE_SIZE) {
+				nowrite_log++;
+				pr_info("vgsp-gr: PB-FETCH-NOWRITE e0=0x%llx words=%u old=0x%llx oldhi=%08x (sema_gl_pb_fetch_reset=0: the GPFIFO entry restarts the fetch; PB_FETCH not written)\n",
+					(unsigned long long)block_va, words,
+					(unsigned long long)old_fetch, hi_raw);
+			}
+		}
+		return false;
+	}
+	hi_raw = 0;
+	old_fetch = gsp_phys_pbdma_pb_fetch64(bar0, &hi_raw);
+	if (old_fetch == block_va)
+		return false;
+	/*
+	 * The stale state is a pointer left at a previous block's end inside
+	 * the arena. A pointer outside the arena is the probe/ladder path and
+	 * must not be touched; a pointer inside the arena but not a block end
+	 * is still safe to move while the PBDMA has no pending fetch.
+	 */
+	if (old_fetch < GSP_PHYS_RMCALL_VA_PB ||
+	    old_fetch >= GSP_PHYS_RMCALL_VA_PB2 + GSP_PHYS_PAGE_SIZE)
+		return false;
+	/*
+	 * r169: the registers belong to whichever channel is resident and a
+	 * write to a busy unit raises PBDMA INTR_0 bit 27 (every intr 08000000
+	 * of r166b/r167b/r168a). With the decoder gate on, write only onto our
+	 * own channel idle on END_PB_SEGMENT; the force flag no longer
+	 * overrides that (a pending entry is never idle).
+	 */
+	if (READ_ONCE(gsp_phys_gr_pb_quiesce_us)) {
+		struct gsp_phys_pb_dec d;
+		u32 c;
+
+		gsp_phys_gr_pb_dec_read(bar0, &d);
+		c = gsp_phys_gr_pb_dec_class(&d,
+					     boot_stage.rmcall_token & 0xfffu);
+		if (c != GSP_PHYS_PB_DEC_IDLE_END) {
+			static u32 dec_skip_log;
+
+			WRITE_ONCE(gsp_phys_gr_pb_fetch_force, false);
+			if (dec_skip_log < 24u) {
+				dec_skip_log++;
+				pr_info("vgsp-gr: PB-FETCH-RESET-SKIP e0=0x%llx words=%u old=0x%llx oldhi=%08x reason=decoder cls=%s " GSP_PHYS_PB_DEC_FMT " (not our idle channel; PB state not moved)\n",
+					(unsigned long long)block_va, words,
+					(unsigned long long)old_fetch, hi_raw,
+					gsp_phys_gr_pb_dec_name(c),
+					GSP_PHYS_PB_DEC_ARGS(&d));
+			}
+			return false;
+		}
+	}
+	gp_put = ioread32(bar0 + GSP_PHYS_PBDMA0_GP_PUT);
+	gp_get = ioread32(bar0 + GSP_PHYS_PBDMA0_GP_GET);
+	if (gp_put != gp_get) {
+		/*
+		 * r139: an entry is still pending/prefetched. Do not move the
+		 * fetch pointer under a live walk: the r139 boot published a
+		 * 1780-word block while the PBDMA held a prefetched entry with
+		 * a different length and the remaining-length field underflowed
+		 * (pbf_hi=0xffffd800). The pending entry is a symptom of the FE
+		 * wall, not a reset target; name it so the evidence is explicit.
+		 * r140b: the publisher's force fallback (pending entry with no
+		 * live owner, after one park recovery) sets the one-shot flag and
+		 * the pointer IS moved, so the FE restarts at the new block
+		 * e0/length rather than the orphaned entry's.
+		 */
+		if (READ_ONCE(gsp_phys_gr_pb_fetch_force)) {
+			WRITE_ONCE(gsp_phys_gr_pb_fetch_force, false);
+			pr_info("vgsp-gr: PB-FETCH-RESET-FORCE e0=0x%llx words=%u old=0x%llx oldhi=%08x gp=%u/%u (orphaned pending entry; pointer moved to the new block)\n",
+				(unsigned long long)block_va, words,
+				(unsigned long long)old_fetch, hi_raw, gp_get,
+				gp_put);
+		} else {
+			static u32 pend_skip_log;
+
+			if (pend_skip_log < 24u) {
+				pend_skip_log++;
+				pr_info("vgsp-gr: PB-FETCH-RESET-SKIP e0=0x%llx words=%u old=0x%llx oldhi=%08x gp=%u/%u reason=pending-entry (prefetched entry not consumed; PB state not moved)\n",
+					(unsigned long long)block_va, words,
+					(unsigned long long)old_fetch, hi_raw,
+					gp_get, gp_put);
+			}
+			return false;
+		}
+	}
+	lo_new = (u32)block_va & ~3u;
+	hi_new = ((u32)(block_va >> 32) & GSP_PHYS_PBDMA_PB_HI_ADDR_MASK) |
+		 ((words & 0x1fffffu) << GSP_PHYS_PBDMA_PB_HI_LENGTH_SHIFT);
+	writel(lo_new, bar0 + GSP_PHYS_PBDMA0_PB_FETCH);
+	writel(hi_new, bar0 + GSP_PHYS_PBDMA0_PB_FETCH_HI);
+	wmb();
+	lo_rb = ioread32(bar0 + GSP_PHYS_PBDMA0_PB_FETCH);
+	hi_rb = ioread32(bar0 + GSP_PHYS_PBDMA0_PB_FETCH_HI);
+	pr_info("vgsp-gr: PB-FETCH-RESET e0=0x%llx words=%u old=0x%llx oldhi=%08x newhi=%08x rb=%08x/%08x gp=%u/%u (%s)\n",
+		(unsigned long long)block_va, words,
+		(unsigned long long)old_fetch, hi_raw, hi_new, lo_rb, hi_rb,
+		gp_get, gp_put,
+		(((u64)(hi_rb & GSP_PHYS_PBDMA_PB_HI_ADDR_MASK) << 32) |
+		 (u64)(lo_rb & ~3u)) == block_va ? "applied" : "not-applied");
+	return true;
+}
+
+/*
+ * r167: map a global arena page index (0 = VA_PB / BUF_PB page 0, 1 = VA_PB2 /
+ * pb2 page 0, 2 = VA_PB3 / pb2 page 1, 3 = VA_PB4 / pb2 page 2) to its host
+ * shadow pointer. Returns NULL when the page is not planted.
+ */
+static u8 *gsp_phys_gr_pb_page_ptr(u32 gpage)
+{
+	if (!gpage)
+		return gsp_phys_chunk_page_va(
+			&boot_stage.rmcall_chunks[GSP_PHYS_RMCALL_BUF_PB], 0);
+	if (boot_stage.rmcall_gr_pb2.pages < gpage)
+		return NULL;
+	return gsp_phys_chunk_page_va(&boot_stage.rmcall_gr_pb2, gpage - 1u);
+}
+
+/*
+ * r167: copy the emitted block starting at arena page start_page (0 = VA_PB,
+ * 1 = VA_PB2) and terminate the rest of the arena with END_SEG so a speculative
+ * fetch past this block's END_SEG never reads the previous block's 0x114 run
+ * (the r143 stale-length wedge). start_page=0 reproduces the historical bytes.
+ */
+static void gsp_phys_gr_pb_copy(const u32 *methods, u32 words, u32 start_page)
+{
 	u32 per = GSP_PHYS_PAGE_SIZE / 4u;
 	u32 done = 0;
 
 	while (done < words) {
-		struct gsp_phys_boot_chunk *c;
-		u32 page = done / per;
+		u32 gpage = start_page + done / per;
 		u32 off = done % per;
 		u32 n = words - done;
 		u8 *dst;
 
 		if (n > per - off)
 			n = per - off;
-		if (!page)
-			c = pb;
-		else if (page == 1u)
-			c = &boot_stage.rmcall_gr_pb2;
-		else
-			return;
-		dst = gsp_phys_chunk_page_va(c, 0);
-		if (page == 2u || page == 3u) {
-			/*
-			 * SESSION 153-CONTINUED-77: pages 1 and 2 of the pb2
-			 * chunk are the third/fourth pushbuffer pages
-			 * (VA_PB3 slot 0x103, VA_PB4 slot 0x104).
-			 */
-			if (boot_stage.rmcall_gr_pb2.pages < page)
-				return;
-			dst = gsp_phys_chunk_page_va(&boot_stage.rmcall_gr_pb2,
-						     page - 1u);
-		}
+		dst = gsp_phys_gr_pb_page_ptr(gpage);
 		if (!dst)
 			return;
 		memcpy(dst + (size_t)off * 4u, methods + done, (size_t)n * 4u);
 		done += n;
 	}
+	if (READ_ONCE(gsp_phys_gr_pb_tail_fill)) {
+		u32 endg = start_page + (done ? (done - 1u) / per : 0u);
+		u32 endoff = done % per;
+		u32 g, i;
+
+		/* rest of the last touched page, then the following page whole */
+		for (g = endg; g <= endg + 1u; g++) {
+			u8 *p = gsp_phys_gr_pb_page_ptr(g);
+			u32 from = (g == endg) ? endoff : 0u;
+
+			if (!p)
+				continue;
+			for (i = from; i < per; i++)
+				put_unaligned_le32(0xe0000000u,
+						   p + (size_t)i * 4u);
+		}
+		dma_wmb();
+	}
+}
+
+/*
+ * r167 PB READBACK VERIFY: read the published shadow page(s) back at the publish
+ * offset and compare word-for-word against the emitted block. Logs the first
+ * mismatch (global word offset + emitted/shadow word). Bounded per boot.
+ */
+static void gsp_phys_gr_pb_readback(const u32 *methods, u32 words, u64 va)
+{
+	static u32 mismatch_n;
+	u32 per = GSP_PHYS_PAGE_SIZE / 4u;
+	u32 start_page = (va == GSP_PHYS_RMCALL_VA_PB2) ? 1u : 0u;
+	u32 done = 0;
+
+	if (mismatch_n >= 64u)
+		return;
+	while (done < words) {
+		u32 gpage = start_page + done / per;
+		u32 off = done % per;
+		u32 n = words - done;
+		const u8 *src;
+		u32 i;
+
+		if (n > per - off)
+			n = per - off;
+		src = gsp_phys_gr_pb_page_ptr(gpage);
+		if (!src)
+			return;
+		for (i = 0; i < n; i++) {
+			u32 got = get_unaligned_le32(src + (size_t)(off + i) * 4u);
+
+			if (got != methods[done + i]) {
+				mismatch_n++;
+				pr_warn("vgsp-gr: PB-VERIFY-MISMATCH va=0x%llx word=%u (arena_page=%u off=%u) emitted=%08x shadow=%08x words=%u\n",
+					(unsigned long long)va, done + i, gpage,
+					off + i, methods[done + i], got, words);
+				return;
+			}
+		}
+		done += n;
+	}
+}
+
+/*
+ * r137 PB-ALT: alternate the block start page between VA_PB and VA_PB2 for
+ * short (< 1 page) launches. The PBDMA keeps its PB fetch pointer at the end
+ * of the previous block when two consecutive entries point at the same start
+ * VA; r137's in-game window showed exactly that (a 349-word load-only launch
+ * followed by the 530-word real window on VA_PB: WINPROBE pbfetch=0x101574
+ * = the first block's end, voff=349/530, GP_GET frozen, pc_valid=0 - the FE
+ * never restarted the block). A different start page on the next entry
+ * forces a fresh fetch; the bytes and the GPFIFO grammar are unchanged.
+ * Long blocks (> 1024 words) span both pages and keep the VA_PB start.
+ *
+ * r167: the r139 fetch-reset alone does NOT invalidate the engine's within-range
+ * prefetch/decode, so a same-VA reuse can re-walk the previous generation (the
+ * r166 a0c10045 PB-FAULT storm). With sema_gl_pb_fresh_va the short block is
+ * placed on the start page OPPOSITE the previous block's start, deterministically,
+ * alongside the reset+tail-fill, so consecutive entries never share a start VA.
+ */
+static u64 gsp_phys_gr_pb_last_va;
+
+static u64 gsp_phys_gr_pb_prepare(const u32 *methods, u32 words)
+{
+	struct gsp_phys_boot_chunk *pb2 = &boot_stage.rmcall_gr_pb2;
+	u64 va = boot_stage.rmcall_va_pb;
+	bool can_alt = words <= GSP_PHYS_PAGE_SIZE / 4u && pb2->pages &&
+		       gsp_phys_chunk_page_va(pb2, 0);
+
+	if (can_alt && READ_ONCE(gsp_phys_gr_pb_fresh_va)) {
+		u32 sp;
+
+		if (gsp_phys_gr_pb_last_va == GSP_PHYS_RMCALL_VA_PB2) {
+			sp = 0u;
+			va = GSP_PHYS_RMCALL_VA_PB;
+		} else {
+			sp = 1u;
+			va = GSP_PHYS_RMCALL_VA_PB2;
+		}
+		gsp_phys_gr_pb_copy(methods, words, sp);
+	} else if (can_alt && !READ_ONCE(gsp_phys_gr_pb_fetch_reset)) {
+		if (gsp_phys_gr_pb_alt) {
+			gsp_phys_gr_pb_copy(methods, words, 1u);
+			va = GSP_PHYS_RMCALL_VA_PB2;
+		} else {
+			gsp_phys_gr_pb_copy(methods, words, 0u);
+		}
+		gsp_phys_gr_pb_alt = !gsp_phys_gr_pb_alt;
+	} else {
+		gsp_phys_gr_pb_copy(methods, words, 0u);
+		va = GSP_PHYS_RMCALL_VA_PB;
+	}
+	gsp_phys_gr_pb_last_va = va;
+	if (READ_ONCE(gsp_phys_gr_pb_verify))
+		gsp_phys_gr_pb_readback(methods, words, va);
+	return va;
+}
+
+/*
+ * r168: first word at which the arena shadow at `va` differs from the
+ * emitted block (words when identical; 0 when the page is not planted).
+ */
+static u32 gsp_phys_gr_pb_shadow_diff(const u32 *methods, u32 words, u64 va)
+{
+	u32 per = GSP_PHYS_PAGE_SIZE / 4u;
+	u32 start_page, done = 0;
+
+	if (!methods || va < GSP_PHYS_RMCALL_VA_PB ||
+	    va >= GSP_PHYS_RMCALL_VA_PB4 + GSP_PHYS_PAGE_SIZE)
+		return 0;
+	start_page = (u32)((va - GSP_PHYS_RMCALL_VA_PB) / GSP_PHYS_PAGE_SIZE);
+	while (done < words) {
+		const u8 *src = gsp_phys_gr_pb_page_ptr(start_page + done / per);
+		u32 off = done % per;
+
+		if (!src)
+			return done;
+		for (; off < per && done < words; off++, done++)
+			if (get_unaligned_le32(src + (size_t)off * 4u) !=
+			    methods[done])
+				return done;
+	}
+	return words;
+}
+
+/*
+ * r168 PB-RETRY-VA: a timeout retry republishes the generation it retries.
+ * The fast and fresh-entry retries used to publish VA_PB unconditionally,
+ * so a short block that PB-ALT had placed on VA_PB2 was retried with the
+ * PREVIOUS generation's bytes still sitting on VA_PB (r167b: the retry of
+ * a VA_PB2 block decoded the earlier block's 0x2054 run). Publish the saved
+ * start VA and make sure its shadow still holds this generation's bytes
+ * (re-copy on any difference). Default 1; 0 = historical VA_PB publish.
+ */
+static bool gsp_phys_gr_pb_retry_va = true;
+module_param_named(sema_gl_pb_retry_va, gsp_phys_gr_pb_retry_va, bool, 0644);
+MODULE_PARM_DESC(sema_gl_pb_retry_va,
+	"Timeout retries republish the retried generation's own PB start VA after verifying/re-copying its bytes (default 1; 0 = always VA_PB)");
+
+static u64 gsp_phys_gr_pb_retry_select(const u32 *methods, u32 words,
+				       u64 saved_va, const char *path)
+{
+	static u32 retry_log;
+	u64 va = saved_va ? saved_va : boot_stage.rmcall_va_pb;
+	u32 diff;
+	bool recopied = false;
+
+	if (!READ_ONCE(gsp_phys_gr_pb_retry_va))
+		return boot_stage.rmcall_va_pb;
+	if (va != GSP_PHYS_RMCALL_VA_PB && va != GSP_PHYS_RMCALL_VA_PB2)
+		return va;
+	diff = gsp_phys_gr_pb_shadow_diff(methods, words, va);
+	if (diff != words) {
+		gsp_phys_gr_pb_copy(methods, words,
+				    va == GSP_PHYS_RMCALL_VA_PB2 ? 1u : 0u);
+		recopied = true;
+	}
+	if (retry_log < 32u) {
+		retry_log++;
+		pr_info("vgsp-gr: PB-RETRY-VA path=%s va=0x%llx words=%u verify=%s%s%u (retry republishes this generation's own start page)\n",
+			path, (unsigned long long)va, words,
+			recopied ? "recopied" : "ok",
+			recopied ? " first_diff=" : " ",
+			recopied ? diff : 0u);
+	}
+	return va;
+}
+
+/*
+ * r168 pre-publish witness: walk the exact words about to be published. A
+ * block that does not reach its own END_PB_SEGMENT leaves the PBDMA inside a
+ * method at the segment end (the next entry's words become its data); a
+ * block whose first op-7 header sits ahead of its last word skips the rest
+ * of the segment. Read-only; bounded per boot (shares sema_gl_pb_verify).
+ */
+static u32 gsp_phys_gr_pb_pub_seq;
+
+static void gsp_phys_gr_pb_seg_witness(const u32 *methods, u32 words, u64 va,
+				       u32 h_object, u64 push_va)
+{
+	static u32 open_log;
+	struct gsp_phys_pb_seg s;
+	u32 i;
+
+	gsp_phys_gr_pb_pub_seq++;
+	if (!READ_ONCE(gsp_phys_gr_pb_verify) || !methods || !words ||
+	    open_log >= 32u)
+		return;
+	gsp_phys_gr_pb_seg_walk(methods, words, &s);
+	if (!s.ended && !s.open)
+		return;		/* ends on a method boundary */
+	if (s.ended) {
+		/* only END_PB_SEGMENT pad may follow the first terminator */
+		for (i = s.end + 1u; i < words; i++)
+			if (methods[i] != 0xe0000000u)
+				break;
+		if (i >= words)
+			return;
+	}
+	open_log++;
+	if (s.ended)
+		pr_info("vgsp-gr: PB-SEG-OPEN block=%u words=%u va=0x%llx kind=early-end at=%u word=%08x h=0x%x push=0x%llx (segment ends before its release tail)\n",
+			gsp_phys_gr_pb_pub_seq, words, (unsigned long long)va,
+			s.end, methods[s.end], h_object,
+			(unsigned long long)push_va);
+	else
+		pr_info("vgsp-gr: PB-SEG-OPEN block=%u words=%u va=0x%llx hdr=%08x at=%u remaining=%u h=0x%x push=0x%llx (segment ends inside a method; the next entry's words would be decoded as its data)\n",
+			gsp_phys_gr_pb_pub_seq, words, (unsigned long long)va,
+			s.open ? s.hdr : 0u, s.open ? s.hdr_at : words,
+			s.open ? s.cnt - s.have : 0u, h_object,
+			(unsigned long long)push_va);
+}
+
+/*
+ * r168 WINDOW-SLICE RESUME: the service slices a long 3D section into
+ * window chunks; a run longer than the slice budget is cut mid-run, so the
+ * slice ends inside the run and the next slice starts with its remaining
+ * data words (decoded as headers by every later pass). The backend closes
+ * the run at the cut (count = words included) and, when the next slice of
+ * the same push arrives (stream_rel = this rel + stream_n), starts it with
+ * a re-issued header for the remainder - or, for a method whose context the
+ * host prepend rewrites, trims the run and skips the remainder words. Only
+ * a window whose every header is a plausible method is touched; data-led
+ * windows keep the historical path. Records are matched, never consumed,
+ * so a re-forwarded slice gets the same bytes; they expire by age.
+ */
+#define GSP_PHYS_GR_SEG_CONT_N		4u
+#define GSP_PHYS_GR_SEG_CONT_AGE	64u
+struct gsp_phys_gr_seg_cont {
+	u64 push_va;
+	u32 h_object;
+	u32 rel;	/* stream_rel of the slice that carries the remainder */
+	u32 hdr;	/* re-issued remainder header; 0 = skip the remainder */
+	u32 remain;	/* remainder data words */
+	u32 stamp;
+	bool valid;
+	bool used;	/* matched by its slice at least once */
+};
+static struct gsp_phys_gr_seg_cont gsp_phys_gr_seg_cont[GSP_PHYS_GR_SEG_CONT_N];
+static u32 gsp_phys_gr_seg_cont_stamp;
+static u32 gsp_phys_gr_seg_clean_log;
+static u32 gsp_phys_gr_seg_in[GSP_PHYS_RMCALL_GR_METHOD_WORDS + 1u];
+
+static void gsp_phys_gr_seg_cont_put(const struct gsp_phys_gr_submit *req,
+				     u32 rel, u32 hdr, u32 remain)
+{
+	struct gsp_phys_gr_seg_cont *v = NULL;
+	u32 i;
+
+	/* same key (a re-forwarded slice) > free slot > oldest record */
+	for (i = 0; i < GSP_PHYS_GR_SEG_CONT_N; i++) {
+		struct gsp_phys_gr_seg_cont *e = &gsp_phys_gr_seg_cont[i];
+
+		if (e->valid && e->h_object == req->h_object &&
+		    e->push_va == req->push_va && e->rel == rel) {
+			v = e;
+			break;
+		}
+	}
+	for (i = 0; !v && i < GSP_PHYS_GR_SEG_CONT_N; i++)
+		if (!gsp_phys_gr_seg_cont[i].valid)
+			v = &gsp_phys_gr_seg_cont[i];
+	if (!v) {
+		v = &gsp_phys_gr_seg_cont[0];
+		for (i = 1; i < GSP_PHYS_GR_SEG_CONT_N; i++)
+			if ((s32)(gsp_phys_gr_seg_cont[i].stamp - v->stamp) < 0)
+				v = &gsp_phys_gr_seg_cont[i];
+	}
+	v->valid = true;
+	v->used = false;
+	v->h_object = req->h_object;
+	v->push_va = req->push_va;
+	v->rel = rel;
+	v->hdr = hdr;
+	v->remain = remain;
+	v->stamp = gsp_phys_gr_seg_cont_stamp;
+}
+
+static const u32 *gsp_phys_gr_seg_window_prepare(
+	const struct gsp_phys_gr_submit *req, u32 *n_io)
+{
+	const u32 *src = req->stream;
+	u32 n = req->stream_n;
+	struct gsp_phys_gr_seg_cont *c = NULL;
+	struct gsp_phys_pb_seg s;
+	u32 i, rem, rh;
+
+	*n_io = n;
+	if (!READ_ONCE(gsp_phys_gr_pb_seg_clean) || !src || !n ||
+	    n >= GSP_PHYS_RMCALL_GR_METHOD_WORDS)
+		return src;
+	gsp_phys_gr_seg_cont_stamp++;
+	for (i = 0; i < GSP_PHYS_GR_SEG_CONT_N; i++) {
+		struct gsp_phys_gr_seg_cont *e = &gsp_phys_gr_seg_cont[i];
+
+		if (!e->valid)
+			continue;
+		if (e->h_object == req->h_object &&
+		    e->push_va == req->push_va && e->rel == req->stream_rel) {
+			c = e;
+			e->used = true;
+			continue;
+		}
+		if (gsp_phys_gr_seg_cont_stamp - e->stamp >
+		    GSP_PHYS_GR_SEG_CONT_AGE) {
+			if (!e->used && gsp_phys_gr_seg_clean_log < 32u) {
+				gsp_phys_gr_seg_clean_log++;
+				pr_info("vgsp-gr: PB-SEG-CLEAN cont-lost h=0x%x push=0x%llx rel=%u hdr=%08x remain=%u (the next slice never arrived)\n",
+					e->h_object,
+					(unsigned long long)e->push_va,
+					e->rel, e->hdr, e->remain);
+			}
+			e->valid = false;
+		}
+	}
+	if (c && !c->hdr) {
+		if (c->remain >= n) {
+			/* the whole slice is remainder data: keep tracking */
+			if (c->remain > n)
+				gsp_phys_gr_seg_cont_put(req,
+					req->stream_rel + req->stream_n, 0u,
+					c->remain - n);
+			return src;
+		}
+		if (gsp_phys_gr_seg_clean_log < 32u) {
+			gsp_phys_gr_seg_clean_log++;
+			pr_info("vgsp-gr: PB-SEG-CLEAN cont mode=skip h=0x%x push=0x%llx rel=%u words=%u (remainder of a trimmed split run skipped at the slice head)\n",
+				req->h_object, (unsigned long long)req->push_va,
+				req->stream_rel, c->remain);
+		}
+		src += c->remain;
+		n -= c->remain;
+	} else if (c) {
+		gsp_phys_gr_seg_in[0] = c->hdr;
+		memcpy(&gsp_phys_gr_seg_in[1], src, (size_t)n * 4u);
+		src = gsp_phys_gr_seg_in;
+		n++;
+		if (gsp_phys_gr_seg_clean_log < 32u) {
+			gsp_phys_gr_seg_clean_log++;
+			pr_info("vgsp-gr: PB-SEG-CLEAN cont mode=reissue h=0x%x push=0x%llx rel=%u hdr=%08x remain=%u (split run resumed at the slice head)\n",
+				req->h_object, (unsigned long long)req->push_va,
+				req->stream_rel, c->hdr, c->remain);
+		}
+	}
+	*n_io = n;
+	gsp_phys_gr_pb_seg_walk(src, n, &s);
+	if (!s.open || s.bad <= s.hdr_at)
+		return src;
+	rem = s.cnt - s.have;
+	if (src != gsp_phys_gr_seg_in) {
+		memcpy(gsp_phys_gr_seg_in, src, (size_t)n * 4u);
+		src = gsp_phys_gr_seg_in;
+	}
+	rh = (req->stream_chunked && s.have &&
+	      gsp_phys_gr_pb_seg_cont_safe(s.hdr)) ?
+		gsp_phys_gr_pb_seg_reissue_hdr(s.hdr, s.have, rem) : 0u;
+	if (rh) {
+		gsp_phys_gr_seg_in[s.hdr_at] =
+			gsp_phys_gr_pb_seg_close_hdr(s.hdr, s.have);
+		gsp_phys_gr_seg_cont_put(req, req->stream_rel + req->stream_n,
+					 rh, rem);
+		if (gsp_phys_gr_seg_clean_log < 32u) {
+			gsp_phys_gr_seg_clean_log++;
+			pr_info("vgsp-gr: PB-SEG-CLEAN split h=0x%x push=0x%llx rel=%u at=%u hdr=%08x->%08x included=%u remaining=%u reissue=%08x (run closed at the slice cut)\n",
+				req->h_object, (unsigned long long)req->push_va,
+				req->stream_rel, s.hdr_at, s.hdr,
+				gsp_phys_gr_seg_in[s.hdr_at], s.have, rem, rh);
+		}
+		return src;
+	}
+	gsp_phys_gr_pb_seg_trim_note(req->stream_chunked ? "slice" : "window",
+				     s.hdr_at, s.hdr, s.cnt, s.have,
+				     req->h_object, req->push_va);
+	if (req->stream_chunked)
+		gsp_phys_gr_seg_cont_put(req, req->stream_rel + req->stream_n,
+					 0u, rem);
+	*n_io = s.hdr_at;
+	return src;
 }
 
 /*
@@ -36022,6 +45777,284 @@ module_param_named(sema_gl_launch_gate_strict, gsp_phys_gr_launch_gate_strict,
 MODULE_PARM_DESC(sema_gl_launch_gate_strict,
 	"Skip every beef push without a 3D window or host carrier, even when an MME prelude is resident (default 1; 0 = r80 prelude-gated gate)");
 
+/*
+ * r78 DRAW-CENSUS: name every draw-class method in the emitted 3D window
+ * with its run position and arguments. The r77 warm window executed 98
+ * CALL(0)/CALL(57) constant loads but no DRAW_IAB (0x3910), and the dump
+ * was capped at 640 of 1103 words, so the tail (where a direct
+ * 0x1214/0xd78 draw would live) was never seen. This census is bounded
+ * per boot and only reports the first four CALL(0)/vertex-stream runs;
+ * the direct draws, BEGIN/END and the DRAW_IAB call are always named.
+ */
+static u32 gsp_phys_gr_draw_census_n;
+static void gsp_phys_gr_draw_census(const u32 *win, u32 n, u32 h_object,
+				    u64 push_va)
+{
+	u32 r = 0, call0 = 0, vs = 0;
+
+	if (!win || !n)
+		return;
+	while (r < n && gsp_phys_gr_draw_census_n < 64u) {
+		u32 h = win[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0x1fffu;
+		u32 span = 1u, k, nk = 0, m0 = (h & 0xfffu) << 2;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		if (op == 1u || op == 3u)
+			nk = span - 1u;
+		else if (op == 4u || op == 5u)
+			nk = 1u;
+		for (k = 0; k < nk; k++) {
+			u32 m = (op == 1u || op == 3u) ?
+				m0 + 4u * k : m0;
+			const char *name = NULL;
+
+			switch (m) {
+			case 0x1618u: name = "BEGIN"; break;
+			case 0x1614u: name = "END"; break;
+			case 0xd78u: name = "DRAW_VERTEX_ARRAY"; break;
+			case 0xd74u: name = "SET_VERTEX_ARRAY_START"; break;
+			case 0x1214u:
+				name = "DRAW_VERTEX_ARRAY_BE_FIRST";
+				break;
+			case 0x1218u:
+				name = "DRAW_VERTEX_ARRAY_BE_SUBSEQ";
+				break;
+			case 0x0268u: name = "DRAW_INDEX_BUFFER_BE_A"; break;
+			case 0x026cu: name = "DRAW_INDEX_BUFFER_BE_B"; break;
+			case 0x0270u: name = "DRAW_VERTEX_ARRAY_BE_A"; break;
+			case 0x0274u: name = "DRAW_VERTEX_ARRAY_BE_B"; break;
+			case 0x3910u: name = "CALL_DRAW_IAB"; break;
+			case 0x3800u:
+				if (call0 >= 4u)
+					continue;
+				call0++;
+				name = "CALL_SETUP_FIXED_CONST";
+				break;
+			case 0x1c00u:
+			case 0x1c30u:
+				if (vs >= 4u)
+					continue;
+				vs++;
+				name = "VERTEX_STREAM_FORMAT";
+				break;
+			default:
+				break;
+			}
+			if (!name)
+				continue;
+			gsp_phys_gr_draw_census_n++;
+			if (op == 4u) {
+				pr_info("vgsp-gr: DRAW-CENSUS %s m=0x%x op=4 imm=0x%x off=%u h=0x%x push=0x%llx\n",
+					name, m, cnt, r, h_object,
+					(unsigned long long)push_va);
+			} else {
+				pr_info("vgsp-gr: DRAW-CENSUS %s m=0x%x op=%u cnt=%u off=%u h=0x%x push=0x%llx d=%08x %08x %08x %08x\n",
+					name, m, op, cnt, r, h_object,
+					(unsigned long long)push_va,
+					win[r + 1u < n ? r + 1u : r],
+					win[r + 2u < n ? r + 2u : r],
+					win[r + 3u < n ? r + 3u : r],
+					win[r + 4u < n ? r + 4u : r]);
+			}
+			if (gsp_phys_gr_draw_census_n >= 64u)
+				return;
+		}
+		r += span;
+	}
+}
+
+/*
+ * r125 CLEAR-PROBE (control, host-only, default off).
+ *
+ * The section-47 next defect is the draw window's completion/target path:
+ * with the CALLs safely held, the replayed in-game window binds the tracked
+ * 1280x720 HDR FBO alias (RT-BIND t=0x4f60000 1280x720 fmt=0xca) but no
+ * colour page changes. This probe separates "the engine cannot store the
+ * FBO" from "the draw methods never reach the store": it inserts a fixed
+ * magenta SET_COLOR_CLEAR_VALUE (0xd80..0xd8c) + CLEAR_SURFACE (0x19d0 <-
+ * 0x3c) run immediately AFTER the window's own matching 0x800 colour-target
+ * bind and BEFORE the first CALL run. The position is load-bearing: a held
+ * CALL parks the fetch at the stub before the tail, so a clear appended
+ * after the window would never execute. The bind is the client's own,
+ * already rewritten to the tracked alias by the patch pass; only the clear
+ * values are host-authored. Default off = byte-identical windows.
+ */
+static unsigned int gsp_phys_gr_clear_probe;
+module_param_named(sema_gl_clear_probe, gsp_phys_gr_clear_probe, uint, 0644);
+MODULE_PARM_DESC(sema_gl_clear_probe,
+	"Insert a host-authored magenta clear (0xd80..0xd8c + 0x19d0 <- 0x3c) after a colour-target bind and before the first CALL: 0 = off; 1 = the configured sema_gl_rt0_target; 2 = the window's own tracked fmt=0xca scene FBO (default 0; tracked-FBO store control)");
+
+static u32 gsp_phys_gr_clear_probe_insert(u32 *win, u32 *np,
+					  const struct gsp_phys_gr_submit *req)
+{
+	static const u32 clr[7] = {
+		0x20040360u,	/* INC 4 @ 0xd80 */
+		0x3f800000u,	/* R 1.0 */
+		0x00000000u,	/* G 0.0 */
+		0x3f800000u,	/* B 1.0 (magenta; distinct from the
+				 * client's red/black clears) */
+		0x3f800000u,	/* A 1.0 */
+		0x20010674u,	/* INC 1 @ 0x19d0 */
+		0x0000003cu,	/* R|G|B|A */
+	};
+	u64 tva = READ_ONCE(gsp_phys_gr_rt0_target);
+	u32 tw = READ_ONCE(gsp_phys_gr_rt0_w);
+	u32 th = READ_ONCE(gsp_phys_gr_rt0_h);
+	u32 tf = READ_ONCE(gsp_phys_gr_rt0_fmt);
+	u64 ta = 0, tn = 0;
+	u32 n = *np, r = 0, bind_off = n, bind_span = 0, call_off = n;
+	u32 mode = READ_ONCE(gsp_phys_gr_clear_probe);
+	bool scene = mode >= 2u;
+	static u32 probe_log;
+
+	if (!mode || !win || !n)
+		return 0;
+	if (!scene) {
+		if (!tva || !tw || !th)
+			return 0;
+		if (!gsp_phys_gr_surf_alias_for_target(tva, &ta, &tn) || !ta)
+			return 0;
+	}
+	while (r < n && (bind_off >= n || call_off >= n)) {
+		u32 h = win[r];
+		u32 op = (h >> 29) & 7u;
+		u32 cnt = (h >> 16) & 0xfffu;
+		u32 addr = (h & 0x1fffu) << 2;
+		u32 span = 1u, k;
+
+		if ((op == 1u || op == 3u || op == 5u) && cnt &&
+		    r + 1u + cnt <= n)
+			span = 1u + cnt;
+		/* The window's own colour bind, already aliased by the
+		 * relocation pass: target/geometry must match the configured
+		 * tracked FBO. */
+		/* Both the 11-word (third-dim) and 6-word 0x800 forms put
+		 * VA hi/lo at +1/+2 and W/H/FMT at +3/+4/+5. The emitted
+		 * A080/GLX binds are the 6-word form (r125h dump: the
+		 * window opens with 20060200 ...), so require >=6 data
+		 * words, not 8. */
+		if (bind_off >= n && op == 1u && addr == 0x800u &&
+		    cnt >= 2u && r + 1u + cnt <= n) {
+			u64 bva = ((u64)(win[r + 1u] & 0xffu) << 32) |
+				  (u64)(win[r + 2u] & 0xfffffffcU);
+
+			if (scene) {
+				/*
+				 * r153 SCENE-PROBE: the in-game world draw
+				 * binds its own 1280x720 fmt=0xca HDR FBO
+				 * (the tracked scene target) in the client's
+				 * normal 0x800/0x808 SPLIT form. Decode both
+				 * shapes with the same reader the alias scan
+				 * and RT audit use, match the tracked entry
+				 * by its emitted alias/VA and recorded
+				 * geometry, and insert the clear after the
+				 * WHOLE bind group (both runs).
+				 */
+				u64 bva2 = 0;
+				u32 bw2 = 0, bh2 = 0, bf2 = 0;
+				const struct gsp_phys_gr_surf_keep *s = NULL;
+
+				if (gsp_phys_gr_rt_bind_read(win, n, r,
+							     &bva2, &bw2,
+							     &bh2, &bf2) &&
+				    bf2 == 0xca)
+					s = gsp_phys_gr_surf_find_for_target(
+						bva2);
+				if (s && s->alias && s->npages &&
+				    (!s->gfmt || s->gfmt == bf2) &&
+				    (!s->gw || s->gw == bw2) &&
+				    (!s->gh || s->gh == bh2)) {
+					u32 bspan = span;
+
+					if (cnt < 4u && r + span < n) {
+						u32 c2 = (win[r + span] >>
+							  16) & 0xfffu;
+
+						if (c2)
+							bspan = span + 1u + c2;
+					}
+					tva = s->va;
+					ta = s->alias;
+					tn = s->npages;
+					tw = bw2;
+					th = bh2;
+					tf = bf2;
+					bind_off = r;
+					bind_span = bspan;
+				}
+			} else if (cnt >= 6u && r + 7u <= n &&
+				   bva == ta && win[r + 3u] == tw &&
+				   win[r + 4u] == th && win[r + 5u] == tf) {
+				bind_off = r;
+				bind_span = span;
+			}
+		}
+		if (call_off >= n && (op == 1u || op == 3u || op == 5u)) {
+			for (k = 0; k < span; k++) {
+				u32 m = ((h & 0xfffu) << 2) + 4u * k;
+
+				if (k && op != 1u && op != 3u)
+					break;
+				if (m >= 0x3800u && m <= 0x39fcu) {
+					call_off = r;
+					break;
+				}
+			}
+		}
+		r += span;
+	}
+	/*
+	 * r153 SCENE-PROBE: the scene-FBO bind is emitted after the window's
+	 * early setup-macro calls (the in-game window binds RT0 late, before
+	 * its CALL(0) draw). The legacy "before the first CALL" rule exists
+	 * because a HELD call parks the fetch; in the released mode-4 lane the
+	 * earlier calls execute and return, so the clear only has to follow
+	 * the bind. Keep the strict rule for the display-target mode.
+	 */
+	if (bind_off >= n ||
+	    (!scene && (call_off >= n || bind_off + bind_span > call_off)))
+		return 0;
+	if (n + ARRAY_SIZE(clr) > GSP_PHYS_RMCALL_GR_METHOD_WORDS)
+		return 0;
+	memmove(&win[bind_off + bind_span + ARRAY_SIZE(clr)],
+		&win[bind_off + bind_span],
+		(size_t)(n - (bind_off + bind_span)) * 4u);
+	memcpy(&win[bind_off + bind_span], clr, sizeof(clr));
+	*np = n + (u32)ARRAY_SIZE(clr);
+	if (probe_log < 16u) {
+		probe_log++;
+		pr_info("vgsp-gr: CLEAR-PROBE mode=%u bind=0x%llx va=0x%llx %ux%u fmt=0x%x at=%u call=%u window=%u->%u h=0x%x push=0x%llx (host-authored magenta clear before the held CALL)\n",
+			mode, (unsigned long long)ta, (unsigned long long)tva,
+			tw, th, tf, bind_off + bind_span, call_off,
+			n, *np, req->h_object,
+			(unsigned long long)req->push_va);
+	}
+	return (u32)ARRAY_SIZE(clr);
+}
+
+/*
+ * r169 (sema_gl_rel_order) receipt: an engine-owned client release found
+ * the word at the previous push's value and keeps the client target
+ * (no module redirect, no zero-first; the release tail writes the payload).
+ * Bounded per boot; noinline so the submit frame does not grow.
+ */
+static noinline void gsp_phys_gr_rel_order_note(
+	const struct gsp_phys_gr_submit *req, u32 cur)
+{
+	static u32 rel_order_log;
+
+	if (rel_order_log >= 32u)
+		return;
+	rel_order_log++;
+	pr_info("vgsp-gr: GR-REL-ORDER h=0x%x push=0x%llx ch=%08x want=%08x (engine-owned client release: word behind the payload is the in-order state; client target kept, no zero-first, the window release tail writes it)\n",
+		req->h_object, (unsigned long long)req->push_va, cur,
+		req->sem_payload);
+}
+
 int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 				     struct gsp_phys_backend_copy_result *out)
 {
@@ -36050,10 +46083,36 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	bool phase_ro = false;
 	u8 *sem_va;
 	u32 epoch, words, i, n_shadow = 0;
+	u64 pb_gpu_va = 0;	/* r137 PB-ALT: block start page */
 	u32 win0_bank_base = 0, shadow_slot_limit = 0;
+	/* r140 PUBLISH-GATE rollback cursors (see the snapshot site). */
+	u32 pack_off_before = 0, pack_load_h_before = 0;
+	u32 pack_load_words_before = 0, prelude_gen_before = 0;
+	bool pack_sa_before = false;
 	const u8 *guest_param_pg;
 	u32 want_qmd = 0, want_ch = 0;
 	bool qmd_rel = false, ch_rel = false;
+	/*
+	 * r127 DEFERRED-RELEASE: a replayed window captured on an earlier
+	 * channel incarnation can carry a release payload the client has
+	 * already moved past (r126: ch_rel=0x24 want=0xe for 20 s). The
+	 * client is not waiting on this window, so redirecting its release
+	 * to the module semaphore (and never zeroing the advanced client
+	 * word) lets the engine's own walk retire the launch without a hold
+	 * and without clobbering the newer incarnation's value.
+	 */
+	bool client_rel_ahead = false;
+	/*
+	 * r158 REL-ADV: the resolved client release word was observed zero
+	 * after our zero-first write and later carries a nonzero value other
+	 * than the captured payload. That is the client's own (newer)
+	 * completion edge - the QMD payload belongs to a stale incarnation.
+	 * r157a measured exactly this on the in-game scene window
+	 * (want=0x2e, engine/client word progressed 0x31/0x34 while the
+	 * single-inflight lane held the full timeout ladder). Retire on it
+	 * once the entry was fetched and the macro engine is idle.
+	 */
+	bool rel_saw_zero = false;
 	/*
 	 * eng24 (CONT.485): this launch's QMD release0 was redirected to the
 	 * module semaphore with the rel_mod sentinel (0x600df00d) - an edge
@@ -36169,6 +46228,7 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	 */
 	gsp_phys_gr_wit_reset();
 	WRITE_ONCE(gsp_phys_gr_last_window_deferred, false);
+	WRITE_ONCE(gsp_phys_gr_last_carry_next, false);	/* r169 LOAD-CARRY */
 	const u32 *win3d = NULL;
 	u32 win3d_n = 0;
 	/*
@@ -36190,8 +46250,8 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	u32 poll = 0, w0 = 0, w1 = 0, grpoll_n = 0;
 	static u32 post_spin_n;
 	bool sem_gated = false;
-	static u32 sked_prev[28];
-	static u32 sked_sample[28];
+	static u32 sked_prev[32];
+	static u32 sked_sample[32];
 	static u32 sked_tick;
 	static bool sked_first;
 	/*
@@ -36235,6 +46295,8 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 	bool rearmed = false;
 	bool ddx_kicked = false, ddx_rearmed = false;
 	bool beef_kicked = false, beef_rearmed = false;
+	u32 beef_fetch_kick_ms = 0, beef_fetch_kicks = 0;
+	bool pb_fetch_reasserted = false;
 	bool ddx_notify_owe = false;
 	bool ddx_rel_owe = false;
 	u32 attempts = 0;
@@ -37564,10 +47626,32 @@ int gsp_phys_backend_guest_gr_submit(const struct gsp_phys_gr_submit *req,
 							(req->h_object & 0xffffff00u) == 0xbeef0100u ||
 							(READ_ONCE(gsp_phys_gr_shadow_vtg_ddx) &&
 							 gsp_phys_gr_ro_family(req->h_object));
+						/*
+						 * r116: when the client's own
+						 * VTG upload covers the QMD
+						 * entry, keep it in the
+						 * shadow. The built-in
+						 * image is a different
+						 * shader whose attribute
+						 * map can exceed this
+						 * window's stream
+						 * (OOR_REG).
+						 */
+						bool keep_client_entry =
+							READ_ONCE(gsp_phys_gr_shadow_vtg_client) &&
+							pg->qmd_word == 48u &&
+							gsp_phys_gr_inl_entry_vs(req,
+										 qmd[48]);
 
+						if (keep_client_entry && vtg_lane) {
+							pr_info("vgsp-gr: SHADOW-VTG-CLIENT keep h=0x%x push=0x%llx entry=0x%llx (client VS covers the QMD entry; builtin mirror skipped)\n",
+								req->h_object,
+								req->push_va,
+								(unsigned long long)qmd[48]);
+						}
 						if (pg->qmd_word == 48u &&
 						    READ_ONCE(gsp_phys_gr_shadow_vtg) &&
-						    vtg_lane) {
+						    vtg_lane && !keep_client_entry) {
 							u32 spo = qmd[48] &
 								(GSP_PHYS_PAGE_SIZE - 1);
 							u32 svlen = 0;
@@ -37861,12 +47945,68 @@ gr_page_unmapped:
 							   req->sem_hpa, &sh_va,
 							   NULL);
 		if (!ret) {
-			n_shadow++;
-			ch_rel_hpa = req->sem_hpa;
-			ch_rel_off = req->sem_off;
-			want_ch = req->sem_payload;
-			ch_rel = true;
-			ch_sem_va = sh_va + req->sem_off;
+			/*
+			 * r127: detect a client release word that already
+			 * carries a different payload (the semaphore is shared
+			 * with a newer channel incarnation). Leave the word
+			 * alone and fall through to the module-semaphore
+			 * completion so the engine's walk can retire this
+			 * deferred window instead of waiting for a payload the
+			 * client will never write.
+			 */
+			u32 cur = READ_ONCE(*(u32 *)((u8 *)__va(req->sem_hpa) +
+						     req->sem_off));
+
+			/*
+			 * r169 (sema_gl_rel_order): the service left this
+			 * engine-owned release unauthored at decode, so the
+			 * word normally holds the PREVIOUS push's value. A
+			 * word circularly BEHIND the payload is that in-order
+			 * state, not a newer incarnation's completion: take
+			 * the normal client path so the window's own release
+			 * tail writes the payload (r168a: the 0xe blit tail
+			 * and a 0xe carrier tail were emitted because "any
+			 * difference" counted as advanced).
+			 */
+			if (req->rel_order && cur &&
+			    (s32)(cur - req->sem_payload) < 0)
+				gsp_phys_gr_rel_order_note(req, cur);
+			if (cur && cur != req->sem_payload &&
+			    !(req->rel_order &&
+			      (s32)(cur - req->sem_payload) < 0)) {
+				client_rel_ahead = true;
+				/*
+				 * r158: keep watching the CLIENT word on a
+				 * deferred window. The old path switched to
+				 * the module semaphore and waited for an
+				 * engine write that never lands, holding the
+				 * single-inflight lane through the whole
+				 * timeout ladder. The client's own advanced
+				 * value is its completion truth: watch it
+				 * (never zero it) and retire once the entry
+				 * was fetched. The captured payload cannot
+				 * arrive any more; the value the client
+				 * already holds is what its next window
+				 * waits on.
+				 */
+				n_shadow++;
+				ch_rel_hpa = req->sem_hpa;
+				ch_rel_off = req->sem_off;
+				want_ch = cur;
+				ch_rel = true;
+				ch_sem_va = sh_va + req->sem_off;
+				pr_info("vgsp-gr: GR-REL-AHEAD h=0x%x push=0x%llx ch=%08x want=%08x (client release advanced across the channel incarnation; client word watched and preserved, retire on fetch)\n",
+					req->h_object,
+					(unsigned long long)req->push_va,
+					cur, req->sem_payload);
+			} else {
+				n_shadow++;
+				ch_rel_hpa = req->sem_hpa;
+				ch_rel_off = req->sem_off;
+				want_ch = req->sem_payload;
+				ch_rel = true;
+				ch_sem_va = sh_va + req->sem_off;
+			}
 		}
 	}
 	if (!ch_rel) {
@@ -37894,7 +48034,15 @@ gr_page_unmapped:
 	    gsp_sema_gr_write_guard(req->rel_va, qmd_rel_hpa,
 				    "gr-rel-zero-first"))
 		WRITE_ONCE(*(u32 *)((u8 *)__va(qmd_rel_hpa) + qmd_rel_off), 0);
-	if (ch_rel_hpa && ch_rel_off < GSP_PHYS_PAGE_SIZE &&
+	/*
+	 * r169 (sema_gl_rel_order): never zero an engine-owned client word.
+	 * It holds the previous push's value, which can never equal this
+	 * window's payload, so no stale value can satisfy the poll; zeroing
+	 * it would rewind the guest-visible tracker (r168a: word=0 between
+	 * two attempts of the same window).
+	 */
+	if (ch_rel_hpa && !client_rel_ahead && !req->rel_order &&
+	    ch_rel_off < GSP_PHYS_PAGE_SIZE &&
 	    gsp_sema_gr_write_guard(req->rel_va, ch_rel_hpa,
 				    "gr-chrel-zero-first"))
 		WRITE_ONCE(*(u32 *)((u8 *)__va(ch_rel_hpa) + ch_rel_off), 0);
@@ -37942,6 +48090,14 @@ gr_page_unmapped:
 		u32 win_n = req->stream_n;
 		u32 ndrop = 0;
 		u32 nrel;
+		/*
+		 * r168 WINDOW-SLICE RESUME: the input the patch pass walks -
+		 * the request window, or a copy that resumes/closes a method
+		 * run the slicer cut (see gsp_phys_gr_seg_window_prepare).
+		 */
+		u32 seg_n = req->stream_n;
+		const u32 *seg_in = gsp_phys_gr_seg_window_prepare(req,
+								   &seg_n);
 
 		/*
 		 * SESSION 153-CONTINUED-27: a big colour target (the X
@@ -37954,12 +48110,28 @@ gr_page_unmapped:
 		/* SESSION 153-CONTINUED-59: fresh miss census for this pass
 		 * (window + attr patch below both feed it). */
 		gsp_phys_rmcall_gr_3d_miss_n = 0;
+		WRITE_ONCE(gsp_phys_gr_miss_va_n, 0u);
 		nrel = gsp_phys_rmcall_gr_3d_patch_window(
-			req->stream, req->stream_n, stream_patch, &win_n,
+			seg_in, seg_n, stream_patch, &win_n,
 			&ndrop, req, &n_shadow, bar0, epoch);
 
 		win3d = stream_patch;
 		win3d_n = win_n;
+		/*
+		 * r85 CLEAR-RUN SAVE: remember the client's clear methods
+		 * from every decoded 3D window (see gsp_phys_gr_clear_save).
+		 * A later windowless clear carrier can then pin them even
+		 * when its own resynced chunk no longer carries them.
+		 */
+		{
+			u32 cn = gsp_phys_gr_clear_runs_copy(
+				gsp_phys_gr_clear_save,
+				GSP_PHYS_GR_CLEAR_SAVE_WORDS,
+				win3d, win3d_n);
+
+			if (cn)
+				WRITE_ONCE(gsp_phys_gr_clear_save_n, cn);
+		}
 		/*
 		 * r1625: publish the golden SA entries before the stub/drop
 		 * walk reads the START-ADDRESS RAM table, so a golden-served
@@ -37992,6 +48164,65 @@ gr_page_unmapped:
 					ndrop_c, win3d_n,
 					(unsigned long long)dmask,
 					req->h_object, req->push_va);
+			}
+		}
+		/*
+		 * r76l CALL CENSUS of the POST-DROP window: every CALL method
+		 * the engine will actually see, header and ONE_INC interior,
+		 * with the host SA entry. A parked slot that does not appear
+		 * here is reached by a code-level/fall-through path, not by a
+		 * window call.
+		 */
+		if (READ_ONCE(gsp_phys_rmcall_gr_mme_call_census)) {
+			static u32 census_n;
+			u32 sa_ent[64];
+			u64 sa_mask = gsp_sema_mme_sa_get(sa_ent, 64);
+			u32 cr = 0, ccalls = 0;
+
+			if (census_n < 4u) {
+				census_n++;
+				while (cr < win3d_n) {
+					u32 ch = stream_patch[cr];
+					u32 cop = (ch >> 29) & 7u;
+					u32 ccnt = (ch >> 16) & 0xfffu;
+					u32 cspan = ((cop == 1u || cop == 3u ||
+						      cop == 5u) && ccnt &&
+						     cr + 1u + ccnt <= win3d_n) ?
+						    1u + ccnt : 1u;
+					u32 cm0 = (ch & 0xfffu) << 2;
+					u32 cnk = 0, ck;
+
+					if (cop == 1u || cop == 3u)
+						cnk = cspan - 1u;
+					else if (cop == 4u || cop == 5u)
+						cnk = 1u;
+					for (ck = 0; ck < cnk; ck++) {
+						u32 cm = cm0 + 4u * ck;
+						u32 cj;
+
+						if (cm < 0x3800u || cm > 0x39fcu)
+							continue;
+						cj = (cm - 0x3800u) / 8u;
+						ccalls++;
+						pr_info("vgsp-gr: MME-WIN-CALL slot=%u method=0x%x kind=%s entry=0x%x covered=%u win=%u h=0x%x push=0x%llx\n",
+							cj, cm,
+							(cm & 4u) ? "data" : "macro",
+							(sa_mask & (1ull << cj)) ?
+								sa_ent[cj] : 0xffffffffu,
+							(sa_mask & (1ull << cj)) ?
+								(u32)gsp_sema_mme_ir_covered(sa_ent[cj]) : 0u,
+							win3d_n, req->h_object,
+							(unsigned long long)req->push_va);
+					}
+					cr += cspan;
+				}
+				pr_info("vgsp-gr: MME-WIN-CENSUS h=0x%x push=0x%llx window=%u calls=%u sa0=0x%x h57=0x%x h58=0x%x\n",
+					req->h_object,
+					(unsigned long long)req->push_va,
+					win3d_n, ccalls,
+					(sa_mask & 1ull) ? sa_ent[0] : 0xffffffffu,
+					(sa_mask & (1ull << 57)) ? sa_ent[57] : 0xffffffffu,
+					(sa_mask & (1ull << 58)) ? sa_ent[58] : 0xffffffffu);
 			}
 		}
 		pr_info("vgsp-gr: 3D window relocated %u operand pair(s) to shadow VAs (window=%u shadow=%u dropped=%u subdrop=%u sdmdrop=%u progkeep=%u)\n",
@@ -39509,7 +49740,7 @@ gr_page_unmapped:
 				vend = vcall[2] > vbase ? vcall[2] : 0;
 				have_call = true;
 				have = true;
-			} else if (vs_pre_scan_n < 4u) {
+			} else if (vs_pre_scan_n < 32u) {
 				vs_pre_scan_n++;
 				have = gsp_phys_gr_vs_scan(req, &vbase,
 							   &voff) != 0u;
@@ -39607,6 +49838,7 @@ gr_page_unmapped:
 			u32 din[192], dout[192];
 			u32 dn = 0, don = 0, ddrop = 0, drel = 0, drel_exp = 0;
 			u32 ins = win3d_n, r = 0, call0 = 0, call0span = 0;
+			u32 first_run_end = 0;
 			u32 last_call_end = 0, cb57_off = 0, cb57_cnt = 0;
 			u32 bindg_off = 0, bindg_cnt = 0;
 			u32 dorder = 0, drt0 = 0, dcb57 = 0, dbindg = 0;
@@ -39620,8 +49852,12 @@ gr_page_unmapped:
 			const u32 *gw = NULL;
 			bool dcall = false, vb_ok = false, sa_ok = false;
 			bool dfull = false, sa_from_client = false, pin_sa;
+			bool nocall_site = false;
 			const char *vsrc = "none";
 
+			/* r79d: this attempt's synthetic block is not a tail
+			 * block unless the insertion below says so. */
+			WRITE_ONCE(gsp_phys_gr_win_ia_tail_n, 0u);
 			if (draw_iab_done >= budget && !draw_retry_rel)
 				goto draw_iab_done;
 			sa_mask = gsp_sema_mme_sa_get(sa_ent, 64);
@@ -39649,6 +49885,17 @@ gr_page_unmapped:
 				if ((op == 1u || op == 3u || op == 5u) &&
 				    cnt && r + 1u + cnt <= win3d_n)
 					span = 1u + cnt;
+				/*
+				 * r78n: the first complete method run is the
+				 * non-CALL(0) window's insertion key - the
+				 * client colour-target bind in the observed
+				 * GZDoom program/context shape.  The draw
+				 * block is placed after it so the win-resync
+				 * (which drops the data-led tail) keeps the
+				 * bind + the synthetic draw.
+				 */
+				if (!first_run_end && span > 1u)
+					first_run_end = r + span;
 				if (op == 4u && m == 0x3800u && !call0span) {
 					call0 = r;
 					call0span = span;
@@ -39677,13 +49924,66 @@ gr_page_unmapped:
 				}
 				goto draw_iab_done;
 			}
-			if (!call0span) {
+			/*
+			 * r116 fixed admission: the per-boot DRAW_IAB budget
+			 * must not be consumed by the pre-game X/GLX windows.
+			 * Only the window whose QMD program entry carries the
+			 * client's own VTG upload is the in-game draw; the
+			 * X windows have no upload at that entry. Skipping
+			 * here leaves the budget untouched.
+			 */
+			if (READ_ONCE(gsp_phys_gr_mme_draw_iab_entry) &&
+			    !gsp_phys_gr_inl_entry_vs(req, req->prog_va)) {
 				if (draw_iab_log < 16u) {
 					draw_iab_log++;
-					pr_info("vgsp-gr: MME-DRAW-IAB-NOCALL h=0x%x push=0x%llx (window has no CALL(0) IMMD run; no draw emitted)\n",
+					pr_info("vgsp-gr: MME-DRAW-IAB-ADMIT skip reason=no-client-entry-vs prog=0x%llx h=0x%x push=0x%llx\n",
+						(unsigned long long)req->prog_va,
 						req->h_object, req->push_va);
 				}
 				goto draw_iab_done;
+			}
+			if (!call0span) {
+				if (!READ_ONCE(gsp_phys_rmcall_gr_mme_draw_iab_nocall)) {
+					if (draw_iab_log < 16u) {
+						draw_iab_log++;
+						pr_info("vgsp-gr: MME-DRAW-IAB-NOCALL h=0x%x push=0x%llx (window has no CALL(0) IMMD run; no draw emitted)\n",
+							req->h_object, req->push_va);
+					}
+					goto draw_iab_done;
+				}
+				if (!first_run_end || first_run_end > win3d_n) {
+					if (draw_iab_log < 16u) {
+						draw_iab_log++;
+						pr_info("vgsp-gr: MME-DRAW-IAB-NOCALL-SKIP reason=no-site h=0x%x push=0x%llx window=%u first=%u\n",
+							req->h_object,
+							req->push_va, win3d_n,
+							first_run_end);
+					}
+					goto draw_iab_done;
+				}
+				nocall_site = true;
+				/*
+				 * r78o: the first-run site (the client
+				 * RT bind) is too early.  The in-game
+				 * state window's CALL(0)/CALL(57) setup
+				 * and its pixel/DS state follow it; a
+				 * DRAW_IAB inserted ahead of that setup
+				 * executes against an unprogrammed
+				 * pipeline and parks the FE (r78n slot-4
+				 * timeout).  Append after the client's
+				 * whole window instead; the host release
+				 * tail is still appended later, so the
+				 * synthetic draw is the last client
+				 * operation before the release.
+				 */
+				first_run_end = win3d_n;
+				if (draw_iab_log < 16u) {
+					draw_iab_log++;
+					pr_info("vgsp-gr: MME-DRAW-IAB-NOCALL-SITE ins=%u window=%u first=%u last_call=%u h=0x%x push=0x%llx\n",
+						first_run_end, win3d_n,
+						first_run_end, last_call_end,
+						req->h_object, req->push_va);
+				}
 			}
 			if (READ_ONCE(gsp_phys_rmcall_gr_mme_draw_iab_vb) &&
 			    gsp_phys_gr_draw_iab_author_vb(
@@ -39707,7 +50007,22 @@ gr_page_unmapped:
 				vb_ok = true;
 				vsrc = "slot2";
 			}
-			if (!vb_ok && draw_iab_scan_n < 4u) {
+			/*
+			 * r80h: the setup stream's own stream-0 location pair
+			 * (sema-gl VS-BIND). The draw/state window carries no
+			 * 0x1c00 run at all, so without this the synthetic
+			 * draw has no vertex source even though the client
+			 * published one earlier in the boot. The service
+			 * re-adds the sticky VB pages to every GL candidate
+			 * set, so the relocation pass can map it.
+			 */
+			if (!vb_ok && gsp_sema_gl_vs_base(0)) {
+				dbase = gsp_sema_gl_vs_base(0);
+				dsz = 0x00100000u;
+				vb_ok = true;
+				vsrc = "sticky";
+			}
+			if (!vb_ok && draw_iab_scan_n < 32u) {
 				u32 voff = 0;
 
 				draw_iab_scan_n++;
@@ -39872,16 +50187,38 @@ gr_page_unmapped:
 					u32 po = READ_ONCE(gsp_phys_gr_surf_pre_pair);
 
 					if (po && gsp_phys_gr_surf_pre_n >= po + 6u) {
-						tva = ((u64)(gsp_phys_gr_surf_pre[po] &
-							     0xffu) << 32) |
-						      (u64)(gsp_phys_gr_surf_pre[po + 1u] &
-							    0xfffffffcU);
-						tw = gsp_phys_gr_surf_pre[po + 2u];
-						th = gsp_phys_gr_surf_pre[po + 3u];
-						tf = gsp_phys_gr_surf_pre[po + 4u];
-						tm = gsp_phys_gr_surf_pre[po + 5u];
-						ttd = false;
-						sn = GSP_PHYS_GR_RT0_BIND_WORDS;
+						u64 ptva =
+							((u64)(gsp_phys_gr_surf_pre[po] &
+							       0xffu) << 32) |
+							(u64)(gsp_phys_gr_surf_pre[po + 1u] &
+							      0xfffffffcU);
+
+						/*
+						 * r78n: the cached prelude
+						 * is already patched to the
+						 * engine surface alias (a
+						 * <4 GiB value).  Re-using
+						 * it here makes the draw
+						 * block's own 0x800 pair
+						 * re-relocate an alias as
+						 * a guest VA (MISS on the
+						 * next launch: the first
+						 * GZDoom window after the
+						 * pack completed).  Only a
+						 * guest-VA prelude target
+						 * may override the module
+						 * rt0_target; the alias
+						 * stays as-is.
+						 */
+						if (ptva > 0xffffffffULL) {
+							tva = ptva;
+							tw = gsp_phys_gr_surf_pre[po + 2u];
+							th = gsp_phys_gr_surf_pre[po + 3u];
+							tf = gsp_phys_gr_surf_pre[po + 4u];
+							tm = gsp_phys_gr_surf_pre[po + 5u];
+							ttd = false;
+							sn = GSP_PHYS_GR_RT0_BIND_WORDS;
+						}
 					}
 				}
 
@@ -40038,22 +50375,48 @@ gr_page_unmapped:
 			if (READ_ONCE(gsp_phys_rmcall_gr_mme_draw_cb_load)) {
 				u32 k;
 
-				if (!cb57_off || !cb57_cnt ||
-				    dn + 1u + cb57_cnt >
-				    (u32)ARRAY_SIZE(din)) {
+				if (!cb57_off || !cb57_cnt) {
+					/*
+					 * r78n: a non-CALL(0) program/context
+					 * carrier has no 0x39c8 run of its
+					 * own (the CB selector was seeded by
+					 * MME-CB-STATE in this same build).
+					 * Keep the synthetic draw; the
+					 * CALL(0) windows stay fail-closed.
+					 */
+					if (!nocall_site) {
+						if (draw_iab_log < 16u) {
+							draw_iab_log++;
+							pr_info("vgsp-gr: MME-DRAW-IAB-SKIP reason=cb57 h=0x%x push=0x%llx (window has no 0x39c8 run)\n",
+								req->h_object,
+								req->push_va);
+						}
+						goto draw_iab_done;
+					}
 					if (draw_iab_log < 16u) {
 						draw_iab_log++;
-						pr_info("vgsp-gr: MME-DRAW-IAB-SKIP reason=cb57 h=0x%x push=0x%llx (window has no 0x39c8 run)\n",
+						pr_info("vgsp-gr: MME-DRAW-IAB-CB57-SKIP nocall h=0x%x push=0x%llx (no window 0x39c8 run; carrier CB state)\n",
 							req->h_object,
 							req->push_va);
 					}
+				} else if (dn + 1u + cb57_cnt >
+					   (u32)ARRAY_SIZE(din)) {
+					if (draw_iab_log < 16u) {
+						draw_iab_log++;
+						pr_info("vgsp-gr: MME-DRAW-IAB-SKIP reason=cb57-overflow h=0x%x push=0x%llx n=%u\n",
+							req->h_object,
+							req->push_va,
+							cb57_cnt);
+					}
 					goto draw_iab_done;
+				} else {
+					din[dn++] = stream_patch[cb57_off];
+					for (k = 0; k < cb57_cnt; k++)
+						din[dn++] =
+							stream_patch[cb57_off +
+								    1u + k];
+					dcb57 = 1u;
 				}
-				din[dn++] = stream_patch[cb57_off];
-				for (k = 0; k < cb57_cnt; k++)
-					din[dn++] =
-						stream_patch[cb57_off + 1u + k];
-				dcb57 = 1u;
 			}
 			/*
 			 * gl-contract: replay the window's constant-buffer
@@ -40168,14 +50531,35 @@ gr_page_unmapped:
 				u32 b = (pin_sa ? 3u : 0u) + awords + 2u;
 
 				ins = call0 + call0span;
-				if (dorder && last_call_end > ins)
-					ins = last_call_end;
+				/*
+				 * r80: a non-CALL(0) window and the
+				 * DRAW-ORDER site both append the synthetic
+				 * block after the client's whole window, so
+				 * the draw runs against the fully programmed
+				 * pipeline and is the last client operation
+				 * before the host release tail.  The first
+				 * CALL(0) site (historical) is unchanged.
+				 */
+				if (nocall_site || dorder)
+					ins = win3d_n;
 				memmove(&stream_patch[ins + don],
 					&stream_patch[ins],
 					(size_t)(win3d_n - ins) * 4u);
 				memcpy(&stream_patch[ins], dout,
 				       (size_t)don * 4u);
 				win3d_n += don;
+				/*
+				 * r79d GL-WIN-TAIL: the appended block
+				 * sits at the window tail; publish its
+				 * length so the resync carries it verbatim
+				 * instead of parsing the synthetic words as
+				 * the client's last (truncated) run data.
+				 * The DRAW-ORDER site needs the same tail
+				 * contract (r80: it was being dropped).
+				 */
+				if (nocall_site || dorder)
+					WRITE_ONCE(gsp_phys_gr_win_ia_tail_n,
+						   don);
 				if (!draw_retry_rel)
 					draw_iab_done++;
 				WRITE_ONCE(gsp_phys_gr_mme_draw_owed, true);
@@ -40725,6 +51109,40 @@ draw_iab_done:
 						apg, an, gsp_phys_gr_attr_pre_n,
 						adrop, req->h_object,
 						req->push_va);
+					if (READ_ONCE(gsp_phys_rmcall_gr_attr_dump) &&
+					    gsp_phys_gr_attr_dump_gens < 4u) {
+						u32 q;
+
+						gsp_phys_gr_attr_dump_gens++;
+						for (q = 0;
+						     q < gsp_phys_gr_attr_pre_n &&
+						     q < 128u;
+						     q += 8u) {
+							u32 k2;
+							char kb[128];
+							int ko = 0;
+
+							kb[0] = '\0';
+							for (k2 = 0;
+							     k2 < 8u &&
+							     q + k2 <
+								gsp_phys_gr_attr_pre_n;
+							     k2++)
+								ko += scnprintf(
+									kb + ko,
+									sizeof(kb) - ko,
+									"%s%08x",
+									k2 ? " " : "",
+									gsp_phys_gr_attr_pre[q + k2]);
+							pr_info("vgsp-gr: ATTR-PRELUDE-WORDS %u: %s\n",
+								q, kb);
+						}
+					}
+				} else if (READ_ONCE(gsp_phys_rmcall_gr_attr_dump) &&
+					   gsp_phys_gr_attr_dump_gens < 4u) {
+					gsp_phys_gr_attr_dump_gens++;
+					pr_info("vgsp-gr: ATTR-PRELUDE-WORDS empty gen=%u raw=%u (patch dropped every run)\n",
+						apg, an);
 				}
 			}
 		}
@@ -40738,6 +51156,48 @@ draw_iab_done:
 					req->stream_n, win3d_n, ndrop,
 					gsp_phys_rmcall_gr_win_drop ?
 						gsp_phys_rmcall_gr_win_drop : "");
+			}
+		}
+		/*
+		 * r128 GEOM-GATE: bound the engine's colour-target store
+		 * before the doorbell (see gsp_phys_gr_rt_geom_validate).
+		 * A calls-bearing window whose bind has no decodable
+		 * geometry, or whose true footprint overflows the tracked
+		 * surface span, is exactly the r127 class: the engine would
+		 * inherit the previous surface's pitch and store past the
+		 * RT alias into guest kernel memory. This check never fails
+		 * open (unlike the bounded miss abort below); the retry
+		 * episode completes the client in software if the geometry
+		 * never becomes provable.
+		 */
+		if (stream3d && win3d && win3d_n &&
+		    READ_ONCE(gsp_phys_rmcall_gr_geom_gate)) {
+			gsp_phys_gr_geom_pending = false;
+			/*
+			 * Inherited colour-target state: a calls-bearing
+			 * window that does not bind RT0/RT1 before its
+			 * first CALL gets a proven bind at the head (the
+			 * r127 class executes a clear against the previous
+			 * window's offset/pitch/format). A selector with
+			 * no trusted state defers the launch.
+			 */
+			if (!gsp_phys_gr_rt_persist_fixup((u32 *)win3d,
+							  &win3d_n, req) ||
+			    gsp_phys_gr_rt_geom_validate(win3d, win3d_n, req,
+							 "pre")) {
+				gsp_phys_gr_geom_abort_n++;
+				if (gsp_phys_gr_geom_abort_log_n < 16u ||
+				    !(gsp_phys_gr_geom_abort_n % 256u)) {
+					gsp_phys_gr_geom_abort_log_n++;
+					pr_info("vgsp-gr: GEOM-ABORT h=0x%x push=0x%llx gated=%llu n=%llu (calls-bearing colour target not provably inside its tracked span; launch not submitted)\n",
+						req->h_object, req->push_va,
+						(unsigned long long)gsp_phys_gr_geom_gate_n,
+						(unsigned long long)gsp_phys_gr_geom_abort_n);
+				}
+				mutex_unlock(&gsp_phys_rm_lock);
+				gsp_phys_gr_refused++;
+				ret = GSP_PHYS_GR_RC_MISSABORT;
+				goto out;
 			}
 		}
 		/*
@@ -40763,10 +51223,23 @@ draw_iab_done:
 			if (miss_abort_log < 16u ||
 			    !(gsp_phys_gr_miss_abort_n % 256u)) {
 				miss_abort_log++;
-				pr_info("vgsp-gr: MISS-ABORT h=0x%x push=0x%llx miss=%u n=%llu (operand page unresolvable; demanded via pin path, launch not submitted - retry next forward)\n",
-					req->h_object, req->push_va,
-					gsp_phys_rmcall_gr_3d_miss_n,
-					gsp_phys_gr_miss_abort_n);
+				{
+					u64 cva = 0;
+					u32 mv = READ_ONCE(gsp_phys_gr_miss_va_n);
+					u32 mi;
+
+					(void)gsp_sema_surf_va_get(&cva, NULL);
+					mi = min(mv, GSP_PHYS_GR_MISS_WITNESS);
+					pr_info("vgsp-gr: MISS-ABORT h=0x%x push=0x%llx miss=%u n=%llu (operand page unresolvable; demanded via pin path, launch not submitted - retry next forward) va=[0x%llx 0x%llx 0x%llx 0x%llx] cap=0x%llx\n",
+						req->h_object, req->push_va,
+						gsp_phys_rmcall_gr_3d_miss_n,
+						gsp_phys_gr_miss_abort_n,
+						mi > 0u ? gsp_phys_gr_miss_va[0] : 0ULL,
+						mi > 1u ? gsp_phys_gr_miss_va[1] : 0ULL,
+						mi > 2u ? gsp_phys_gr_miss_va[2] : 0ULL,
+						mi > 3u ? gsp_phys_gr_miss_va[3] : 0ULL,
+						cva);
+				}
 			}
 			mutex_unlock(&gsp_phys_rm_lock);
 			gsp_phys_gr_refused++;
@@ -40834,22 +51307,44 @@ draw_iab_done:
 			/* eng15: 48/boot was consumed before the gl_frames
 			 * replays; keep the raw window on record for them. */
 			if (gr3d_win_log < 256) {
-				gr3d_win_log++;
-				pr_info("vgsp-gr: 3D window dump h=0x%x push=0x%llx words=%u\n",
-					req->h_object, req->push_va, win3d_n);
-				for (wi = 0; wi < win3d_n && wi < 640;
-				     wi += 16)
-					pr_info("vgsp-gr: 3D win[%3u]: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
-						wi,
-						win3d[wi + 0], win3d[wi + 1],
-						win3d[wi + 2], win3d[wi + 3],
-						win3d[wi + 4], win3d[wi + 5],
-						win3d[wi + 6], win3d[wi + 7],
-						win3d[wi + 8], win3d[wi + 9],
-						win3d[wi + 10], win3d[wi + 11],
-						win3d[wi + 12], win3d[wi + 13],
-						win3d[wi + 14], win3d[wi + 15]);
+				u32 wd = READ_ONCE(gsp_phys_rmcall_gr_win_dump);
+				bool dump = (wd == 1u);
+
+				if (wd == 2u)
+					dump =
+						gsp_phys_gr_method_run_off(
+							win3d, win3d_n, 0x3910u) <
+							win3d_n ||
+						gsp_phys_gr_method_run_off(
+							win3d, win3d_n, 0x1618u) <
+							win3d_n ||
+						gsp_phys_gr_method_run_off(
+							win3d, win3d_n, 0x0d74u) <
+							win3d_n;
+				if (dump) {
+					gr3d_win_log++;
+					pr_info("vgsp-gr: 3D window dump h=0x%x push=0x%llx words=%u\n",
+						req->h_object, req->push_va, win3d_n);
+					/* r78: the 640-word cap hid the warm
+					 * window's tail (1103 words) where the
+					 * draw lives. */
+					for (wi = 0; wi < win3d_n && wi < 2048;
+					     wi += 16)
+						pr_info("vgsp-gr: 3D win[%3u]: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
+							wi,
+							win3d[wi + 0], win3d[wi + 1],
+							win3d[wi + 2], win3d[wi + 3],
+							win3d[wi + 4], win3d[wi + 5],
+							win3d[wi + 6], win3d[wi + 7],
+							win3d[wi + 8], win3d[wi + 9],
+							win3d[wi + 10], win3d[wi + 11],
+							win3d[wi + 12], win3d[wi + 13],
+							win3d[wi + 14], win3d[wi + 15]);
+				}
 			}
+			/* r78: name the draw-class methods (own budget). */
+			gsp_phys_gr_draw_census(win3d, win3d_n,
+						req->h_object, req->push_va);
 		}
 	}
 
@@ -40883,19 +51378,127 @@ draw_iab_done:
 		cwd_clear_done = true;
 		gsp_phys_gr_cwd_clear_locked(bar0, req->h_object, req->push_va);
 	}
+	if (stream3d && win3d && win3d_n)
+		(void)gsp_phys_gr_clear_probe_insert((u32 *)win3d, &win3d_n,
+						    req);
+	/*
+	 * r140 PUBLISH-GATE rollback: the builder advances the split MME
+	 * pack cursor and the prelude latch as it emits, but a deferred
+	 * publish (-EAGAIN) never reaches the engine. Snapshot the cursors
+	 * here and restore them on a refusal so the next forward re-emits
+	 * exactly the bytes it believes are resident (r139b lost a pack part
+	 * when a publish was refused after the cursor advanced).
+	 */
+	pack_off_before = READ_ONCE(gsp_phys_gr_mme_pack_off);
+	pack_sa_before = READ_ONCE(gsp_phys_gr_mme_pack_sa);
+	pack_load_h_before = READ_ONCE(gsp_phys_gr_mme_pack_load_h);
+	pack_load_words_before = READ_ONCE(gsp_phys_gr_mme_pack_load_words);
+	prelude_gen_before = READ_ONCE(gsp_phys_gr_mme_prelude_gen);
+
+	gsp_phys_gr_carry_rel0.hpa = ch_rel_hpa;
+	gsp_phys_gr_carry_rel0.off = ch_rel_off;
+	gsp_phys_gr_carry_rel0.want = want_ch;
+	gsp_phys_gr_carry_rel0.ahead = client_rel_ahead;
 	words = gsp_phys_rmcall_build_gr_launch(methods, req, qmd,
 						qmd_dst,
 						ch_sem_va, want_ch,
 						win3d, win3d_n,
 						gsp_phys_gr_attr_pre,
 						gsp_phys_gr_attr_pre_n);
-	gsp_phys_gr_pb_copy(methods, words);
+	/*
+	 * r169 LOAD-CARRY: a carrier whose window moved to the next entry
+	 * released on the module semaphore; poll that word, not the client's
+	 * (which stays for the carried window's own engine release).
+	 */
+	gsp_phys_gr_carry_poll_target(&ch_rel_hpa, &ch_rel_off, &want_ch,
+				      &client_rel_ahead);
+	/*
+	 * r128: the builder's RT audit validates the FINAL bytes and can
+	 * still find a colour-target bind that the pre-build pass did not
+	 * see (a SURF/RT0 prepend or MME-translated bind). Refuse before
+	 * the pushbuffer is published; never submit an unproven store.
+	 */
+	if (gsp_phys_gr_geom_pending) {
+		gsp_phys_gr_geom_abort_n++;
+		if (gsp_phys_gr_geom_abort_log_n < 16u ||
+		    !(gsp_phys_gr_geom_abort_n % 256u)) {
+			gsp_phys_gr_geom_abort_log_n++;
+			pr_info("vgsp-gr: GEOM-ABORT-FINAL h=0x%x push=0x%llx gated=%llu n=%llu (final emitted window carries an unprovable colour-target store; launch not submitted)\n",
+				req->h_object, req->push_va,
+				(unsigned long long)gsp_phys_gr_geom_gate_n,
+				(unsigned long long)gsp_phys_gr_geom_abort_n);
+		}
+		mutex_unlock(&gsp_phys_rm_lock);
+		gsp_phys_gr_refused++;
+		ret = GSP_PHYS_GR_RC_MISSABORT;
+		goto out;
+	}
+	/*
+	 * r139: name the head of the FINAL emitted block (see the
+	 * sema_gl_block_head comment). WINPROBE reports where the PB fetch
+	 * stopped; this reports the bytes the FE sees there.
+	 */
+	if (READ_ONCE(gsp_phys_gr_block_head) && stream3d && win3d_n &&
+	    words >= 400u) {
+		static u32 head_log;
+		u32 hi;
+
+		if (head_log < 4u) {
+			head_log++;
+			pr_info("vgsp-gr: GR-BLOCK-HEAD h=0x%x push=0x%llx words=%u win=%u\n",
+				req->h_object, req->push_va, words, win3d_n);
+			for (hi = 0; hi < words && hi < 64u; hi += 8u)
+				pr_info("vgsp-gr: GR-BLOCK-HEAD[%3u]: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+					hi, methods[hi + 0], methods[hi + 1],
+					methods[hi + 2], methods[hi + 3],
+					methods[hi + 4], methods[hi + 5],
+					methods[hi + 6], methods[hi + 7]);
+		}
+	}
+	/* r145: pad the declared length to a whole PBDMA fetch line. */
+	words = gsp_phys_gr_pb_pad16(methods, words);
+	/*
+	 * r143 PRE-COPY PUBLISH GATE: wait for a fetched-but-unconsumed
+	 * GPFIFO entry BEFORE the build copies this block into the ladder PB
+	 * page. The r140 gate in the publisher runs after the copy, so a
+	 * deferred publish still overwrote the pending entry's bytes (r142:
+	 * the 150-word in-game window was replaced by a 1770-word pack part
+	 * and the PBDMA mis-walked the stale LENGTH). A deferral here leaves
+	 * the page byte-identical for the engine, and the existing refusal
+	 * path rolls the pack/prelude cursors back.
+	 */
+	{
+		int pret = gsp_phys_gr_publish_precopy_gate_locked(
+			bar0, "ladder", req->h_object, req->push_va);
+
+		if (pret) {
+			mutex_unlock(&gsp_phys_rm_lock);
+			gsp_phys_gr_refused++;
+			gsp_phys_gr_publish_rollback_cursors(
+				pack_off_before, pack_sa_before,
+				pack_load_h_before, pack_load_words_before,
+				prelude_gen_before, req->h_object,
+				req->push_va);
+			ret = pret;
+			goto out;
+		}
+	}
+	pb_gpu_va = gsp_phys_gr_pb_prepare(methods, words);
+	{
+		static u32 pbalt_log;
+		if (pbalt_log < 16u && pb_gpu_va != boot_stage.rmcall_va_pb) {
+			pbalt_log++;
+			pr_info("vgsp-gr: PB-ALT h=0x%x push=0x%llx words=%u block_va=0x%llx (fresh start page forces a new PB fetch)\n",
+				req->h_object, req->push_va, words,
+				(unsigned long long)pb_gpu_va);
+		}
+	}
 	/* SESSION 153-CONTINUED-12: identify this block to a later PBDMA dump. */
 	WRITE_ONCE(gsp_phys_gr_last_words, words);
 	WRITE_ONCE(gsp_phys_gr_last_h, req->h_object);
 	WRITE_ONCE(gsp_phys_gr_last_push_va, req->push_va);
 	WRITE_ONCE(gsp_phys_gr_last_pb_dma,
-		   (u64)gsp_phys_chunk_page_dma(pb, 0));
+		   gsp_phys_gr_pb_dma_for(pb_gpu_va));
 	/*
 	 * SESSION 153-CONTINUED-52: stream validator for the block the engine
 	 * will walk. The r1072 fault class ("Channel ID 4 intr0 00040000" =
@@ -41153,7 +51756,13 @@ draw_iab_done:
 					    hret);
 	}
 
-	ret = gsp_phys_rmcall_publish_locked(bar0, boot_stage.rmcall_va_pb,
+	gsp_phys_gr_pb_seg_witness(methods, words,
+				   pb_gpu_va ? pb_gpu_va :
+				   boot_stage.rmcall_va_pb,
+				   req->h_object, req->push_va);
+	ret = gsp_phys_rmcall_publish_locked(bar0,
+					     pb_gpu_va ? pb_gpu_va :
+					     boot_stage.rmcall_va_pb,
 					     words, &sub);
 	t_doorbell = ktime_get();
 	mutex_unlock(&gsp_phys_rm_lock);
@@ -41161,6 +51770,19 @@ draw_iab_done:
 		gsp_phys_gr_refused++;
 		pr_err("vgsp-gr: launch submit refused (%d) pages=%u words=%u\n",
 		       ret, req->n_pages, words);
+		/*
+		 * r140: a deferred publish (pending GPFIFO entry) never ran,
+		 * so put the split-pack and prelude cursors back exactly as
+		 * they were before the build. The next forward re-emits the
+		 * same part; without this the image would skip words the
+		 * engine never received.
+		 */
+		if (ret == -EAGAIN)
+			gsp_phys_gr_publish_rollback_cursors(
+				pack_off_before, pack_sa_before,
+				pack_load_h_before, pack_load_words_before,
+				prelude_gen_before, req->h_object,
+				req->push_va);
 		goto out;
 	}
 
@@ -41285,6 +51907,106 @@ draw_iab_done:
 			pr_info("vgsp-gr: guest-param hash pre=0x%016llx\n",
 				gsp_phys_gr_fnv1a64(gp, GSP_PHYS_PAGE_SIZE));
 			break;
+		}
+	}
+	/*
+	 * r76m: dump the exact block the FE will walk, before the doorbell.
+	 * Bounded by the knob (first N launches) and by the method buffer.
+	 */
+	if (READ_ONCE(gsp_phys_rmcall_gr_mme_blk_dump)) {
+		static u32 blk_dump_n;
+
+		if (blk_dump_n < READ_ONCE(gsp_phys_rmcall_gr_mme_blk_dump)) {
+			u32 bi, bn = words;
+
+			blk_dump_n++;
+			if (bn > GSP_PHYS_RMCALL_GR_METHOD_WORDS)
+				bn = GSP_PHYS_RMCALL_GR_METHOD_WORDS;
+			pr_info("vgsp-gr: MME-BLOCK h=0x%x push=0x%llx words=%u dump=%u\n",
+				req->h_object, req->push_va, words,
+				blk_dump_n);
+			for (bi = 0; bi + 4u <= bn; bi += 4u)
+				pr_info("vgsp-gr: MME-BLK[%04u] %08x %08x %08x %08x\n",
+					bi, methods[bi], methods[bi + 1u],
+					methods[bi + 2u], methods[bi + 3u]);
+			for (; bi < bn; bi++)
+				pr_info("vgsp-gr: MME-BLK[%04u] %08x\n",
+					bi, methods[bi]);
+		}
+	}
+	/*
+	 * r158 WORLD-BLOCK: name the emitted draw-bearing block. The in-game
+	 * world window is an indexed draw (BEGIN 0x1618 + SET_INDEX_BUFFER
+	 * 0x17c8 + the split 0x17d8/0x17dc + END) fed by 0x3810 macro data
+	 * streams. Counting those method headers in the FINAL block (not the
+	 * captured client window) separates "the client's draw never reaches
+	 * the replay" from "it reaches the class and still stores nothing"
+	 * and gives the exact stream a host-only gsp-phys-gr-raw bisect can
+	 * replay next. Read-only, bounded to 24 draw launches.
+	 */
+	if (win3d_n) {
+		static u32 world_blk_log;
+
+		if (world_blk_log < 24u) {
+			u32 wi, n1618 = 0, n17c8 = 0, n17d8 = 0, n17dc = 0;
+			u32 n1160 = 0, n124 = 0, n3810 = 0;
+			u32 n800 = 0, n1c00 = 0, n0a00 = 0, n0d78 = 0;
+
+			for (wi = 0; wi < words; wi++) {
+				u32 hh = methods[wi];
+				u32 oo = (hh >> 29) & 7u;
+				u32 aa = (hh & 0x1fffu) << 2;
+
+				if (oo != 1u && oo != 3u && oo != 5u)
+					continue;
+				if (aa == 0x1618u)
+					n1618++;
+				else if (aa == 0x17c8u)
+					n17c8++;
+				else if (aa == 0x17d8u)
+					n17d8++;
+				else if (aa == 0x17dcu)
+					n17dc++;
+				else if (aa == 0x1160u)
+					n1160++;
+				else if (aa == 0x3810u)
+					n3810++;
+				else if (aa == 0x124u)
+					n124++;
+				else if (aa == 0x800u)
+					n800++;
+				else if (aa == 0x1c00u)
+					n1c00++;
+				else if (aa == 0xa00u)
+					n0a00++;
+				else if (aa == 0xd78u)
+					n0d78++;
+			}
+			/*
+			 * r161: spend the bounded budget on DRAW-bearing blocks.
+			 * The r161a boot's first 24 windowed launches were all
+			 * pre-game state carriers, so the in-game world window
+			 * (BEGIN/0x17c8 present) arrived after the budget was
+			 * gone and was never named. Log non-draw blocks only a
+			 * couple of times for the shape census.
+			 */
+			if (n1618 || n17c8 || n17d8 || n17dc || n0d78) {
+				world_blk_log++;
+				pr_info("vgsp-gr: WORLD-BLOCK h=0x%x push=0x%llx words=%u win3d=%u hits begin=%u idx=%u isz=%u dcount=%u attr=%u call0=%u data3810=%u rt0=%u vs0=%u vp0=%u draw=%u head=%08x %08x %08x %08x %08x %08x %08x %08x\n",
+					req->h_object, req->push_va, words,
+					win3d_n, n1618, n17c8, n17d8, n17dc,
+					n1160, n124, n3810, n800, n1c00,
+					n0a00, n0d78, methods[0], methods[1],
+					methods[2], methods[3], methods[4],
+					methods[5], methods[6], methods[7]);
+			} else if (world_blk_log < 2u) {
+				world_blk_log++;
+				pr_info("vgsp-gr: WORLD-BLOCK-NDRAW h=0x%x push=0x%llx words=%u win3d=%u rt0=%u vs0=%u vp0=%u head=%08x %08x %08x %08x\n",
+					req->h_object, req->push_va, words,
+					win3d_n, n800, n1c00, n0a00,
+					methods[0], methods[1], methods[2],
+					methods[3]);
+			}
 		}
 	}
 	pr_info("vgsp-gr: GR LAUNCH submitted h=0x%x push=0x%llx len=%u pages=%u shadow=%u qmd_va=0x%llx slot=%u gpget=%u gpput=%u words=%u e0=0x%08x e1=0x%08x prelude=%d qmdvirt=%d token=0x%x; polling qmd_rel=%u ch_rel=0x%08x (<=%u ms)%s\n",
@@ -41442,6 +52164,24 @@ draw_iab_done:
 			sked_sample[25] = ioread32(bar0 + 0x0040a634u);
 			sked_sample[26] = ioread32(bar0 + 0x0040a638u);
 			sked_sample[27] = ioread32(bar0 + 0x0040a63cu);
+			/* r108: SM warp exception + fault PC at poll cadence. */
+			sked_sample[28] = ioread32(bar0 + 0x00504730u);
+			sked_sample[29] = ioread32(bar0 + 0x00504738u);
+			sked_sample[30] = ioread32(bar0 + 0x0050473cu);
+			sked_sample[31] = ioread32(bar0 + 0x00504734u);
+			if (sked_first || sked_sample[28] != sked_prev[28] ||
+			    sked_sample[29] != sked_prev[29] ||
+			    sked_sample[30] != sked_prev[30]) {
+				pr_info("vgsp-gr: sked sm +%ums esr=%08x(err=0x%x warp=%u) pc=0x%llx gesr=%08x h=0x%x push=0x%llx\n",
+					sked_tick * GSP_PHYS_RMCALL_POLL_MS,
+					sked_sample[28],
+					sked_sample[28] & 0xffffu,
+					(sked_sample[28] >> 16) & 0x1fu,
+					((u64)sked_sample[30] << 32) |
+						sked_sample[29],
+					sked_sample[31],
+					req->h_object, req->push_va);
+			}
 			if (sked_first ||
 			    memcmp(sked_sample, sked_prev,
 				   sizeof(sked_sample))) {
@@ -41665,8 +52405,9 @@ draw_iab_done:
 						woff = (s64)(fetch64 -
 							     GSP_PHYS_RMCALL_VA_PB) /
 							4;
-					pr_info("vgsp-gr: WINPROBE P%u intr0=%08x gp_fetch=%u gp_get=%u pbfetch=0x%llx voff=%lld/%u hdr=%08x(%s m=0x%x cnt=%u sub=%u) pbhd=%08x(type=%s) pbcnt=%08x pbd0=%08x\n",
+					pr_info("vgsp-gr: WINPROBE P%u intr0=%08x gp_fetch=%u gp_get=%u pbfetch=0x%llx pbf_hi=%08x(len=%u) voff=%lld/%u hdr=%08x(%s m=0x%x cnt=%u sub=%u) pbhd=%08x(type=%s) pbcnt=%08x pbd0=%08x\n",
 						pi, intr0, gpf, gpg, fetch64,
+						pbfhi, (pbfhi >> 11) & 0x1fffffu,
 						woff, words, hdrsh,
 						gsp_phys_pbdma_type_name(hdrsh >> 29),
 						(hdrsh & 0x1fffu) << 2,
@@ -41682,6 +52423,8 @@ draw_iab_done:
 						ch_rel_off));
 		else
 			w1 = READ_ONCE(*(u32 *)(sem_va + 4));
+		if (ch_rel_hpa && !w1)
+			rel_saw_zero = true;
 		/*
 		 * r66 (CONT.637): cover BOTH X completion-edge classes on
 		 * this poll. The engine can retire only one of the two
@@ -41718,8 +52461,137 @@ draw_iab_done:
 					w0, want_qmd, w1, want_ch);
 			}
 		}
+		/*
+		 * r76k2 WALKED-RELEASE: a no-draw MME pack carrier has no client
+		 * output and its host release tail can be walked without the
+		 * release semaphore landing (measured: fetch == block end,
+		 * GP_GET advanced, release still 0).  Once the PBDMA has fetched
+		 * the block to its end, author the host-owned release word and let
+		 * the normal break below retire the carrier instead of holding the
+		 * single-inflight lane for the whole timeout ladder.
+		 *
+		 * r169: never for an engine-owned client release (rel_order):
+		 * a clear window's PBDMA walk is not its completion; only the
+		 * release tail's own write (or the service fallback) is.
+		 */
+		if (READ_ONCE(gsp_phys_rmcall_gr_walked_release) &&
+		    READ_ONCE(gsp_phys_gr_last_nodraw) && !req->rel_order &&
+		    !qmd_rel && w1 != want_ch &&
+		    (u32)ktime_to_us(ktime_get()) - poll_start_us >= 100000u &&
+		    gsp_phys_gr_entry_fetched(&sub) &&
+		    gsp_phys_gr_pbdma0_walked() &&
+		    !gsp_phys_gr_mme_macro_running(bar0)) {
+			static u32 walked_rel_log;
+			u32 *relw;
+
+			/*
+			 * r76k5: a resolved client release page gets the same
+			 * host-authored completion the module sem does; the
+			 * engine walked the whole no-draw block but never wrote
+			 * it, and the guest waits on this word.  Never done for
+			 * a draw-bearing window (last_nodraw excludes those).
+			 */
+			if (ch_rel_hpa)
+				relw = (u32 *)__va(ch_rel_hpa + ch_rel_off);
+			else
+				relw = (u32 *)(sem_va + 4);
+			WRITE_ONCE(*relw, want_ch);
+			wmb();
+			w1 = READ_ONCE(*relw);
+			if (walked_rel_log < 16u) {
+				walked_rel_log++;
+				pr_info("vgsp-gr: WALKED-REL h=0x%x push=0x%llx words=%u want=0x%x got=0x%x hpa=0x%llx off=%u (PBDMA fetched to block end; host-owned release authored)\n",
+					req->h_object,
+					(unsigned long long)req->push_va,
+					READ_ONCE(gsp_phys_gr_last_words),
+					want_ch, w1, ch_rel_hpa, ch_rel_off);
+			}
+		}
+		/*
+		 * r127 DEFERRED-RELEASE: the client release word was already
+		 * ahead of this window's captured payload, so no client word
+		 * will ever carry want_ch. The engine's own walk is the
+		 * completion witness: once the entry is fetched and the
+		 * PBDMA has delivered the whole block (the appended module
+		 * release tail included), retire the launch instead of
+		 * holding the single-inflight lane for the timeout ladder.
+		 */
+		if (client_rel_ahead && w1 != want_ch &&
+		    gsp_phys_gr_entry_fetched(&sub) &&
+		    (gsp_phys_gr_pbdma0_walked() ||
+		     (u32)(ktime_to_us(ktime_get()) - poll_start_us) >=
+			     100000u) &&
+		    !gsp_phys_gr_mme_macro_running(bar0)) {
+			static u32 ahead_rel_log;
+
+			if (ahead_rel_log < 32u) {
+				ahead_rel_log++;
+				pr_info("vgsp-gr: GR-REL-AHEAD-RETIRE h=0x%x push=0x%llx words=%u want=0x%x ch=%08x walked=%u (deferred window retired on the client's own release; client word preserved)\n",
+					req->h_object,
+					(unsigned long long)req->push_va,
+					READ_ONCE(gsp_phys_gr_last_words),
+					want_ch, w1,
+					gsp_phys_gr_pbdma0_walked() ? 1u : 0u);
+			}
+			/*
+			 * r162c: the deferred-release path is where the
+			 * in-game world windows retire; sample the census
+			 * and the A080 BAR1 target here too, not only on
+			 * the completed-launch break below.
+			 */
+			gsp_phys_gr_rt_wit_report("relret", req->push_va);
+			gsp_phys_gr_sentinel_report("relret", req->push_va);
+			if (READ_ONCE(gsp_phys_rmcall_gr_draw_state) &&
+			    win3d && win3d_n &&
+			    (gsp_phys_gr_pair_present(win3d, win3d_n) ||
+			     gsp_phys_gr_method_present(win3d, win3d_n,
+							0x17c8u)))
+				gsp_phys_draw_state_log_at(bar0, req->h_object,
+							   req->push_va,
+							   "relret");
+			break;
+		}
+		/*
+		 * r158 REL-ADV: the resolved client release word was zeroed
+		 * by us after bind, was observed zero, and now carries a
+		 * different nonzero payload - the client/engine wrote a newer
+		 * incarnation's completion. The guest is not waiting on our
+		 * captured payload any more; retire the launch once the entry
+		 * was fetched and the macro engine is idle instead of holding
+		 * the single-inflight lane through the timeout ladder. The
+		 * client word is never rewritten here.
+		 */
+		if (ch_rel_hpa && !client_rel_ahead && rel_saw_zero &&
+		    w1 && w1 != want_ch &&
+		    gsp_phys_gr_entry_fetched(&sub) &&
+		    !gsp_phys_gr_mme_macro_running(bar0) &&
+		    (u32)(ktime_to_us(ktime_get()) - poll_start_us) >=
+			    100000u) {
+			static u32 rel_adv_log;
+
+			if (rel_adv_log < 32u) {
+				rel_adv_log++;
+				pr_info("vgsp-gr: GR-REL-ADV-RETIRE h=0x%x push=0x%llx words=%u want=0x%x ch=%08x (client release advanced past the captured payload; window retired, word preserved)\n",
+					req->h_object,
+					(unsigned long long)req->push_va,
+					READ_ONCE(gsp_phys_gr_last_words),
+					want_ch, w1);
+			}
+			gsp_phys_gr_rt_wit_report("advret", req->push_va);
+			gsp_phys_gr_sentinel_report("advret", req->push_va);
+			if (READ_ONCE(gsp_phys_rmcall_gr_draw_state) &&
+			    win3d && win3d_n &&
+			    (gsp_phys_gr_pair_present(win3d, win3d_n) ||
+			     gsp_phys_gr_method_present(win3d, win3d_n,
+							0x17c8u)))
+				gsp_phys_draw_state_log_at(bar0, req->h_object,
+							   req->push_va,
+							   "advret");
+			break;
+		}
 		if ((!qmd_rel || w0 == want_qmd ||
-		     (qmd_rel_mod_sem && beef_lane)) && w1 == want_ch) {
+		     (qmd_rel_mod_sem && beef_lane)) && w1 == want_ch &&
+		    (!client_rel_ahead || gsp_phys_gr_entry_fetched(&sub))) {
 			/*
 			 * eng24 (CONT.485): the alternate (beef rel_mod) break -
 			 * the engine retired the method block and wrote the
@@ -41761,16 +52633,63 @@ draw_iab_done:
 			 * prelude latch and both emission cursors: the calls
 			 * stay held and the next launch re-emits from word 0.
 			 */
-			if (bar0 &&
-			    READ_ONCE(gsp_phys_gr_mme_pending_gen) &&
-			    READ_ONCE(gsp_phys_rmcall_gr_mme_prelude_pack) &&
-			    READ_ONCE(gsp_phys_rmcall_gr_mme_iram_gate) &&
-			    READ_ONCE(gsp_phys_rmcall_gr_mme_iram_gate_break) &&
-			    !gsp_phys_gr_mme_iram_gate(bar0, req->h_object,
-						       READ_ONCE(gsp_phys_gr_mme_pending_gen),
-						       "break"))
-				gsp_phys_gr_mme_iram_gate_fail();
+			/*
+			 * r85: the readback verdict is authoritative; promote
+			 * pending->live only after a passing (or advisory)
+			 * gate. The poll-break log no longer promotes when the
+			 * gate is enabled, so a skipped/failed readback can no
+			 * longer mark a lost context resident.
+			 */
+			{
+				u32 pg = READ_ONCE(gsp_phys_gr_mme_pending_gen);
+				bool gate_on =
+					READ_ONCE(gsp_phys_rmcall_gr_mme_prelude_pack) &&
+					READ_ONCE(gsp_phys_rmcall_gr_mme_iram_gate) &&
+					READ_ONCE(gsp_phys_rmcall_gr_mme_iram_gate_break);
+				bool ok = !gate_on || !pg;
+
+				if (gate_on && pg) {
+					if (!bar0) {
+						ok = false;
+					} else {
+						ok = gsp_phys_gr_mme_iram_gate(
+							bar0,
+							req->h_object,
+							pg, "break",
+							true);
+						if (!ok)
+							gsp_phys_gr_mme_iram_gate_fail();
+					}
+				}
+				if (ok && pg &&
+				    READ_ONCE(gsp_phys_gr_mme_pending_gen) == pg) {
+					WRITE_ONCE(gsp_phys_gr_mme_live_gen, pg);
+					WRITE_ONCE(gsp_phys_gr_mme_pending_gen, 0);
+					if (READ_ONCE(gsp_phys_gr_mme_reverify_gen) == pg)
+						WRITE_ONCE(gsp_phys_gr_mme_reverify_gen, 0);
+				}
+			}
 			t_edge = ktime_get();
+			/*
+			 * r162c: A080 BAR1 target fingerprint at the retire
+			 * edge of the completed launch (before the census).
+			 */
+			gsp_phys_gr_rt_wit_report("retire", req->push_va);
+			gsp_phys_gr_sentinel_report("retire", req->push_va);
+			/*
+			 * r162: sample the class shadow at the retire edge,
+			 * before the GSP-RM can switch the FE back to the
+			 * guest's own channel. The post-OK census below can
+			 * then be compared against this one (same launch).
+			 */
+			if (READ_ONCE(gsp_phys_rmcall_gr_draw_state) &&
+			    win3d && win3d_n &&
+			    (gsp_phys_gr_pair_present(win3d, win3d_n) ||
+			     gsp_phys_gr_method_present(win3d, win3d_n,
+							0x17c8u)))
+				gsp_phys_draw_state_log_at(bar0, req->h_object,
+							   req->push_va,
+							   "retire");
 			/* F4-a: first poll break + USERD witnesses. */
 			gsp_phys_gr_poll_break_log(w0, want_qmd, w1,
 						   poll_start_us, &sub,
@@ -41832,11 +52751,111 @@ draw_iab_done:
 		 * a fetched block is never preempted mid-execution.
 		 */
 		if (bar0 && gsp_phys_gr_beef_lane(req->h_object) &&
-		    w1 != want_ch && !gsp_phys_gr_entry_fetched(&sub)) {
+		    w1 != want_ch) {
 			u32 now_us = (u32)ktime_to_us(ktime_get());
 			u32 el_ms = (now_us - poll_start_us) / 1000u;
+			bool fetched = gsp_phys_gr_entry_fetched(&sub);
 
-			if (!beef_kicked && gsp_phys_gr_beef_kick_ms &&
+			/*
+			 * r144 PB-FETCH-REASSERT: the entry fetch can discard
+			 * the publisher's PB_FETCH move. r143 measured the
+			 * pointer at the new e0/length at +150 ms and resumed
+			 * at the OLD stream offset with a negative length once
+			 * GP_FETCH advanced. Re-apply the move once here (the
+			 * engine-fetch edge), block bytes untouched, and ring
+			 * the doorbell so the FE restarts at the block head.
+			 *
+			 * r169: part of the PB_FETCH write path - off with
+			 * sema_gl_pb_fetch_reset=0, and when the write is refused
+			 * (decoder not idle) nothing is re-rung or claimed.
+			 */
+			if (fetched && !pb_fetch_reasserted &&
+			    READ_ONCE(gsp_phys_gr_pb_fetch_reassert) &&
+			    READ_ONCE(gsp_phys_gr_pb_fetch_reset) && words) {
+				u64 bva = pb_gpu_va ? pb_gpu_va :
+					  boot_stage.rmcall_va_pb;
+				u32 lo = ioread32(bar0 + 0x00040054u);
+				u32 hi = ioread32(bar0 + 0x00040058u);
+				u64 f = ((u64)(hi & 0xffu) << 32) |
+					(u64)(lo & ~3u);
+				u64 end = bva + (u64)words * 4u;
+				u32 len = (hi >> 11) & 0x1fffffu;
+
+				pb_fetch_reasserted = true;
+				if (f < bva || f > end + 256u ||
+				    len > words + 64u) {
+					u32 rl = (boot_stage.rmcall_token >>
+						  16) & 0x7fu;
+					u32 chid = boot_stage.rmcall_token &
+						   0xfffu;
+					u32 db = ((rl << 16) & 0x7f00000u) |
+						 (chid & 0xfffu);
+					bool moved;
+
+					WRITE_ONCE(gsp_phys_gr_pb_fetch_force,
+						   true);
+					moved = gsp_phys_gr_pb_fetch_reset_locked(
+						bar0, bva, words);
+					WRITE_ONCE(gsp_phys_gr_pb_fetch_force,
+						   false);
+					if (moved) {
+						pr_info("vgsp-gr: PB-FETCH-REASSERT h=0x%x push=0x%llx e0=0x%llx words=%u f=0x%llx len=%u at +%ums (entry fetched; pointer re-applied, block not rewritten)\n",
+							req->h_object,
+							(unsigned long long)req->push_va,
+							(unsigned long long)bva,
+							words,
+							(unsigned long long)f,
+							len, el_ms);
+						wmb();
+						writel(db,
+						       bar0 +
+						       GSP_PHYS_RMCALL_DOORBELL_OFF);
+					} else {
+						static u32 ra_skip_log;
+
+						if (ra_skip_log < 16u) {
+							ra_skip_log++;
+							pr_info("vgsp-gr: PB-FETCH-REASSERT-SKIP h=0x%x push=0x%llx e0=0x%llx words=%u f=0x%llx len=%u at +%ums (pointer not moved)\n",
+								req->h_object,
+								(unsigned long long)req->push_va,
+								(unsigned long long)bva,
+								words,
+								(unsigned long long)f,
+								len, el_ms);
+						}
+					}
+				}
+			}
+
+			/*
+			 * r76n: a PBDMA-fetched entry may still need the
+			 * FECS schedule kick (see the beef_kick_fetched
+			 * comment): the PBDMA fetch and the FE context load
+			 * are independent. Ring the doorbell periodically
+			 * while the release is unset; never preempt here.
+			 */
+			if (fetched &&
+			    READ_ONCE(gsp_phys_gr_beef_kick_fetched) &&
+			    gsp_phys_gr_beef_kick_ms && beef_fetch_kicks < 32u &&
+			    el_ms >= READ_ONCE(gsp_phys_gr_beef_kick_ms) &&
+			    el_ms >= beef_fetch_kick_ms +
+				     READ_ONCE(gsp_phys_gr_beef_kick_ms)) {
+				u32 rl = (boot_stage.rmcall_token >> 16) & 0x7fu;
+				u32 chid = boot_stage.rmcall_token & 0xfffu;
+				u32 db = ((rl << 16) & 0x7f00000u) |
+					 (chid & 0xfffu);
+
+				beef_fetch_kicks++;
+				beef_fetch_kick_ms = el_ms;
+				wmb();
+				writel(db, bar0 + GSP_PHYS_RMCALL_DOORBELL_OFF);
+				pr_info("vgsp-gr: GR-GL-KICK-FETCHED h=0x%x push=0x%llx at +%ums n=%u (entry fetched, release unset; doorbell re-rung, no preempt)\n",
+					req->h_object,
+					(unsigned long long)req->push_va,
+					el_ms, beef_fetch_kicks);
+			}
+			if (!fetched && !beef_kicked &&
+			    gsp_phys_gr_beef_kick_ms &&
 			    el_ms >= READ_ONCE(gsp_phys_gr_beef_kick_ms)) {
 				u32 rl = (boot_stage.rmcall_token >> 16) & 0x7fu;
 				u32 chid = boot_stage.rmcall_token & 0xfffu;
@@ -41849,7 +52868,8 @@ draw_iab_done:
 				pr_info("vgsp-gr: GR-GL-KICK h=0x%x push=0x%llx at +%ums (doorbell re-rung; entry unfetched, releases unset)\n",
 					req->h_object, req->push_va, el_ms);
 			}
-			if (!beef_rearmed && gsp_phys_gr_beef_rearm_ms &&
+			if (!fetched && !beef_rearmed &&
+			    gsp_phys_gr_beef_rearm_ms &&
 			    el_ms >= READ_ONCE(gsp_phys_gr_beef_rearm_ms)) {
 				int dr;
 
@@ -41879,6 +52899,23 @@ draw_iab_done:
 			gsp_phys_mme_regs_log(bar0, "wait-max");
 			gsp_phys_gr_fetch_miss_log(req->h_object, &sub,
 						   "wait-max");
+			/*
+			 * r161: a timed-out draw-bearing window may still
+			 * have executed; the retire-only witness cannot see
+			 * it. Scan now (bounded) and sample the class shadow.
+			 */
+			gsp_phys_gr_rt_wit_report("wait-max", req->push_va);
+			gsp_phys_gr_sentinel_report("wait-max", req->push_va);
+			if (win3d && win3d_n &&
+			    (gsp_phys_gr_pair_present(win3d, win3d_n) ||
+			     gsp_phys_gr_method_present(win3d, win3d_n,
+							0x17c8u))) {
+				if (READ_ONCE(gsp_phys_rmcall_gr_draw_state))
+					gsp_phys_draw_state_log(bar0,
+								req->h_object,
+								req->push_va);
+				gsp_phys_gr_wit_timeout_report("wait-max");
+			}
 			ret = -ETIMEDOUT;
 			goto out;
 		}
@@ -41892,6 +52929,40 @@ draw_iab_done:
 			       want_ch, req->h_object, req->push_va);
 			gsp_phys_mme_regs_log(bar0, "timeout");
 			/*
+			 * r161: the store witness on the timeout path (see
+			 * gsp_phys_gr_wit_timeout_report). This is the only
+			 * way to tell "the draw never stored" from "the draw
+			 * stored but the release never retired" for the
+			 * chid-4-class timeouts.
+			 */
+			gsp_phys_gr_rt_wit_report("timeout", req->push_va);
+			gsp_phys_gr_sentinel_report("timeout", req->push_va);
+			if (win3d && win3d_n &&
+			    (gsp_phys_gr_pair_present(win3d, win3d_n) ||
+			     gsp_phys_gr_method_present(win3d, win3d_n,
+							0x17c8u))) {
+				if (READ_ONCE(gsp_phys_rmcall_gr_draw_state))
+					gsp_phys_draw_state_log(bar0,
+								req->h_object,
+								req->push_va);
+				gsp_phys_gr_wit_timeout_report("timeout");
+			}
+			/*
+			 * r76n: name the FE's parked method from its own decode
+			 * state (read-only). The r76m2 window is fetched whole
+			 * but grfifo stays 0x...1602; femthd/fedec0 attribute
+			 * the stall to a method instead of a family guess.
+			 */
+			{
+				static u32 fe_timeout_log;
+
+				if (bar0 && fe_timeout_log < 6u) {
+					fe_timeout_log++;
+					gsp_phys_fe_state_log(bar0, "timeout",
+							      req->h_object);
+				}
+			}
+			/*
 			 * vid105 MME-PARK-FORCE: the GZDoom lane's
 			 * LOAD_CONSTANT_BUFFER_OFFSET macro parks with
 			 * esr=0x80000000/pc_valid=1 and no fault bits; the
@@ -41902,6 +52973,37 @@ draw_iab_done:
 			 * clear the MME prelude latches; the fail-out below
 			 * software-applies the guest release as usual.
 			 */
+			/*
+			 * r76k FETCHED-PARK GUARD: a launch the PBDMA has
+			 * already fetched (USERD GP_GET advanced past the
+			 * published slot) must never be "recovered" with the
+			 * hard TSG preempt. Measured r76j2: an MME pc=931
+			 * timeout on a fetched window ran MME-PARK-FORCE while
+			 * FE_0 still read 0x00000002 (CTXSW_VLD, not
+			 * preempted); the preempt itself parked the context
+			 * (FE_0 0x02 -> 0x42) and every later launch was
+			 * GP_GET-frozen. The un-executed release is an MME
+			 * program/residency problem: keep the FE alive, log
+			 * the skip, and let the next window re-emit the pack.
+			 */
+			if (READ_ONCE(gsp_phys_gr_mme_park_recover) && bar0 &&
+			    !mme_park_force_done &&
+			    gsp_phys_gr_mme_park_force_n <
+				    GSP_PHYS_GR_MME_PARK_FORCE_MAX &&
+			    gsp_phys_gr_beef_lane(req->h_object) &&
+			    gsp_phys_gr_entry_fetched(&sub)) {
+				static u32 fetched_park_log;
+
+				mme_park_force_done = true;
+				if (fetched_park_log < 16u) {
+					fetched_park_log++;
+					pr_warn("vgsp-gr: MME-PARK-SKIP h=0x%x push=0x%llx (entry fetched, release missing; NOT preempting a live FE, fe0=%08x) #%u\n",
+						req->h_object,
+						(unsigned long long)req->push_va,
+						gsp_phys_gr_fecs_fe0(bar0),
+						fetched_park_log);
+				}
+			}
 			if (READ_ONCE(gsp_phys_gr_mme_park_recover) && bar0 &&
 			    !mme_park_force_done &&
 			    gsp_phys_gr_mme_park_force_n <
@@ -41944,6 +53046,7 @@ draw_iab_done:
 			if (READ_ONCE(gsp_phys_gr_mme_park_recover) && bar0 &&
 			    !mme_park_force_done &&
 			    !gsp_phys_gr_beef_lane(req->h_object) &&
+			    !gsp_phys_gr_entry_fetched(&sub) &&
 			    gsp_phys_gr_any_park_force_n < 4u) {
 				int rr;
 
@@ -41959,6 +53062,32 @@ draw_iab_done:
 				gsp_phys_gr_ctx_wipe_latches();
 				pr_warn("vgsp-gr: GR-FORCE-ANY done rc=%d fe0=%08x\n",
 					rr, gsp_phys_gr_fecs_fe0(bar0));
+			}
+			/*
+			 * r129 LOST-PACK-RETIRE: a deferred client window
+			 * whose pack is lost cannot execute (the pack gate
+			 * dropped it and the re-emission is still the only
+			 * owner of the lane). Do not spend the fresh-entry
+			 * re-publish ladder on it: fail out now so the
+			 * service's failure edge software-completes the
+			 * client and the carrier can rebuild the pack. The
+			 * park-force recovery above (when it applies) has
+			 * already re-armed the engine.
+			 */
+			if (READ_ONCE(gsp_phys_gr_last_window_deferred) &&
+			    gsp_phys_gr_mme_lostpack_active()) {
+				static u32 lostpack_fail_log;
+
+				if (lostpack_fail_log < 16u) {
+					lostpack_fail_log++;
+					pr_warn("vgsp-gr: GR-LOSTPACK-FAIL h=0x%x push=0x%llx (lost pack; deferred window retired on the first timeout, no re-publish ladder)\n",
+						req->h_object,
+						(unsigned long long)req->push_va);
+				}
+				gsp_phys_gr_fetch_miss_log(req->h_object,
+							   &sub, "timeout");
+				ret = -ETIMEDOUT;
+				goto out;
 			}
 			gsp_phys_gr_fetch_miss_log(req->h_object, &sub,
 						   "timeout");
@@ -42006,9 +53135,18 @@ draw_iab_done:
 				fast_rearmed = true;
 				attempts++;
 				mutex_lock(&gsp_phys_rm_lock);
-				fr = gsp_phys_rmcall_publish_locked(
-					bar0, boot_stage.rmcall_va_pb, words,
-					&sub);
+				{
+					/* r168: retry THIS generation's page */
+					u64 rva = gsp_phys_gr_pb_retry_select(
+						methods, words, pb_gpu_va,
+						"fast");
+
+					gsp_phys_gr_pb_seg_witness(methods,
+						words, rva, req->h_object,
+						req->push_va);
+					fr = gsp_phys_rmcall_publish_locked(
+						bar0, rva, words, &sub);
+				}
 				if (!fr)
 					fr = gsp_phys_rmcall_gr_resched_locked(
 						bar0);
@@ -42198,9 +53336,18 @@ sem_gate_done:
 
 				attempts++;
 				mutex_lock(&gsp_phys_rm_lock);
-				pr_ret = gsp_phys_rmcall_publish_locked(
-					bar0, boot_stage.rmcall_va_pb, words,
-					&sub);
+				{
+					/* r168: retry THIS generation's page */
+					u64 rva = gsp_phys_gr_pb_retry_select(
+						methods, words, pb_gpu_va,
+						"fresh");
+
+					gsp_phys_gr_pb_seg_witness(methods,
+						words, rva, req->h_object,
+						req->push_va);
+					pr_ret = gsp_phys_rmcall_publish_locked(
+						bar0, rva, words, &sub);
+				}
 				if (!pr_ret)
 					pr_ret = gsp_phys_rmcall_gr_resched_locked(
 						bar0);
@@ -42882,15 +54029,43 @@ sem_gate_done:
 						}
 					}
 					if (qmdwin_swap || win0_moved) {
+						/*
+						 * r169 LOAD-CARRY: the tail
+						 * payload is always the
+						 * client's own (the pre-build
+						 * target); the rebuild
+						 * re-decides the carry and the
+						 * poll target.
+						 */
 						words = gsp_phys_rmcall_build_gr_launch(
 							methods, req, qmd,
 							qmd_dst, ch_sem_va,
-							want_ch, win3d,
-							win3d_n,
+							gsp_phys_gr_carry_rel0.want,
+							win3d, win3d_n,
 							gsp_phys_gr_attr_pre,
 							gsp_phys_gr_attr_pre_n);
-						gsp_phys_gr_pb_copy(methods,
-								    words);
+						if (!READ_ONCE(gsp_phys_gr_last_carry_next) &&
+						    !ch_rel_hpa &&
+						    gsp_phys_gr_carry_rel0.hpa &&
+						    !gsp_phys_gr_carry_rel0.ahead &&
+						    gsp_phys_gr_carry_rel0.off <
+							    GSP_PHYS_PAGE_SIZE &&
+						    gsp_sema_gr_write_guard(req->rel_va,
+									    gsp_phys_gr_carry_rel0.hpa,
+									    "gr-chrel-zero-carry"))
+							WRITE_ONCE(*(u32 *)((u8 *)__va(
+								gsp_phys_gr_carry_rel0.hpa) +
+								gsp_phys_gr_carry_rel0.off),
+								   0);
+						gsp_phys_gr_carry_poll_target(
+							&ch_rel_hpa, &ch_rel_off,
+							&want_ch,
+							&client_rel_ahead);
+						words = gsp_phys_gr_pb_pad16(
+							methods, words);
+						pb_gpu_va =
+							gsp_phys_gr_pb_prepare(
+								methods, words);
 					}
 					if (qmdwin_swap)
 						pr_info("vgsp-gr: outcome retry %u: release words zeroed + fresh qmdwin bank %u dest 0x%llx + win0 bank %u%s + PB rebuilt\n",
@@ -42914,8 +54089,14 @@ sem_gate_done:
 				 * witness set for this retry publish. */
 				gsp_phys_gr_wit_capture(req);
 				mutex_lock(&gsp_phys_rm_lock);
+				gsp_phys_gr_pb_seg_witness(methods, words,
+					pb_gpu_va ? pb_gpu_va :
+					boot_stage.rmcall_va_pb,
+					req->h_object, req->push_va);
 				ret = gsp_phys_rmcall_publish_locked(
-					bar0, boot_stage.rmcall_va_pb,
+					bar0,
+					pb_gpu_va ? pb_gpu_va :
+					boot_stage.rmcall_va_pb,
 					words, &sub);
 				if (!ret)
 					ret = gsp_phys_rmcall_gr_resched_locked(
@@ -43351,6 +54532,7 @@ sem_gate_done:
 		struct gsp_phys_boot_chunk *dchunk = gsp_phys_gr_data_chunk();
 		u32 wbi, wrote = 0, changed = 0, eligible = 0;
 		u32 aliased = 0, unchanged = 0, skipped = 0;
+		u32 bounded = 0;	/* r86: 3D-lane store bracket skips */
 		u32 chg[8] = { };
 		u32 outwit = 0;	/* COPYWIT: bounded per-launch witness lines */
 		u32 outwit_chg = 0;	/* CONT-112: own budget, changed pages */
@@ -43377,6 +54559,25 @@ sem_gate_done:
 			 */
 			if (bounce_staged_hpa[bi] != req->data[wbi].hpa) {
 				aliased++;
+				continue;
+			}
+			/*
+			 * r86: 3D-lane store bracket. A 3D replay's copy-out
+			 * may only land in a tracked surface page or the
+			 * launch's program page. A target outside those
+			 * ranges is the guest-heap corruption class (r82u/
+			 * r86): the engine store wrote a GPU VA into the
+			 * client heap. Fail closed here before the memcpy.
+			 */
+			if (req->stream &&
+			    !gsp_phys_gr_store_target_bounded(req,
+							      req->data[wbi].va)) {
+				if (bounded < 8u)
+					pr_warn_ratelimited("vgsp-gr: STORE-BRACKET path=gr-bounce-copy-out h=0x%x va=0x%llx hpa=0x%llx (3D target outside tracked surface/program; engine store refused)\n",
+							    req->h_object,
+							    req->data[wbi].va,
+							    req->data[wbi].hpa);
+				bounded++;
 				continue;
 			}
 			fp = gsp_phys_gr_fnv1a64(src, GSP_PHYS_PAGE_SIZE);
@@ -43629,12 +54830,12 @@ sem_gate_done:
 		 * write guard (logged as WGUARD-SKIP). This can only fire if
 		 * a rec vanished between the filters.
 		 */
-		if (wrote + unchanged + aliased + skipped < eligible)
+		if (wrote + unchanged + aliased + skipped + bounded < eligible)
 			pr_err_ratelimited("vgsp: COPY-TRUNC va=0x%llx want=0x%llx done=0x%llx path=gr-bounce-copy-out\n",
 					   req->data[0].va,
 					   (u64)eligible << 12,
 					   (u64)(wrote + unchanged + aliased +
-						 skipped) << 12);
+						 skipped + bounded) << 12);
 		/* m143b: unconditional first words of the first page of each
 		 * 32-page relocation window after the run, so the engine's
 		 * read/write footprint per window is provable without relying
@@ -43664,8 +54865,8 @@ sem_gate_done:
 					bounce_csum_in[bi]);
 			}
 		}
-		pr_info("vgsp-gr: bounce copy-out: %u pages written back, %u changed by engine, %u unchanged-skipped, %u alias-skipped, %u stale-skipped (first bi: %u %u %u %u %u %u %u %u)\n",
-			wrote, changed, unchanged, aliased, skipped,
+		pr_info("vgsp-gr: bounce copy-out: %u pages written back, %u changed by engine, %u unchanged-skipped, %u alias-skipped, %u stale-skipped, %u bracket-skipped (first bi: %u %u %u %u %u %u %u %u)\n",
+			wrote, changed, unchanged, aliased, skipped, bounded,
 			chg[0], chg[1], chg[2], chg[3], chg[4],
 			chg[5], chg[6], chg[7]);
 	}
@@ -43678,7 +54879,7 @@ sem_gate_done:
 	if (gsp_phys_gr_gap_n && gsp_phys_gr_data_chunk()->pages) {
 		struct gsp_phys_boot_chunk *dchunk = gsp_phys_gr_data_chunk();
 		u32 gi, gwrote = 0, gchanged = 0;
-		u32 gunchanged = 0, gskipped = 0;
+		u32 gunchanged = 0, gskipped = 0, gbounded = 0;
 		u32 gchg[4] = { };
 
 		for (gi = 0; gi < gsp_phys_gr_gap_n; gi++) {
@@ -43695,6 +54896,19 @@ sem_gate_done:
 			 */
 			if (bounce_staged_hpa[bi] != gsp_phys_gr_gap[gi].hpa) {
 				gskipped++;
+				continue;
+			}
+			/* r86: same 3D-lane store bracket as the tracked
+			 * copy-out above. */
+			if (req->stream &&
+			    !gsp_phys_gr_store_target_bounded(req,
+							      gsp_phys_gr_gap[gi].va)) {
+				if (gbounded < 8u)
+					pr_warn_ratelimited("vgsp-gr: STORE-BRACKET path=gr-gap-copy-out h=0x%x va=0x%llx hpa=0x%llx (3D target outside tracked surface/program; engine store refused)\n",
+							    req->h_object,
+							    gsp_phys_gr_gap[gi].va,
+							    gsp_phys_gr_gap[gi].hpa);
+				gbounded++;
 				continue;
 			}
 			fp = gsp_phys_gr_fnv1a64(src, GSP_PHYS_PAGE_SIZE);
@@ -43719,8 +54933,8 @@ sem_gate_done:
 				gsp_phys_gr_gap[gi].va, "gr-gap-copy-out");
 			gwrote++;
 		}
-		pr_info("vgsp-gr: gap copy-out: %u pages written back, %u changed by engine, %u unchanged-skipped, %u stale-skipped (first bi: %u %u %u %u)\n",
-			gwrote, gchanged, gunchanged, gskipped,
+		pr_info("vgsp-gr: gap copy-out: %u pages written back, %u changed by engine, %u unchanged-skipped, %u stale-skipped, %u bracket-skipped (first bi: %u %u %u %u)\n",
+			gwrote, gchanged, gunchanged, gskipped, gbounded,
 			gchg[0], gchg[1], gchg[2], gchg[3]);
 		if ((u64)gsp_phys_gr_gap_n << 12 >= GSP_PHYS_GR_AUDIT_MIN)
 			pr_info("vgsp: COPYAUDIT path=gr-gap-copy-out va=0x%llx len=0x%llx done=0x%llx\n",
@@ -43731,11 +54945,11 @@ sem_gate_done:
 		 * r378: same accounting rule as the tracked copy-out above -
 		 * the intentional unchanged/stale skips are not truncation.
 		 */
-		if (gwrote + gunchanged + gskipped < gsp_phys_gr_gap_n)
+		if (gwrote + gunchanged + gskipped + gbounded < gsp_phys_gr_gap_n)
 			pr_err_ratelimited("vgsp: COPY-TRUNC va=0x%llx want=0x%llx done=0x%llx path=gr-gap-copy-out\n",
 					   gsp_phys_gr_gap[0].va,
 					   (u64)gsp_phys_gr_gap_n << 12,
-					   (u64)gwrote << 12);
+					   (u64)(gwrote + gbounded) << 12);
 	}
 	poll = w1;
 	if (bar0)
@@ -43775,7 +54989,30 @@ sem_gate_done:
 	pr_info("vgsp-gr: GUEST GR LAUNCH OK h=0x%x push=0x%llx qmd=0x%llx prog/pages=%u qmd_rel=0x%08x ch_rel=0x%08x elapsed_ms=%u ok=%llu\n",
 		req->h_object, req->push_va, req->qmd_va, req->n_pages, w0, w1,
 		jiffies_to_msecs(jiffies - start), gsp_phys_gr_ok);
-	if (req->mme_release)
+	/*
+	 * r169 LOAD-CARRY: the entry that ran a carried window retired on
+	 * its own release; the carry (and the decode hold-apply skip) ends.
+	 */
+	if (!READ_ONCE(gsp_phys_gr_last_carry_next))
+		gsp_phys_gr_carry_pend_retire(req->h_object, req->push_va);
+	/*
+	 * r77: one bounded FE state snapshot after a successful retire, so a
+	 * clean carrier and a wedged draw can be compared on the same boot
+	 * without waiting for the timeout path.
+	 */
+	{
+		static u32 post_ok_n;
+
+		if (bar0 && post_ok_n < 8u) {
+			post_ok_n++;
+			gsp_phys_fe_state_log(bar0, "post-ok",
+					      req->h_object);
+		}
+	}
+	if (READ_ONCE(gsp_phys_rmcall_gr_draw_state) &&
+	    win3d && win3d_n &&
+	    (gsp_phys_gr_pair_present(win3d, win3d_n) ||
+	     gsp_phys_gr_method_present(win3d, win3d_n, 0x17c8u)))
 		gsp_phys_draw_state_log(bar0, req->h_object, req->push_va);
 	/* m128: post-success qmdwin words so a probe that stores a value into
 	 * the qmdwin page (e.g. p6's constant-read dump at w48) is readable
@@ -43821,6 +55058,25 @@ out:
 		out->ddx_rel_owe = ddx_rel_owe;
 		out->window_deferred =
 			READ_ONCE(gsp_phys_gr_last_window_deferred);
+		/* r169 LOAD-CARRY: the deferral is a next-entry carry. */
+		out->window_carried = out->window_deferred &&
+			READ_ONCE(gsp_phys_gr_last_carry_next);
+		/*
+		 * r169 LOAD-CARRY: a carried window is not retired by the r129
+		 * lost-pack policy while its carry is pending: each re-offer is
+		 * itself the pack-advancing carrier (r167b: after the r1786
+		 * gate opened the episode, the next client slices carried gen
+		 * 7 to completion themselves and no host carrier ever fired),
+		 * and retiring it is the silent loss the carry prevents. Past
+		 * sema_gl_mme_load_carry_ms the lost-pack retire applies again.
+		 */
+		out->lostpack_defer = out->window_deferred &&
+			gsp_phys_gr_mme_lostpack_active() &&
+			!(out->window_carried && req &&
+			  gsp_phys_gr_load_carry_pending(req->h_object,
+							 req->push_va));
+		if (out->lostpack_defer)
+			gsp_phys_gr_mme_lostpack_note();
 	}
 	return ret;
 }
@@ -44321,8 +55577,39 @@ static int gsp_phys_rmcall_stage4(void __iomem *bar0)
 		if (ret)
 			pr_err("vgsp-boot: rm-call: stage 4 GR path failed (%d); no retry\n",
 			       ret);
-		else if (gsp_phys_rmcall_gr_img_probe_value())
+		/*
+		 * The CE image read-back runs before the extra 3D-class
+		 * release so a 3D timeout cannot leave a pending GPFIFO
+		 * entry that disturbs the probe's CE copies.
+		 */
+		if (!ret && gsp_phys_rmcall_gr_img_probe_value())
 			gsp_phys_rmcall_ctx_image_probe(bar0);
+		if (!ret && READ_ONCE(gsp_phys_rmcall_gr_sem_3d)) {
+			/*
+			 * r76o: the minimal 3D-class release. Same block the
+			 * compute warm-sem just retired (SET_OBJECT + four
+			 * SET_REPORT_SEMAPHORE words + END), but bound to
+			 * TURING_A (0xc597) on subchannel 0 - the class the
+			 * forwarded window replay starts with. 3d_seen makes
+			 * the helper select gr_kind=2; both flags are restored
+			 * so the rest of the boot is byte-identical.
+			 */
+			bool old_3d = READ_ONCE(gsp_phys_gr_3d_seen);
+			bool old_last = READ_ONCE(gsp_phys_gr_last_launch_3d);
+			int r3;
+
+			WRITE_ONCE(gsp_phys_gr_3d_seen, true);
+			WRITE_ONCE(gsp_phys_gr_last_launch_3d, true);
+			r3 = gsp_phys_rmcall_gr_sem_push_locked(bar0);
+			WRITE_ONCE(gsp_phys_gr_3d_seen, old_3d);
+			WRITE_ONCE(gsp_phys_gr_last_launch_3d, old_last);
+			pr_info("vgsp-boot: rm-call: 3D warm-sem (0xc597 subchannel 0) ret=%d %s\n",
+				r3, r3 ? "TIMEOUT/refused: the 3D class does not retire on the ladder channel" :
+				"OK: the FE decoded and retired a 3D-class method block");
+			if (r3)
+				pr_err("vgsp-boot: rm-call: 3D warm-sem failed (%d); the 3D class/schedule is the wall (the window payload is irrelevant); stage 4 continues\n",
+				       r3);
+		}
 		return ret;
 	}
 
@@ -44836,6 +56123,2342 @@ static int gsp_phys_rmcall_run(void __iomem *bar0, u32 target)
 	return ret;
 }
 
+/* ============================================================
+ * S0: a second host GR lane on its own fresh VAS (host-only)
+ * ============================================================ */
+
+/*
+ * S0 stage 1 of the per-guest-context GR lane design: a second, fully
+ * independent host GR lane next to the ladder/V7 lane - its own
+ * SHARED_MANAGEMENT FERMI_VASPACE_A, TSG (with fault-method buffers),
+ * FERMI_CONTEXT_SHARE_A, channel with its own USERD/instance/RAMFC pages,
+ * fresh MAIN/PM/PATCH context buffers and its own TURING_COMPUTE_A and
+ * TURING_A objects. It is the mode-35 V7 recipe minus the once-per-GPU
+ * golden replay: the golden image already exists once the ladder reached
+ * stage 4, so the lane's 3-entry PA-only promote initializes its MAIN from
+ * it, the VA-only booking (R1) books the ladder's shared global buffers at
+ * this VAS's VAs, and the mapped MAIN promote (F2) runs the context-image
+ * initializer for this VAS.
+ *
+ * Every host-internal mapping of the lane lives in [4 GiB, 4.5 GiB) of the
+ * lane VAS: the range a guest VAS reserves for the server, so a later
+ * mirror of guest page tables into this VAS can never collide with it. The
+ * context/global VAs keep the ladder's proven relative layout, offset by
+ * 4 GiB.
+ *
+ * Gated by gsp_phys_s0_lane (default 0): with 0 the debugfs file is not
+ * created and nothing in this block runs, so the ladder/V7/CUDA/GL paths
+ * are byte-identical. Driven from debugfs gsp-phys-s0-lane on a host-only
+ * ladder arm (no guest). Server objects are released by UNLOAD + rmmod like
+ * the ladder's own; the host pages are freed by gsp_phys_rmcall_fini().
+ */
+static bool gsp_phys_s0_lane_en;
+module_param_named(gsp_phys_s0_lane, gsp_phys_s0_lane_en, bool, 0444);
+MODULE_PARM_DESC(gsp_phys_s0_lane,
+	"S0: enable the debugfs gsp-phys-s0-lane driver of a second host GR lane (own SHARED_MANAGEMENT VAS/TSG/channel/context/objects) next to the ladder (default 0 = not created, ladder byte-identical)");
+
+static unsigned long long gsp_phys_s0_lane_va_size = 0x800000000000ULL;
+module_param_named(gsp_phys_s0_lane_va_size, gsp_phys_s0_lane_va_size,
+		   ullong, 0444);
+MODULE_PARM_DESC(gsp_phys_s0_lane_va_size,
+	"S0: FERMI_VASPACE_A vaSize of the second lane's VAS (default 0x800000000000 = 128 TiB, the root-entry coverage; the limit DMA_UPDATE_PDE_2 checks windows against)");
+
+static uint gsp_phys_s0_lane_userd_idx = 0xffu;
+module_param_named(gsp_phys_s0_lane_userd_idx, gsp_phys_s0_lane_userd_idx,
+		   uint, 0444);
+MODULE_PARM_DESC(gsp_phys_s0_lane_userd_idx,
+	"S0: second-lane channel USERD index (0..7 = USERD_INDEX_VALUE on fixed page 0, the V7 shape; default 0xff = no fixed index, the server picks a free ChID). A ChID already in use is refused with 0x51");
+
+static uint gsp_phys_s0_lane_priv = 1;
+module_param_named(gsp_phys_s0_lane_priv, gsp_phys_s0_lane_priv, uint, 0444);
+MODULE_PARM_DESC(gsp_phys_s0_lane_priv,
+	"S0: second-lane channel privilege request (1 = V7 shape: PRIVILEGED_CHANNEL flag + internalFlags 0x1d ADMIN; 0 = USER: no PRIVILEGED flag, internalFlags 0x1c)");
+
+static uint gsp_phys_s0_lane_mask;
+module_param_named(gsp_phys_s0_lane_mask, gsp_phys_s0_lane_mask, uint, 0644);
+MODULE_PARM_DESC(gsp_phys_s0_lane_mask,
+	"S0: second-lane deviations (bit0 send the device-level scheduling control, bit1 skip TURING_A, bit2 skip TURING_COMPUTE_A, bit3 skip the post-construct window re-install; default 0 = V7 recipe)");
+
+#define GSP_PHYS_S0_MASK_DEVICE_SCHED	BIT(0)
+#define GSP_PHYS_S0_MASK_NO_3D		BIT(1)
+#define GSP_PHYS_S0_MASK_NO_COMPUTE	BIT(2)
+#define GSP_PHYS_S0_MASK_NO_REINSTALL	BIT(3)
+
+/* Lane VA layout: [4 GiB, 4.5 GiB) of the lane VAS. */
+#define GSP_PHYS_S0_VA_BASE		0x100000000ULL
+#define GSP_PHYS_S0_VA_END		0x120000000ULL
+#define GSP_PHYS_S0_VA_RING		(GSP_PHYS_S0_VA_BASE + 0x0ULL)
+#define GSP_PHYS_S0_VA_PB		(GSP_PHYS_S0_VA_BASE + 0x1000ULL)
+#define GSP_PHYS_S0_PB_PAGES		4u
+#define GSP_PHYS_S0_VA_SEM		(GSP_PHYS_S0_VA_BASE + 0x10000ULL)
+/* the ladder's context/global VA + 4 GiB (same relative layout as V7) */
+#define GSP_PHYS_S0_VA(ladder_va)	(GSP_PHYS_S0_VA_BASE + (u64)(ladder_va))
+#define GSP_PHYS_S0_CTX_PT_MAX		8u
+#define GSP_PHYS_S0_SEM_PAYLOAD		0x5e0c0de1u
+
+/*
+ * Lane object handles: a free block of the ladder client's handle range
+ * (the ladder's fixed handles end at 0xcaf000cc; the registered-memory
+ * handles start at 0xcaf01000).
+ */
+#define GSP_PHYS_S0_H_VAS		0xcaf00400u
+#define GSP_PHYS_S0_H_TSG		0xcaf00404u
+#define GSP_PHYS_S0_H_CTXSHARE		0xcaf00408u
+#define GSP_PHYS_S0_H_CHANNEL		0xcaf0040cu
+#define GSP_PHYS_S0_H_GR_COMPUTE	0xcaf00410u
+#define GSP_PHYS_S0_H_GR_3D		0xcaf00414u
+#define GSP_PHYS_S0_H_NOTIFIER		0xcaf00418u
+#define GSP_PHYS_S0_H_MAIN_FB		0xcaf0041cu
+#define GSP_PHYS_S0_H_PM_FB		0xcaf00420u
+#define GSP_PHYS_S0_H_PATCH_FB		0xcaf00424u
+#define GSP_PHYS_S0_H_FAULT_FB0		0xcaf00428u
+#define GSP_PHYS_S0_H_FAULT_FB1		0xcaf0042cu
+#define GSP_PHYS_S0_H_INST_FB		0xcaf00430u
+#define GSP_PHYS_S0_H_MEM_BASE		0xcaf00480u	/* + 4 * chunk */
+
+enum gsp_phys_s0_chunk_id {
+	GSP_PHYS_S0_C_ROOT,	/* DMA_SET_PAGE_DIRECTORY root */
+	GSP_PHYS_S0_C_CTLPT,	/* leaf PT of the ring/PB/sem window */
+	GSP_PHYS_S0_C_RING,	/* GPFIFO ring */
+	GSP_PHYS_S0_C_PB,	/* pushbuffer (GSP_PHYS_S0_PB_PAGES) */
+	GSP_PHYS_S0_C_SEM,	/* semaphore page */
+	GSP_PHYS_S0_C_USERD,	/* hardware USERD (control block at +0) */
+	GSP_PHYS_S0_C_INST,	/* instance block (host-readable) */
+	GSP_PHYS_S0_C_RAMFC,	/* RAMFC (host-readable) */
+	GSP_PHYS_S0_C_MTHDBUF,	/* method buffer */
+	GSP_PHYS_S0_C_NOTIF,	/* sysmem error notifier (notifier_sys) */
+	GSP_PHYS_S0_C_COUNT,
+};
+
+static const char *const gsp_phys_s0_chunk_name[GSP_PHYS_S0_C_COUNT] = {
+	"root", "ctlpt", "ring", "pb", "sem", "userd", "inst", "ramfc",
+	"mthdbuf", "notif",
+};
+
+/* Build steps (the furthest one reached is reported on failure). */
+enum gsp_phys_s0_step {
+	GSP_PHYS_S0_STEP_NONE,
+	GSP_PHYS_S0_STEP_CHUNKS,
+	GSP_PHYS_S0_STEP_VAS,
+	GSP_PHYS_S0_STEP_PDB,
+	GSP_PHYS_S0_STEP_TSG,
+	GSP_PHYS_S0_STEP_FAULTBUF,
+	GSP_PHYS_S0_STEP_CTXSHARE,
+	GSP_PHYS_S0_STEP_FBMEM,
+	GSP_PHYS_S0_STEP_WINDOWS,
+	GSP_PHYS_S0_STEP_CHANNEL,
+	GSP_PHYS_S0_STEP_PROMOTE3,
+	GSP_PHYS_S0_STEP_R1,
+	GSP_PHYS_S0_STEP_F2,
+	GSP_PHYS_S0_STEP_CONSTRUCT,
+	GSP_PHYS_S0_STEP_REINSTALL,
+	GSP_PHYS_S0_STEP_SCHEDULE,
+	GSP_PHYS_S0_STEP_TOKEN,
+	GSP_PHYS_S0_STEP_READY,
+};
+
+static const char *const gsp_phys_s0_step_name[] = {
+	"none", "chunks", "vas", "set-page-directory", "tsg",
+	"fault-buffers", "ctxshare", "fbmem", "pde2-windows", "channel",
+	"promote-3entry", "r1-va-booking", "f2-main-mapped", "constructs",
+	"pde2-reinstall", "bind-schedule", "token", "ready",
+};
+static_assert(ARRAY_SIZE(gsp_phys_s0_step_name) == GSP_PHYS_S0_STEP_READY + 1,
+	      "S0 step names must cover every build step");
+
+/*
+ * VA probe (stage-2): one host page mapped at an arbitrary lane VA through
+ * its own leaf PT installed with DMA_UPDATE_PDE_2 after the lane already
+ * executed, plus fresh pages a PTE rewrite can switch to.
+ */
+#define GSP_PHYS_S0_PROBE_MAX		6u
+#define GSP_PHYS_S0_PROBE_PAGES		5u
+
+#define GSP_PHYS_S0_CTRL_DMA_FLUSH		0x00801805u
+#define GSP_PHYS_S0_CTRL_DMA_INVALIDATE_TLB	0x0080180cu
+
+struct gsp_phys_s0_dma_inval_tlb_params {
+	__le32 h_va_space;
+	__le32 flags;
+};
+
+struct gsp_phys_s0_dma_flush_params {
+	__le32 target_unit;
+};
+
+#define GSP_PHYS_S0_WIN_MAX		8u
+#define GSP_PHYS_S0_SURF_PAGES		8u	/* 32 KiB >= 64x64x4 (16 KiB) */
+#define GSP_PHYS_S0_VA_GUEST_PB		0x4100000ULL
+
+struct gsp_phys_s0_win {
+	u32 pde_index;
+	bool installed;
+	struct gsp_phys_boot_chunk pt;
+};
+
+struct gsp_phys_s0_probe {
+	u64 va;
+	u32 cur;		/* page index the leaf PTE names now */
+	u32 npages;
+	bool installed;		/* window PDE_2 accepted and leaf written */
+	struct gsp_phys_boot_chunk pt;
+	struct gsp_phys_boot_chunk page[GSP_PHYS_S0_PROBE_PAGES];
+};
+
+struct gsp_phys_s0_lane {
+	struct gsp_phys_boot_chunk c[GSP_PHYS_S0_C_COUNT];
+	struct gsp_phys_s0_probe probe[GSP_PHYS_S0_PROBE_MAX];
+	u32 nprobe;
+	struct gsp_phys_s0_win win[GSP_PHYS_S0_WIN_MAX];
+	u32 nwin;
+	struct gsp_phys_boot_chunk guest_pb;
+	bool guest_pb_mapped;
+	struct gsp_phys_boot_chunk rt_buf;
+	struct gsp_phys_boot_chunk zt_buf;
+	struct gsp_phys_boot_chunk ctxpt[GSP_PHYS_S0_CTX_PT_MAX];
+	bool registered[GSP_PHYS_S0_C_COUNT];
+	u32 ctxpt_pages;
+	u32 ctx_first_win;	/* pdeIndex of ctxpt[0] */
+	u64 main_pa;
+	u32 main_size;
+	u64 pm_pa;
+	u32 pm_size;
+	u64 patch_pa;
+	u32 patch_size;
+	u64 notif_pa;
+	u64 inst_fb;
+	u32 channel_flags;
+	u32 internal_flags;
+	u32 token;
+	u32 step;		/* furthest gsp_phys_s0_step completed */
+	int last_ret;
+	u32 rpcs;		/* lane RPCs sent */
+	u32 rpc_fail;		/* lane RPCs that returned nonzero */
+	u32 injects;
+	u32 inject_ok;
+	u32 last_sem;
+	bool building;
+	bool has_3d;
+	bool has_compute;
+};
+
+static struct gsp_phys_s0_lane gsp_phys_s0;
+
+static u32 gsp_phys_s0_chunk_pages(u32 id)
+{
+	return id == GSP_PHYS_S0_C_PB ? GSP_PHYS_S0_PB_PAGES : 1u;
+}
+
+/*
+ * Free every lane host page and clear the lane state. Safe on a partially
+ * built lane and a no-op when the lane was never built. The lane's server
+ * objects (VAS/TSG/channel/FB memory) are released with the ladder's by
+ * UNLOAD + rmmod, which runs before the host pages are freed here.
+ */
+static void gsp_phys_s0_lane_free(struct pci_dev *pdev)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+	u32 i;
+
+	for (i = 0; i < GSP_PHYS_S0_C_COUNT; i++)
+		gsp_phys_chunk_free(pdev, &l->c[i]);
+	for (i = 0; i < GSP_PHYS_S0_CTX_PT_MAX; i++)
+		gsp_phys_chunk_free(pdev, &l->ctxpt[i]);
+	for (i = 0; i < GSP_PHYS_S0_PROBE_MAX; i++) {
+		u32 k;
+
+		gsp_phys_chunk_free(pdev, &l->probe[i].pt);
+		for (k = 0; k < GSP_PHYS_S0_PROBE_PAGES; k++)
+			gsp_phys_chunk_free(pdev, &l->probe[i].page[k]);
+	}
+	for (i = 0; i < GSP_PHYS_S0_WIN_MAX; i++)
+		gsp_phys_chunk_free(pdev, &l->win[i].pt);
+	gsp_phys_chunk_free(pdev, &l->guest_pb);
+	gsp_phys_chunk_free(pdev, &l->rt_buf);
+	gsp_phys_chunk_free(pdev, &l->zt_buf);
+	memset(l, 0, sizeof(*l));
+}
+
+/*
+ * Allocate (zeroed) every lane host page: the fixed chunks and one leaf PT
+ * page per 2 MiB context window. The context windows span the ladder's
+ * MAIN..RTV_CB_GLOBAL layout offset by 4 GiB.
+ */
+static int gsp_phys_s0_lane_alloc_chunks(void)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+	u64 first_va = GSP_PHYS_S0_VA(GSP_PHYS_RMCALL_VA_GR_CTX);
+	u64 last_va = GSP_PHYS_S0_VA(GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL) +
+		      boot_stage.rmcall_rtv_size - 1;
+	u32 i;
+
+	if (!boot_stage.pdev)
+		return -EINVAL;
+	l->ctx_first_win = (u32)(first_va >> 21);
+	l->ctxpt_pages = (u32)(last_va >> 21) - l->ctx_first_win + 1;
+	if (l->ctxpt_pages > GSP_PHYS_S0_CTX_PT_MAX ||
+	    last_va >= GSP_PHYS_S0_VA_END) {
+		pr_err("vgsp-s0: lane context layout 0x%llx..0x%llx needs %u windows (max %u) / leaves [4 GiB, 4.5 GiB)\n",
+		       first_va, last_va, l->ctxpt_pages,
+		       GSP_PHYS_S0_CTX_PT_MAX);
+		return -E2BIG;
+	}
+	for (i = 0; i < GSP_PHYS_S0_C_COUNT; i++) {
+		if (l->c[i].pages)
+			continue;
+		if (gsp_phys_chunk_alloc(boot_stage.pdev, &l->c[i],
+					 gsp_phys_s0_chunk_pages(i))) {
+			pr_err("vgsp-s0: lane chunk %s allocation failed\n",
+			       gsp_phys_s0_chunk_name[i]);
+			return -ENOMEM;
+		}
+		gsp_phys_chunk_zero(&l->c[i]);
+	}
+	for (i = 0; i < l->ctxpt_pages; i++) {
+		if (l->ctxpt[i].pages)
+			continue;
+		if (gsp_phys_chunk_alloc(boot_stage.pdev, &l->ctxpt[i], 1u)) {
+			pr_err("vgsp-s0: lane ctx PT page %u allocation failed\n",
+			       i);
+			return -ENOMEM;
+		}
+		gsp_phys_chunk_zero(&l->ctxpt[i]);
+	}
+	pr_info("vgsp-s0: lane host pages ready: root=0x%llx ctlpt=0x%llx ring=0x%llx pb=0x%llx sem=0x%llx userd=0x%llx inst=0x%llx ramfc=0x%llx mthdbuf=0x%llx ctxPT=%u pages (pdeIndex %u..%u)\n",
+		(u64)gsp_phys_chunk_page_dma(&l->c[GSP_PHYS_S0_C_ROOT], 0),
+		(u64)gsp_phys_chunk_page_dma(&l->c[GSP_PHYS_S0_C_CTLPT], 0),
+		(u64)gsp_phys_chunk_page_dma(&l->c[GSP_PHYS_S0_C_RING], 0),
+		(u64)gsp_phys_chunk_page_dma(&l->c[GSP_PHYS_S0_C_PB], 0),
+		(u64)gsp_phys_chunk_page_dma(&l->c[GSP_PHYS_S0_C_SEM], 0),
+		(u64)gsp_phys_chunk_page_dma(&l->c[GSP_PHYS_S0_C_USERD], 0),
+		(u64)gsp_phys_chunk_page_dma(&l->c[GSP_PHYS_S0_C_INST], 0),
+		(u64)gsp_phys_chunk_page_dma(&l->c[GSP_PHYS_S0_C_RAMFC], 0),
+		(u64)gsp_phys_chunk_page_dma(&l->c[GSP_PHYS_S0_C_MTHDBUF], 0),
+		l->ctxpt_pages, l->ctx_first_win,
+		l->ctx_first_win + l->ctxpt_pages - 1);
+	return 0;
+}
+
+static struct gsp_phys_rmcall_mem_desc
+gsp_phys_s0_mem_desc(u32 id, u64 size)
+{
+	struct gsp_phys_rmcall_mem_desc d;
+
+	d.base = cpu_to_le64((u64)gsp_phys_chunk_page_dma(
+			&gsp_phys_s0.c[id], 0));
+	d.size = cpu_to_le64(size);
+	d.address_space = cpu_to_le32(GSP_PHYS_RMCALL_ADDR_SYSMEM);
+	d.cache_attrib = cpu_to_le32(GSP_PHYS_RMCALL_CACHE_UNCACHED);
+	return d;
+}
+
+/* One summary line per lane RPC (bounded by the fixed build sequence). */
+static void gsp_phys_s0_note(const char *what, u32 status, u32 rpc, int ret)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+
+	l->rpcs++;
+	if (ret || status || rpc)
+		l->rpc_fail++;
+	pr_info("vgsp-s0: RPC #%u %s: status=0x%x rpc_result=0x%x ret=%d%s\n",
+		l->rpcs, what, status, rpc, ret,
+		(ret || status || rpc) ? " FAILED" : " ok");
+}
+
+/* Register one lane chunk as NV01_MEMORY_LIST_SYSTEM (the stage-2 shape). */
+static int gsp_phys_s0_register(void __iomem *bar0, u32 id)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+	char what[48];
+	int ret;
+
+	if (l->registered[id])
+		return 0;
+	scnprintf(what, sizeof(what), "S0 lane %s",
+		  gsp_phys_s0_chunk_name[id]);
+	ret = gsp_phys_rmcall_register_chunk(bar0, &l->c[id],
+					     GSP_PHYS_S0_H_MEM_BASE + 4u * id,
+					     what);
+	gsp_phys_s0_note(what, 0, 0, ret);
+	if (!ret)
+		l->registered[id] = true;
+	return ret;
+}
+
+/* Install one leaf PT through the server walker (FLUSH, SYS_COH PT). */
+static int gsp_phys_s0_pde2(void __iomem *bar0, u32 pde_index, u64 pt_pa,
+			    const char *what)
+{
+	struct gsp_phys_rmcall_update_pde2_params p;
+	u32 rpc = 0, status = 0;
+	int ret;
+
+	memset(&p, 0, sizeof(p));
+	p.pde_index = cpu_to_le32(pde_index);
+	p.flags = cpu_to_le32(GSP_PHYS_RMCALL_PDE2_FLAG_FLUSH);
+	p.pt[0].phys_addr = cpu_to_le64(pt_pa);
+	p.pt[0].aperture = cpu_to_le32(GSP_PHYS_RMCALL_PDE2_APERTURE_SYS_COH);
+	p.pt[1].aperture = cpu_to_le32(GSP_PHYS_RMCALL_PDE2_APERTURE_INVALID);
+	p.h_va_space = cpu_to_le32(GSP_PHYS_S0_H_VAS);
+	ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_device,
+				      GSP_PHYS_RMCALL_CTRL_DMA_UPDATE_PDE_2,
+				      &p, sizeof(p), sizeof(p), &p, sizeof(p),
+				      &rpc, &status, what);
+	pr_info("vgsp-s0: %s pdeIndex=%u (VA 0x%llx) ptPa=0x%llx\n", what,
+		pde_index, (u64)pde_index << 21, pt_pa);
+	gsp_phys_s0_note(what, status, rpc, ret);
+	return ret;
+}
+
+/* Per-VAS TLB invalidate via NV0080_CTRL_CMD_DMA_INVALIDATE_TLB (0x80180c). */
+static int gsp_phys_s0_inval_tlb(void __iomem *bar0, const char *what)
+{
+	struct gsp_phys_s0_dma_inval_tlb_params p;
+	u32 rpc = 0, status = 0;
+	int ret;
+
+	memset(&p, 0, sizeof(p));
+	p.h_va_space = cpu_to_le32(GSP_PHYS_S0_H_VAS);
+	p.flags = cpu_to_le32(0);	/* this VASpace only */
+	ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_device,
+				      GSP_PHYS_S0_CTRL_DMA_INVALIDATE_TLB,
+				      &p, sizeof(p), 16, NULL, 0,
+				      &rpc, &status, what);
+	gsp_phys_s0_note(what, status, rpc, ret);
+	return ret;
+}
+
+/* Host-side L2 writeback / SYSMEMBAR via NV0080_CTRL_CMD_DMA_FLUSH (0x801805). */
+static int gsp_phys_s0_dma_flush(void __iomem *bar0, u32 target_unit,
+				 const char *what)
+{
+	struct gsp_phys_s0_dma_flush_params p;
+	u32 rpc = 0, status = 0;
+	int ret;
+
+	p.target_unit = cpu_to_le32(target_unit);
+	ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_device,
+				      GSP_PHYS_S0_CTRL_DMA_FLUSH,
+				      &p, sizeof(p), 16, NULL, 0,
+				      &rpc, &status, what);
+	gsp_phys_s0_note(what, status, rpc, ret);
+	return ret;
+}
+
+/* Install the ring/PB/sem window and every context window of the lane. */
+static int gsp_phys_s0_windows(void __iomem *bar0, const char *pass)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+	char what[64];
+	u32 i;
+	int ret;
+
+	scnprintf(what, sizeof(what), "S0 DMA_UPDATE_PDE_2 ctl window (%s)",
+		  pass);
+	ret = gsp_phys_s0_pde2(bar0, (u32)(GSP_PHYS_S0_VA_RING >> 21),
+			(u64)gsp_phys_chunk_page_dma(&l->c[GSP_PHYS_S0_C_CTLPT], 0),
+			what);
+	if (ret)
+		return ret;
+	for (i = 0; i < l->ctxpt_pages; i++) {
+		scnprintf(what, sizeof(what),
+			  "S0 DMA_UPDATE_PDE_2 ctx window %u (%s)", i, pass);
+		ret = gsp_phys_s0_pde2(bar0, l->ctx_first_win + i,
+				(u64)gsp_phys_chunk_page_dma(&l->ctxpt[i], 0),
+				what);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+/* VIDMEM leaf PTEs for [va, va+size) in the lane's context PT pages. */
+static void gsp_phys_s0_ctx_map(u64 va, u64 pa, u32 size)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+	u32 pages = DIV_ROUND_UP(size, GSP_PHYS_PAGE_SIZE);
+	u32 i;
+
+	for (i = 0; i < pages; i++) {
+		u64 v = va + (u64)i * GSP_PHYS_PAGE_SIZE;
+		u32 win = (u32)(v >> 21) - l->ctx_first_win;
+		u32 slot = (u32)((v >> 12) & 0x1ffu);
+
+		if (win >= l->ctxpt_pages)
+			break;
+		put_unaligned_le64(gsp_phys_rmcall_pte_vid(pa +
+					(u64)i * GSP_PHYS_PAGE_SIZE),
+				   (u8 *)gsp_phys_chunk_page_va(&l->ctxpt[win],
+								0) +
+				   (size_t)slot * 8);
+	}
+}
+
+/*
+ * Write every lane leaf PTE. The ring/PB/semaphore pages are sysmem PTEs
+ * (the ladder's aperture/VOL pair); MAIN/PM/PATCH are the lane's own FBMEM
+ * and the global buffers are the ladder's (shared, once per GPU), all with
+ * VIDMEM PTEs at the ladder's relative layout + 4 GiB. PRIV is written
+ * after PM: the ladder's PM VA lies inside PRIV's VA range and V7's final
+ * page tables map PRIV there, so the lane reproduces that final state.
+ */
+static void gsp_phys_s0_fill_ptes(void)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+	u8 *ctl = gsp_phys_chunk_page_va(&l->c[GSP_PHYS_S0_C_CTLPT], 0);
+	u32 i;
+
+	put_unaligned_le64(gsp_phys_rmcall_pte((u64)gsp_phys_chunk_page_dma(
+				&l->c[GSP_PHYS_S0_C_RING], 0)),
+			   ctl + ((GSP_PHYS_S0_VA_RING >> 12) & 0x1ffu) * 8);
+	for (i = 0; i < GSP_PHYS_S0_PB_PAGES; i++)
+		put_unaligned_le64(gsp_phys_rmcall_pte((u64)gsp_phys_chunk_page_dma(
+					&l->c[GSP_PHYS_S0_C_PB], i)),
+				   ctl + (((GSP_PHYS_S0_VA_PB >> 12) + i) &
+					  0x1ffu) * 8);
+	put_unaligned_le64(gsp_phys_rmcall_pte((u64)gsp_phys_chunk_page_dma(
+				&l->c[GSP_PHYS_S0_C_SEM], 0)),
+			   ctl + ((GSP_PHYS_S0_VA_SEM >> 12) & 0x1ffu) * 8);
+
+	gsp_phys_s0_ctx_map(GSP_PHYS_S0_VA(GSP_PHYS_RMCALL_VA_GR_CTX),
+			    l->main_pa, l->main_size);
+	gsp_phys_s0_ctx_map(GSP_PHYS_S0_VA(GSP_PHYS_RMCALL_VA_GOLDEN9_PM),
+			    l->pm_pa, l->pm_size);
+	gsp_phys_s0_ctx_map(GSP_PHYS_S0_VA(GSP_PHYS_RMCALL_VA_GR_PATCH),
+			    l->patch_pa, l->patch_size);
+	gsp_phys_s0_ctx_map(GSP_PHYS_S0_VA(GSP_PHYS_RMCALL_VA_GOLDEN9_FECS),
+			    boot_stage.rmcall_fecs_pa, boot_stage.rmcall_fecs_size);
+	gsp_phys_s0_ctx_map(GSP_PHYS_S0_VA(GSP_PHYS_RMCALL_VA_GOLDEN9_PRIV),
+			    boot_stage.rmcall_priv_pa, boot_stage.rmcall_priv_size);
+	gsp_phys_s0_ctx_map(GSP_PHYS_S0_VA(GSP_PHYS_RMCALL_VA_GOLDEN9_UNR),
+			    boot_stage.rmcall_unrestricted_pa,
+			    boot_stage.rmcall_unr_size);
+	gsp_phys_s0_ctx_map(GSP_PHYS_S0_VA(GSP_PHYS_RMCALL_VA_GOLDEN9_BUNDLE_CB),
+			    boot_stage.rmcall_bundle_pa,
+			    boot_stage.rmcall_bundle_size);
+	gsp_phys_s0_ctx_map(GSP_PHYS_S0_VA(GSP_PHYS_RMCALL_VA_GOLDEN9_PAGEPOOL),
+			    boot_stage.rmcall_pagepool_pa,
+			    boot_stage.rmcall_pagepool_size);
+	gsp_phys_s0_ctx_map(GSP_PHYS_S0_VA(GSP_PHYS_RMCALL_VA_GOLDEN9_ATTRIBUTE_CB),
+			    boot_stage.rmcall_attr_pa, boot_stage.rmcall_attr_size);
+	gsp_phys_s0_ctx_map(GSP_PHYS_S0_VA(GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL),
+			    boot_stage.rmcall_rtv_pa, boot_stage.rmcall_rtv_size);
+	dma_wmb();
+	pr_info("vgsp-s0: lane PTEs written: ring va=0x%llx pb va=0x%llx (%u pages) sem va=0x%llx (ctl pt[0]=0x%016llx pt[1]=0x%016llx pt[0x10]=0x%016llx); MAIN va=0x%llx pa=0x%llx size=0x%x PM va=0x%llx pa=0x%llx PATCH va=0x%llx pa=0x%llx; shared globals fecs/priv/unr/bundle/pagepool/attr/rtv at +4 GiB of the ladder VAs\n",
+		GSP_PHYS_S0_VA_RING, GSP_PHYS_S0_VA_PB, GSP_PHYS_S0_PB_PAGES,
+		GSP_PHYS_S0_VA_SEM, get_unaligned_le64(ctl),
+		get_unaligned_le64(ctl + 8), get_unaligned_le64(ctl + 0x80),
+		GSP_PHYS_S0_VA(GSP_PHYS_RMCALL_VA_GR_CTX), l->main_pa,
+		l->main_size, GSP_PHYS_S0_VA(GSP_PHYS_RMCALL_VA_GOLDEN9_PM),
+		l->pm_pa, GSP_PHYS_S0_VA(GSP_PHYS_RMCALL_VA_GR_PATCH),
+		l->patch_pa);
+}
+
+/* Root-chunk view: what the server walker wrote into the lane root. */
+static void gsp_phys_s0_root_log(const char *when)
+{
+	const u8 *r = gsp_phys_chunk_page_va(&gsp_phys_s0.c[GSP_PHYS_S0_C_ROOT],
+					     0);
+
+	if (!r)
+		return;
+	pr_info("vgsp-s0: lane root (%s): [0]=0x%016llx [1]=0x%016llx [2]=0x%016llx [3]=0x%016llx\n",
+		when, get_unaligned_le64(r), get_unaligned_le64(r + 8),
+		get_unaligned_le64(r + 16), get_unaligned_le64(r + 24));
+}
+
+static int gsp_phys_s0_promote(void __iomem *bar0,
+			       struct gsp_phys_rmcall_promote_params *p,
+			       u32 entries, const char *what)
+{
+	u32 rpc = 0, status = 0;
+	u32 i;
+	int ret;
+
+	p->engine_type = cpu_to_le32(GSP_PHYS_RMCALL_ENGINE_GR0);
+	p->h_client = cpu_to_le32(0);
+	p->ch_id = cpu_to_le32(0);
+	p->h_chan_client = cpu_to_le32(boot_stage.rmcall_client);
+	p->h_object = cpu_to_le32(GSP_PHYS_S0_H_CHANNEL);
+	p->h_virt_memory = cpu_to_le32(0);
+	p->virt_address = cpu_to_le64(0);
+	p->size = cpu_to_le64(0);
+	p->entry_count = cpu_to_le32(entries);
+	for (i = 0; i < entries; i++)
+		pr_info("vgsp-s0: %s entry[%u]: bufferId=%u pa=0x%llx va=0x%llx size=0x%llx physAttr=0x%x bInitialize=%u bNonmapped=%u\n",
+			what, i, le16_to_cpu(p->entry[i].buffer_id),
+			le64_to_cpu(p->entry[i].gpu_phys_addr),
+			le64_to_cpu(p->entry[i].gpu_virt_addr),
+			le64_to_cpu(p->entry[i].size),
+			le32_to_cpu(p->entry[i].phys_attr),
+			p->entry[i].b_initialize, p->entry[i].b_nonmapped);
+	ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
+				      GSP_PHYS_RMCALL_CTRL_GPU_PROMOTE_CTX,
+				      p, sizeof(*p), 24, NULL, 0, &rpc, &status,
+				      what);
+	gsp_phys_s0_note(what, status, rpc, ret);
+	return ret;
+}
+
+/*
+ * The lane build (debugfs "build"). Requires the ladder at stage 4 in mode
+ * 35 on GR0 with the shared-management ladder VAS: the golden image and
+ * the global context buffers then exist once for the GPU. The first failure
+ * stops the build with the step recorded (no retry, no teardown: UNLOAD +
+ * rmmod remains the fail-safe, exactly like the ladder).
+ */
+static int gsp_phys_s0_lane_build_locked(void __iomem *bar0)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+	struct gsp_phys_rmcall_vas_params vas;
+	struct gsp_phys_rmcall_pdb_params pdb;
+	struct gsp_phys_rmcall_tsg_params tsg;
+	struct gsp_phys_rmcall_ctxshare_params cs;
+	struct gsp_phys_rmcall_fault_buffers_params fbp;
+	struct gsp_phys_rmcall_channel_params ch;
+	struct gsp_phys_rmcall_timeslice_params ts;
+	struct gsp_phys_rmcall_promote_params *p = NULL;
+	static const u32 fault_h[2] = {
+		GSP_PHYS_S0_H_FAULT_FB0, GSP_PHYS_S0_H_FAULT_FB1,
+	};
+	u8 sched[2] = { 1, 0 };
+	u32 bind = GSP_PHYS_RMCALL_ENGINE_GR0;
+	u32 notif_index = GSP_PHYS_RMCALL_NOTIF_INDEX;
+	u32 rpc, status, token, i, aspace;
+	bool notif_sys = gsp_phys_rmcall_gr_notifier_sys_value() != 0;
+	bool inst_sys = gsp_phys_rmcall_gr_inst_sys_value() != 0;
+	int ret;
+
+	if (l->step >= GSP_PHYS_S0_STEP_READY) {
+		pr_info("vgsp-s0: build: lane already READY (token=0x%x); nothing to do\n",
+			l->token);
+		return 0;
+	}
+	if (l->step != GSP_PHYS_S0_STEP_NONE) {
+		pr_info("vgsp-s0: build refused: a previous build stopped at step %s (ret=%d); reload the module for a fresh lane (no partial-lane retry)\n",
+			gsp_phys_s0_step_name[l->step], l->last_ret);
+		return -EBUSY;
+	}
+	if (!gsp_phys_gpu_claimed() || !boot_stage.rm_init_done ||
+	    boot_stage.rm_unload_submitted || !gsp_phys_rmcall_engine_is_gr() ||
+	    boot_stage.rmcall_stage < 4 || !boot_stage.rmcall_token ||
+	    boot_stage.rmcall_gr_promote !=
+			GSP_PHYS_RMCALL_GR_PROMOTE_GOLDEN_USER_LANE ||
+	    !gsp_phys_rmcall_vas_shared_value() ||
+	    !boot_stage.rmcall_golden_fb_aux || !boot_stage.rmcall_ctx_prepared ||
+	    !boot_stage.rmcall_patch_size || !boot_stage.pdev) {
+		pr_info("vgsp-s0: build refused: needs the mode-35 GR ladder at stage 4 on a shared-management VAS (claimed=%u init=%u unload=%u gr=%u stage=%u token=0x%x mode=%u vas_shared=%u golden_aux=%u ctx=%u patch=0x%x)\n",
+			gsp_phys_gpu_claimed(), boot_stage.rm_init_done,
+			boot_stage.rm_unload_submitted,
+			gsp_phys_rmcall_engine_is_gr(), boot_stage.rmcall_stage,
+			boot_stage.rmcall_token, boot_stage.rmcall_gr_promote,
+			gsp_phys_rmcall_vas_shared_value(),
+			boot_stage.rmcall_golden_fb_aux,
+			boot_stage.rmcall_ctx_prepared,
+			boot_stage.rmcall_patch_size);
+		return -EINVAL;
+	}
+	l->building = true;
+	pr_info("vgsp-s0: build start: lane VAS va_size=0x%llx, host mappings in [0x%llx, 0x%llx), userd_idx=0x%x priv=%u mask=0x%x notifier=%s instance=%s (ladder token=0x%x)\n",
+		gsp_phys_s0_lane_va_size, GSP_PHYS_S0_VA_BASE, GSP_PHYS_S0_VA_END,
+		gsp_phys_s0_lane_userd_idx, gsp_phys_s0_lane_priv,
+		gsp_phys_s0_lane_mask, notif_sys ? "sysmem" : "FBMEM",
+		inst_sys ? "sysmem" : "FBMEM", boot_stage.rmcall_token);
+
+	/*
+	 * (1) host pages + memlist registration (stage-2 shape). Only
+	 * single-page chunks are registered: the server refuses a multi-page
+	 * memlist (measured: the 4-page pushbuffer chunk -> ALLOC_MEMORY
+	 * rpc_result 0x1f), and the pushbuffer, like the ladder's extra
+	 * pushbuffer/probe pages and every PT page, is reached through its
+	 * PTEs only.
+	 */
+	ret = gsp_phys_s0_lane_alloc_chunks();
+	if (ret)
+		goto out;
+	for (i = 0; i < GSP_PHYS_S0_C_COUNT; i++) {
+		if (i == GSP_PHYS_S0_C_NOTIF || i == GSP_PHYS_S0_C_CTLPT ||
+		    gsp_phys_s0_chunk_pages(i) != 1u)
+			continue;
+		ret = gsp_phys_s0_register(bar0, i);
+		if (ret)
+			goto out;
+	}
+	l->step = GSP_PHYS_S0_STEP_CHUNKS;
+
+	/* (2) fresh SHARED_MANAGEMENT VAS */
+	memset(&vas, 0, sizeof(vas));
+	vas.index = cpu_to_le32(GSP_PHYS_RMCALL_VAS_INDEX_GPU_NEW);
+	vas.flags = cpu_to_le32(GSP_PHYS_RMCALL_VAS_FLAG_SHARED_MANAGEMENT |
+				GSP_PHYS_RMCALL_VAS_FLAG_ALLOW_ZERO_ADDRESS);
+	vas.va_size = cpu_to_le64(gsp_phys_s0_lane_va_size);
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
+				    boot_stage.rmcall_device, GSP_PHYS_S0_H_VAS,
+				    GSP_PHYS_RMCALL_CLASS_VASPACE, &vas,
+				    sizeof(vas), false, NULL,
+				    "S0 FERMI_VASPACE_A", true, &rpc, &status);
+	gsp_phys_s0_note("S0 FERMI_VASPACE_A (SHARED_MANAGEMENT|ALLOW_ZERO)",
+			 status, rpc, ret);
+	if (ret)
+		goto out;
+	l->step = GSP_PHYS_S0_STEP_VAS;
+
+	/* (3) the lane's own root page directory */
+	memset(&pdb, 0, sizeof(pdb));
+	pdb.phys_address = cpu_to_le64((u64)gsp_phys_chunk_page_dma(
+					&l->c[GSP_PHYS_S0_C_ROOT], 0));
+	pdb.num_entries = cpu_to_le32(GSP_PHYS_RMCALL_PDB_NUM_ENTRIES);
+	pdb.flags = cpu_to_le32(GSP_PHYS_RMCALL_PDB_FLAG_APERTURE_SYSMEM_NONCOH |
+				GSP_PHYS_RMCALL_PDB_FLAG_ALL_CHANNELS);
+	pdb.h_va_space = cpu_to_le32(GSP_PHYS_S0_H_VAS);
+	pdb.sub_device_id = cpu_to_le32(GSP_PHYS_RMCALL_PDB_SUBDEVICE_ID);
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_device,
+				      GSP_PHYS_RMCALL_CTRL_DMA_SET_PAGE_DIRECTORY,
+				      &pdb, sizeof(pdb), 16, NULL, 0, &rpc,
+				      &status, "S0 DMA_SET_PAGE_DIRECTORY");
+	gsp_phys_s0_note("S0 DMA_SET_PAGE_DIRECTORY", status, rpc, ret);
+	if (ret)
+		goto out;
+	l->step = GSP_PHYS_S0_STEP_PDB;
+
+	/* (4) the lane TSG on the lane VAS (device parent, GR0) */
+	memset(&tsg, 0, sizeof(tsg));
+	tsg.h_va_space = cpu_to_le32(GSP_PHYS_S0_H_VAS);
+	tsg.engine_type = cpu_to_le32(GSP_PHYS_RMCALL_ENGINE_GR0);
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
+				    boot_stage.rmcall_device, GSP_PHYS_S0_H_TSG,
+				    GSP_PHYS_RMCALL_CLASS_TSG, &tsg, sizeof(tsg),
+				    false, NULL, "S0 KEPLER_CHANNEL_GROUP_A",
+				    true, &rpc, &status);
+	gsp_phys_s0_note("S0 KEPLER_CHANNEL_GROUP_A (GR0, lane VAS)", status,
+			 rpc, ret);
+	if (ret)
+		goto out;
+	l->step = GSP_PHYS_S0_STEP_TSG;
+
+	/* (5) the TSG fault-method buffer pair (mode-35 step 2 shape) */
+	memset(&fbp, 0, sizeof(fbp));
+	for (i = 0; i < 2; i++) {
+		u64 fb = 0;
+
+		ret = gsp_phys_rmcall_alloc_fb_mem(bar0, fault_h[i],
+				GSP_PHYS_RMCALL_TSG_FAULT_BUF_SIZE, &fb,
+				"S0 lane TSG fault buffer");
+		gsp_phys_s0_note("S0 lane TSG fault buffer FBMEM", 0, 0, ret);
+		if (ret)
+			goto out;
+		fbp.memdesc[i].base = cpu_to_le64(fb);
+		fbp.memdesc[i].size =
+			cpu_to_le64(GSP_PHYS_RMCALL_TSG_FAULT_BUF_SIZE);
+		fbp.memdesc[i].alignment = cpu_to_le64(1);
+		fbp.memdesc[i].address_space =
+			cpu_to_le32(GSP_PHYS_RMCALL_ADDR_FBMEM);
+	}
+	fbp.num_valid_entries = cpu_to_le32(2);
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_control(bar0, GSP_PHYS_S0_H_TSG,
+			GSP_PHYS_RMCALL_CTRL_TSG_PROMOTE_FAULT_BUFFERS,
+			&fbp, sizeof(fbp), 16, NULL, 0, &rpc, &status,
+			"S0 INTERNAL_PROMOTE_FAULT_METHOD_BUFFERS");
+	gsp_phys_s0_note("S0 TSG fault-method-buffer promote", status, rpc,
+			 ret);
+	if (ret)
+		goto out;
+	l->step = GSP_PHYS_S0_STEP_FAULTBUF;
+
+	/* (6) the context share (VEID 0, SYNC) on the lane VAS */
+	memset(&cs, 0, sizeof(cs));
+	cs.h_va_space = cpu_to_le32(GSP_PHYS_S0_H_VAS);
+	cs.flags = cpu_to_le32(0);
+	cs.subctx_id = cpu_to_le32(0xffffffffu);
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
+				    GSP_PHYS_S0_H_TSG, GSP_PHYS_S0_H_CTXSHARE,
+				    GSP_PHYS_RMCALL_CLASS_CTXSHARE, &cs,
+				    sizeof(cs), false, NULL,
+				    "S0 FERMI_CONTEXT_SHARE_A", true, &rpc,
+				    &status);
+	gsp_phys_s0_note("S0 FERMI_CONTEXT_SHARE_A (SYNC/VEID0)", status, rpc,
+			 ret);
+	if (ret)
+		goto out;
+	l->step = GSP_PHYS_S0_STEP_CTXSHARE;
+
+	/*
+	 * (7) fresh per-lane FBMEM context buffers (their PAs go into the
+	 * PTEs), then the window installs and the leaf PTEs - after the TSG
+	 * and the share (the ladder's order: its windows are installed inside
+	 * the golden replay, after its TSG/fault buffers/share) and before any
+	 * channel of this VAS exists, so no engine has fetched a line.
+	 */
+	l->main_size = boot_stage.rmcall_ctx_size;
+	ret = gsp_phys_rmcall_alloc_fb_mem(bar0, GSP_PHYS_S0_H_MAIN_FB,
+					   l->main_size, &l->main_pa,
+					   "S0 lane MAIN ctx");
+	gsp_phys_s0_note("S0 lane MAIN FBMEM", 0, 0, ret);
+	if (ret)
+		goto out;
+	l->pm_size = GSP_PHYS_RMCALL_USER_LANE_PM_RAW_SIZE;
+	ret = gsp_phys_rmcall_alloc_fb_mem(bar0, GSP_PHYS_S0_H_PM_FB,
+				ALIGN(l->pm_size, GSP_PHYS_PAGE_SIZE),
+				&l->pm_pa, "S0 lane PM ctxsw");
+	gsp_phys_s0_note("S0 lane PM FBMEM", 0, 0, ret);
+	if (ret)
+		goto out;
+	l->patch_size = boot_stage.rmcall_patch_size;
+	ret = gsp_phys_rmcall_alloc_fb_mem(bar0, GSP_PHYS_S0_H_PATCH_FB,
+					   l->patch_size, &l->patch_pa,
+					   "S0 lane PATCH");
+	gsp_phys_s0_note("S0 lane PATCH FBMEM", 0, 0, ret);
+	if (ret)
+		goto out;
+	l->step = GSP_PHYS_S0_STEP_FBMEM;
+	ret = gsp_phys_s0_windows(bar0, "pre-channel");
+	if (ret)
+		goto out;
+	gsp_phys_s0_fill_ptes();
+	gsp_phys_s0_root_log("after the window installs");
+	l->step = GSP_PHYS_S0_STEP_WINDOWS;
+
+	/* (8) error notifier: FBMEM class 0x40 (or sysmem with notifier_sys) */
+	if (notif_sys) {
+		ret = gsp_phys_rmcall_register_chunk(bar0,
+				&l->c[GSP_PHYS_S0_C_NOTIF],
+				GSP_PHYS_S0_H_NOTIFIER,
+				"S0 lane error notifier (sysmem)");
+		l->notif_pa = (u64)gsp_phys_chunk_page_dma(
+				&l->c[GSP_PHYS_S0_C_NOTIF], 0);
+		aspace = GSP_PHYS_RMCALL_ADDR_SYSMEM;
+	} else {
+		ret = gsp_phys_rmcall_alloc_fb_mem(bar0, GSP_PHYS_S0_H_NOTIFIER,
+				GSP_PHYS_RMCALL_NOTIFIER_SIZE, &l->notif_pa,
+				"S0 lane error notifier");
+		aspace = GSP_PHYS_RMCALL_ADDR_FBMEM;
+	}
+	gsp_phys_s0_note("S0 lane error notifier", 0, 0, ret);
+	if (ret)
+		goto out;
+
+	/* (9) the lane channel: own USERD page, own sysmem instance/RAMFC */
+	l->channel_flags = gsp_phys_s0_lane_priv ?
+		GSP_PHYS_RMCALL_CHANNEL_FLAG_PRIVILEGED : 0u;
+	if (gsp_phys_s0_lane_userd_idx <= 7u)
+		l->channel_flags |= (gsp_phys_s0_lane_userd_idx << 8) |
+				    (1u << 21);
+	l->internal_flags = gsp_phys_s0_lane_priv ?
+		GSP_PHYS_RMCALL_CHANNEL_INTERNALFLAGS_USER_LANE :
+		(GSP_PHYS_RMCALL_CHANNEL_INTERNALFLAGS_USER_LANE & ~0x3u);
+	memset(&ch, 0, sizeof(ch));
+	ch.h_object_error = cpu_to_le32(GSP_PHYS_S0_H_NOTIFIER);
+	ch.gp_fifo_offset = cpu_to_le64(GSP_PHYS_S0_VA_RING);
+	ch.gp_fifo_entries = cpu_to_le32(GSP_PHYS_RMCALL_GPFIFO_ENTRIES);
+	ch.flags = cpu_to_le32(l->channel_flags);
+	ch.h_context_share = cpu_to_le32(GSP_PHYS_S0_H_CTXSHARE);
+	ch.h_va_space = cpu_to_le32(0);
+	ch.engine_type = cpu_to_le32(0);	/* the TSG carries GR0 */
+	ch.internal_flags = cpu_to_le32(l->internal_flags);
+	if (inst_sys) {
+		ch.instance_mem = gsp_phys_s0_mem_desc(GSP_PHYS_S0_C_INST,
+						       GSP_PHYS_PAGE_SIZE);
+		ch.ramfc_mem = gsp_phys_s0_mem_desc(GSP_PHYS_S0_C_RAMFC, 0x200);
+	} else {
+		ret = gsp_phys_rmcall_alloc_fb_mem(bar0, GSP_PHYS_S0_H_INST_FB,
+						   0x1000, &l->inst_fb,
+						   "S0 lane instance/RAMFC");
+		gsp_phys_s0_note("S0 lane instance FBMEM", 0, 0, ret);
+		if (ret)
+			goto out;
+		ch.instance_mem = gsp_phys_rmcall_mem_desc_fb(l->inst_fb,
+							      0x1000);
+		ch.ramfc_mem = gsp_phys_rmcall_mem_desc_fb(l->inst_fb, 0x200);
+	}
+	ch.userd_mem = gsp_phys_s0_mem_desc(GSP_PHYS_S0_C_USERD,
+					    GSP_PHYS_PAGE_SIZE);
+	ch.h_userd_memory[0] = cpu_to_le32(GSP_PHYS_S0_H_MEM_BASE +
+					   4u * GSP_PHYS_S0_C_USERD);
+	ch.mthdbuf_mem = gsp_phys_s0_mem_desc(GSP_PHYS_S0_C_MTHDBUF,
+					      GSP_PHYS_PAGE_SIZE);
+	ch.error_notifier_mem.base = cpu_to_le64(l->notif_pa);
+	ch.error_notifier_mem.size = cpu_to_le64(GSP_PHYS_RMCALL_NOTIFIER_SIZE);
+	ch.error_notifier_mem.address_space = cpu_to_le32(aspace);
+	ch.error_notifier_mem.cache_attrib =
+		cpu_to_le32(GSP_PHYS_RMCALL_CACHE_UNCACHED);
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
+				    GSP_PHYS_S0_H_TSG, GSP_PHYS_S0_H_CHANNEL,
+				    GSP_PHYS_RMCALL_CLASS_CHANNEL, &ch,
+				    sizeof(ch), false, NULL, "S0 lane channel",
+				    true, &rpc, &status);
+	pr_info("vgsp-s0: lane channel: hObject=0x%x hParent=hTsg=0x%x flags=0x%x internalFlags=0x%x hContextShare=0x%x gpFifoOffset=0x%llx entries=%u userd=0x%llx (hUserdMemory[0]=0x%x) instance=0x%llx ramfc=0x%llx (%s) notifier=0x%llx (%s)\n",
+		GSP_PHYS_S0_H_CHANNEL, GSP_PHYS_S0_H_TSG, l->channel_flags,
+		l->internal_flags, GSP_PHYS_S0_H_CTXSHARE, GSP_PHYS_S0_VA_RING,
+		GSP_PHYS_RMCALL_GPFIFO_ENTRIES,
+		(u64)gsp_phys_chunk_page_dma(&l->c[GSP_PHYS_S0_C_USERD], 0),
+		GSP_PHYS_S0_H_MEM_BASE + 4u * GSP_PHYS_S0_C_USERD,
+		le64_to_cpu(ch.instance_mem.base),
+		le64_to_cpu(ch.ramfc_mem.base), inst_sys ? "sysmem" : "FBMEM",
+		l->notif_pa, notif_sys ? "sysmem" : "FBMEM");
+	gsp_phys_s0_note("S0 TURING_CHANNEL_GPFIFO_A (lane channel)", status,
+			 rpc, ret);
+	if (ret)
+		goto out;
+	l->step = GSP_PHYS_S0_STEP_CHANNEL;
+
+	p = kvzalloc(sizeof(*p), GFP_KERNEL);
+	if (!p) {
+		ret = -ENOMEM;
+		goto out;
+	}
+
+	/* (10) ONE atomic 3-entry PA-only promote with the lane's fresh buffers */
+	gsp_phys_rmcall_promote_entry_fill(p, 0,
+		GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_MAIN, l->main_pa, 0,
+		l->main_size, GSP_PHYS_RMCALL_GR_CTX_PHYS_ATTR_FB, 1, 1);
+	gsp_phys_rmcall_promote_entry_fill(p, 1,
+		GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PM, l->pm_pa, 0, l->pm_size,
+		GSP_PHYS_RMCALL_GR_CTX_PHYS_ATTR_FB, 1, 1);
+	gsp_phys_rmcall_promote_entry_fill(p, 2,
+		GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PATCH, l->patch_pa, 0,
+		l->patch_size, GSP_PHYS_RMCALL_GR_CTX_PHYS_ATTR_FB, 1, 1);
+	ret = gsp_phys_s0_promote(bar0, p, 3,
+				  "S0 GPU_PROMOTE_CTX (3-entry PA-only MAIN/PM/PATCH)");
+	if (ret)
+		goto out;
+	l->step = GSP_PHYS_S0_STEP_PROMOTE3;
+
+	/*
+	 * (11)+(12) R1 VA-only booking of every context/global buffer at the
+	 * lane VAS's VAs and the F2 mapped MAIN promote; R1 goes first when
+	 * gsp_phys_rmcall_gr_r1_first is set, exactly the ladder's order.
+	 */
+	for (i = 0; i < 2; i++) {
+		bool do_r1 = (i == 0) == !!gsp_phys_rmcall_gr_r1_first_value();
+
+		memset(p, 0, sizeof(*p));
+		if (do_r1) {
+			static const struct {
+				u16 id;
+				u64 va;
+			} e[] = {
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_ATTRIBUTE_CB,
+				  GSP_PHYS_RMCALL_VA_GOLDEN9_ATTRIBUTE_CB },
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_UNR_PRIV_MAP,
+				  GSP_PHYS_RMCALL_VA_GOLDEN9_UNR },
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_FECS_EVENT,
+				  GSP_PHYS_RMCALL_VA_GOLDEN9_FECS },
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PRIV_MAP,
+				  GSP_PHYS_RMCALL_VA_GOLDEN9_PRIV },
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PAGEPOOL,
+				  GSP_PHYS_RMCALL_VA_GOLDEN9_PAGEPOOL },
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_RTV_CB_GLOBAL,
+				  GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL },
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_MAIN,
+				  GSP_PHYS_RMCALL_VA_GR_CTX },
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_BUNDLE_CB,
+				  GSP_PHYS_RMCALL_VA_GOLDEN9_BUNDLE_CB },
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PM,
+				  GSP_PHYS_RMCALL_VA_GOLDEN9_PM },
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PATCH,
+				  GSP_PHYS_RMCALL_VA_GR_PATCH },
+			};
+			u32 k;
+
+			for (k = 0; k < ARRAY_SIZE(e); k++)
+				gsp_phys_rmcall_promote_entry_fill(p, k, e[k].id,
+					0, GSP_PHYS_S0_VA(e[k].va), 0, 0, 0, 0);
+			ret = gsp_phys_s0_promote(bar0, p, ARRAY_SIZE(e),
+				"S0 GPU_PROMOTE_CTX (R1 VA-only booking, lane VAS)");
+			if (ret)
+				goto out;
+			l->step = max_t(u32, l->step, GSP_PHYS_S0_STEP_R1);
+		} else {
+			gsp_phys_rmcall_promote_entry_fill(p, 0,
+				GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_MAIN, l->main_pa,
+				GSP_PHYS_S0_VA(GSP_PHYS_RMCALL_VA_GR_CTX),
+				l->main_size, GSP_PHYS_RMCALL_GR_CTX_PHYS_ATTR_FB,
+				1, 0);
+			ret = gsp_phys_s0_promote(bar0, p, 1,
+				"S0 GPU_PROMOTE_CTX (F2 MAIN mapped, lane VAS)");
+			if (ret)
+				goto out;
+			l->step = max_t(u32, l->step, GSP_PHYS_S0_STEP_F2);
+		}
+	}
+
+	/* (13) the class objects: compute first, then 3D (lane_class 0 order) */
+	if (!(gsp_phys_s0_lane_mask & GSP_PHYS_S0_MASK_NO_COMPUTE)) {
+		rpc = 0;
+		status = 0;
+		ret = gsp_phys_rmcall_alloc_gr_object_class(bar0,
+				GSP_PHYS_RMCALL_CLASS_COMPUTE,
+				GSP_PHYS_S0_H_GR_COMPUTE, GSP_PHYS_S0_H_CHANNEL,
+				"S0 TURING_COMPUTE_A on the lane channel", &rpc,
+				&status);
+		gsp_phys_s0_note("S0 TURING_COMPUTE_A (0xc5c0) construct",
+				 status, rpc, ret);
+		if (ret)
+			goto out;
+		l->has_compute = true;
+	}
+	if (!(gsp_phys_s0_lane_mask & GSP_PHYS_S0_MASK_NO_3D)) {
+		rpc = 0;
+		status = 0;
+		ret = gsp_phys_rmcall_alloc_gr_object_class(bar0,
+				GSP_PHYS_RMCALL_CLASS_GR_3D,
+				GSP_PHYS_S0_H_GR_3D, GSP_PHYS_S0_H_CHANNEL,
+				"S0 TURING_A on the lane channel", &rpc, &status);
+		gsp_phys_s0_note("S0 TURING_A (0xc597) construct", status, rpc,
+				 ret);
+		if (ret)
+			goto out;
+		l->has_3d = true;
+	}
+	l->step = GSP_PHYS_S0_STEP_CONSTRUCT;
+
+	/* (14) the ladder's end-of-stage-3 window re-install + PTE refill */
+	if (!(gsp_phys_s0_lane_mask & GSP_PHYS_S0_MASK_NO_REINSTALL)) {
+		ret = gsp_phys_s0_windows(bar0, "post-construct");
+		if (ret)
+			goto out;
+		gsp_phys_s0_fill_ptes();
+		gsp_phys_s0_root_log("after the post-construct re-install");
+	}
+	l->step = GSP_PHYS_S0_STEP_REINSTALL;
+
+	/* (15) BIND -> GPFIFO_SCHEDULE -> TSG schedule -> lane enable (no CILP) */
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_control(bar0, GSP_PHYS_S0_H_CHANNEL,
+				      GSP_PHYS_RMCALL_CTRL_BIND_CHANNEL, &bind,
+				      sizeof(bind), 16, NULL, 0, &rpc, &status,
+				      "S0 BIND_CHANNEL GR0");
+	gsp_phys_s0_note("S0 BIND_CHANNEL GR0", status, rpc, ret);
+	if (ret)
+		goto out;
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_control(bar0, GSP_PHYS_S0_H_CHANNEL,
+				      GSP_PHYS_RMCALL_CTRL_GPFIFO_SCHEDULE,
+				      sched, sizeof(sched), 16, NULL, 0, &rpc,
+				      &status, "S0 GPFIFO_SCHEDULE");
+	gsp_phys_s0_note("S0 GPFIFO_SCHEDULE bEnable=1", status, rpc, ret);
+	if (ret)
+		goto out;
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_control(bar0, GSP_PHYS_S0_H_TSG,
+				      GSP_PHYS_RMCALL_CTRL_TSG_GPFIFO_SCHEDULE,
+				      sched, sizeof(sched), 16, NULL, 0, &rpc,
+				      &status, "S0 TSG_GPFIFO_SCHEDULE");
+	gsp_phys_s0_note("S0 TSG_GPFIFO_SCHEDULE bEnable=1 (advisory)",
+			 status, rpc, ret);
+	memset(&ts, 0, sizeof(ts));
+	ts.timeslice = cpu_to_le32(GSP_PHYS_RMCALL_LANE_TIMESLICE);
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_control(bar0, GSP_PHYS_S0_H_TSG,
+				      GSP_PHYS_RMCALL_CTRL_SET_TIMESLICE, &ts,
+				      sizeof(ts), 16, NULL, 0, &rpc, &status,
+				      "S0 SET_TIMESLICE (lane enable, no CILP)");
+	gsp_phys_s0_note("S0 SET_TIMESLICE 0x800 (advisory)", status, rpc,
+			 ret);
+	pr_info("vgsp-s0: lane enable: GR_SET_CTXSW_PREEMPTION_MODE (CILP) NOT sent on the lane (CILP latches FE_0=0x42 for 3D)\n");
+	if (gsp_phys_s0_lane_mask & GSP_PHYS_S0_MASK_DEVICE_SCHED) {
+		struct gsp_phys_rmcall_device_sched_params ds;
+
+		memset(&ds, 0, sizeof(ds));
+		ds.enable = cpu_to_le32(1);
+		rpc = 0;
+		status = 0;
+		ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_device,
+					      GSP_PHYS_RMCALL_CTRL_DEVICE_SCHED,
+					      &ds, sizeof(ds), 16, NULL, 0, &rpc,
+					      &status, "S0 NV01 device sched");
+		gsp_phys_s0_note("S0 NV01 device sched enable=1 (advisory)",
+				 status, rpc, ret);
+	}
+	l->step = GSP_PHYS_S0_STEP_SCHEDULE;
+
+	/* (16) notifier index (advisory) + the lane's own work-submit token */
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_control(bar0, GSP_PHYS_S0_H_CHANNEL,
+			GSP_PHYS_RMCALL_CTRL_SET_WORK_SUBMIT_TOKEN_NOTIF_INDEX,
+			&notif_index, sizeof(notif_index), 16, NULL, 0, &rpc,
+			&status, "S0 SET_WORK_SUBMIT_TOKEN_NOTIF_INDEX");
+	gsp_phys_s0_note("S0 SET_WORK_SUBMIT_TOKEN_NOTIF_INDEX (advisory)",
+			 status, rpc, ret);
+	token = 0;
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_control(bar0, GSP_PHYS_S0_H_CHANNEL,
+				      GSP_PHYS_RMCALL_CTRL_GET_WORK_SUBMIT_TOKEN,
+				      &token, sizeof(token), 28, &token,
+				      sizeof(token), &rpc, &status,
+				      "S0 GET_WORK_SUBMIT_TOKEN");
+	gsp_phys_s0_note("S0 GET_WORK_SUBMIT_TOKEN", status, rpc, ret);
+	if (ret && token) {
+		pr_warn("vgsp-s0: GET_WORK_SUBMIT_TOKEN failed but the echoed params carry token=0x%x; proceeding (ladder rule)\n",
+			token);
+		ret = 0;
+	}
+	if (!ret && !token)
+		ret = -EIO;
+	if (ret)
+		goto out;
+	l->token = token;
+	l->step = GSP_PHYS_S0_STEP_READY;
+	gsp_phys_s0_root_log("at token time");
+	pr_info("vgsp-s0: S0 LANE READY: hVas=0x%x hTsg=0x%x hCtxShare=0x%x hChannel=0x%x compute=%s 3d=%s token=0x%x (runlistId=%u chId=0x%x) vs ladder token=0x%x; ring va=0x%llx pb va=0x%llx sem va=0x%llx; %u lane RPCs, %u nonzero\n",
+		GSP_PHYS_S0_H_VAS, GSP_PHYS_S0_H_TSG, GSP_PHYS_S0_H_CTXSHARE,
+		GSP_PHYS_S0_H_CHANNEL, l->has_compute ? "0xcaf00410" : "none",
+		l->has_3d ? "0xcaf00414" : "none", token, (token >> 16) & 0x7fu,
+		token & 0xfffu, boot_stage.rmcall_token, GSP_PHYS_S0_VA_RING,
+		GSP_PHYS_S0_VA_PB, GSP_PHYS_S0_VA_SEM, l->rpcs, l->rpc_fail);
+out:
+	kvfree(p);
+	l->building = false;
+	l->last_ret = ret;
+	if (ret)
+		pr_err("vgsp-s0: S0 LANE BUILD FAILED at step after '%s' (ret=%d, %u lane RPCs, %u nonzero); no retry, the lane is left as is (UNLOAD + rmmod is the teardown)\n",
+		       gsp_phys_s0_step_name[l->step], ret, l->rpcs,
+		       l->rpc_fail);
+	return ret;
+}
+
+static u32 gsp_phys_s0_rd32(const struct gsp_phys_boot_chunk *c, u32 off)
+{
+	const u8 *v = c->pages ? gsp_phys_chunk_page_va(c, 0) : NULL;
+
+	return v ? get_unaligned_le32(v + off) : 0xffffffffu;
+}
+
+/*
+ * Instance/RAMFC decode with the publicly documented Volta+ RAMFC layout
+ * (the open-source nouveau gv100 RAMFC writer): USERD 0x08/0x0c, signature
+ * 0x10 (0xface), GP_BASE 0x48/0x4c, TARGET 0xac (ENG_CTX_VALID bit 16),
+ * HCE_CTRL 0xe4 (priv mode bit 5), CHID 0xe8, CONFIG 0xf4 (AUTH_LEVEL bit
+ * 8: 1 = privileged), and in the instance block PDB 0x200/0x204, VA limit
+ * 0x208/0x20c, engine WFI pointer 0x210/0x214 and subcontext-0 PDB 0x2a0.
+ * The AUTH_LEVEL bit decides whether physical-mode/privileged methods are
+ * accepted on the channel (the isolation posture of a guest lane).
+ */
+static void gsp_phys_s0_decode(const char *tag,
+			       const struct gsp_phys_boot_chunk *c, bool raw)
+{
+	u32 cfg, hce, target, i;
+
+	if (!c || !c->pages) {
+		pr_info("vgsp-s0: %s: chunk absent (FBMEM instance is not host-readable)\n",
+			tag);
+		return;
+	}
+	cfg = gsp_phys_s0_rd32(c, 0xf4);
+	hce = gsp_phys_s0_rd32(c, 0xe4);
+	target = gsp_phys_s0_rd32(c, 0xac);
+	pr_info("vgsp-s0: %s: userd=0x%08x/0x%08x sig=0x%08x gp_base=0x%08x/0x%08x target=0x%08x (ENG_CTX_VALID=%u) hce_ctrl=0x%08x (priv=%u) chid_w=0x%08x config=0x%08x (AUTH_LEVEL=%s) | pdb=0x%08x/0x%08x limit=0x%08x/0x%08x wfi=0x%08x/0x%08x sc0_pdb=0x%08x/0x%08x\n",
+		tag, gsp_phys_s0_rd32(c, 0x08), gsp_phys_s0_rd32(c, 0x0c),
+		gsp_phys_s0_rd32(c, 0x10), gsp_phys_s0_rd32(c, 0x48),
+		gsp_phys_s0_rd32(c, 0x4c), target, !!(target & BIT(16)), hce,
+		!!(hce & BIT(5)), gsp_phys_s0_rd32(c, 0xe8), cfg,
+		(cfg & BIT(8)) ? "PRIVILEGED" : "USER",
+		gsp_phys_s0_rd32(c, 0x200), gsp_phys_s0_rd32(c, 0x204),
+		gsp_phys_s0_rd32(c, 0x208), gsp_phys_s0_rd32(c, 0x20c),
+		gsp_phys_s0_rd32(c, 0x210), gsp_phys_s0_rd32(c, 0x214),
+		gsp_phys_s0_rd32(c, 0x2a0), gsp_phys_s0_rd32(c, 0x2a4));
+	if (!raw)
+		return;
+	for (i = 0; i < 0x300; i += 0x20) {
+		if (i >= 0x100 && i < 0x200)
+			continue;
+		pr_info("vgsp-s0: %s[%03x]: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+			tag, i, gsp_phys_s0_rd32(c, i), gsp_phys_s0_rd32(c, i + 4),
+			gsp_phys_s0_rd32(c, i + 8), gsp_phys_s0_rd32(c, i + 12),
+			gsp_phys_s0_rd32(c, i + 16), gsp_phys_s0_rd32(c, i + 20),
+			gsp_phys_s0_rd32(c, i + 24), gsp_phys_s0_rd32(c, i + 28));
+	}
+}
+
+static void gsp_phys_s0_dump_locked(void)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+	const struct gsp_phys_boot_chunk *u = &l->c[GSP_PHYS_S0_C_USERD];
+
+	pr_info("vgsp-s0: dump: lane step=%s token=0x%x flags=0x%x internalFlags=0x%x | ladder V7 token=0x%x\n",
+		gsp_phys_s0_step_name[l->step], l->token, l->channel_flags,
+		l->internal_flags, boot_stage.rmcall_token);
+	gsp_phys_s0_decode("lane INSTANCE", &l->c[GSP_PHYS_S0_C_INST], true);
+	gsp_phys_s0_decode("lane RAMFC", &l->c[GSP_PHYS_S0_C_RAMFC], false);
+	gsp_phys_s0_decode("V7 INSTANCE",
+		&boot_stage.rmcall_chunks[GSP_PHYS_RMCALL_BUF_INSTANCE], false);
+	gsp_phys_s0_decode("V7 RAMFC",
+		&boot_stage.rmcall_chunks[GSP_PHYS_RMCALL_BUF_RAMFC], false);
+	if (u->pages)
+		pr_info("vgsp-s0: lane USERD: GP_GET=%u GP_PUT=%u [0x40]=%08x [0x44]=%08x [0x48]=%08x [0x4c]=%08x sem[0]=0x%08x\n",
+			gsp_phys_s0_rd32(u, GSP_PHYS_RMCALL_USERD_GPGET_OFF),
+			gsp_phys_s0_rd32(u, GSP_PHYS_RMCALL_USERD_GPPUT_OFF),
+			gsp_phys_s0_rd32(u, 0x40), gsp_phys_s0_rd32(u, 0x44),
+			gsp_phys_s0_rd32(u, 0x48), gsp_phys_s0_rd32(u, 0x4c),
+			gsp_phys_s0_rd32(&l->c[GSP_PHYS_S0_C_SEM], 0));
+	if (l->c[GSP_PHYS_S0_C_NOTIF].pages &&
+	    gsp_phys_rmcall_gr_notifier_sys_value())
+		pr_info("vgsp-s0: lane error notifier: %08x %08x %08x %08x\n",
+			gsp_phys_s0_rd32(&l->c[GSP_PHYS_S0_C_NOTIF], 0),
+			gsp_phys_s0_rd32(&l->c[GSP_PHYS_S0_C_NOTIF], 4),
+			gsp_phys_s0_rd32(&l->c[GSP_PHYS_S0_C_NOTIF], 8),
+			gsp_phys_s0_rd32(&l->c[GSP_PHYS_S0_C_NOTIF], 12));
+	gsp_phys_s0_root_log("dump");
+}
+
+static u32 gsp_phys_s0_doorbell(u32 token)
+{
+	u32 runlist_id = (token >> 16) & 0x7fu;
+
+	return ((runlist_id << 16) & 0x7f00000u) | (token & 0xfffu);
+}
+
+/* Bounded poll of one host word; returns the last value seen. */
+static bool gsp_phys_s0_poll_at(u32 *sem, u32 want, u32 ms, u32 *seen,
+				u32 *elapsed_us)
+{
+	ktime_t t0 = ktime_get();
+	unsigned long deadline = jiffies + msecs_to_jiffies(ms);
+	u32 v;
+
+	for (;;) {
+		v = READ_ONCE(*sem);
+		if (v == want)
+			break;
+		if (time_after_eq(jiffies, deadline))
+			break;
+		gsp_phys_rmcall_wait_quantum();
+	}
+	*seen = v;
+	*elapsed_us = (u32)ktime_to_us(ktime_sub(ktime_get(), t0));
+	return v == want;
+}
+
+static bool gsp_phys_s0_poll(u32 want, u32 ms, u32 *seen, u32 *elapsed_us)
+{
+	return gsp_phys_s0_poll_at(gsp_phys_chunk_page_va(
+			&gsp_phys_s0.c[GSP_PHYS_S0_C_SEM], 0),
+		want, ms, seen, elapsed_us);
+}
+
+/*
+ * Publish one host pushbuffer block on the lane and wait for its release:
+ * SET_OBJECT <class> + optional raw methods + SET_REPORT_SEMAPHORE A..D
+ * releasing `payload` into the lane's semaphore page (+ END_PB_SEGMENT on
+ * the 3D class, the ladder's shape). The GPFIFO entry goes into the slot at
+ * GP_PUT of the lane's own ring, GP_PUT is advanced in the lane's own USERD
+ * and the doorbell carries the lane's own token, so the ladder lane is never
+ * touched. A pending entry (GP_GET != GP_PUT) is never overwritten.
+ */
+static void gsp_phys_s0_regs(void __iomem *bar0, const char *tag);
+
+static int gsp_phys_s0_submit_ex_locked(void __iomem *bar0, bool compute,
+					u32 payload, const u32 *raw, u32 nraw,
+					u64 sem_va, u32 *sem, u64 sem_pa,
+					u64 pb_va, u32 *pb, u64 pb_pa,
+					u32 max_words, u32 sem_d_override)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+	u8 *userd = gsp_phys_chunk_page_va(&l->c[GSP_PHYS_S0_C_USERD], 0);
+	u8 *ring = gsp_phys_chunk_page_va(&l->c[GSP_PHYS_S0_C_RING], 0);
+	u32 subch = compute ? GSP_PHYS_RMCALL_GR_SUBCHANNEL : 0u;
+	u32 cls = compute ? GSP_PHYS_RMCALL_CLASS_COMPUTE :
+			    GSP_PHYS_RMCALL_CLASS_GR_3D;
+	u32 sem_d = sem_d_override ? sem_d_override :
+		    (compute ? GSP_PHYS_RMCALL_GR_SEM_RELEASE_D :
+			       gsp_phys_rmcall_gr_3d_release_d());
+	u32 gpget, gpput, slot, words, e0, e1, db, seen = 0, us = 0, i;
+	u32 *p;
+	bool ok;
+
+	if (l->step < GSP_PHYS_S0_STEP_READY || !l->token || !userd ||
+	    !ring || !sem || !pb) {
+		pr_info("vgsp-s0: inject refused: lane not READY (step=%s token=0x%x)\n",
+			gsp_phys_s0_step_name[l->step], l->token);
+		return -EINVAL;
+	}
+	if (pb_va >= (1ULL << 40) || sem_va >= (1ULL << 40)) {
+		pr_info("vgsp-s0: inject refused: pb_va=0x%llx or sem_va=0x%llx exceeds Turing 40-bit host/sem width\n",
+			pb_va, sem_va);
+		return -EINVAL;
+	}
+	if ((compute && !l->has_compute) || (!compute && !l->has_3d)) {
+		pr_info("vgsp-s0: inject refused: no 0x%x object on the lane\n",
+			cls);
+		return -EINVAL;
+	}
+	if (nraw + 16u > max_words) {
+		pr_info("vgsp-s0: inject refused: %u raw words exceed the %u-word pushbuffer\n",
+			nraw, max_words);
+		return -E2BIG;
+	}
+	gpget = get_unaligned_le32(userd + GSP_PHYS_RMCALL_USERD_GPGET_OFF);
+	gpput = get_unaligned_le32(userd + GSP_PHYS_RMCALL_USERD_GPPUT_OFF);
+	if (gpput >= GSP_PHYS_RMCALL_GPFIFO_ENTRIES || gpget != gpput) {
+		pr_info("vgsp-s0: inject refused: lane GPFIFO not idle (GP_GET=%u GP_PUT=%u); a pending entry is never overwritten\n",
+			gpget, gpput);
+		return -EBUSY;
+	}
+
+	p = pb;
+	p = gsp_phys_rmcall_push_gr_sub(p, subch, GSP_PHYS_RMCALL_GR_SET_OBJECT,
+					cls);
+	for (i = 0; i < nraw; i++)
+		*p++ = raw[i];
+	p = gsp_phys_rmcall_push_gr_sub(p, subch,
+			GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_A,
+			(u32)(sem_va >> 32));
+	p = gsp_phys_rmcall_push_gr_sub(p, subch,
+			GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_B,
+			(u32)sem_va);
+	p = gsp_phys_rmcall_push_gr_sub(p, subch,
+			GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_C, payload);
+	p = gsp_phys_rmcall_push_gr_sub(p, subch,
+			GSP_PHYS_RMCALL_GR_SET_REPORT_SEMAPHORE_D, sem_d);
+	if (!compute)
+		*p++ = 0xE0000000u;	/* DMA_SEC_OP_END_PB_SEGMENT */
+	words = (u32)(p - pb);
+
+	WRITE_ONCE(*sem, 0);
+	slot = gpput;
+	e0 = (u32)pb_va & ~3u;
+	e1 = (u32)((pb_va >> 32) & 0xffu) | (words << 10);
+	put_unaligned_le32(e0, ring + slot * 8);
+	put_unaligned_le32(e1, ring + slot * 8 + 4);
+	dma_wmb();
+	put_unaligned_le32((slot + 1) % GSP_PHYS_RMCALL_GPFIFO_ENTRIES,
+			   userd + GSP_PHYS_RMCALL_USERD_GPPUT_OFF);
+	wmb();
+	db = gsp_phys_s0_doorbell(l->token);
+	writel(db, bar0 + GSP_PHYS_RMCALL_DOORBELL_OFF);
+	l->injects++;
+	l->last_sem = payload;
+	pr_info("vgsp-s0: inject #%u class=0x%x subch=%u raw=%u sem_d=0x%08x: block va=0x%llx (pa=0x%llx) words=%u slot=%u e0=%08x e1=%08x GP_GET=%u GP_PUT=%u->%u doorbell=0x%x; polling sem va=0x%llx (pa=0x%llx) for 0x%08x (<=%u ms)\n",
+		l->injects, cls, subch, nraw, sem_d, pb_va, pb_pa, words, slot,
+		e0, e1, gpget, gpput,
+		(slot + 1) % GSP_PHYS_RMCALL_GPFIFO_ENTRIES, db, sem_va, sem_pa,
+		payload, GSP_PHYS_RMCALL_TIMEOUT_MS);
+
+	ok = gsp_phys_s0_poll_at(sem, payload, GSP_PHYS_RMCALL_TIMEOUT_MS,
+				 &seen, &us);
+	gpget = get_unaligned_le32(userd + GSP_PHYS_RMCALL_USERD_GPGET_OFF);
+	gpput = get_unaligned_le32(userd + GSP_PHYS_RMCALL_USERD_GPPUT_OFF);
+	if (ok) {
+		l->inject_ok++;
+		pr_info("vgsp-s0: S0 LANE SEM OK class=0x%x sem=0x%08x want=0x%08x GPGet=%u GPPut=%u words=%u token=0x%x (%u us; host page read back)\n",
+			cls, seen, payload, gpget, gpput, words, l->token, us);
+		return 0;
+	}
+	pr_err("vgsp-s0: S0 LANE SEM FAILED class=0x%x: no release within %u ms (sem=0x%08x want=0x%08x GPGet=%u GPPut=%u words=%u token=0x%x)\n",
+	       cls, GSP_PHYS_RMCALL_TIMEOUT_MS, seen, payload, gpget, gpput,
+	       words, l->token);
+	gsp_phys_s0_regs(bar0, "lane inject timeout");
+	gsp_phys_status_drain(NULL);
+	return -ETIMEDOUT;
+}
+
+static int gsp_phys_s0_submit_locked(void __iomem *bar0, bool compute,
+				     u32 payload, const u32 *raw, u32 nraw,
+				     u64 sem_va, u32 *sem, u64 sem_pa)
+{
+	struct gsp_phys_boot_chunk *pbc = &gsp_phys_s0.c[GSP_PHYS_S0_C_PB];
+	u32 max_words = (pbc->va ? GSP_PHYS_S0_PB_PAGES : 1u) *
+			(GSP_PHYS_PAGE_SIZE / 4u);
+
+	return gsp_phys_s0_submit_ex_locked(bar0, compute, payload, raw, nraw,
+			sem_va, sem, sem_pa, GSP_PHYS_S0_VA_PB,
+			gsp_phys_chunk_page_va(pbc, 0),
+			(u64)gsp_phys_chunk_page_dma(pbc, 0), max_words, 0);
+}
+
+static int gsp_phys_s0_inject_locked(void __iomem *bar0, bool compute,
+				     u32 payload, const u32 *raw, u32 nraw)
+{
+	struct gsp_phys_boot_chunk *sc = &gsp_phys_s0.c[GSP_PHYS_S0_C_SEM];
+
+	if (!sc->pages)
+		return -EINVAL;
+	return gsp_phys_s0_submit_locked(bar0, compute, payload, raw, nraw,
+					 GSP_PHYS_S0_VA_SEM,
+					 gsp_phys_chunk_page_va(sc, 0),
+					 (u64)gsp_phys_chunk_page_dma(sc, 0));
+}
+
+/* Report every probe page's word at the probed offset. */
+static int gsp_phys_s0_probe_report(const struct gsp_phys_s0_probe *pr,
+				    u32 payload, const char *what)
+{
+	u32 off = (u32)(pr->va & 0xfffu);
+	int hit = -1;
+	u32 k;
+
+	for (k = 0; k < pr->npages; k++) {
+		u32 v = get_unaligned_le32((u8 *)gsp_phys_chunk_page_va(
+						&pr->page[k], 0) + off);
+
+		pr_info("vgsp-s0: %s va=0x%llx page[%u] pa=0x%llx word=0x%08x%s%s\n",
+			what, pr->va, k,
+			(u64)gsp_phys_chunk_page_dma(&pr->page[k], 0) + off, v,
+			k == pr->cur ? " (current PTE)" : "",
+			v == payload ? " <- RELEASE LANDED HERE" : "");
+		if (v == payload && hit < 0)
+			hit = (int)k;
+	}
+	return hit;
+}
+
+/*
+ * Execute a probe write of `payload` to pr->va:
+ *  - Below 1 TiB (< 2^40): TURING_A (0xc597) SET_REPORT_SEMAPHORE A..D
+ *    (OFFSET_UPPER is 8 bits -> 40-bit VA).
+ *  - 1 TiB .. 512 TiB (2^40 <= va < 2^49): TURING_COMPUTE_A (0xc5c0)
+ *    Inline-to-Memory (OFFSET_OUT_UPPER is 17 bits [16:0] -> 49-bit VA),
+ *    followed by a completion semaphore release on the lane's 40-bit sem VA.
+ * Optional inline PBDMA MEM_OP MMU_TLB_INVALIDATE (flush_mode == 3) precedes
+ * the write on privileged lanes.
+ */
+static int gsp_phys_s0_probe_exec_locked(void __iomem *bar0,
+					 const struct gsp_phys_s0_probe *pr,
+					 u32 payload, u32 flush_mode)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+	bool high = pr->va >= (1ULL << 40);
+	u32 subch = high ? GSP_PHYS_RMCALL_GR_SUBCHANNEL : 0u;
+	u32 raw[32];
+	u32 *p = raw;
+
+	if (flush_mode == 3u) {
+		u64 pdb_pfn = (u64)gsp_phys_chunk_page_dma(
+				&l->c[GSP_PHYS_S0_C_ROOT], 0) >> 12;
+		u32 op_a = BIT(11);	/* TLB_INVALIDATE_SYSMEMBAR_EN */
+		u32 op_c = (3u << 10) |	/* PDB_APERTURE_SYS_MEM_NONCOHERENT */
+			   (1u << 5) |	/* ACK_TYPE_GLOBALLY */
+			   ((u32)(pdb_pfn & 0xfffffu) << 12);
+		u32 op_d = (0x9u << 27) |	/* OPERATION_MMU_TLB_INVALIDATE */
+			   (u32)(pdb_pfn >> 20);
+
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0028u, op_a);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x002cu, 0u);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0030u, op_c);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0034u, op_d);
+		pr_info("vgsp-s0: inline PBDMA MEM_OP TLB_INVALIDATE pdb=0x%llx (op_a=0x%08x op_c=0x%08x op_d=0x%08x)\n",
+			pdb_pfn << 12, op_a, op_c, op_d);
+	}
+	if (high) {
+		struct gsp_phys_boot_chunk *sc = &l->c[GSP_PHYS_S0_C_SEM];
+
+		if (!sc->pages)
+			return -EINVAL;
+		/* NVC5C0 I2M: 4-byte inline write to 49-bit VA with sysmembar */
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0180u, 4u);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0184u, 1u);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0188u,
+						(u32)((pr->va >> 32) & 0x1ffffu));
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x018cu,
+						(u32)pr->va);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0190u, 4u);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x01b0u, 0x11u);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x01b4u, payload);
+		return gsp_phys_s0_submit_locked(bar0, true, payload, raw,
+				(u32)(p - raw), GSP_PHYS_S0_VA_SEM,
+				gsp_phys_chunk_page_va(sc, 0),
+				(u64)gsp_phys_chunk_page_dma(sc, 0));
+	}
+	return gsp_phys_s0_submit_locked(bar0, false, payload, raw,
+			(u32)(p - raw), pr->va,
+			(u32 *)((u8 *)gsp_phys_chunk_page_va(
+					&pr->page[pr->cur], 0) +
+				(pr->va & 0xfffu)),
+			(u64)gsp_phys_chunk_page_dma(&pr->page[pr->cur], 0) +
+				(pr->va & 0xfffu));
+}
+
+/*
+ * "vaprobe <va> [payload]": map one fresh host page at <va> of the lane VAS
+ * (own leaf PT, DMA_UPDATE_PDE_2 with FLUSH, installed after the lane has
+ * executed) and write `payload` there through the lane (3D report semaphore
+ * below 1 TiB; compute I2M for 41..49-bit VAs). Proves a post-commit window
+ * in a clean VAS is engine-visible and tests the lane VAS limit.
+ */
+static int gsp_phys_s0_vaprobe_locked(void __iomem *bar0, u64 va, u32 payload)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+	struct gsp_phys_s0_probe *pr = NULL;
+	u32 win = (u32)(va >> 21), i;
+	int ret, hit;
+
+	if (l->step < GSP_PHYS_S0_STEP_READY || !boot_stage.pdev)
+		return -EINVAL;
+	if ((va & 0xfu) || va >= (1ULL << 49) ||
+	    win == (u32)(GSP_PHYS_S0_VA_RING >> 21) ||
+	    (win >= l->ctx_first_win &&
+	     win < l->ctx_first_win + l->ctxpt_pages)) {
+		pr_info("vgsp-s0: vaprobe refused: va=0x%llx is unaligned, >= 512 TiB, or inside a lane window\n",
+			va);
+		return -EINVAL;
+	}
+	for (i = 0; i < l->nprobe; i++)
+		if ((l->probe[i].va >> 21) == win)
+			pr = &l->probe[i];
+	if (pr && (pr->va & ~0xfffull) != (va & ~0xfffull)) {
+		pr_info("vgsp-s0: vaprobe refused: window of va=0x%llx already probes va=0x%llx\n",
+			va, pr->va);
+		return -EINVAL;
+	}
+	if (!pr) {
+		if (l->nprobe >= GSP_PHYS_S0_PROBE_MAX)
+			return -ENOSPC;
+		pr = &l->probe[l->nprobe];
+		if (gsp_phys_chunk_alloc(boot_stage.pdev, &pr->pt, 1u) ||
+		    gsp_phys_chunk_alloc(boot_stage.pdev, &pr->page[0], 1u))
+			return -ENOMEM;
+		gsp_phys_chunk_zero(&pr->pt);
+		gsp_phys_chunk_zero(&pr->page[0]);
+		pr->va = va;
+		pr->npages = 1;
+		pr->cur = 0;
+		l->nprobe++;
+	}
+	if (!pr->installed) {
+		ret = gsp_phys_s0_pde2(bar0, win,
+				(u64)gsp_phys_chunk_page_dma(&pr->pt, 0),
+				"S0 DMA_UPDATE_PDE_2 vaprobe window");
+		if (ret)
+			return ret;
+		put_unaligned_le64(gsp_phys_rmcall_pte((u64)gsp_phys_chunk_page_dma(
+					&pr->page[0], 0)),
+				   (u8 *)gsp_phys_chunk_page_va(&pr->pt, 0) +
+				   ((va >> 12) & 0x1ffu) * 8);
+		dma_wmb();
+		gsp_phys_s0_root_log("after vaprobe install");
+		pr_info("vgsp-s0: vaprobe window installed after the lane ran: va=0x%llx pdeIndex=%u pt=0x%llx pte[0x%llx]=0x%016llx -> page[0] pa=0x%llx (lane VAS limit 0x%llx; path=%s)\n",
+			va, win, (u64)gsp_phys_chunk_page_dma(&pr->pt, 0),
+			(va >> 12) & 0x1ffu,
+			get_unaligned_le64((u8 *)gsp_phys_chunk_page_va(&pr->pt, 0) +
+					   ((va >> 12) & 0x1ffu) * 8),
+			(u64)gsp_phys_chunk_page_dma(&pr->page[0], 0),
+			gsp_phys_s0_lane_va_size - 1,
+			va >= (1ULL << 40) ? "C5C0-I2M-49b" : "C597-SEM-40b");
+		pr->installed = true;
+	}
+	for (i = 0; i < pr->npages; i++)
+		put_unaligned_le32(0, (u8 *)gsp_phys_chunk_page_va(&pr->page[i], 0) +
+				   (va & 0xfffu));
+	dma_wmb();
+	ret = gsp_phys_s0_probe_exec_locked(bar0, pr, payload, 0);
+	hit = gsp_phys_s0_probe_report(pr, payload, "vaprobe");
+	pr_info("vgsp-s0: S0 VAPROBE %s va=0x%llx payload=0x%08x (landed in page %d, current PTE page %u)\n",
+		hit == (int)pr->cur ? "OK" : "FAILED", va, payload, hit, pr->cur);
+	return hit == (int)pr->cur ? 0 : (ret ? ret : -EIO);
+}
+
+/*
+ * "varemap <va> <flush> [payload]": rewrite the probe's leaf PTE (same,
+ * already engine-fetched PT line) to a fresh page:
+ *   flush=0: no TLB invalidate (stale-TLB control)
+ *   flush=1: re-issue DMA_UPDATE_PDE_2 (FLUSH_PDE_CACHE)
+ *   flush=2: NV0080_CTRL_CMD_DMA_INVALIDATE_TLB (0x80180c, per-VAS)
+ *   flush=3: inline PBDMA MEM_OP MMU_TLB_INVALIDATE (privileged lane only)
+ * Then write again and report which page received it.
+ */
+static int gsp_phys_s0_varemap_locked(void __iomem *bar0, u64 va, u32 flush,
+				      u32 payload)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+	struct gsp_phys_s0_probe *pr = NULL;
+	u32 i, slot = (u32)((va >> 12) & 0x1ffu);
+	int ret, hit;
+
+	if (flush > 3u)
+		return -EINVAL;
+	if (flush == 3u && !gsp_phys_s0_lane_priv) {
+		pr_info("vgsp-s0: varemap refused: flush=3 (PBDMA MEM_OP TLB invalidate) requires priv=1\n");
+		return -EPERM;
+	}
+	for (i = 0; i < l->nprobe; i++)
+		if ((l->probe[i].va & ~0xfffull) == (va & ~0xfffull))
+			pr = &l->probe[i];
+	if (!pr || pr->va != va || !pr->installed) {
+		pr_info("vgsp-s0: varemap refused: no installed vaprobe at va=0x%llx\n",
+			va);
+		return -EINVAL;
+	}
+	if (pr->npages >= GSP_PHYS_S0_PROBE_PAGES)
+		return -ENOSPC;
+	if (gsp_phys_chunk_alloc(boot_stage.pdev, &pr->page[pr->npages], 1u))
+		return -ENOMEM;
+	gsp_phys_chunk_zero(&pr->page[pr->npages]);
+	pr->cur = pr->npages++;
+	put_unaligned_le64(gsp_phys_rmcall_pte((u64)gsp_phys_chunk_page_dma(
+				&pr->page[pr->cur], 0)),
+			   (u8 *)gsp_phys_chunk_page_va(&pr->pt, 0) + slot * 8);
+	dma_wmb();
+	pr_info("vgsp-s0: varemap va=0x%llx pte[0x%x] rewritten -> page[%u] pa=0x%llx (flush=%u)\n",
+		va, slot, pr->cur,
+		(u64)gsp_phys_chunk_page_dma(&pr->page[pr->cur], 0), flush);
+	if (flush == 1u) {
+		ret = gsp_phys_s0_pde2(bar0, (u32)(va >> 21),
+				(u64)gsp_phys_chunk_page_dma(&pr->pt, 0),
+				"S0 DMA_UPDATE_PDE_2 varemap re-issue (FLUSH)");
+		if (ret)
+			return ret;
+		/* the install may rewrite the PT page: restore the new leaf */
+		put_unaligned_le64(gsp_phys_rmcall_pte((u64)gsp_phys_chunk_page_dma(
+					&pr->page[pr->cur], 0)),
+				   (u8 *)gsp_phys_chunk_page_va(&pr->pt, 0) +
+				   slot * 8);
+		dma_wmb();
+	} else if (flush == 2u) {
+		ret = gsp_phys_s0_inval_tlb(bar0,
+				"S0 DMA_INVALIDATE_TLB (0x80180c)");
+		if (ret)
+			return ret;
+	}
+	for (i = 0; i < pr->npages; i++)
+		put_unaligned_le32(0, (u8 *)gsp_phys_chunk_page_va(&pr->page[i], 0) +
+				   (va & 0xfffu));
+	dma_wmb();
+	ret = gsp_phys_s0_probe_exec_locked(bar0, pr, payload, flush);
+	hit = gsp_phys_s0_probe_report(pr, payload, "varemap");
+	pr_info("vgsp-s0: S0 VAREMAP flush=%u va=0x%llx payload=0x%08x -> %s (landed in page %d, new page %u)\n",
+		flush, va, payload,
+		hit == (int)pr->cur ? "NEW PAGE (engine used the rewritten PTE)" :
+		hit >= 0 ? "OLD PAGE (stale translation)" : "NOWHERE",
+		hit, pr->cur);
+	return hit == (int)pr->cur ? 0 : (ret ? ret : -EIO);
+}
+
+/* R5 re-arm: re-schedule the lane channel and TSG (no new entry). */
+static int gsp_phys_s0_rearm_locked(void __iomem *bar0)
+{
+	u8 sched[2] = { 1, 0 };
+	u32 rpc = 0, status = 0;
+	int ret;
+
+	if (gsp_phys_s0.step < GSP_PHYS_S0_STEP_READY)
+		return -EINVAL;
+	ret = gsp_phys_rmcall_control(bar0, GSP_PHYS_S0_H_CHANNEL,
+				      GSP_PHYS_RMCALL_CTRL_GPFIFO_SCHEDULE,
+				      sched, sizeof(sched), 16, NULL, 0, &rpc,
+				      &status, "S0 re-arm GPFIFO_SCHEDULE");
+	gsp_phys_s0_note("S0 re-arm GPFIFO_SCHEDULE", status, rpc, ret);
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_control(bar0, GSP_PHYS_S0_H_TSG,
+				      GSP_PHYS_RMCALL_CTRL_TSG_GPFIFO_SCHEDULE,
+				      sched, sizeof(sched), 16, NULL, 0, &rpc,
+				      &status, "S0 re-arm TSG_GPFIFO_SCHEDULE");
+	gsp_phys_s0_note("S0 re-arm TSG_GPFIFO_SCHEDULE", status, rpc, ret);
+	return ret;
+}
+
+/*
+ * Read-only engine snapshot ("regs"): the PBDMA0 resident channel and its
+ * decode state, the FECS current/new context and FE_0 status, PGRAPH
+ * status/interrupt and the FECS host interrupt status. No register is
+ * written, so it can bracket any ladder or lane submission.
+ */
+static void gsp_phys_s0_regs(void __iomem *bar0, const char *tag)
+{
+	struct gsp_phys_pb_dec d;
+
+	gsp_phys_gr_pb_dec_read(bar0, &d);
+	pr_info("vgsp-s0: regs (%s): PBDMA0 chan=%08x (valid=%u chid=%u) st=%08x gp=%u/%u fetch=0x%llx len=%u get=0x%llx put=0x%llx cnt=%08x hdr=%08x m0=%08x | FECS cur=%08x new=%08x fe0=%08x | PGRAPH status=%08x intr=%08x fecs_host_int=%08x\n",
+		tag, d.chan, !!(d.chan & GSP_PHYS_PBDMA_CHAN_VALID),
+		d.chan & 0xfffu, d.status, d.gp_get, d.gp_put,
+		(unsigned long long)d.fetch, d.len, (unsigned long long)d.get,
+		(unsigned long long)d.put, d.cnt, d.hdr, d.m0,
+		ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_CURRENT_CTX),
+		ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_NEW_CTX),
+		gsp_phys_gr_fecs_fe0(bar0), ioread32(bar0 + 0x00400700u),
+		ioread32(bar0 + 0x00400100u), ioread32(bar0 + 0x00409c18u));
+}
+
+/* Re-ring the lane doorbell for the last entry and poll its release. */
+static int gsp_phys_s0_kick_locked(void __iomem *bar0)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+	u32 seen = 0, us = 0;
+	bool ok;
+
+	if (l->step < GSP_PHYS_S0_STEP_READY || !l->token)
+		return -EINVAL;
+	writel(gsp_phys_s0_doorbell(l->token),
+	       bar0 + GSP_PHYS_RMCALL_DOORBELL_OFF);
+	ok = gsp_phys_s0_poll(l->last_sem, GSP_PHYS_RMCALL_TIMEOUT_MS, &seen,
+			      &us);
+	pr_info("vgsp-s0: kick: doorbell 0x%x re-rung; sem=0x%08x want=0x%08x %s (%u us) GP_GET=%u GP_PUT=%u\n",
+		gsp_phys_s0_doorbell(l->token), seen, l->last_sem,
+		ok ? "RELEASED" : "still unreleased", us,
+		gsp_phys_s0_rd32(&l->c[GSP_PHYS_S0_C_USERD],
+				 GSP_PHYS_RMCALL_USERD_GPGET_OFF),
+		gsp_phys_s0_rd32(&l->c[GSP_PHYS_S0_C_USERD],
+				 GSP_PHYS_RMCALL_USERD_GPPUT_OFF));
+	if (ok)
+		l->inject_ok++;
+	return ok ? 0 : -ETIMEDOUT;
+}
+
+static u64 gsp_phys_s0_pte_low(u32 pte_mode)
+{
+	switch (pte_mode) {
+	case 1:
+		return 0xdULL;	/* SYS_COH, VOL=1 */
+	case 2:
+		return 0x5ULL;	/* SYS_COH, VOL=0 (L2-cached) */
+	case 3:
+		return 0x7ULL;	/* SYS_NONCOH, VOL=0 */
+	default:
+		return gsp_phys_rmcall_sysmem_base_low();	/* 0xf default */
+	}
+}
+
+/*
+ * Map `npages` of `chunk` at `va` in the lane's dynamic 2 MiB test window
+ * pool (allocating and installing the leaf PT via DMA_UPDATE_PDE_2 on first
+ * use of that window, and invalidating the lane TLB when updating an already
+ * installed window). Keeps multiple surfaces / guest PB pages inside the same
+ * 2 MiB window (e.g. RT at 0x4000000 and guest PB at 0x4100000) collision-free.
+ */
+static int gsp_phys_s0_win_map_locked(void __iomem *bar0, u64 va,
+				      const struct gsp_phys_boot_chunk *chunk,
+				      u32 npages, u32 pte_mode, u32 pte_kind)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+	struct gsp_phys_s0_win *w = NULL;
+	u32 pde_index = (u32)(va >> 21);
+	u64 low = gsp_phys_s0_pte_low(pte_mode);
+	bool need_inval = false;
+	u32 i;
+	int ret;
+
+	if (!boot_stage.pdev || !chunk || !chunk->pages || !npages ||
+	    npages > chunk->pages || (va & 0xfffULL) ||
+	    va >= gsp_phys_s0_lane_va_size ||
+	    ((va + (u64)npages * GSP_PHYS_PAGE_SIZE - 1) >> 21) != pde_index) {
+		pr_info("vgsp-s0: win_map refused: va=0x%llx npages=%u invalid or crosses 2 MiB boundary\n",
+			va, npages);
+		return -EINVAL;
+	}
+	if (pde_index == (u32)(GSP_PHYS_S0_VA_RING >> 21) ||
+	    (pde_index >= l->ctx_first_win &&
+	     pde_index < l->ctx_first_win + l->ctxpt_pages)) {
+		pr_info("vgsp-s0: win_map refused: va=0x%llx collides with lane ctl/ctx window\n",
+			va);
+		return -EINVAL;
+	}
+	for (i = 0; i < l->nprobe; i++) {
+		if ((u32)(l->probe[i].va >> 21) == pde_index) {
+			pr_info("vgsp-s0: win_map refused: pdeIndex=%u owned by vaprobe va=0x%llx\n",
+				pde_index, l->probe[i].va);
+			return -EBUSY;
+		}
+	}
+	for (i = 0; i < l->nwin; i++) {
+		if (l->win[i].pde_index == pde_index) {
+			w = &l->win[i];
+			break;
+		}
+	}
+	if (!w) {
+		if (l->nwin >= GSP_PHYS_S0_WIN_MAX)
+			return -ENOSPC;
+		w = &l->win[l->nwin];
+		if (gsp_phys_chunk_alloc(boot_stage.pdev, &w->pt, 1u))
+			return -ENOMEM;
+		gsp_phys_chunk_zero(&w->pt);
+		w->pde_index = pde_index;
+		l->nwin++;
+	}
+	if (!w->installed) {
+		ret = gsp_phys_s0_pde2(bar0, pde_index,
+				(u64)gsp_phys_chunk_page_dma(&w->pt, 0),
+				"S0 DMA_UPDATE_PDE_2 surface/PB window");
+		if (ret)
+			return ret;
+		w->installed = true;
+	} else {
+		need_inval = true;
+	}
+	for (i = 0; i < npages; i++) {
+		u64 pa = (u64)gsp_phys_chunk_page_dma(chunk, i);
+		u64 pte = low | ((pa >> 12) << 8) |
+			  ((u64)(pte_kind & 0xffu) << 56);
+		u32 slot = (u32)(((va >> 12) + i) & 0x1ffu);
+
+		put_unaligned_le64(pte, (u8 *)gsp_phys_chunk_page_va(&w->pt, 0) +
+				   (size_t)slot * 8);
+	}
+	dma_wmb();
+	if (need_inval) {
+		ret = gsp_phys_s0_inval_tlb(bar0,
+				"S0 surface remap DMA_INVALIDATE_TLB");
+		if (ret)
+			return ret;
+	}
+	pr_info("vgsp-s0: win_map va=0x%llx pages=%u pdeIndex=%u pte_low=0x%llx kind=0x%02x pte0=0x%016llx inval=%u\n",
+		va, npages, pde_index, low, pte_kind & 0xffu,
+		get_unaligned_le64((u8 *)gsp_phys_chunk_page_va(&w->pt, 0) +
+				   (size_t)((va >> 12) & 0x1ffu) * 8),
+		need_inval);
+	return 0;
+}
+
+/* Ensure the 1-page guest-like pushbuffer is allocated and mapped at 0x4100000. */
+static int gsp_phys_s0_guest_pb_ready_locked(void __iomem *bar0)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+	int ret;
+
+	if (!l->guest_pb.pages) {
+		if (gsp_phys_chunk_alloc(boot_stage.pdev, &l->guest_pb, 1u))
+			return -ENOMEM;
+		gsp_phys_chunk_zero(&l->guest_pb);
+	}
+	if (!l->guest_pb_mapped) {
+		ret = gsp_phys_s0_win_map_locked(bar0, GSP_PHYS_S0_VA_GUEST_PB,
+						 &l->guest_pb, 1u, 0u, 0u);
+		if (ret)
+			return ret;
+		l->guest_pb_mapped = true;
+	}
+	return 0;
+}
+
+static void gsp_phys_s0_fill_u32(struct gsp_phys_boot_chunk *c, u32 npages,
+				 u32 pat)
+{
+	u32 p, i;
+
+	for (p = 0; p < npages; p++) {
+		u32 *v = gsp_phys_chunk_page_va(c, p);
+
+		for (i = 0; i < GSP_PHYS_PAGE_SIZE / 4u; i++)
+			v[i] = pat;
+	}
+	dma_wmb();
+}
+
+static u32 *gsp_phys_s0_emit_flush(u32 *p, u32 subch, u32 flush_mode,
+				   u32 *sem_d_out)
+{
+	switch (flush_mode) {
+	case 0:
+		/* RELEASE with FLUSH_DISABLE=1, PIPELINE_NONE (no WFI/SYSMEMBAR) */
+		*sem_d_out = 0x10100004u;
+		return p;
+	case 1:
+		/* Write-ordered RELEASE, PIPELINE_LOCATION_ALL, FLUSH_DISABLE=0 */
+		*sem_d_out = 0x1010f010u;
+		return p;
+	case 2:
+		/* 3D WAIT_FOR_IDLE + host WFI + SYS_MEMBAR + write-ordered sem */
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0110u, 0u);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0078u, 0u);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0028u, 0u);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x002cu, 0u);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0030u, 0u);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0034u, 0x5u << 27);
+		*sem_d_out = 0x1010f010u;
+		return p;
+	case 3:
+		/* 3D WAIT_FOR_IDLE + host WFI + L2_FLUSH_DIRTY + SYS_MEMBAR + sem */
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0110u, 0u);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0078u, 0u);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0028u, 0u);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x002cu, 0u);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0030u, 0u);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0034u, 0x10u << 27);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0028u, 0u);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x002cu, 0u);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0030u, 0u);
+		p = gsp_phys_rmcall_push_gr_sub(p, subch, 0x0034u, 0x5u << 27);
+		*sem_d_out = 0x1010f010u;
+		return p;
+	default:
+		/* REPORT_ONLY + FLUSH_DISABLE=1 (no pipeline wait, race control) */
+		*sem_d_out = 0x10100006u;
+		return p;
+	}
+}
+
+static void gsp_phys_s0_scan_rt(const struct gsp_phys_boot_chunk *c,
+				u32 npages, u32 expect, u32 sentinel,
+				u32 *n_expect, u32 *n_sent, u32 *n_other,
+				u32 first4[4])
+{
+	u32 p, i, e = 0, s = 0, o = 0;
+
+	dma_rmb();
+	for (p = 0; p < npages; p++) {
+		const u32 *v = gsp_phys_chunk_page_va(c, p);
+
+		for (i = 0; i < GSP_PHYS_PAGE_SIZE / 4u; i++) {
+			u32 w = READ_ONCE(v[i]);
+
+			if (p == 0 && i < 4u)
+				first4[i] = w;
+			if (w == expect)
+				e++;
+			else if (w == sentinel)
+				s++;
+			else
+				o++;
+		}
+	}
+	*n_expect = e;
+	*n_sent = s;
+	*n_other = o;
+}
+
+/*
+ * "clear3d <rt_va> <layout> <flush_mode> <pte_mode> [kind_hex]":
+ *   Executes a real 64x64 A8R8G8B8 (fmt 0xcf) magenta (0xffff00ff) C597
+ *   CLEAR_SURFACE from a guest-like pushbuffer mapped at VA 0x4100000 into
+ *   host pages mapped at <rt_va>. Measures CPU readback visibility before
+ *   and (if incomplete) after NV0080_CTRL_CMD_DMA_FLUSH (L2 + SYSMEMBAR).
+ */
+static int gsp_phys_s0_clear3d_locked(void __iomem *bar0, u64 rt_va,
+				      u32 layout, u32 flush_mode, u32 pte_mode,
+				      s32 kind_override)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+	struct gsp_phys_boot_chunk *sc = &l->c[GSP_PHYS_S0_C_SEM];
+	static const u32 sentinel = 0xdeadbeefu;
+	static const u32 magenta = 0xffff00ffu;
+	u32 raw[128], *p = raw, sem_d = 0;
+	u32 kind = kind_override >= 0 ? (u32)kind_override :
+		   (layout ? 0x00u : 0x06u);
+	u32 rt_w = layout ? 256u : 64u;	/* pitch=bytes, BL=pixels */
+	u32 rt_mem = layout ? 0x1000u : 0x0020u;	/* PITCH vs BL 4-GOB */
+	u32 payload = 0xc1ea0001u + l->injects;
+	u32 pre_m, pre_s, pre_o, post_m = 0, post_s = 0, post_o = 0;
+	u32 w0[4] = {}, w1[4] = {};
+	int ret;
+
+	if (l->step < GSP_PHYS_S0_STEP_READY || !l->has_3d || !sc->pages)
+		return -EINVAL;
+	if (rt_va >= (1ULL << 40)) {
+		pr_info("vgsp-s0: clear3d refused: rt_va=0x%llx exceeds Turing 3D 40-bit address width\n",
+			rt_va);
+		return -EINVAL;
+	}
+	ret = gsp_phys_s0_guest_pb_ready_locked(bar0);
+	if (ret)
+		return ret;
+	if (!l->rt_buf.pages) {
+		if (gsp_phys_chunk_alloc(boot_stage.pdev, &l->rt_buf,
+					 GSP_PHYS_S0_SURF_PAGES))
+			return -ENOMEM;
+	}
+	ret = gsp_phys_s0_win_map_locked(bar0, rt_va, &l->rt_buf,
+					 GSP_PHYS_S0_SURF_PAGES, pte_mode,
+					 kind);
+	if (ret)
+		return ret;
+	gsp_phys_s0_fill_u32(&l->rt_buf, GSP_PHYS_S0_SURF_PAGES, sentinel);
+
+	/* Explicit clean C597 state for 64x64 A8R8G8B8 magenta CLEAR_SURFACE */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x1944u, 1u);	/* RENDER_ENABLE_OVERRIDE=ALWAYS */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x194cu, 0u);	/* WINDOW_CLIP_ENABLE=FALSE */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0e00u, 0u);	/* SCISSOR_ENABLE(0)=FALSE */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0df8u, 0u);	/* WINDOW_OFFSET_X=0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0dfcu, 0u);	/* WINDOW_OFFSET_Y=0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x10f8u, 0u);	/* CLEAR_SURFACE_CONTROL=0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0ff4u, 64u << 16);	/* SURFACE_CLIP_H 0..64 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0ff8u, 64u << 16);	/* SURFACE_CLIP_V 0..64 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x15d0u, 0u);	/* ANTI_ALIAS=1X1 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x1534u, 0u);	/* ANTI_ALIAS_ENABLE=FALSE */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0f90u, 1u);	/* SINGLE_CT_WRITE_CONTROL=TRUE */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x1a00u, 0x1111u);	/* CT_WRITE(0)=RGBA */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x19e0u, 0u);	/* COLOR_COMPRESSION(0)=FALSE */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x19ccu, 0u);	/* Z_COMPRESSION=FALSE */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x1538u, 0u);	/* ZT_SELECT=0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0800u, (u32)(rt_va >> 32));
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0804u, (u32)rt_va);
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0808u, rt_w);
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x080cu, 64u);
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0810u, 0xcfu);	/* A8R8G8B8 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0814u, rt_mem);
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0818u, 1u);	/* THIRD_DIMENSION=1 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x081cu, 0u);	/* ARRAY_PITCH=0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0820u, 0u);	/* LAYER=0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x121cu, 0x0fac6881u);	/* CT_SELECT count=1, t0=0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0d80u, 0x3f800000u);	/* R=1.0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0d84u, 0x00000000u);	/* G=0.0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0d88u, 0x3f800000u);	/* B=1.0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0d8cu, 0x3f800000u);	/* A=1.0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x19d0u, 0x3cu);	/* CLEAR_SURFACE RGBA */
+	p = gsp_phys_s0_emit_flush(p, 0u, flush_mode, &sem_d);
+
+	ret = gsp_phys_s0_submit_ex_locked(bar0, false, payload, raw,
+			(u32)(p - raw), GSP_PHYS_S0_VA_SEM,
+			gsp_phys_chunk_page_va(sc, 0),
+			(u64)gsp_phys_chunk_page_dma(sc, 0),
+			GSP_PHYS_S0_VA_GUEST_PB,
+			gsp_phys_chunk_page_va(&l->guest_pb, 0),
+			(u64)gsp_phys_chunk_page_dma(&l->guest_pb, 0),
+			GSP_PHYS_PAGE_SIZE / 4u, sem_d);
+	if (ret)
+		return ret;
+
+	/* Immediate CPU readback (4 pages = 4096 pixels of 64x64 A8R8G8B8) */
+	gsp_phys_s0_scan_rt(&l->rt_buf, 4u, magenta, sentinel,
+			    &pre_m, &pre_s, &pre_o, w0);
+	pr_info("vgsp-s0: S0 CLEAR3D PRE-FLUSH rt_va=0x%llx pb_va=0x%llx layout=%s flush=%u pte_mode=%u(0x%llx) kind=0x%02x priv=%u -> magenta=%u/4096 sentinel=%u other=%u w[0..3]=%08x %08x %08x %08x\n",
+		rt_va, GSP_PHYS_S0_VA_GUEST_PB, layout ? "PITCH" : "BL",
+		flush_mode, pte_mode, gsp_phys_s0_pte_low(pte_mode), kind,
+		gsp_phys_s0_lane_priv, pre_m, pre_s, pre_o,
+		w0[0], w0[1], w0[2], w0[3]);
+	if (pre_m < 4096u) {
+		gsp_phys_s0_dma_flush(bar0, 0x5u,
+				      "S0 clear3d post DMA_FLUSH (L2+SYSMEMBAR)");
+		gsp_phys_s0_scan_rt(&l->rt_buf, 4u, magenta, sentinel,
+				    &post_m, &post_s, &post_o, w1);
+		pr_info("vgsp-s0: S0 CLEAR3D POST-FLUSH rt_va=0x%llx -> magenta=%u/4096 sentinel=%u other=%u w[0..3]=%08x %08x %08x %08x\n",
+			rt_va, post_m, post_s, post_o,
+			w1[0], w1[1], w1[2], w1[3]);
+	} else {
+		post_m = pre_m;
+	}
+	return post_m == 4096u ? 0 : -EIO;
+}
+
+/*
+ * "clearz <zt_va> <zt_fmt_hex> <kind_hex> <flush_mode> <pte_mode>":
+ *   Executes a 64x64 depth/stencil CLEAR_SURFACE (Z=0.5f, S=0xa5) on sysmem
+ *   backing mapped with <kind_hex> (e.g. 0x00 PITCH, 0x06 GENERIC_MEMORY,
+ *   0x05 Z24S8, 0x03 S8Z24, 0x01 Z16) via guest-like PB at VA 0x4100000.
+ */
+static int gsp_phys_s0_clearz_locked(void __iomem *bar0, u64 zt_va, u32 zt_fmt,
+				     u32 pte_kind, u32 flush_mode, u32 pte_mode)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+	struct gsp_phys_boot_chunk *sc = &l->c[GSP_PHYS_S0_C_SEM];
+	static const u32 sentinel = 0xdeadbeefu;
+	u32 raw[128], *p = raw, sem_d = 0;
+	u32 payload = 0xc1e20001u + l->injects;
+	u32 clear_mask = (zt_fmt == 0x13u || zt_fmt == 0x0au) ? 0x01u : 0x03u;
+	u32 expect_pages = (zt_fmt == 0x13u) ? 2u : 4u;
+	u32 expect_words = expect_pages * (GSP_PHYS_PAGE_SIZE / 4u);
+	u32 pre_chg = 0, pre_sent = 0, post_chg = 0, post_sent = 0;
+	u32 dummy = 0, w0[4] = {}, w1[4] = {};
+	int ret;
+
+	if (l->step < GSP_PHYS_S0_STEP_READY || !l->has_3d || !sc->pages)
+		return -EINVAL;
+	if (zt_va >= (1ULL << 40))
+		return -EINVAL;
+	ret = gsp_phys_s0_guest_pb_ready_locked(bar0);
+	if (ret)
+		return ret;
+	if (!l->zt_buf.pages) {
+		if (gsp_phys_chunk_alloc(boot_stage.pdev, &l->zt_buf,
+					 GSP_PHYS_S0_SURF_PAGES))
+			return -ENOMEM;
+	}
+	ret = gsp_phys_s0_win_map_locked(bar0, zt_va, &l->zt_buf,
+					 GSP_PHYS_S0_SURF_PAGES, pte_mode,
+					 pte_kind);
+	if (ret)
+		return ret;
+	gsp_phys_s0_fill_u32(&l->zt_buf, GSP_PHYS_S0_SURF_PAGES, sentinel);
+
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x1944u, 1u);	/* RENDER_ENABLE_OVERRIDE=ALWAYS */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x194cu, 0u);	/* WINDOW_CLIP_ENABLE=FALSE */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0e00u, 0u);	/* SCISSOR_ENABLE(0)=FALSE */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0df8u, 0u);	/* WINDOW_OFFSET_X=0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0dfcu, 0u);	/* WINDOW_OFFSET_Y=0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x10f8u, 0u);	/* CLEAR_SURFACE_CONTROL=0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0ff4u, 64u << 16);
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0ff8u, 64u << 16);
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x15d0u, 0u);
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x1534u, 0u);
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x19ccu, 0u);	/* Z_COMPRESSION=FALSE */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x07f8u, 0u);	/* ZT_READ_ONLY=0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x1208u, 0u);	/* ZT_SPARSE=0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0810u, 0u);	/* CT0 DISABLED */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x121cu, 0u);	/* CT_SELECT count=0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0fe0u, (u32)(zt_va >> 32));
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0fe4u, (u32)zt_va);
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0fe8u, zt_fmt);
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0fecu, 0x0020u);	/* ZT_BLOCK_SIZE 4-GOB */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0ff0u, 0u);	/* ZT_ARRAY_PITCH=0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x1228u, 64u);	/* ZT_SIZE_A=64 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x122cu, 64u);	/* ZT_SIZE_B=64 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x1230u, 1u | BIT(16));	/* ZT_SIZE_C=1, ARRAY_SIZE_IS_ONE */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x179cu, 0u);	/* ZT_LAYER=0 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x1538u, 1u);	/* ZT_SELECT=1 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0d90u, 0x3f000000u);	/* Z=0.5f */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x0da0u, 0x000000a5u);	/* S=0xa5 */
+	p = gsp_phys_rmcall_push_gr_sub(p, 0u, 0x19d0u, clear_mask);
+	p = gsp_phys_s0_emit_flush(p, 0u, flush_mode, &sem_d);
+
+	ret = gsp_phys_s0_submit_ex_locked(bar0, false, payload, raw,
+			(u32)(p - raw), GSP_PHYS_S0_VA_SEM,
+			gsp_phys_chunk_page_va(sc, 0),
+			(u64)gsp_phys_chunk_page_dma(sc, 0),
+			GSP_PHYS_S0_VA_GUEST_PB,
+			gsp_phys_chunk_page_va(&l->guest_pb, 0),
+			(u64)gsp_phys_chunk_page_dma(&l->guest_pb, 0),
+			GSP_PHYS_PAGE_SIZE / 4u, sem_d);
+	if (ret)
+		return ret;
+
+	gsp_phys_s0_scan_rt(&l->zt_buf, expect_pages, 0u, sentinel,
+			    &dummy, &pre_sent, &pre_chg, w0);
+	pre_chg += dummy;
+	pr_info("vgsp-s0: S0 CLEARZ PRE-FLUSH zt_va=0x%llx pb_va=0x%llx fmt=0x%02x kind=0x%02x flush=%u pte_mode=%u(0x%llx) priv=%u -> written=%u/%u sentinel=%u w[0..3]=%08x %08x %08x %08x\n",
+		zt_va, GSP_PHYS_S0_VA_GUEST_PB, zt_fmt, pte_kind, flush_mode,
+		pte_mode, gsp_phys_s0_pte_low(pte_mode), gsp_phys_s0_lane_priv,
+		pre_chg, expect_words, pre_sent, w0[0], w0[1], w0[2], w0[3]);
+	if (pre_chg < expect_words) {
+		gsp_phys_s0_dma_flush(bar0, 0x5u,
+				      "S0 clearz post DMA_FLUSH (L2+SYSMEMBAR)");
+		gsp_phys_s0_scan_rt(&l->zt_buf, expect_pages, 0u, sentinel,
+				    &dummy, &post_sent, &post_chg, w1);
+		post_chg += dummy;
+		pr_info("vgsp-s0: S0 CLEARZ POST-FLUSH zt_va=0x%llx -> written=%u/%u sentinel=%u w[0..3]=%08x %08x %08x %08x\n",
+			zt_va, post_chg, expect_words, post_sent,
+			w1[0], w1[1], w1[2], w1[3]);
+	} else {
+		post_chg = pre_chg;
+	}
+	return post_chg == expect_words ? 0 : -EIO;
+}
+
+/*
+ * debugfs gsp-phys-s0-lane (0600, only with gsp_phys_s0_lane=1). Write one
+ * command: "build", "inject [payload]", "injectc [payload]" (compute class),
+ * "raw <hex words...>" (after SET_OBJECT TURING_A, release tail appended),
+ * "vaprobe <va> [payload]", "varemap <va> <flush 0..3> [payload]",
+ * "clear3d <rt_va> <layout 0=BL|1=PITCH> <flush 0..3> <pte_mode 0..3> [kind_hex]",
+ * "clearz <zt_va> <zt_fmt_hex> <kind_hex> <flush 0..3> <pte_mode 0..3>",
+ * "dump", "regs", "rearm" or "kick".
+ */
+static ssize_t gsp_phys_s0_lane_write(struct file *file,
+				      const char __user *ubuf, size_t len,
+				      loff_t *ppos)
+{
+	char *buf, *cur, *cmd, *tok;
+	u32 *raw = NULL;
+	u32 n = 0, payload = GSP_PHYS_S0_SEM_PAYLOAD, pflush = 0;
+	u32 playout = 0, pptemode = 0, pztfmt = 0x14u, pkind_u = 0x06u;
+	s32 pkind_opt = -1;
+	u64 pva = 0;
+	void __iomem *bar0;
+	int ret = -EINVAL;
+
+	if (len == 0 || len >= 16384)
+		return -EINVAL;
+	buf = kvzalloc(len + 1, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	if (copy_from_user(buf, ubuf, len)) {
+		kvfree(buf);
+		return -EFAULT;
+	}
+	cur = strim(buf);
+	cmd = strsep(&cur, " \t\r\n");
+	bar0 = gsp_phys_gpu_bar0();
+	if (!cmd || !bar0 || !gsp_phys_gpu_claimed() ||
+	    boot_stage.rm_unload_submitted) {
+		pr_info("vgsp-s0: command ignored: no claimed GPU/BAR0 or GSP-RM unloading\n");
+		kvfree(buf);
+		return len;
+	}
+	if (!strcmp(cmd, "raw")) {
+		raw = kvzalloc(4096u * sizeof(u32), GFP_KERNEL);
+		if (!raw) {
+			kvfree(buf);
+			return -ENOMEM;
+		}
+		while ((tok = strsep(&cur, " \t\r\n")) != NULL) {
+			if (!*tok)
+				continue;
+			if (n >= 4096u || kstrtou32(tok, 16, &raw[n])) {
+				pr_info("vgsp-s0: raw: bad/too many hex words (token \"%s\", max 4096)\n",
+					tok);
+				kvfree(raw);
+				kvfree(buf);
+				return -EINVAL;
+			}
+			n++;
+		}
+		while (n && raw[n - 1] == 0xE0000000u)
+			n--;
+	} else if ((!strcmp(cmd, "inject") || !strcmp(cmd, "injectc")) && cur) {
+		tok = strsep(&cur, " \t\r\n");
+		if (tok && *tok && kstrtou32(tok, 0, &payload)) {
+			kvfree(buf);
+			return -EINVAL;
+		}
+	} else if (!strcmp(cmd, "vaprobe") || !strcmp(cmd, "varemap")) {
+		bool remap = !strcmp(cmd, "varemap");
+
+		tok = cur ? strsep(&cur, " \t\r\n") : NULL;
+		if (!tok || kstrtou64(tok, 16, &pva)) {
+			kvfree(buf);
+			return -EINVAL;
+		}
+		if (remap) {
+			tok = cur ? strsep(&cur, " \t\r\n") : NULL;
+			if (!tok || kstrtou32(tok, 0, &pflush)) {
+				kvfree(buf);
+				return -EINVAL;
+			}
+		}
+		tok = cur ? strsep(&cur, " \t\r\n") : NULL;
+		if (tok && *tok && kstrtou32(tok, 0, &payload)) {
+			kvfree(buf);
+			return -EINVAL;
+		}
+	} else if (!strcmp(cmd, "clear3d")) {
+		tok = cur ? strsep(&cur, " \t\r\n") : NULL;
+		if (!tok || kstrtou64(tok, 16, &pva)) {
+			kvfree(buf);
+			return -EINVAL;
+		}
+		tok = cur ? strsep(&cur, " \t\r\n") : NULL;
+		if (!tok || kstrtou32(tok, 0, &playout)) {
+			kvfree(buf);
+			return -EINVAL;
+		}
+		tok = cur ? strsep(&cur, " \t\r\n") : NULL;
+		if (!tok || kstrtou32(tok, 0, &pflush)) {
+			kvfree(buf);
+			return -EINVAL;
+		}
+		tok = cur ? strsep(&cur, " \t\r\n") : NULL;
+		if (!tok || kstrtou32(tok, 0, &pptemode)) {
+			kvfree(buf);
+			return -EINVAL;
+		}
+		tok = cur ? strsep(&cur, " \t\r\n") : NULL;
+		if (tok && *tok) {
+			if (kstrtou32(tok, 16, &pkind_u)) {
+				kvfree(buf);
+				return -EINVAL;
+			}
+			pkind_opt = (s32)pkind_u;
+		}
+	} else if (!strcmp(cmd, "clearz")) {
+		tok = cur ? strsep(&cur, " \t\r\n") : NULL;
+		if (!tok || kstrtou64(tok, 16, &pva)) {
+			kvfree(buf);
+			return -EINVAL;
+		}
+		tok = cur ? strsep(&cur, " \t\r\n") : NULL;
+		if (!tok || kstrtou32(tok, 16, &pztfmt)) {
+			kvfree(buf);
+			return -EINVAL;
+		}
+		tok = cur ? strsep(&cur, " \t\r\n") : NULL;
+		if (!tok || kstrtou32(tok, 16, &pkind_u)) {
+			kvfree(buf);
+			return -EINVAL;
+		}
+		tok = cur ? strsep(&cur, " \t\r\n") : NULL;
+		if (!tok || kstrtou32(tok, 0, &pflush)) {
+			kvfree(buf);
+			return -EINVAL;
+		}
+		tok = cur ? strsep(&cur, " \t\r\n") : NULL;
+		if (!tok || kstrtou32(tok, 0, &pptemode)) {
+			kvfree(buf);
+			return -EINVAL;
+		}
+	}
+
+	mutex_lock(&gsp_phys_rm_lock);
+	if (!strcmp(cmd, "build"))
+		ret = gsp_phys_s0_lane_build_locked(bar0);
+	else if (!strcmp(cmd, "inject"))
+		ret = gsp_phys_s0_inject_locked(bar0, false, payload, NULL, 0);
+	else if (!strcmp(cmd, "injectc"))
+		ret = gsp_phys_s0_inject_locked(bar0, true, payload, NULL, 0);
+	else if (!strcmp(cmd, "raw"))
+		ret = gsp_phys_s0_inject_locked(bar0, false, payload, raw, n);
+	else if (!strcmp(cmd, "dump")) {
+		gsp_phys_s0_dump_locked();
+		ret = 0;
+	} else if (!strcmp(cmd, "regs")) {
+		gsp_phys_s0_regs(bar0, "command");
+		ret = 0;
+	} else if (!strcmp(cmd, "vaprobe"))
+		ret = gsp_phys_s0_vaprobe_locked(bar0, pva, payload);
+	else if (!strcmp(cmd, "varemap"))
+		ret = gsp_phys_s0_varemap_locked(bar0, pva, pflush, payload);
+	else if (!strcmp(cmd, "clear3d"))
+		ret = gsp_phys_s0_clear3d_locked(bar0, pva, playout, pflush,
+						 pptemode, pkind_opt);
+	else if (!strcmp(cmd, "clearz"))
+		ret = gsp_phys_s0_clearz_locked(bar0, pva, pztfmt, pkind_u,
+						pflush, pptemode);
+	else if (!strcmp(cmd, "rearm"))
+		ret = gsp_phys_s0_rearm_locked(bar0);
+	else if (!strcmp(cmd, "kick"))
+		ret = gsp_phys_s0_kick_locked(bar0);
+	else
+		pr_info("vgsp-s0: unknown command \"%s\" (build | inject | injectc | raw | dump | regs | vaprobe | varemap | clear3d | clearz | rearm | kick)\n",
+			cmd);
+	mutex_unlock(&gsp_phys_rm_lock);
+	pr_info("vgsp-s0: command \"%s\" returned %d (step=%s token=0x%x injects=%u ok=%u)\n",
+		cmd, ret, gsp_phys_s0_step_name[gsp_phys_s0.step],
+		gsp_phys_s0.token, gsp_phys_s0.injects, gsp_phys_s0.inject_ok);
+	kvfree(raw);
+	kvfree(buf);
+	return len;
+}
+
+static int gsp_phys_s0_lane_show(struct seq_file *m, void *v)
+{
+	struct gsp_phys_s0_lane *l = &gsp_phys_s0;
+
+	seq_printf(m, "step=%s last_ret=%d token=0x%x ladder_token=0x%x rpcs=%u nonzero=%u injects=%u ok=%u last_payload=0x%x compute=%u 3d=%u\n",
+		   gsp_phys_s0_step_name[l->step], l->last_ret, l->token,
+		   boot_stage.rmcall_token, l->rpcs, l->rpc_fail, l->injects,
+		   l->inject_ok, l->last_sem, l->has_compute, l->has_3d);
+	seq_printf(m, "userd GP_GET=%u GP_PUT=%u sem[0]=0x%08x flags=0x%x internalFlags=0x%x\n",
+		   gsp_phys_s0_rd32(&l->c[GSP_PHYS_S0_C_USERD],
+				    GSP_PHYS_RMCALL_USERD_GPGET_OFF),
+		   gsp_phys_s0_rd32(&l->c[GSP_PHYS_S0_C_USERD],
+				    GSP_PHYS_RMCALL_USERD_GPPUT_OFF),
+		   gsp_phys_s0_rd32(&l->c[GSP_PHYS_S0_C_SEM], 0),
+		   l->channel_flags, l->internal_flags);
+	seq_printf(m, "params va_size=0x%llx userd_idx=0x%x priv=%u mask=0x%x\n",
+		   gsp_phys_s0_lane_va_size, gsp_phys_s0_lane_userd_idx,
+		   gsp_phys_s0_lane_priv, gsp_phys_s0_lane_mask);
+	return 0;
+}
+
+static int gsp_phys_s0_lane_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, gsp_phys_s0_lane_show, NULL);
+}
+
+static const struct file_operations gsp_phys_s0_lane_fops = {
+	.owner = THIS_MODULE,
+	.open = gsp_phys_s0_lane_open,
+	.read = seq_read,
+	.write = gsp_phys_s0_lane_write,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
 /*
  * Free every ladder chunk and clear all ladder state, so a re-prime in the
  * same module load starts from zero (no stale server handles/tokens/stage).
@@ -44843,10 +58466,13 @@ static int gsp_phys_rmcall_run(void __iomem *bar0, u32 target)
  * object like the VAS/TSG/channel (no host chunk); only its state is cleared,
  * teardown is UNLOAD + rmmod.
  */
+
 static void gsp_phys_rmcall_fini(struct pci_dev *pdev)
 {
 	u32 i;
 
+	/* S0 second-lane host pages (no-op when the lane was never built). */
+	gsp_phys_s0_lane_free(pdev);
 	for (i = 0; i < GSP_PHYS_RMCALL_BUF_COUNT; i++)
 		gsp_phys_chunk_free(pdev, &boot_stage.rmcall_chunks[i]);
 	gsp_phys_chunk_free(pdev, &boot_stage.rmcall_ctx);
@@ -45936,6 +59562,472 @@ static const struct file_operations gsp_phys_rm_call_fops = {
 };
 
 /*
+ * r76o on-demand context-image probe (debugfs gsp-phys-ctx-image, 0200):
+ * writing any non-empty value runs the m84 CE read-back once. The read-back
+ * only copies FBMEM through the ladder channel's CE (no method submission,
+ * no context/promote change), re-binds COPY0 for the copies and GR0 after,
+ * and is serialised with the ladder by gsp_phys_rm_lock. It exists so the
+ * context image can be captured on demand (with the dmesg watcher running)
+ * instead of only inside the early stage-4 window, where the ring buffer may
+ * already have wrapped.
+ */
+static ssize_t gsp_phys_ctx_image_write(struct file *file,
+					const char __user *ubuf, size_t len,
+					loff_t *ppos)
+{
+	void __iomem *bar0;
+	unsigned long value;
+
+	if (len == 0 || len >= 32)
+		return -EINVAL;
+	{
+		char buf[32];
+
+		if (copy_from_user(buf, ubuf, len))
+			return -EFAULT;
+		buf[len] = '\0';
+		if (kstrtoul(strim(buf), 0, &value))
+			return -EINVAL;
+	}
+	bar0 = gsp_phys_gpu_bar0();
+	if (!bar0 || !gsp_phys_gpu_claimed() ||
+	    boot_stage.rmcall_stage < 3 || !boot_stage.rmcall_ctx_pa) {
+		pr_info("vgsp-boot: gsp-phys-ctx-image: no-op: requires a claimed GPU and ladder stage >= 3 (stage=%u ctx_pa=0x%llx bar0=%s)\n",
+			boot_stage.rmcall_stage, boot_stage.rmcall_ctx_pa,
+			bar0 ? "mapped" : "absent");
+		return len;
+	}
+	mutex_lock(&gsp_phys_rm_lock);
+	gsp_phys_rmcall_ctx_image_probe(bar0);
+	mutex_unlock(&gsp_phys_rm_lock);
+	return len;
+}
+
+static const struct file_operations gsp_phys_ctx_image_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = gsp_phys_ctx_image_write,
+	.llseek = no_llseek,
+};
+
+/*
+ * r76o block-size sweep (debugfs gsp-phys-gr-sized, 0200): writing N (0..1800)
+ * submits one TURING_A (0xc597)/subchannel-0 release padded with N
+ * NO_OPERATION pairs on the ladder channel and reports whether it retired.
+ * The reported block is 11 + 2N words. It is a pure diagnostic on a fresh
+ * ladder: it stops being useful once a run leaves a pending GPFIFO entry,
+ * which the warm-sem helper reports as SEM-PUSH-SKIP.
+ */
+static ssize_t gsp_phys_gr_sized_write(struct file *file,
+				       const char __user *ubuf, size_t len,
+				       loff_t *ppos)
+{
+	char buf[16];
+	unsigned long value;
+	void __iomem *bar0;
+	u32 saved;
+	bool saved_mode;
+	int ret;
+
+	if (len == 0 || len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = '\0';
+	if (kstrtoul(strim(buf), 0, &value) || value > 1800ul) {
+		pr_info("vgsp-boot: gsp-phys-gr-sized: write ignored (expected 0..1800 NO_OPERATION pairs)\n");
+		return -EINVAL;
+	}
+	bar0 = gsp_phys_gpu_bar0();
+	if (!bar0 || !gsp_phys_gpu_claimed() || !boot_stage.rmcall_token ||
+	    boot_stage.rmcall_stage < 3) {
+		pr_info("vgsp-boot: gsp-phys-gr-sized: no-op: requires a claimed GPU, ladder stage >= 3 and a work-submit token (stage=%u token=0x%x)\n",
+			boot_stage.rmcall_stage, boot_stage.rmcall_token);
+		return len;
+	}
+	mutex_lock(&gsp_phys_rm_lock);
+	saved = gsp_phys_gr_sized_noops;
+	saved_mode = gsp_phys_gr_sized_mode;
+	gsp_phys_gr_sized_noops = (u32)value;
+	gsp_phys_gr_sized_mode = true;
+	ret = gsp_phys_rmcall_gr_sem_push_locked(bar0);
+	gsp_phys_gr_sized_noops = saved;
+	gsp_phys_gr_sized_mode = saved_mode;
+	mutex_unlock(&gsp_phys_rm_lock);
+	pr_info("vgsp-boot: gsp-phys-gr-sized: noops=%lu block_words=%lu ret=%d %s\n",
+		value, 11ul + 2ul * value, ret,
+		ret ? "NO-RETIRE (size/limit candidate)" :
+		"RETIRED (3D class executed this block size)");
+	return len;
+}
+
+static const struct file_operations gsp_phys_gr_sized_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = gsp_phys_gr_sized_write,
+	.llseek = no_llseek,
+};
+
+/*
+ * r76o raw method injection (debugfs gsp-phys-gr-raw, 0200). See the
+ * gsp_phys_gr_raw_blob comment. The blob is replayed verbatim after a
+ * SET_OBJECT TURING_A on subchannel 0; a trailing END_PB_SEGMENT is
+ * stripped and the module release tail is appended, so "RETIRED" always
+ * means the engine executed the supplied method stream and wrote the
+ * semaphore. Bounded to one probe page (1023 words incl. the tail).
+ */
+static ssize_t gsp_phys_gr_raw_write(struct file *file,
+				     const char __user *ubuf, size_t len,
+				     loff_t *ppos)
+{
+	char *buf, *cur, *tok;
+	u32 *blob;
+	u32 n = 0;
+	void __iomem *bar0;
+	bool saved_mode;
+	u32 *saved_blob;
+	u32 saved_words;
+	int ret;
+
+	if (len == 0 || len >= 8192)
+		return -EINVAL;
+	buf = kvzalloc(len + 1, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	if (copy_from_user(buf, ubuf, len)) {
+		kvfree(buf);
+		return -EFAULT;
+	}
+	blob = kvzalloc(1024u * sizeof(u32), GFP_KERNEL);
+	if (!blob) {
+		kvfree(buf);
+		return -ENOMEM;
+	}
+	cur = buf;
+	while ((tok = strsep(&cur, " \t\r\n")) != NULL) {
+		u32 w;
+		int perr;
+
+		if (!*tok)
+			continue;
+		if (n >= 1024u) {
+			kvfree(blob);
+			kvfree(buf);
+			pr_info("vgsp-boot: gsp-phys-gr-raw: too many words (max 1024)\n");
+			return -E2BIG;
+		}
+		perr = kstrtou32(tok, 16, &w);
+		if (perr) {
+			kvfree(blob);
+			kvfree(buf);
+			pr_info("vgsp-boot: gsp-phys-gr-raw: bad hex token \"%s\"\n",
+				tok);
+			return -EINVAL;
+		}
+		blob[n++] = w;
+	}
+	kvfree(buf);
+	while (n && blob[n - 1] == 0xE0000000u)
+		n--;
+	if (!n) {
+		kvfree(blob);
+		pr_info("vgsp-boot: gsp-phys-gr-raw: empty method list\n");
+		return -EINVAL;
+	}
+	bar0 = gsp_phys_gpu_bar0();
+	if (!bar0 || !gsp_phys_gpu_claimed() || !boot_stage.rmcall_token ||
+	    boot_stage.rmcall_stage < 3) {
+		kvfree(blob);
+		pr_info("vgsp-boot: gsp-phys-gr-raw: no-op: requires a claimed GPU, ladder stage >= 3 and a work-submit token (stage=%u token=0x%x)\n",
+			boot_stage.rmcall_stage, boot_stage.rmcall_token);
+		return len;
+	}
+	mutex_lock(&gsp_phys_rm_lock);
+	saved_mode = gsp_phys_gr_raw_mode;
+	saved_blob = gsp_phys_gr_raw_blob;
+	saved_words = gsp_phys_gr_raw_words;
+	gsp_phys_gr_raw_blob = blob;
+	gsp_phys_gr_raw_words = n;
+	gsp_phys_gr_raw_mode = true;
+	ret = gsp_phys_rmcall_gr_sem_push_locked(bar0);
+	gsp_phys_gr_raw_mode = saved_mode;
+	gsp_phys_gr_raw_blob = saved_blob;
+	gsp_phys_gr_raw_words = saved_words;
+	mutex_unlock(&gsp_phys_rm_lock);
+	pr_info("vgsp-boot: gsp-phys-gr-raw: words=%u block_words=%u ret=%d %s\n",
+		n, n + 13u, ret,
+		ret ? "NO-RETIRE (this method stream stalls the FE)" :
+		"RETIRED (engine executed the stream)");
+	kvfree(blob);
+	return len;
+}
+
+static const struct file_operations gsp_phys_gr_raw_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = gsp_phys_gr_raw_write,
+	.llseek = no_llseek,
+};
+
+/*
+ * r83a host-only selftest for the per-target colour-target constraint
+ * (debugfs gsp-phys-gr-rt-test, 0600; a read returns the last result).
+ *
+ * "seed <va> <alias> <pages>" injects one surface-table entry - exactly the
+ * shape the alias scan/capture leaves behind - and "clear" drops the table.
+ * Any other write runs the final-bytes audit over a synthetic window with
+ * three binds: the seeded surface VA, a foreign VA, and an address already
+ * inside the seeded alias. The rewritten words prove (a) a known surface VA
+ * is redirected to its alias, (b) a foreign colour target is constrained to
+ * the configured display surface's alias, and (c) an address already inside
+ * an alias is left untouched. No GPU claim, ladder stage, RM call or guest
+ * is touched: seed the configured target first, otherwise the test refuses
+ * (offline it cannot build the A080 alias).
+ */
+static char gsp_phys_gr_rt_test_out[320];
+
+static ssize_t gsp_phys_gr_rt_test_read(struct file *file, char __user *ubuf,
+					size_t len, loff_t *ppos)
+{
+	return simple_read_from_buffer(ubuf, len, ppos,
+				       gsp_phys_gr_rt_test_out,
+				       strlen(gsp_phys_gr_rt_test_out));
+}
+
+static ssize_t gsp_phys_gr_rt_test_write(struct file *file,
+					 const char __user *ubuf, size_t len,
+					 loff_t *ppos)
+{
+	char buf[128];
+	u64 va = 0, alias = 0, ta = 0, tn = 0, cva;
+	u32 pages = 0, cw, ch;
+	u32 win[27];
+	u32 i, n0;
+	int got;
+
+	if (!len || len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = '\0';
+	got = sscanf(buf, "seed %llx %llx %u", &va, &alias, &pages);
+	if (got == 3) {
+		struct gsp_phys_gr_surf_keep *s;
+
+		if (!va || !alias || pages < 2u ||
+		    (va & 0xfffu) || (alias & 0xfffu))
+			return -EINVAL;
+		mutex_lock(&gsp_phys_rm_lock);
+		s = gsp_phys_gr_surf_slot_locked(va);
+		if (!s) {
+			mutex_unlock(&gsp_phys_rm_lock);
+			return -ENOSPC;
+		}
+		s->va = va;
+		s->alias = alias;
+		s->npages = pages;
+		s->hpa0 = 0x1000u;
+		s->gen = 1u;
+		s->fail = 0u;
+		s->seq = ++gsp_phys_gr_surf_seq;
+		mutex_unlock(&gsp_phys_rm_lock);
+		scnprintf(gsp_phys_gr_rt_test_out,
+			  sizeof(gsp_phys_gr_rt_test_out),
+			  "seeded va=0x%llx alias=0x%llx pages=%u n=%u\n",
+			  va, alias, pages,
+			  READ_ONCE(gsp_phys_gr_surf_n));
+		return len;
+	}
+	if (!strncmp(buf, "clear", 5)) {
+		mutex_lock(&gsp_phys_rm_lock);
+		memset(gsp_phys_gr_surf, 0, sizeof(gsp_phys_gr_surf));
+		WRITE_ONCE(gsp_phys_gr_surf_n, 0u);
+		mutex_unlock(&gsp_phys_rm_lock);
+		scnprintf(gsp_phys_gr_rt_test_out,
+			  sizeof(gsp_phys_gr_rt_test_out), "cleared\n");
+		return len;
+	}
+	cva = READ_ONCE(gsp_phys_gr_rt0_target);
+	cw = READ_ONCE(gsp_phys_gr_rt0_w);
+	ch = READ_ONCE(gsp_phys_gr_rt0_h);
+	mutex_lock(&gsp_phys_rm_lock);
+	if (!gsp_phys_gr_surf_alias_for_target(cva, &ta, &tn)) {
+		mutex_unlock(&gsp_phys_rm_lock);
+		scnprintf(gsp_phys_gr_rt_test_out,
+			  sizeof(gsp_phys_gr_rt_test_out),
+			  "refused: no surface entry for configured target 0x%llx (seed it first)\n",
+			  cva);
+		return -EINVAL;
+	}
+	/*
+	 * Bind 1: the configured surface VA (known by VA -> redirect).
+	 * Bind 2: a foreign colour target (unknown -> constrained to the
+	 *         configured display surface's alias).
+	 * Bind 3: an address already inside the alias (left untouched).
+	 */
+	memset(win, 0, sizeof(win));
+	win[0] = 0x20080200u;
+	win[1] = (u32)((cva >> 32) & 0xffu);
+	win[2] = (u32)cva & 0xfffffffcU;
+	win[3] = cw;
+	win[4] = ch;
+	win[5] = 0xe6u;
+	win[6] = 0x40u;
+	win[7] = 1u;
+	win[8] = 0u;
+	win[9] = 0x20080200u;
+	win[10] = 0u;
+	win[11] = 0x0dead0000u;
+	win[12] = 640u;
+	win[13] = 480u;
+	win[14] = 0xd5u;
+	win[15] = 0u;
+	win[16] = 0u;
+	win[17] = 0u;
+	win[18] = 0x20080200u;
+	win[19] = (u32)(((ta + 0x2000u) >> 32) & 0xffu);
+	win[20] = (u32)(ta + 0x2000u) & 0xfffffffcU;
+	win[21] = 64u;
+	win[22] = 64u;
+	win[23] = 0xe6u;
+	win[24] = 0x40u;
+	win[25] = 1u;
+	win[26] = 0u;
+	n0 = READ_ONCE(gsp_phys_rmcall_gr_3d_miss_n);
+	{
+		/* the emit-site helper: cached alias, no build when seeded */
+		u64 ea = gsp_phys_gr_surface_alias_ensure_locked(NULL, cva,
+								 cw, ch,
+								 0xe6u);
+
+		if (ea != ta)
+			pr_warn("vgsp-boot: gsp-phys-gr-rt-test: ensure returned 0x%llx (expected 0x%llx)\n",
+				ea, ta);
+	}
+	gsp_phys_gr_rt_audit(win, ARRAY_SIZE(win), NULL);
+	WRITE_ONCE(gsp_phys_rmcall_gr_3d_miss_n, n0);
+	mutex_unlock(&gsp_phys_rm_lock);
+	{
+		u64 e1 = ((u64)(win[1] & 0xffu) << 32) |
+			 (u64)(win[2] & 0xfffffffcU);
+		u64 e2 = ((u64)(win[10] & 0xffu) << 32) |
+			 (u64)(win[11] & 0xfffffffcU);
+		u64 e3 = ((u64)(win[19] & 0xffu) << 32) |
+			 (u64)(win[20] & 0xfffffffcU);
+		const char *s1 = (e1 == ta) ? "redirected" :
+				 "NOT-REDIRECTED";
+		const char *s2 = (e2 == ta) ? "constrained" :
+				 "NOT-CONSTRAINED";
+		const char *s3 = (e3 == ta + 0x2000u) ? "untouched" :
+				 "REWRITTEN";
+
+		scnprintf(gsp_phys_gr_rt_test_out,
+			  sizeof(gsp_phys_gr_rt_test_out),
+			  "audit: alias=0x%llx pages=%llu\n"
+			  "  bind1 target=0x%llx -> emit=0x%llx (%s)\n"
+			  "  bind2 target=0xdead0000 -> emit=0x%llx (%s)\n"
+			  "  bind3 target=0x%llx -> emit=0x%llx (%s)\n",
+			  ta, tn, cva, e1, s1, e2, s2,
+			  ta + 0x2000u, e3, s3);
+	}
+	pr_info("vgsp-boot: gsp-phys-gr-rt-test: %s",
+		gsp_phys_gr_rt_test_out);
+	(void)i;
+	return len;
+}
+
+static const struct file_operations gsp_phys_gr_rt_test_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.read = gsp_phys_gr_rt_test_read,
+	.write = gsp_phys_gr_rt_test_write,
+	.llseek = no_llseek,
+};
+
+/*
+ * r125 FBO store witness (gsp-phys-va-read, 0600; read returns bytes).
+ *
+ * A write "<hex va> <npages>" resolves each page of a guest GPU VA through
+ * the active owner VAS (the same resolver the surface aliases use), copies
+ * the page through the host direct map into a module buffer, and the next
+ * read returns those bytes. This is how the CLEAR-PROBE's store into the
+ * tracked 1280x720 HDR FBO is witnessed without a guest readback and
+ * without trusting the KMD. Pages that do not resolve (or are not RAM)
+ * read back as zero and are counted. Bounded to 512 pages (2 MiB).
+ */
+static u8 *gsp_phys_va_read_buf;
+static u32 gsp_phys_va_read_len;
+static u64 gsp_phys_va_read_va;
+
+static ssize_t gsp_phys_va_read_write(struct file *file,
+				      const char __user *ubuf, size_t len,
+				      loff_t *ppos)
+{
+	char buf[64];
+	u64 va;
+	u32 pages, i, resolved = 0, unresolved = 0;
+	u8 *nb;
+
+	if (!len || len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = '\0';
+	if (sscanf(buf, "%llx %u", &va, &pages) != 2)
+		return -EINVAL;
+	if (!va || !pages || pages > 512u || (va & 0xfffu))
+		return -EINVAL;
+	nb = kvzalloc((size_t)pages * GSP_PHYS_PAGE_SIZE, GFP_KERNEL);
+	if (!nb)
+		return -ENOMEM;
+	if (mutex_lock_interruptible(&gsp_phys_rm_lock)) {
+		kvfree(nb);
+		return -ERESTARTSYS;
+	}
+	for (i = 0; i < pages; i++) {
+		struct gsp_sema_gr_reloc r;
+
+		if (!gsp_sema_gr_surf_resolve(va + ((u64)i << 12), &r) &&
+		    r.hpa &&
+		    pfn_valid((unsigned long)(r.hpa >> PAGE_SHIFT))) {
+			memcpy(nb + (size_t)i * GSP_PHYS_PAGE_SIZE,
+			       (const void *)__va(r.hpa),
+			       GSP_PHYS_PAGE_SIZE);
+			resolved++;
+		} else {
+			unresolved++;
+		}
+	}
+	mutex_unlock(&gsp_phys_rm_lock);
+	kvfree(gsp_phys_va_read_buf);
+	gsp_phys_va_read_buf = nb;
+	gsp_phys_va_read_len = pages * GSP_PHYS_PAGE_SIZE;
+	gsp_phys_va_read_va = va;
+	pr_info("vgsp-boot: gsp-phys-va-read: va=0x%llx pages=%u resolved=%u unresolved=%u (owner-VAS snapshot)\n",
+		va, pages, resolved, unresolved);
+	return len;
+}
+
+static ssize_t gsp_phys_va_read_read(struct file *file, char __user *ubuf,
+				     size_t len, loff_t *ppos)
+{
+	if (!gsp_phys_va_read_buf || !gsp_phys_va_read_len)
+		return 0;
+	return simple_read_from_buffer(ubuf, len, ppos,
+				       gsp_phys_va_read_buf,
+				       gsp_phys_va_read_len);
+}
+
+static const struct file_operations gsp_phys_va_read_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.read = gsp_phys_va_read_read,
+	.write = gsp_phys_va_read_write,
+	.llseek = no_llseek,
+};
+
+
+/*
  * gsp-phys-guest-gpa (write-only, mode 0200): pin the one guest RAM GPA the
  * P6a ladder triggers 6/7 may touch. Input is "0x<hex>" (kstrtoull base 0,
  * trailing newline trimmed); the GPA must be 4 KB page-aligned. One GPA per
@@ -46619,6 +60711,137 @@ static const struct file_operations gsp_phys_ds_spy_fops = {
 };
 
 /*
+ * r139 debugfs PBDMA probe (gsp-phys-pbdma, 0644). Read: the live PBDMA0/1
+ * progress and PB fetch registers, including PB_FETCH_HI raw so the LENGTH
+ * field can be inspected. Write "LO [HI]" (hex, PB_FETCH / PB_FETCH_HI for
+ * PBDMA0) to move the fetch pointer by hand for a host-only A/B; the product
+ * path uses gsp_phys_gr_pb_fetch_reset_locked(). Development-only.
+ */
+static int gsp_phys_pbdma_show(struct seq_file *m, void *unused)
+{
+	void __iomem *bar0 = gsp_phys_gpu_bar0();
+	u32 i;
+
+	if (!bar0)
+		return -ENODEV;
+	for (i = 0; i < 2u; i++) {
+		u32 b = 0x40000u + i * 0x2000u;
+		u32 lo = readl(bar0 + b + 0x54u);
+		u32 hi = readl(bar0 + b + 0x58u);
+		u64 fetch = ((u64)(hi & 0xffu) << 32) | (u64)(lo & ~3u);
+
+		seq_printf(m, "PBDMA%u gp_put=%u gp_get=%u gp_fetch=%u pb_fetch=0x%llx pbf_lo=%08x pbf_hi=%08x len=%u sync=%u level=%u put=%08x status=%08x channel=%08x\n",
+			   i, readl(bar0 + b + 0x00u), readl(bar0 + b + 0x14u),
+			   readl(bar0 + b + 0x50u), fetch, lo, hi,
+			   (hi >> 11) & 0x1fffffu, (hi >> 10) & 1u,
+			   (hi >> 9) & 1u, readl(bar0 + b + 0x5cu),
+			   readl(bar0 + b + 0x100u), readl(bar0 + b + 0x120u));
+	}
+	return 0;
+}
+
+static int gsp_phys_pbdma_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, gsp_phys_pbdma_show, NULL);
+}
+
+static ssize_t gsp_phys_pbdma_write(struct file *file,
+				    const char __user *ubuf, size_t len,
+				    loff_t *off)
+{
+	char buf[64];
+	unsigned long long lo = 0, hi = 0;
+	void __iomem *bar0 = gsp_phys_gpu_bar0();
+	int n;
+	u32 lo_rb, hi_rb;
+
+	if (!bar0)
+		return -ENODEV;
+	if (len == 0 || len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = '\0';
+	n = sscanf(buf, "%llx %llx", &lo, &hi);
+	if (n < 1)
+		return -EINVAL;
+	writel((u32)lo & ~3u, bar0 + GSP_PHYS_PBDMA0_PB_FETCH);
+	if (n >= 2)
+		writel((u32)hi, bar0 + GSP_PHYS_PBDMA0_PB_FETCH_HI);
+	wmb();
+	lo_rb = readl(bar0 + GSP_PHYS_PBDMA0_PB_FETCH);
+	hi_rb = readl(bar0 + GSP_PHYS_PBDMA0_PB_FETCH_HI);
+	pr_warn("vgsp-boot: pbdma-write lo=0x%llx hi=0x%llx -> rb %08x/%08x (gp=%u/%u)\n",
+		lo, hi, lo_rb, hi_rb,
+		readl(bar0 + GSP_PHYS_PBDMA0_GP_GET),
+		readl(bar0 + GSP_PHYS_PBDMA0_GP_PUT));
+	return (ssize_t)len;
+}
+
+static const struct file_operations gsp_phys_pbdma_fops = {
+	.owner = THIS_MODULE,
+	.open = gsp_phys_pbdma_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+	.write = gsp_phys_pbdma_write,
+};
+
+/*
+ * r140 debugfs USERD progress writer (gsp-phys-userd-set, 0200). "GET [PUT]"
+ * writes the ladder channel's sysmem USERD GP_GET/GP_PUT counters so a
+ * host-only A/B can stage the pending-entry state the r139b publish
+ * overwrote and prove the publish gate defers instead. The hardware PBDMA
+ * is not touched (only the sysmem counters the publisher reads), so the
+ * engine is unaffected; restore PUT == GET after the test. Development-only.
+ */
+static ssize_t gsp_phys_userd_set_write(struct file *file,
+					const char __user *ubuf, size_t len,
+					loff_t *off)
+{
+	char buf[64];
+	unsigned long long get = 0, put = 0;
+	struct gsp_phys_boot_chunk *userd_c =
+		&boot_stage.rmcall_chunks[GSP_PHYS_RMCALL_BUF_USERD];
+	u8 *userd;
+	int n;
+
+	if (!boot_stage.rmcall_token || len == 0 || len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = '\0';
+	n = sscanf(buf, "%llx %llx", &get, &put);
+	if (n < 1)
+		return -EINVAL;
+	userd = userd_c->pages ? gsp_phys_chunk_page_va(userd_c, 0) : NULL;
+	if (!userd)
+		return -ENODEV;
+	if (n < 2)
+		put = get;
+	if (get >= GSP_PHYS_RMCALL_GPFIFO_ENTRIES ||
+	    put >= GSP_PHYS_RMCALL_GPFIFO_ENTRIES)
+		return -EINVAL;
+	mutex_lock(&gsp_phys_rm_lock);
+	put_unaligned_le32((u32)get,
+			   userd + gsp_phys_rmcall_userd_ctl_off() +
+			   GSP_PHYS_RMCALL_USERD_GPGET_OFF);
+	put_unaligned_le32((u32)put,
+			   userd + gsp_phys_rmcall_userd_ctl_off() +
+			   GSP_PHYS_RMCALL_USERD_GPPUT_OFF);
+	dma_wmb();
+	mutex_unlock(&gsp_phys_rm_lock);
+	pr_warn("vgsp-boot: userd-set GET=%u PUT=%u (host-only publisher A/B; hardware PBDMA untouched)\n",
+		(u32)get, (u32)put);
+	return (ssize_t)len;
+}
+
+static const struct file_operations gsp_phys_userd_set_fops = {
+	.owner = THIS_MODULE,
+	.write = gsp_phys_userd_set_write,
+};
+
+/*
  * SESSION 153-CONTINUED-93: live PGRAPH register lab (debugfs
  * gsp-phys-pgraph-rw). Read: a fixed snapshot of the DS/PD/FIFO registers
  * the SPH investigation reads. Write: "0xADDR [0xVALUE]" (hex) inside the
@@ -46783,9 +61006,36 @@ static ssize_t gsp_phys_bar1_dbg_read(struct file *file, char __user *ubuf,
 	return ret;
 }
 
+static int gsp_phys_bar1_dbg_mmap(struct file *file, struct vm_area_struct *vma)
+{
+	u8 *base = NULL;
+	u64 fb_size = 0, byte_off, len, off;
+	int ret;
+
+	if (vma->vm_flags & VM_WRITE)
+		return -EACCES;
+	ret = gsp_sema_service_vidmem_region(&base, &fb_size);
+	if (ret)
+		return ret;
+	byte_off = (u64)vma->vm_pgoff << PAGE_SHIFT;
+	len = vma->vm_end - vma->vm_start;
+	if (!len || byte_off >= fb_size || len > fb_size - byte_off)
+		return -EINVAL;
+	vm_flags_set(vma, VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
+	for (off = 0; off < len; off += PAGE_SIZE) {
+		unsigned long pfn = vmalloc_to_pfn(base + byte_off + off);
+
+		if (remap_pfn_range(vma, vma->vm_start + off, pfn, PAGE_SIZE,
+				    vma->vm_page_prot))
+			return -EAGAIN;
+	}
+	return 0;
+}
+
 static const struct file_operations gsp_phys_bar1_dbg_fops = {
 	.owner = THIS_MODULE,
 	.read = gsp_phys_bar1_dbg_read,
+	.mmap = gsp_phys_bar1_dbg_mmap,
 	.llseek = default_llseek,
 };
 
@@ -46892,8 +61142,11 @@ int gsp_phys_boot_debugfs_init(void)
 			err);
 		return (int)err;
 	}
-	file = debugfs_create_file("gsp-phys-bar1", 0444, gsp_phys_debugfs_root,
-				   NULL, &gsp_phys_bar1_dbg_fops);
+	file = debugfs_create_file_unsafe("gsp-phys-bar1", 0444,
+					  gsp_phys_debugfs_root, NULL,
+					  &gsp_phys_bar1_dbg_fops);
+	if (!IS_ERR_OR_NULL(file) && d_inode(file))
+		i_size_write(d_inode(file), 2ULL << 30);
 	debugfs_create_file("gsp-phys-unload-rpc", 0200,
 				   gsp_phys_debugfs_root, NULL,
 				   &gsp_phys_unload_rpc_fops);
@@ -46945,6 +61198,56 @@ int gsp_phys_boot_debugfs_init(void)
 		 * the state snapshot stay registered.
 		 */
 		pr_warn("vgsp-boot: debugfs file gsp-phys-rm-call creation failed: %ld (other triggers and state snapshot stay available)\n",
+			err);
+		return (int)err;
+	}
+	file = debugfs_create_file("gsp-phys-ctx-image", 0200,
+				   gsp_phys_debugfs_root, NULL,
+				   &gsp_phys_ctx_image_fops);
+	if (IS_ERR_OR_NULL(file)) {
+		long err = IS_ERR(file) ? PTR_ERR(file) : -ENODEV;
+
+		pr_warn("vgsp-boot: debugfs file gsp-phys-ctx-image creation failed: %ld (other triggers stay available)\n",
+			err);
+		return (int)err;
+	}
+	file = debugfs_create_file("gsp-phys-gr-sized", 0200,
+				   gsp_phys_debugfs_root, NULL,
+				   &gsp_phys_gr_sized_fops);
+	if (IS_ERR_OR_NULL(file)) {
+		long err = IS_ERR(file) ? PTR_ERR(file) : -ENODEV;
+
+		pr_warn("vgsp-boot: debugfs file gsp-phys-gr-sized creation failed: %ld (other triggers stay available)\n",
+			err);
+		return (int)err;
+	}
+	file = debugfs_create_file("gsp-phys-gr-raw", 0200,
+				   gsp_phys_debugfs_root, NULL,
+				   &gsp_phys_gr_raw_fops);
+	if (IS_ERR_OR_NULL(file)) {
+		long err = IS_ERR(file) ? PTR_ERR(file) : -ENODEV;
+
+		pr_warn("vgsp-boot: debugfs file gsp-phys-gr-raw creation failed: %ld (other triggers stay available)\n",
+			err);
+		return (int)err;
+	}
+	file = debugfs_create_file("gsp-phys-gr-rt-test", 0600,
+				   gsp_phys_debugfs_root, NULL,
+				   &gsp_phys_gr_rt_test_fops);
+	if (IS_ERR_OR_NULL(file)) {
+		long err = IS_ERR(file) ? PTR_ERR(file) : -ENODEV;
+
+		pr_warn("vgsp-boot: debugfs file gsp-phys-gr-rt-test creation failed: %ld (other triggers stay available)\n",
+			err);
+		return (int)err;
+	}
+	file = debugfs_create_file("gsp-phys-va-read", 0600,
+				   gsp_phys_debugfs_root, NULL,
+				   &gsp_phys_va_read_fops);
+	if (IS_ERR_OR_NULL(file)) {
+		long err = IS_ERR(file) ? PTR_ERR(file) : -ENODEV;
+
+		pr_warn("vgsp-boot: debugfs file gsp-phys-va-read creation failed: %ld (other triggers stay available)\n",
 			err);
 		return (int)err;
 	}
@@ -47061,6 +61364,24 @@ int gsp_phys_boot_debugfs_init(void)
 	if (IS_ERR_OR_NULL(file))
 		pr_warn("vgsp-boot: debugfs file gsp-phys-pgraph-rw creation failed (PGRAPH register lab unavailable)\n");
 	/*
+	 * r139: live PBDMA progress/PB fetch registers (read) and a bounded
+	 * manual PB_FETCH write for the host-only fetch-reset A/B.
+	 */
+	file = debugfs_create_file("gsp-phys-pbdma", 0644,
+				   gsp_phys_debugfs_root, NULL,
+				   &gsp_phys_pbdma_fops);
+	if (IS_ERR_OR_NULL(file))
+		pr_warn("vgsp-boot: debugfs file gsp-phys-pbdma creation failed (PBDMA probe unavailable)\n");
+	/*
+	 * r140: stage a pending USERD GP_PUT/GP_GET pair for the host-only
+	 * publish-gate A/B (see gsp_phys_userd_set_write).
+	 */
+	file = debugfs_create_file("gsp-phys-userd-set", 0200,
+				   gsp_phys_debugfs_root, NULL,
+				   &gsp_phys_userd_set_fops);
+	if (IS_ERR_OR_NULL(file))
+		pr_warn("vgsp-boot: debugfs file gsp-phys-userd-set creation failed (publish-gate A/B unavailable)\n");
+	/*
 	 * SESSION 153-CONTINUED-94: the captured first large beef push (the
 	 * GL client's channel-init stream) verbatim, so the local-memory
 	 * census and any other method in it can be verified offline after
@@ -47116,6 +61437,19 @@ int gsp_phys_boot_debugfs_init(void)
 				   &gsp_phys_kgr_dump_fops);
 	if (IS_ERR_OR_NULL(file))
 		pr_warn("vgsp-boot: debugfs file gsp-phys-kgr-dump creation failed (KGR snapshot dump unavailable)\n");
+	/*
+	 * S0 second-lane driver: created only with gsp_phys_s0_lane=1, so the
+	 * default debugfs tree (and every path behind it) is unchanged.
+	 */
+	if (gsp_phys_s0_lane_en) {
+		file = debugfs_create_file("gsp-phys-s0-lane", 0600,
+					   gsp_phys_debugfs_root, NULL,
+					   &gsp_phys_s0_lane_fops);
+		if (IS_ERR_OR_NULL(file))
+			pr_warn("vgsp-s0: debugfs file gsp-phys-s0-lane creation failed (second lane unavailable)\n");
+		else
+			pr_info("vgsp-s0: debugfs gsp-phys-s0-lane ready (build | inject [payload] | injectc [payload] | raw <hex...> | dump | regs | vaprobe <va> [payload] | varemap <va> <flush> [payload] | rearm | kick; read = status)\n");
+	}
 	pr_info("vgsp-boot: debugfs files /sys/kernel/debug/vgsp/{gsp-phys-state read-only, gsp-phys-log-dump read-only, gsp-phys-status-drain read-only, gsp-phys-reg-probe read-only, gsp-phys-ds-spy read-only, gsp-phys-ctx-dump read-only, gsp-phys-ctx-read write-only, gsp-phys-unload-rpc write-only, gsp-phys-rm-probe write-only, gsp-phys-rm-call write-only, gsp-phys-guest-gpa write-only, gsp-phys-guest-ram write-only} ready\n");
 	return 0;
 }
@@ -47705,3 +62039,1839 @@ static_assert(offsetof(struct gsp_phys_packed_registry_table, size) == 0,
 	      "PACKED_REGISTRY_TABLE.size offset (reference ABI)");
 static_assert(offsetof(struct gsp_phys_packed_registry_table, num_entries) == 4,
 	      "PACKED_REGISTRY_TABLE.numEntries offset (reference ABI)");
+
+/* ============================================================
+ * M0.1 Verbatim-Replay Hardware Primitives (exported intra-module)
+ * ============================================================ */
+
+#define GSP_PHYS_HW_FUNC_FREE			10u
+#define GSP_PHYS_HW_CLASS_2D			0x902du
+#define GSP_PHYS_HW_CLASS_I2M			0xa140u
+#define GSP_PHYS_HW_VAS_SIZE_128T		0x800000000000ULL
+#define GSP_PHYS_HW_VA_RESERVED_BASE		0x100000000ULL
+#define GSP_PHYS_HW_VA_RESERVED_END		0x120000000ULL
+#define GSP_PHYS_HW_VA_SLOT_STRIDE		0x04000000ULL	/* 64 MiB */
+#define GSP_PHYS_HW_LANE_SLOT_MAX		4u
+#define GSP_PHYS_HW_CE_SLOT_MAX			4u
+#define GSP_PHYS_HW_VA_CE_BASE			0x110000000ULL
+#define GSP_PHYS_HW_VA_CE_SLOT_STRIDE		0x02000000ULL	/* 32 MiB */
+#define GSP_PHYS_HW_VAS_SLOT_MAX		32u
+#define GSP_PHYS_HW_HANDLE_LANE_BASE		0xcaf10000u
+#define GSP_PHYS_HW_HANDLE_LANE_STRIDE		0x100u
+#define GSP_PHYS_HW_HANDLE_CE_BASE		0xcaf10400u
+#define GSP_PHYS_HW_HANDLE_VAS_BASE		0xcaf10800u
+#define GSP_PHYS_HW_HANDLE_VAS_STRIDE		0x10u
+#define GSP_PHYS_HW_CH_FLAG_DENY_PHYS_CE	BIT(7)
+#define GSP_PHYS_HW_CTRL_DMA_INVALIDATE_TLB	0x0080180cu
+
+static uint gsp_phys_verbatim_ce_engine = 9u;
+module_param_named(gsp_phys_verbatim_ce_engine, gsp_phys_verbatim_ce_engine,
+		   uint, 0644);
+MODULE_PARM_DESC(gsp_phys_verbatim_ce_engine,
+	"M0.1: CE engineType for 0xc5b5 child on verbatim USER GR lanes (default 9 = COPY0/GRCE0; 10 = COPY1; 0 = skip 0xc5b5)");
+
+/*
+ * M1f CE OBJECT MIRROR (default 1): a verbatim async-CE lane allocates the
+ * same child class set the guest allocated on that channel. Today the GL/GLX
+ * async-CE channels carry only 0xc5b5 (TURING_DMA_COPY_A), which the CE lane
+ * always allocated; a client that also binds one of the common GR subchannel
+ * classes (0x902d/0xa140/0xc597/0xc5c0) on its CE channel would otherwise
+ * SET_OBJECT a class the host lane never created and take the same
+ * NV_PPBDMA_INTR_0_METHOD (Xid 32) fault. With the knob at 0 the lane falls
+ * back to the historical CE-only 0xc5b5 object; a mirrored class the server
+ * refuses is logged and skipped, leaving the lane usable for 0xc5b5 work.
+ */
+static uint gsp_phys_verb_ce_objs = 1u;
+module_param_named(gsp_phys_verb_ce_objs, gsp_phys_verb_ce_objs, uint, 0644);
+MODULE_PARM_DESC(gsp_phys_verb_ce_objs,
+	"Mirror the guest's CE-channel child class set (0x902d/0xa140/0xc597/0xc5c0) on verbatim async-CE lanes (default 1; 0 = legacy CE-only 0xc5b5)");
+
+struct gsp_phys_hw_free_req {
+	__le32 h_root;
+	__le32 h_object_parent;
+	__le32 h_object_old;
+	__le32 status;
+};
+
+struct gsp_phys_hw_ce_alloc_params {
+	__le32 version;
+	__le32 engine_type;
+};
+
+struct gsp_phys_hw_dma_inval_tlb_params {
+	__le32 h_va_space;
+	__le32 flags;
+};
+
+static_assert(sizeof(struct gsp_phys_hw_free_req) == 16,
+	      "NVOS00_PARAMETERS must be 16 bytes");
+static_assert(sizeof(struct gsp_phys_hw_ce_alloc_params) == 8,
+	      "CE allocation parameters must be 8 bytes");
+static_assert(GSP_PHYS_HW_HANDLE_VAS_BASE +
+	      GSP_PHYS_HW_VAS_SLOT_MAX * GSP_PHYS_HW_HANDLE_VAS_STRIDE <
+	      0xcaf80000u,
+	      "verbatim host RM handles must stay below 0xcaf80000");
+static_assert(GSP_PHYS_HW_VA_RESERVED_BASE +
+	      GSP_PHYS_HW_LANE_SLOT_MAX * GSP_PHYS_HW_VA_SLOT_STRIDE <=
+	      GSP_PHYS_HW_VA_CE_BASE,
+	      "verbatim host GR0 and CE VA slices must be disjoint");
+static_assert(GSP_PHYS_HW_VA_CE_BASE +
+	      GSP_PHYS_HW_CE_SLOT_MAX * GSP_PHYS_HW_VA_CE_SLOT_STRIDE <=
+	      GSP_PHYS_HW_VA_RESERVED_END,
+	      "verbatim host CE VA slices must fit inside [4 GiB, 4.5 GiB)");
+static_assert(GSP_PHYS_HW_HANDLE_LANE_BASE +
+	      GSP_PHYS_HW_LANE_SLOT_MAX * GSP_PHYS_HW_HANDLE_LANE_STRIDE <=
+	      GSP_PHYS_HW_HANDLE_CE_BASE,
+	      "verbatim host GR0 and CE handles must be disjoint");
+static_assert(GSP_PHYS_HW_HANDLE_CE_BASE +
+	      GSP_PHYS_HW_CE_SLOT_MAX * GSP_PHYS_HW_HANDLE_LANE_STRIDE <=
+	      GSP_PHYS_HW_HANDLE_VAS_BASE,
+	      "verbatim host CE handles must stay below VAS handles");
+
+static const char *const gsp_phys_hw_chunk_names[GSP_PHYS_HW_LANE_C_COUNT] = {
+	"ctlpt", "ring", "pb_tail", "sem", "userd",
+	"inst", "ramfc", "mthdbuf", "notif",
+};
+
+static u32 gsp_phys_hw_doorbell_val(u32 token)
+{
+	u32 runlist_id = (token >> 16) & 0x7fu;
+
+	return ((runlist_id << 16) & 0x007f0000u) | (token & 0xfffu);
+}
+
+static int gsp_phys_hw_register_pages_locked(void __iomem *bar0,
+					     const struct gsp_phys_hw_pt *pt,
+					     u32 pages, u32 handle,
+					     const char *what)
+{
+	struct gsp_phys_boot_chunk c = {
+		.va = pt->va,
+		.dma = pt->dma,
+		.pages = pages,
+	};
+
+	if (!pt->va || !pt->dma || !pages)
+		return -EINVAL;
+	return gsp_phys_rmcall_register_chunk(bar0, &c, handle, what);
+}
+
+static int gsp_phys_hw_register_pt_locked(void __iomem *bar0,
+					  const struct gsp_phys_hw_pt *pt,
+					  u32 handle, const char *what)
+{
+	return gsp_phys_hw_register_pages_locked(bar0, pt, 1u, handle, what);
+}
+
+static int gsp_phys_rmcall_free_locked(void __iomem *bar0, u32 h_parent,
+				       u32 h_object, const char *what)
+{
+	struct gsp_phys_hw_free_req req;
+	struct gsp_phys_rx_record rec;
+	u32 rpc_result = 0, status = 0;
+	int ret;
+
+	if (!h_object || !bar0 || !boot_stage.rmcall_client)
+		return 0;
+
+	req.h_root = cpu_to_le32(boot_stage.rmcall_client);
+	req.h_object_parent = cpu_to_le32(h_parent);
+	req.h_object_old = cpu_to_le32(h_object);
+	req.status = cpu_to_le32(0);
+
+	ret = gsp_phys_rmcall_rpc(bar0, GSP_PHYS_HW_FUNC_FREE, &req,
+				  sizeof(req), sizeof(req), &rec, false,
+				  &rpc_result);
+	if (!ret)
+		status = gsp_phys_rmcall_reply_u32(&rec, 12);
+	gsp_phys_rx_record_free(&rec);
+	if (ret || status)
+		pr_warn("vgsp-verbatim: FREE %s h=0x%x parent=0x%x ret=%d rpc=0x%x status=0x%x\n",
+			what, h_object, h_parent, ret, rpc_result, status);
+	return ret ? ret : (status ? -EIO : 0);
+}
+
+static int gsp_phys_hw_pde2_locked(void __iomem *bar0, u32 h_vas,
+				   u32 pde_index, u64 pt_pa, const char *what)
+{
+	struct gsp_phys_rmcall_update_pde2_params p;
+	u32 rpc = 0, status = 0;
+
+	memset(&p, 0, sizeof(p));
+	p.pde_index = cpu_to_le32(pde_index);
+	p.flags = cpu_to_le32(GSP_PHYS_RMCALL_PDE2_FLAG_FLUSH);
+	p.pt[0].phys_addr = cpu_to_le64(pt_pa);
+	p.pt[0].aperture = cpu_to_le32(GSP_PHYS_RMCALL_PDE2_APERTURE_SYS_COH);
+	p.pt[1].aperture = cpu_to_le32(GSP_PHYS_RMCALL_PDE2_APERTURE_INVALID);
+	p.h_va_space = cpu_to_le32(h_vas);
+	return gsp_phys_rmcall_control(bar0, boot_stage.rmcall_device,
+				       GSP_PHYS_RMCALL_CTRL_DMA_UPDATE_PDE_2,
+				       &p, sizeof(p), sizeof(p), &p, sizeof(p),
+				       &rpc, &status, what);
+}
+
+static int gsp_phys_hw_inval_tlb_locked(void __iomem *bar0, u32 h_vas,
+					const char *what)
+{
+	struct gsp_phys_hw_dma_inval_tlb_params p;
+	u32 rpc = 0, status = 0;
+
+	memset(&p, 0, sizeof(p));
+	p.h_va_space = cpu_to_le32(h_vas);
+	p.flags = cpu_to_le32(0);
+	return gsp_phys_rmcall_control(bar0, boot_stage.rmcall_device,
+				       GSP_PHYS_HW_CTRL_DMA_INVALIDATE_TLB,
+				       &p, sizeof(p), 16, NULL, 0, &rpc,
+				       &status, what);
+}
+
+/*
+ * Quiet status-queue drain: consumes pending GSP->host status records without
+ * per-record pr_info spam so periodic 1-10 ms ticks keep the 63-slot queue
+ * drained across inter-TSG GR context switches. Real 0x1006 engine faults are
+ * still observed and logged.
+ */
+static int gsp_phys_status_drain_quiet_locked(void)
+{
+	struct gsp_phys_status_queue sq;
+	struct gsp_phys_rx_record rec;
+	u32 drained = 0;
+	int ret;
+
+	mutex_lock(&gsp_phys_status_walk_lock);
+	gsp_phys_status_queue_init(&sq);
+	ret = gsp_phys_status_queue_link_ex(&sq, &boot_stage.queue, true);
+	if (ret) {
+		mutex_unlock(&gsp_phys_status_walk_lock);
+		return ret;
+	}
+
+	while (drained < GSP_PHYS_STATUS_DRAIN_MAX) {
+		ret = gsp_phys_status_queue_next(&sq, &rec);
+		if (ret == -EAGAIN) {
+			ret = 0;
+			break;
+		}
+		if (ret) {
+			pr_warn_ratelimited("vgsp-verbatim: quiet status drain stopped after %u record(s): %d (readPtr=%u)\n",
+					    drained, ret, sq.read_ptr);
+			break;
+		}
+		if (rec.function == GSP_PHYS_MSG_FUNC_GSP_POST_NOCAT_RECORD) {
+			gsp_phys_nocat_note(&rec);
+		} else if (rec.function == GSP_PHYS_MSG_FUNC_OS_ERROR_LOG) {
+			struct gsp_phys_fault_info fi;
+
+			gsp_phys_fault_observe(&rec, &fi);
+			pr_warn("vgsp-verbatim: async fault 0x1006 except=0x%x runlist=%u chid=%u err=\"%s\"\n",
+				fi.except_type, fi.runlist_id, fi.chid, fi.err);
+		}
+		gsp_phys_rx_record_free(&rec);
+		drained++;
+	}
+	mutex_unlock(&gsp_phys_status_walk_lock);
+	return ret;
+}
+
+bool gsp_phys_hw_verbatim_ready(void)
+{
+	return gsp_phys_gpu_claimed() && boot_stage.rm_init_done &&
+	       !boot_stage.rm_unload_submitted &&
+	       gsp_phys_rmcall_engine_is_gr() &&
+	       boot_stage.rmcall_stage >= 4 && boot_stage.rmcall_token &&
+	       boot_stage.rmcall_gr_promote ==
+			GSP_PHYS_RMCALL_GR_PROMOTE_GOLDEN_USER_LANE &&
+	       gsp_phys_rmcall_vas_shared_value() &&
+	       boot_stage.rmcall_golden_fb_aux &&
+	       boot_stage.rmcall_ctx_prepared &&
+	       boot_stage.rmcall_patch_size &&
+	       boot_stage.pdev != NULL &&
+	       gsp_phys_dma_domain_identity() == 1;
+}
+
+static int gsp_phys_hw_pages_alloc(struct gsp_phys_hw_pt *pt, u32 pages)
+{
+	struct pci_dev *pdev = boot_stage.pdev;
+	size_t bytes;
+
+	if (!pt || !pdev || !pages)
+		return -EINVAL;
+	bytes = (size_t)pages * GSP_PHYS_PAGE_SIZE;
+	pt->va = dma_alloc_coherent(&pdev->dev, bytes, &pt->dma, GFP_KERNEL);
+	if (!pt->va) {
+		pt->dma = 0;
+		return -ENOMEM;
+	}
+	memset(pt->va, 0, bytes);
+	return 0;
+}
+
+static void gsp_phys_hw_pages_free(struct gsp_phys_hw_pt *pt, u32 pages)
+{
+	struct pci_dev *pdev = boot_stage.pdev;
+
+	if (!pt || !pt->va)
+		return;
+	if (pdev && pages)
+		dma_free_coherent(&pdev->dev,
+				  (size_t)pages * GSP_PHYS_PAGE_SIZE,
+				  pt->va, pt->dma);
+	pt->va = NULL;
+	pt->dma = 0;
+}
+
+int gsp_phys_hw_pt_alloc(struct gsp_phys_hw_pt *pt)
+{
+	return gsp_phys_hw_pages_alloc(pt, 1u);
+}
+
+void gsp_phys_hw_pt_free(struct gsp_phys_hw_pt *pt)
+{
+	gsp_phys_hw_pages_free(pt, 1u);
+}
+
+int gsp_phys_hw_vas_create(u32 vas_slot, struct gsp_phys_hw_vas *out)
+{
+	struct gsp_phys_rmcall_vas_params vas_p;
+	struct gsp_phys_rmcall_pdb_params pdb;
+	void __iomem *bar0;
+	u32 rpc = 0, status = 0;
+	u32 h_vas, h_root;
+	int ret;
+
+	if (!out || vas_slot >= GSP_PHYS_HW_VAS_SLOT_MAX)
+		return -EINVAL;
+	memset(out, 0, sizeof(*out));
+
+	if (!gsp_phys_hw_verbatim_ready())
+		return -EAGAIN;
+
+	ret = gsp_phys_hw_pt_alloc(&out->root);
+	if (ret)
+		return ret;
+
+	h_vas = GSP_PHYS_HW_HANDLE_VAS_BASE +
+		vas_slot * GSP_PHYS_HW_HANDLE_VAS_STRIDE;
+	h_root = h_vas + 4u;
+
+	mutex_lock(&gsp_phys_rm_lock);
+	bar0 = gsp_phys_gpu_bar0();
+	if (!bar0 || !gsp_phys_hw_verbatim_ready()) {
+		ret = -EAGAIN;
+		goto err_unlock;
+	}
+
+	ret = gsp_phys_hw_register_pt_locked(bar0, &out->root, h_root,
+					     "verbatim VAS root PDB");
+	if (ret)
+		goto err_unlock;
+	out->h_root_mem = h_root;
+
+	memset(&vas_p, 0, sizeof(vas_p));
+	vas_p.index = cpu_to_le32(GSP_PHYS_RMCALL_VAS_INDEX_GPU_NEW);
+	vas_p.flags = cpu_to_le32(GSP_PHYS_RMCALL_VAS_FLAG_SHARED_MANAGEMENT |
+				  GSP_PHYS_RMCALL_VAS_FLAG_ALLOW_ZERO_ADDRESS);
+	vas_p.va_size = cpu_to_le64(GSP_PHYS_HW_VAS_SIZE_128T);
+	ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
+				    boot_stage.rmcall_device, h_vas,
+				    GSP_PHYS_RMCALL_CLASS_VASPACE, &vas_p,
+				    sizeof(vas_p), false, NULL,
+				    "verbatim FERMI_VASPACE_A", true, &rpc,
+				    &status);
+	if (ret)
+		goto err_free_root;
+	out->h_vas = h_vas;
+
+	memset(&pdb, 0, sizeof(pdb));
+	pdb.phys_address = cpu_to_le64((u64)out->root.dma);
+	pdb.num_entries = cpu_to_le32(GSP_PHYS_RMCALL_PDB_NUM_ENTRIES);
+	pdb.flags = cpu_to_le32(GSP_PHYS_RMCALL_PDB_FLAG_APERTURE_SYSMEM_NONCOH |
+				GSP_PHYS_RMCALL_PDB_FLAG_ALL_CHANNELS);
+	pdb.h_va_space = cpu_to_le32(h_vas);
+	pdb.sub_device_id = cpu_to_le32(GSP_PHYS_RMCALL_PDB_SUBDEVICE_ID);
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_device,
+				      GSP_PHYS_RMCALL_CTRL_DMA_SET_PAGE_DIRECTORY,
+				      &pdb, sizeof(pdb), 16, NULL, 0, &rpc,
+				      &status,
+				      "verbatim DMA_SET_PAGE_DIRECTORY");
+	if (ret)
+		goto err_free_vas;
+
+	out->vas_slot = vas_slot;
+	out->active = true;
+	mutex_unlock(&gsp_phys_rm_lock);
+	pr_info("vgsp-verbatim: host VAS created slot=%u hVas=0x%x rootDma=0x%llx vaSize=0x%llx\n",
+		vas_slot, h_vas, (u64)out->root.dma, GSP_PHYS_HW_VAS_SIZE_128T);
+	return 0;
+
+err_free_vas:
+	gsp_phys_rmcall_free_locked(bar0, boot_stage.rmcall_device,
+				    out->h_vas, "verbatim VAS rollback");
+	out->h_vas = 0;
+err_free_root:
+	gsp_phys_rmcall_free_locked(bar0, boot_stage.rmcall_device,
+				    out->h_root_mem, "verbatim root rollback");
+	out->h_root_mem = 0;
+err_unlock:
+	mutex_unlock(&gsp_phys_rm_lock);
+	gsp_phys_hw_pt_free(&out->root);
+	memset(out, 0, sizeof(*out));
+	return ret;
+}
+
+void gsp_phys_hw_vas_destroy(struct gsp_phys_hw_vas *vas)
+{
+	void __iomem *bar0;
+
+	if (!vas)
+		return;
+	if (!vas->active && !vas->h_vas && !vas->h_root_mem && !vas->root.va)
+		return;
+
+	mutex_lock(&gsp_phys_rm_lock);
+	bar0 = gsp_phys_gpu_bar0();
+	if (bar0 && gsp_phys_boot_rm_ready() && !boot_stage.rm_unload_submitted) {
+		if (vas->h_vas)
+			gsp_phys_rmcall_free_locked(bar0,
+						    boot_stage.rmcall_device,
+						    vas->h_vas,
+						    "verbatim VAS");
+		if (vas->h_root_mem)
+			gsp_phys_rmcall_free_locked(bar0,
+						    boot_stage.rmcall_device,
+						    vas->h_root_mem,
+						    "verbatim VAS root mem");
+		gsp_phys_status_drain_quiet_locked();
+	}
+	mutex_unlock(&gsp_phys_rm_lock);
+
+	gsp_phys_hw_pt_free(&vas->root);
+	memset(vas, 0, sizeof(*vas));
+}
+
+static struct gsp_phys_rmcall_mem_desc
+gsp_phys_hw_sys_mem_desc(const struct gsp_phys_hw_pt *pt, u64 size)
+{
+	struct gsp_phys_rmcall_mem_desc d;
+
+	d.base = cpu_to_le64((u64)pt->dma);
+	d.size = cpu_to_le64(size);
+	d.address_space = cpu_to_le32(GSP_PHYS_RMCALL_ADDR_SYSMEM);
+	d.cache_attrib = cpu_to_le32(GSP_PHYS_RMCALL_CACHE_UNCACHED);
+	return d;
+}
+
+static void gsp_phys_hw_lane_ctx_map(struct gsp_phys_hw_lane *hw,
+				     u64 va, u64 pa, u32 size)
+{
+	u32 pages = DIV_ROUND_UP(size, GSP_PHYS_PAGE_SIZE);
+	u32 i;
+
+	for (i = 0; i < pages; i++) {
+		u64 v = va + (u64)i * GSP_PHYS_PAGE_SIZE;
+		u32 win = (u32)(v >> 21) - hw->ctx_first_win;
+		u32 slot = (u32)((v >> 12) & 0x1ffu);
+
+		if (win >= hw->ctxpt_pages || !hw->ctxpt[win].va)
+			break;
+		put_unaligned_le64(gsp_phys_rmcall_pte_vid(pa +
+					(u64)i * GSP_PHYS_PAGE_SIZE),
+				   (u8 *)hw->ctxpt[win].va + (size_t)slot * 8);
+	}
+}
+
+static void gsp_phys_hw_lane_fill_ptes(struct gsp_phys_hw_lane *hw)
+{
+	u8 *ctl = hw->c[GSP_PHYS_HW_C_CTLPT].va;
+	u32 ring_slot0 = (u32)((hw->va_ring >> 12) & 0x1ffu);
+	u32 ring_pages = hw->ring_pages ? hw->ring_pages : 1u;
+	u32 k;
+
+	for (k = 0; k < ring_pages && ring_slot0 + k < 512u; k++)
+		put_unaligned_le64(
+			gsp_phys_rmcall_pte((u64)hw->c[GSP_PHYS_HW_C_RING].dma +
+					    (u64)k * GSP_PHYS_PAGE_SIZE),
+			ctl + (size_t)(ring_slot0 + k) * 8);
+	put_unaligned_le64(gsp_phys_rmcall_pte((u64)hw->c[GSP_PHYS_HW_C_PB_TAIL].dma),
+			   ctl + ((hw->va_pb_tail >> 12) & 0x1ffu) * 8);
+	put_unaligned_le64(gsp_phys_rmcall_pte((u64)hw->c[GSP_PHYS_HW_C_SEM].dma),
+			   ctl + ((hw->va_sem >> 12) & 0x1ffu) * 8);
+
+	if (hw->ctxpt_pages) {
+		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GR_CTX,
+					 hw->main_pa, hw->main_size);
+		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GOLDEN9_PM,
+					 hw->pm_pa, hw->pm_size);
+		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GR_PATCH,
+					 hw->patch_pa, hw->patch_size);
+		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GOLDEN9_FECS,
+					 boot_stage.rmcall_fecs_pa,
+					 boot_stage.rmcall_fecs_size);
+		/* PRIV written after PM so final VA layout matches V7/S0. */
+		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GOLDEN9_PRIV,
+					 boot_stage.rmcall_priv_pa,
+					 boot_stage.rmcall_priv_size);
+		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GOLDEN9_UNR,
+					 boot_stage.rmcall_unrestricted_pa,
+					 boot_stage.rmcall_unr_size);
+		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GOLDEN9_BUNDLE_CB,
+					 boot_stage.rmcall_bundle_pa,
+					 boot_stage.rmcall_bundle_size);
+		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GOLDEN9_PAGEPOOL,
+					 boot_stage.rmcall_pagepool_pa,
+					 boot_stage.rmcall_pagepool_size);
+		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GOLDEN9_ATTRIBUTE_CB,
+					 boot_stage.rmcall_attr_pa,
+					 boot_stage.rmcall_attr_size);
+		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL,
+					 boot_stage.rmcall_rtv_pa,
+					 boot_stage.rmcall_rtv_size);
+	}
+	dma_wmb();
+}
+
+static int gsp_phys_hw_lane_install_windows_locked(void __iomem *bar0,
+						   struct gsp_phys_hw_lane *hw,
+						   const char *pass)
+{
+	char what[64];
+	u32 i;
+	int ret;
+
+	scnprintf(what, sizeof(what), "verbatim slot%u ctl PDE_2 (%s)",
+		  hw->lane_slot, pass);
+	ret = gsp_phys_hw_pde2_locked(bar0, hw->h_vas,
+				      (u32)(hw->va_ring >> 21),
+				      (u64)hw->c[GSP_PHYS_HW_C_CTLPT].dma,
+				      what);
+	if (ret)
+		return ret;
+	for (i = 0; i < hw->ctxpt_pages; i++) {
+		scnprintf(what, sizeof(what), "verbatim slot%u ctx%u PDE_2 (%s)",
+			  hw->lane_slot, i, pass);
+		ret = gsp_phys_hw_pde2_locked(bar0, hw->h_vas,
+					      hw->ctx_first_win + i,
+					      (u64)hw->ctxpt[i].dma, what);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+static int gsp_phys_hw_lane_promote_locked(void __iomem *bar0,
+					   struct gsp_phys_hw_lane *hw,
+					   struct gsp_phys_rmcall_promote_params *p,
+					   u32 entries, const char *what)
+{
+	u32 rpc = 0, status = 0;
+
+	p->engine_type = cpu_to_le32(GSP_PHYS_RMCALL_ENGINE_GR0);
+	p->h_client = cpu_to_le32(0);
+	p->ch_id = cpu_to_le32(0);
+	p->h_chan_client = cpu_to_le32(boot_stage.rmcall_client);
+	p->h_object = cpu_to_le32(hw->h_channel);
+	p->h_virt_memory = cpu_to_le32(0);
+	p->virt_address = cpu_to_le64(0);
+	p->size = cpu_to_le64(0);
+	p->entry_count = cpu_to_le32(entries);
+	return gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
+				       GSP_PHYS_RMCALL_CTRL_GPU_PROMOTE_CTX,
+				       p, sizeof(*p), 24, NULL, 0, &rpc,
+				       &status, what);
+}
+
+static void gsp_phys_hw_lane_free_chunks(struct gsp_phys_hw_lane *hw)
+{
+	u32 i;
+
+	for (i = 0; i < GSP_PHYS_HW_LANE_C_COUNT; i++) {
+		u32 pages = (i == GSP_PHYS_HW_C_RING && hw->ring_pages) ?
+			    hw->ring_pages : 1u;
+
+		gsp_phys_hw_pages_free(&hw->c[i], pages);
+	}
+	for (i = 0; i < GSP_PHYS_HW_LANE_CTX_PT_MAX; i++)
+		gsp_phys_hw_pt_free(&hw->ctxpt[i]);
+}
+
+static void gsp_phys_hw_lane_destroy_rm_locked(void __iomem *bar0,
+					       struct gsp_phys_hw_lane *hw)
+{
+	u32 i;
+
+	if (!bar0 || !gsp_phys_boot_rm_ready() || boot_stage.rm_unload_submitted)
+		return;
+
+	/* Preempt TSG first so GPU ceases fetching from any mirrored page. */
+	if (hw->h_tsg && hw->ready) {
+		u32 pre[2] = { 1u, 0u }; /* bWait=1, bManualTimeout=0 */
+		u32 rpc = 0, status = 0;
+
+		gsp_phys_rmcall_control(bar0, hw->h_tsg,
+					GSP_PHYS_RMCALL_CTRL_TSG_PREEMPT,
+					pre, sizeof(pre), sizeof(pre), NULL, 0,
+					&rpc, &status,
+					"verbatim TSG PREEMPT bWait=1");
+	}
+
+	/* Free in strict reverse dependency order. */
+	if (hw->h_obj_3d)
+		gsp_phys_rmcall_free_locked(bar0, hw->h_channel, hw->h_obj_3d,
+					    "obj_3d");
+	if (hw->h_obj_compute)
+		gsp_phys_rmcall_free_locked(bar0, hw->h_channel,
+					    hw->h_obj_compute, "obj_compute");
+	if (hw->h_obj_ce)
+		gsp_phys_rmcall_free_locked(bar0, hw->h_channel, hw->h_obj_ce,
+					    "obj_ce");
+	if (hw->h_obj_i2m)
+		gsp_phys_rmcall_free_locked(bar0, hw->h_channel, hw->h_obj_i2m,
+					    "obj_i2m");
+	if (hw->h_obj_2d)
+		gsp_phys_rmcall_free_locked(bar0, hw->h_channel, hw->h_obj_2d,
+					    "obj_2d");
+	if (hw->h_channel)
+		gsp_phys_rmcall_free_locked(bar0, hw->h_tsg, hw->h_channel,
+					    "channel");
+	if (hw->h_ctxshare)
+		gsp_phys_rmcall_free_locked(bar0, hw->h_tsg, hw->h_ctxshare,
+					    "ctxshare");
+	if (hw->h_tsg)
+		gsp_phys_rmcall_free_locked(bar0, boot_stage.rmcall_device,
+					    hw->h_tsg, "tsg");
+	if (hw->h_fb_notif)
+		gsp_phys_rmcall_free_locked(bar0, boot_stage.rmcall_device,
+					    hw->h_fb_notif, "fb_notif");
+	if (hw->h_fb_fault[1])
+		gsp_phys_rmcall_free_locked(bar0, boot_stage.rmcall_device,
+					    hw->h_fb_fault[1], "fb_fault1");
+	if (hw->h_fb_fault[0])
+		gsp_phys_rmcall_free_locked(bar0, boot_stage.rmcall_device,
+					    hw->h_fb_fault[0], "fb_fault0");
+	if (hw->h_fb_patch)
+		gsp_phys_rmcall_free_locked(bar0, boot_stage.rmcall_device,
+					    hw->h_fb_patch, "fb_patch");
+	if (hw->h_fb_pm)
+		gsp_phys_rmcall_free_locked(bar0, boot_stage.rmcall_device,
+					    hw->h_fb_pm, "fb_pm");
+	if (hw->h_fb_main)
+		gsp_phys_rmcall_free_locked(bar0, boot_stage.rmcall_device,
+					    hw->h_fb_main, "fb_main");
+	if (hw->h_fb_inst)
+		gsp_phys_rmcall_free_locked(bar0, boot_stage.rmcall_device,
+					    hw->h_fb_inst, "fb_inst");
+	for (i = 0; i < GSP_PHYS_HW_LANE_C_COUNT; i++) {
+		if (hw->reg_mem[i] && hw->h_mem[i])
+			gsp_phys_rmcall_free_locked(bar0,
+						    boot_stage.rmcall_device,
+						    hw->h_mem[i],
+						    gsp_phys_hw_chunk_names[i]);
+	}
+	gsp_phys_status_drain_quiet_locked();
+}
+
+void gsp_phys_hw_lane_destroy(struct gsp_phys_hw_lane *hw)
+{
+	void __iomem *bar0;
+
+	if (!hw)
+		return;
+	if (!hw->ready && !hw->h_tsg && !hw->h_channel &&
+	    !hw->c[GSP_PHYS_HW_C_CTLPT].va)
+		return;
+
+	mutex_lock(&gsp_phys_rm_lock);
+	bar0 = gsp_phys_gpu_bar0();
+	gsp_phys_hw_lane_unregister(hw);
+	gsp_phys_hw_lane_destroy_rm_locked(bar0, hw);
+	mutex_unlock(&gsp_phys_rm_lock);
+
+	gsp_phys_hw_lane_free_chunks(hw);
+	memset(hw, 0, sizeof(*hw));
+}
+
+int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
+			   struct gsp_phys_hw_lane *out)
+{
+	struct gsp_phys_rmcall_tsg_params tsg;
+	struct gsp_phys_rmcall_fault_buffers_params fbp;
+	struct gsp_phys_rmcall_ctxshare_params cs;
+	struct gsp_phys_rmcall_channel_params ch;
+	struct gsp_phys_rmcall_timeslice_params ts;
+	struct gsp_phys_rmcall_promote_params *p = NULL;
+	void __iomem *bar0;
+	u8 sched[2] = { 1, 0 };
+	u32 bind = GSP_PHYS_RMCALL_ENGINE_GR0;
+	u32 notif_index = GSP_PHYS_RMCALL_NOTIF_INDEX;
+	u32 hb, i, rpc = 0, status = 0, token = 0, aspace;
+	u32 entries, ch_flags, int_flags;
+	u64 first_va, last_va;
+	bool notif_sys = gsp_phys_rmcall_gr_notifier_sys_value() != 0;
+	int ret;
+
+	if (!cfg || !out || cfg->lane_slot >= GSP_PHYS_HW_LANE_SLOT_MAX ||
+	    !cfg->h_vas)
+		return -EINVAL;
+	if (!gsp_phys_hw_verbatim_ready())
+		return -EAGAIN;
+
+	memset(out, 0, sizeof(*out));
+	out->lane_slot = cfg->lane_slot;
+	out->is_ce = false;
+	out->engine_type = GSP_PHYS_RMCALL_ENGINE_GR0;
+	out->h_vas = cfg->h_vas;
+	entries = cfg->gp_fifo_entries ? cfg->gp_fifo_entries : 4096u;
+	if (entries < 8u || entries > 4096u || !is_power_of_2(entries))
+		return -EINVAL;
+	out->gp_fifo_entries = entries;
+	out->ring_pages = DIV_ROUND_UP(entries * 8u, GSP_PHYS_PAGE_SIZE);
+
+	out->va_base = GSP_PHYS_HW_VA_RESERVED_BASE +
+		       (u64)cfg->lane_slot * GSP_PHYS_HW_VA_SLOT_STRIDE;
+	out->va_ring = out->va_base + 0x0ULL;
+	/* Shift flush-tail PB past 8-page (32 KiB) 4096-entry host ring. */
+	out->va_pb_tail = out->va_base + 0x8000ULL;
+	out->va_sem = out->va_base + 0x10000ULL;
+
+	first_va = out->va_base + GSP_PHYS_RMCALL_VA_GR_CTX;
+	last_va = out->va_base + GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL +
+		  boot_stage.rmcall_rtv_size - 1;
+	out->ctx_first_win = (u32)(first_va >> 21);
+	out->ctxpt_pages = (u32)(last_va >> 21) - out->ctx_first_win + 1;
+	if (out->ctxpt_pages > GSP_PHYS_HW_LANE_CTX_PT_MAX ||
+	    last_va >= out->va_base + GSP_PHYS_HW_VA_SLOT_STRIDE) {
+		pr_err("vgsp-verbatim: slot %u ctx layout 0x%llx..0x%llx exceeds slice\n",
+		       cfg->lane_slot, first_va, last_va);
+		return -E2BIG;
+	}
+
+	/* Allocate coherent host chunks outside gsp_phys_rm_lock. */
+	for (i = 0; i < GSP_PHYS_HW_LANE_C_COUNT; i++) {
+		if (i == GSP_PHYS_HW_C_RING) {
+			ret = gsp_phys_hw_pages_alloc(&out->c[i],
+						      out->ring_pages);
+			if (ret && out->ring_pages > 1u) {
+				pr_warn("vgsp-verbatim: slot %u %u-page ring alloc failed; falling back to 512-entry (1-page) ring\n",
+					cfg->lane_slot, out->ring_pages);
+				out->ring_pages = 1u;
+				out->gp_fifo_entries = 512u;
+				ret = gsp_phys_hw_pages_alloc(&out->c[i], 1u);
+			}
+		} else {
+			ret = gsp_phys_hw_pt_alloc(&out->c[i]);
+		}
+		if (ret)
+			goto err_chunks;
+	}
+	for (i = 0; i < out->ctxpt_pages; i++) {
+		ret = gsp_phys_hw_pt_alloc(&out->ctxpt[i]);
+		if (ret)
+			goto err_chunks;
+	}
+	p = kvzalloc(sizeof(*p), GFP_KERNEL);
+	if (!p) {
+		ret = -ENOMEM;
+		goto err_chunks;
+	}
+
+	hb = GSP_PHYS_HW_HANDLE_LANE_BASE +
+	     cfg->lane_slot * GSP_PHYS_HW_HANDLE_LANE_STRIDE;
+
+	mutex_lock(&gsp_phys_rm_lock);
+	bar0 = gsp_phys_gpu_bar0();
+	if (!bar0 || !gsp_phys_hw_verbatim_ready()) {
+		ret = -EAGAIN;
+		goto err_rm;
+	}
+
+	/*
+	 * (1) Register single-page sysmem chunks (skip ctlpt, FBMEM notif, and
+	 * the multi-page GPFIFO ring — fn4 ALLOC_MEMORY rejects multi-page
+	 * chunks with 0x1f and the ring is reached through its VAS PTEs).
+	 */
+	for (i = 0; i < GSP_PHYS_HW_LANE_C_COUNT; i++) {
+		char what[64];
+
+		if (i == GSP_PHYS_HW_C_CTLPT ||
+		    i == GSP_PHYS_HW_C_RING ||
+		    (i == GSP_PHYS_HW_C_NOTIF && !notif_sys))
+			continue;
+		scnprintf(what, sizeof(what), "verbatim slot%u %s",
+			  cfg->lane_slot, gsp_phys_hw_chunk_names[i]);
+		ret = gsp_phys_hw_register_pt_locked(bar0, &out->c[i],
+						     hb + 0x80u + 4u * i,
+						     what);
+		if (ret)
+			goto err_rm;
+		out->h_mem[i] = hb + 0x80u + 4u * i;
+		out->reg_mem[i] = true;
+	}
+
+	/* (2) TSG (GR0) bound to cfg->h_vas */
+	memset(&tsg, 0, sizeof(tsg));
+	tsg.h_va_space = cpu_to_le32(cfg->h_vas);
+	tsg.engine_type = cpu_to_le32(GSP_PHYS_RMCALL_ENGINE_GR0);
+	ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
+				    boot_stage.rmcall_device, hb + 0x04u,
+				    GSP_PHYS_RMCALL_CLASS_TSG, &tsg,
+				    sizeof(tsg), false, NULL,
+				    "verbatim KEPLER_CHANNEL_GROUP_A", true,
+				    &rpc, &status);
+	if (ret)
+		goto err_rm;
+	out->h_tsg = hb + 0x04u;
+
+	/* (3) TSG fault-method buffer pair (2 x 8 KiB FBMEM) */
+	memset(&fbp, 0, sizeof(fbp));
+	for (i = 0; i < 2; i++) {
+		u32 fh = hb + 0x34u + 4u * i;
+		u64 fb = 0;
+
+		ret = gsp_phys_rmcall_alloc_fb_mem(bar0, fh,
+				GSP_PHYS_RMCALL_TSG_FAULT_BUF_SIZE, &fb,
+				"verbatim TSG fault buffer");
+		if (ret)
+			goto err_rm;
+		out->h_fb_fault[i] = fh;
+		fbp.memdesc[i].base = cpu_to_le64(fb);
+		fbp.memdesc[i].size =
+			cpu_to_le64(GSP_PHYS_RMCALL_TSG_FAULT_BUF_SIZE);
+		fbp.memdesc[i].alignment = cpu_to_le64(1);
+		fbp.memdesc[i].address_space =
+			cpu_to_le32(GSP_PHYS_RMCALL_ADDR_FBMEM);
+	}
+	fbp.num_valid_entries = cpu_to_le32(2);
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_control(bar0, out->h_tsg,
+			GSP_PHYS_RMCALL_CTRL_TSG_PROMOTE_FAULT_BUFFERS,
+			&fbp, sizeof(fbp), 16, NULL, 0, &rpc, &status,
+			"verbatim INTERNAL_PROMOTE_FAULT_METHOD_BUFFERS");
+	if (ret)
+		goto err_rm;
+
+	/* (4) ContextShare (SYNC/VEID0) on cfg->h_vas */
+	memset(&cs, 0, sizeof(cs));
+	cs.h_va_space = cpu_to_le32(cfg->h_vas);
+	cs.flags = cpu_to_le32(0);
+	cs.subctx_id = cpu_to_le32(0xffffffffu);
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
+				    out->h_tsg, hb + 0x08u,
+				    GSP_PHYS_RMCALL_CLASS_CTXSHARE, &cs,
+				    sizeof(cs), false, NULL,
+				    "verbatim FERMI_CONTEXT_SHARE_A", true,
+				    &rpc, &status);
+	if (ret)
+		goto err_rm;
+	out->h_ctxshare = hb + 0x08u;
+
+	/* (5) Per-lane FBMEM context buffers (MAIN/PM/PATCH) */
+	out->main_size = boot_stage.rmcall_ctx_size;
+	ret = gsp_phys_rmcall_alloc_fb_mem(bar0, hb + 0x28u, out->main_size,
+					   &out->main_pa, "verbatim MAIN ctx");
+	if (ret)
+		goto err_rm;
+	out->h_fb_main = hb + 0x28u;
+
+	out->pm_size = GSP_PHYS_RMCALL_USER_LANE_PM_RAW_SIZE;
+	ret = gsp_phys_rmcall_alloc_fb_mem(bar0, hb + 0x2cu,
+					   ALIGN(out->pm_size, GSP_PHYS_PAGE_SIZE),
+					   &out->pm_pa, "verbatim PM ctxsw");
+	if (ret)
+		goto err_rm;
+	out->h_fb_pm = hb + 0x2cu;
+
+	out->patch_size = boot_stage.rmcall_patch_size;
+	ret = gsp_phys_rmcall_alloc_fb_mem(bar0, hb + 0x30u, out->patch_size,
+					   &out->patch_pa, "verbatim PATCH");
+	if (ret)
+		goto err_rm;
+	out->h_fb_patch = hb + 0x30u;
+
+	/* (6) Pre-channel ctl & ctx PDE_2 windows + leaf PTEs */
+	ret = gsp_phys_hw_lane_install_windows_locked(bar0, out, "pre-channel");
+	if (ret)
+		goto err_rm;
+	gsp_phys_hw_lane_fill_ptes(out);
+
+	/* (7) Error notifier */
+	if (notif_sys) {
+		out->notif_pa = (u64)out->c[GSP_PHYS_HW_C_NOTIF].dma;
+		aspace = GSP_PHYS_RMCALL_ADDR_SYSMEM;
+	} else {
+		ret = gsp_phys_rmcall_alloc_fb_mem(bar0, hb + 0x24u,
+				GSP_PHYS_RMCALL_NOTIFIER_SIZE, &out->notif_pa,
+				"verbatim error notifier");
+		if (ret)
+			goto err_rm;
+		out->h_fb_notif = hb + 0x24u;
+		aspace = GSP_PHYS_RMCALL_ADDR_FBMEM;
+	}
+
+	/*
+	 * (8) Channel (0xc46f): heap-allocated ChID, always sysmem instance &
+	 * RAMFC so AUTH_LEVEL=USER can be verified directly in host RAM.
+	 */
+	if (cfg->user_auth) {
+		ch_flags = GSP_PHYS_HW_CH_FLAG_DENY_PHYS_CE;
+		int_flags = GSP_PHYS_RMCALL_CHANNEL_INTERNALFLAGS_USER_LANE &
+			    ~0x3u; /* 0x1c = USER */
+	} else {
+		ch_flags = GSP_PHYS_RMCALL_CHANNEL_FLAG_PRIVILEGED;
+		int_flags = GSP_PHYS_RMCALL_CHANNEL_INTERNALFLAGS_USER_LANE;
+	}
+	memset(&ch, 0, sizeof(ch));
+	ch.h_object_error = cpu_to_le32(notif_sys ?
+					out->h_mem[GSP_PHYS_HW_C_NOTIF] :
+					out->h_fb_notif);
+	ch.gp_fifo_offset = cpu_to_le64(out->va_ring);
+	ch.gp_fifo_entries = cpu_to_le32(out->gp_fifo_entries);
+	ch.flags = cpu_to_le32(ch_flags);
+	ch.h_context_share = cpu_to_le32(out->h_ctxshare);
+	ch.h_va_space = cpu_to_le32(0);
+	ch.engine_type = cpu_to_le32(0); /* TSG carries GR0 */
+	ch.internal_flags = cpu_to_le32(int_flags);
+	ch.instance_mem = gsp_phys_hw_sys_mem_desc(&out->c[GSP_PHYS_HW_C_INST],
+						   GSP_PHYS_PAGE_SIZE);
+	ch.ramfc_mem = gsp_phys_hw_sys_mem_desc(&out->c[GSP_PHYS_HW_C_RAMFC],
+						0x200);
+	ch.userd_mem = gsp_phys_hw_sys_mem_desc(&out->c[GSP_PHYS_HW_C_USERD],
+						GSP_PHYS_PAGE_SIZE);
+	ch.h_userd_memory[0] = cpu_to_le32(out->h_mem[GSP_PHYS_HW_C_USERD]);
+	ch.mthdbuf_mem = gsp_phys_hw_sys_mem_desc(&out->c[GSP_PHYS_HW_C_MTHDBUF],
+						  GSP_PHYS_PAGE_SIZE);
+	ch.error_notifier_mem.base = cpu_to_le64(out->notif_pa);
+	ch.error_notifier_mem.size = cpu_to_le64(GSP_PHYS_RMCALL_NOTIFIER_SIZE);
+	ch.error_notifier_mem.address_space = cpu_to_le32(aspace);
+	ch.error_notifier_mem.cache_attrib =
+		cpu_to_le32(GSP_PHYS_RMCALL_CACHE_UNCACHED);
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client, out->h_tsg,
+				    hb + 0x0cu, GSP_PHYS_RMCALL_CLASS_CHANNEL,
+				    &ch, sizeof(ch), false, NULL,
+				    "verbatim TURING_CHANNEL_GPFIFO_A", true,
+				    &rpc, &status);
+	if (ret)
+		goto err_rm;
+	out->h_channel = hb + 0x0cu;
+
+	/* (9) 3-entry PA-only promote of fresh MAIN/PM/PATCH */
+	gsp_phys_rmcall_promote_entry_fill(p, 0,
+		GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_MAIN, out->main_pa, 0,
+		out->main_size, GSP_PHYS_RMCALL_GR_CTX_PHYS_ATTR_FB, 1, 1);
+	gsp_phys_rmcall_promote_entry_fill(p, 1,
+		GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PM, out->pm_pa, 0,
+		out->pm_size, GSP_PHYS_RMCALL_GR_CTX_PHYS_ATTR_FB, 1, 1);
+	gsp_phys_rmcall_promote_entry_fill(p, 2,
+		GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PATCH, out->patch_pa, 0,
+		out->patch_size, GSP_PHYS_RMCALL_GR_CTX_PHYS_ATTR_FB, 1, 1);
+	ret = gsp_phys_hw_lane_promote_locked(bar0, out, p, 3,
+					      "verbatim PROMOTE_CTX 3-entry");
+	if (ret)
+		goto err_rm;
+
+	/* (10)+(11) R1 VA-only booking + F2 mapped MAIN promote (ladder order) */
+	for (i = 0; i < 2; i++) {
+		bool do_r1 = (i == 0) == !!gsp_phys_rmcall_gr_r1_first_value();
+
+		memset(p, 0, sizeof(*p));
+		if (do_r1) {
+			static const struct {
+				u16 id;
+				u64 va;
+			} e[] = {
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_ATTRIBUTE_CB,
+				  GSP_PHYS_RMCALL_VA_GOLDEN9_ATTRIBUTE_CB },
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_UNR_PRIV_MAP,
+				  GSP_PHYS_RMCALL_VA_GOLDEN9_UNR },
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_FECS_EVENT,
+				  GSP_PHYS_RMCALL_VA_GOLDEN9_FECS },
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PRIV_MAP,
+				  GSP_PHYS_RMCALL_VA_GOLDEN9_PRIV },
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PAGEPOOL,
+				  GSP_PHYS_RMCALL_VA_GOLDEN9_PAGEPOOL },
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_RTV_CB_GLOBAL,
+				  GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL },
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_MAIN,
+				  GSP_PHYS_RMCALL_VA_GR_CTX },
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_BUNDLE_CB,
+				  GSP_PHYS_RMCALL_VA_GOLDEN9_BUNDLE_CB },
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PM,
+				  GSP_PHYS_RMCALL_VA_GOLDEN9_PM },
+				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PATCH,
+				  GSP_PHYS_RMCALL_VA_GR_PATCH },
+			};
+			u32 k;
+
+			for (k = 0; k < ARRAY_SIZE(e); k++)
+				gsp_phys_rmcall_promote_entry_fill(p, k, e[k].id,
+					0, out->va_base + e[k].va, 0, 0, 0, 0);
+			ret = gsp_phys_hw_lane_promote_locked(bar0, out, p,
+					ARRAY_SIZE(e),
+					"verbatim PROMOTE_CTX R1");
+		} else {
+			gsp_phys_rmcall_promote_entry_fill(p, 0,
+				GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_MAIN,
+				out->main_pa,
+				out->va_base + GSP_PHYS_RMCALL_VA_GR_CTX,
+				out->main_size,
+				GSP_PHYS_RMCALL_GR_CTX_PHYS_ATTR_FB, 1, 0);
+			ret = gsp_phys_hw_lane_promote_locked(bar0, out, p, 1,
+					"verbatim PROMOTE_CTX F2");
+		}
+		if (ret)
+			goto err_rm;
+	}
+
+	/* (12) Child engine class objects on h_channel */
+	if (cfg->child_mask & GSP_PHYS_HW_CHILD_COMPUTE) {
+		rpc = 0;
+		status = 0;
+		ret = gsp_phys_rmcall_alloc_gr_object_class(bar0,
+				GSP_PHYS_RMCALL_CLASS_COMPUTE, hb + 0x10u,
+				out->h_channel, "verbatim TURING_COMPUTE_A",
+				&rpc, &status);
+		if (ret)
+			goto err_rm;
+		out->h_obj_compute = hb + 0x10u;
+	}
+	if (cfg->child_mask & GSP_PHYS_HW_CHILD_GR3D) {
+		rpc = 0;
+		status = 0;
+		ret = gsp_phys_rmcall_alloc_gr_object_class(bar0,
+				GSP_PHYS_RMCALL_CLASS_GR_3D, hb + 0x14u,
+				out->h_channel, "verbatim TURING_A", &rpc,
+				&status);
+		if (ret)
+			goto err_rm;
+		out->h_obj_3d = hb + 0x14u;
+	}
+	if (cfg->child_mask & GSP_PHYS_HW_CHILD_2D) {
+		rpc = 0;
+		status = 0;
+		ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
+					    out->h_channel, hb + 0x18u,
+					    GSP_PHYS_HW_CLASS_2D, NULL, 0,
+					    false, NULL,
+					    "verbatim FERMI_TWOD_A", true,
+					    &rpc, &status);
+		if (ret)
+			goto err_rm;
+		out->h_obj_2d = hb + 0x18u;
+	}
+	if (cfg->child_mask & GSP_PHYS_HW_CHILD_I2M) {
+		rpc = 0;
+		status = 0;
+		ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
+					    out->h_channel, hb + 0x20u,
+					    GSP_PHYS_HW_CLASS_I2M, NULL, 0,
+					    false, NULL,
+					    "verbatim KEPLER_INLINE_TO_MEMORY_B",
+					    true, &rpc, &status);
+		if (ret)
+			goto err_rm;
+		out->h_obj_i2m = hb + 0x20u;
+	}
+	if ((cfg->child_mask & GSP_PHYS_HW_CHILD_CE) &&
+	    gsp_phys_verbatim_ce_engine != 0) {
+		struct gsp_phys_hw_ce_alloc_params ce_p;
+		u32 ce_eng = (gsp_phys_verbatim_ce_engine != 9u) ?
+			     gsp_phys_verbatim_ce_engine :
+			     (cfg->ce_engine_type ? cfg->ce_engine_type : 9u);
+
+		ce_p.version = cpu_to_le32(1u);
+		ce_p.engine_type = cpu_to_le32(ce_eng);
+		rpc = 0;
+		status = 0;
+		ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
+					    out->h_channel, hb + 0x1cu,
+					    GSP_PHYS_RMCALL_CLASS_CE, &ce_p,
+					    sizeof(ce_p), false, NULL,
+					    "verbatim TURING_DMA_COPY_A", true,
+					    &rpc, &status);
+		if (ret && ce_eng == 9u && gsp_phys_verbatim_ce_engine == 9u) {
+			pr_warn("vgsp-verbatim: 0xc5b5 COPY0(9) rejected (ret=%d status=0x%x); falling back once to COPY1(10)\n",
+				ret, status);
+			ce_p.engine_type = cpu_to_le32(10u);
+			rpc = 0;
+			status = 0;
+			ret = gsp_phys_rmcall_alloc(bar0,
+					boot_stage.rmcall_client,
+					out->h_channel, hb + 0x1cu,
+					GSP_PHYS_RMCALL_CLASS_CE, &ce_p,
+					sizeof(ce_p), false, NULL,
+					"verbatim TURING_DMA_COPY_A (COPY1)",
+					true, &rpc, &status);
+		}
+		if (ret)
+			goto err_rm;
+		out->h_obj_ce = hb + 0x1cu;
+	}
+
+	/* (13) Post-construct PDE_2 re-install + leaf PTE refill */
+	ret = gsp_phys_hw_lane_install_windows_locked(bar0, out,
+						      "post-construct");
+	if (ret)
+		goto err_rm;
+	gsp_phys_hw_lane_fill_ptes(out);
+
+	/* (14) BIND(GR0) -> GPFIFO_SCHEDULE -> TSG_GPFIFO_SCHEDULE -> TIMESLICE (NO CILP!) */
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_control(bar0, out->h_channel,
+				      GSP_PHYS_RMCALL_CTRL_BIND_CHANNEL, &bind,
+				      sizeof(bind), 16, NULL, 0, &rpc, &status,
+				      "verbatim BIND_CHANNEL GR0");
+	if (ret)
+		goto err_rm;
+
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_control(bar0, out->h_channel,
+				      GSP_PHYS_RMCALL_CTRL_GPFIFO_SCHEDULE,
+				      sched, sizeof(sched), 16, NULL, 0, &rpc,
+				      &status, "verbatim GPFIFO_SCHEDULE");
+	if (ret)
+		goto err_rm;
+
+	rpc = 0;
+	status = 0;
+	gsp_phys_rmcall_control(bar0, out->h_tsg,
+				GSP_PHYS_RMCALL_CTRL_TSG_GPFIFO_SCHEDULE,
+				sched, sizeof(sched), 16, NULL, 0, &rpc,
+				&status, "verbatim TSG_GPFIFO_SCHEDULE");
+
+	memset(&ts, 0, sizeof(ts));
+	ts.timeslice = cpu_to_le32(GSP_PHYS_RMCALL_LANE_TIMESLICE);
+	rpc = 0;
+	status = 0;
+	gsp_phys_rmcall_control(bar0, out->h_tsg,
+				GSP_PHYS_RMCALL_CTRL_SET_TIMESLICE, &ts,
+				sizeof(ts), 16, NULL, 0, &rpc, &status,
+				"verbatim SET_TIMESLICE");
+
+	/* (15) Work-submit token */
+	rpc = 0;
+	status = 0;
+	gsp_phys_rmcall_control(bar0, out->h_channel,
+			GSP_PHYS_RMCALL_CTRL_SET_WORK_SUBMIT_TOKEN_NOTIF_INDEX,
+			&notif_index, sizeof(notif_index), 16, NULL, 0, &rpc,
+			&status, "verbatim SET_WORK_SUBMIT_TOKEN_NOTIF_INDEX");
+
+	token = 0;
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_control(bar0, out->h_channel,
+				      GSP_PHYS_RMCALL_CTRL_GET_WORK_SUBMIT_TOKEN,
+				      &token, sizeof(token), 28, &token,
+				      sizeof(token), &rpc, &status,
+				      "verbatim GET_WORK_SUBMIT_TOKEN");
+	if (ret && token)
+		ret = 0;
+	if (!ret && !token)
+		ret = -EIO;
+	if (ret)
+		goto err_rm;
+	out->token = token;
+
+	/* (16) Verify AUTH_LEVEL=USER in sysmem instance block */
+	dma_rmb();
+	{
+		const u8 *inst = out->c[GSP_PHYS_HW_C_INST].va;
+		u32 inst_cfg = get_unaligned_le32(inst + 0xf4);
+		u32 inst_hce = get_unaligned_le32(inst + 0xe4);
+		u32 inst_tgt = get_unaligned_le32(inst + 0xac);
+
+		if (cfg->user_auth &&
+		    ((inst_cfg & BIT(8)) || (inst_hce & BIT(5)))) {
+			pr_err("vgsp-verbatim: REFUSING slot=%u hChan=0x%x: expected AUTH_LEVEL=USER but config=0x%08x hce=0x%08x\n",
+			       cfg->lane_slot, out->h_channel, inst_cfg,
+			       inst_hce);
+			ret = -EPERM;
+			goto err_rm;
+		}
+		pr_info("vgsp-verbatim: host lane READY slot=%u hVas=0x%x hTsg=0x%x hChan=0x%x token=0x%x (rl=%u ch=%u) entries=%u objs=2d:%x/ce:%x/i2m:%x/3d:%x/c:%x inst(cfg=0x%08x hce=0x%08x tgt=0x%08x AUTH=%s)\n",
+			cfg->lane_slot, out->h_vas, out->h_tsg, out->h_channel,
+			out->token, (out->token >> 16) & 0x7fu,
+			out->token & 0xfffu, out->gp_fifo_entries,
+			out->h_obj_2d, out->h_obj_ce, out->h_obj_i2m,
+			out->h_obj_3d, out->h_obj_compute,
+			inst_cfg, inst_hce, inst_tgt,
+			(inst_cfg & BIT(8)) ? "PRIVILEGED" : "USER");
+	}
+
+	gsp_phys_hw_lane_register(out);
+	out->ready = true;
+	gsp_phys_status_drain_quiet_locked();
+	mutex_unlock(&gsp_phys_rm_lock);
+	kvfree(p);
+	return 0;
+
+err_rm:
+	gsp_phys_hw_lane_destroy_rm_locked(bar0, out);
+	mutex_unlock(&gsp_phys_rm_lock);
+	kvfree(p);
+err_chunks:
+	gsp_phys_hw_lane_free_chunks(out);
+	memset(out, 0, sizeof(*out));
+	return ret;
+}
+
+int gsp_phys_hw_vas_commit_ptes(u32 h_vas, struct gsp_phys_hw_pde2_op *ops,
+				u32 n_ops, bool tlb_inval)
+{
+	void __iomem *bar0;
+	u32 i;
+	int ret = 0;
+
+	if (!h_vas || (n_ops && !ops))
+		return -EINVAL;
+
+	mutex_lock(&gsp_phys_rm_lock);
+	bar0 = gsp_phys_gpu_bar0();
+	if (!bar0 || !gsp_phys_boot_rm_ready() || boot_stage.rm_unload_submitted) {
+		mutex_unlock(&gsp_phys_rm_lock);
+		return -EAGAIN;
+	}
+
+	for (i = 0; i < n_ops; i++) {
+		char what[48];
+
+		ops[i].done = false;
+		scnprintf(what, sizeof(what), "verbatim PDE_2 win=%u",
+			  ops[i].pde_index);
+		ret = gsp_phys_hw_pde2_locked(bar0, h_vas, ops[i].pde_index,
+					      (u64)ops[i].pt_dma, what);
+		if (ret) {
+			pr_err("vgsp-verbatim: DMA_UPDATE_PDE_2 failed hVas=0x%x pdeIndex=%u ret=%d\n",
+			       h_vas, ops[i].pde_index, ret);
+			break;
+		}
+		/* Populate leaf PTEs strictly AFTER DMA_UPDATE_PDE_2 returns. */
+		if (ops[i].pt_va && ops[i].leaf_ptes)
+			memcpy(ops[i].pt_va, ops[i].leaf_ptes,
+			       GSP_PHYS_PAGE_SIZE);
+		ops[i].done = true;
+	}
+	dma_wmb();
+
+	if (!ret && tlb_inval) {
+		ret = gsp_phys_hw_inval_tlb_locked(bar0, h_vas,
+						   "verbatim DMA_INVALIDATE_TLB");
+		if (ret)
+			pr_err("vgsp-verbatim: DMA_INVALIDATE_TLB failed hVas=0x%x ret=%d\n",
+			       h_vas, ret);
+	}
+	mutex_unlock(&gsp_phys_rm_lock);
+	return ret;
+}
+
+int gsp_phys_hw_tlb_invalidate(u32 h_vas)
+{
+	void __iomem *bar0;
+	int ret;
+
+	if (!h_vas)
+		return -EINVAL;
+
+	mutex_lock(&gsp_phys_rm_lock);
+	bar0 = gsp_phys_gpu_bar0();
+	if (!bar0 || !gsp_phys_boot_rm_ready() || boot_stage.rm_unload_submitted) {
+		mutex_unlock(&gsp_phys_rm_lock);
+		return -EAGAIN;
+	}
+	ret = gsp_phys_hw_inval_tlb_locked(bar0, h_vas,
+					   "verbatim DMA_INVALIDATE_TLB");
+	mutex_unlock(&gsp_phys_rm_lock);
+	return ret;
+}
+
+/*
+ * A CE verbatim lane runs on its own TSG, concurrently with the GR lane.
+ * MEM_OP_D L2_FLUSH_DIRTY is an invalidate of the shared GPU L2: issuing it
+ * from the CE lane while GR0 still has in-flight render writes to the same
+ * cache discards those writes, so the guest reads an all-zero frame with no
+ * fault anywhere. Keep the destructive flush off CE lanes by default; the
+ * MEM_OP_C SYS_MEMBAR (a barrier, not an invalidate) is retained for CPU and
+ * CE visibility, and a CE copy's read of a surface only needs the GR work it
+ * is ordered against to be complete, which the WFI guarantees.
+ */
+static unsigned gsp_phys_verb_ce_l2flush = 0u;
+module_param_named(gsp_phys_verb_ce_l2flush, gsp_phys_verb_ce_l2flush,
+		   uint, 0644);
+MODULE_PARM_DESC(gsp_phys_verb_ce_l2flush,
+	"Emit MEM_OP_D L2_FLUSH_DIRTY in a CE verbatim lane's flush tail (default 0; an L2 invalidate from a second TSG can discard the GR lane's in-flight writes)");
+
+int gsp_phys_hw_ring_submit(struct gsp_phys_hw_lane *hw,
+			    const struct gsp_phys_gp_entry *entries, u32 count,
+			    u32 *host_put_io, u32 tail_seq, bool append_tail)
+{
+	void __iomem *bar0;
+	u8 *ring, *userd, *pb_base;
+	u32 *p;
+	u32 mask, put, slot, half_off, i, tail_e0, tail_e1, new_put;
+	u32 total = count + (append_tail ? 1u : 0u);
+	u64 tail_va;
+
+	if (!hw || !hw->ready || !hw->token || !entries || !count ||
+	    !host_put_io || hw->gp_fifo_entries < 8u ||
+	    !is_power_of_2(hw->gp_fifo_entries) ||
+	    total >= hw->gp_fifo_entries)
+		return -EINVAL;
+
+	bar0 = gsp_phys_gpu_bar0();
+	if (!bar0 || !gsp_phys_boot_rm_ready() || boot_stage.rm_unload_submitted)
+		return -EAGAIN;
+
+	ring = hw->c[GSP_PHYS_HW_C_RING].va;
+	pb_base = hw->c[GSP_PHYS_HW_C_PB_TAIL].va;
+	userd = hw->c[GSP_PHYS_HW_C_USERD].va;
+	if (!ring || !pb_base || !userd)
+		return -EINVAL;
+
+	mask = hw->gp_fifo_entries - 1u;
+	put = *host_put_io & mask;
+
+	/* Copy all 64 bits of each guest GPFIFO entry 1:1 verbatim. */
+	for (i = 0; i < count; i++) {
+		slot = (put + i) & mask;
+		put_unaligned_le32(entries[i].e0, ring + (size_t)slot * 8);
+		put_unaligned_le32(entries[i].e1, ring + (size_t)slot * 8 + 4);
+	}
+
+	if (append_tail) {
+		/*
+		 * Pure-PBDMA unprivileged flush tail (18 dwords, 0 subchannels
+		 * touched): WFI(SCOPE_ALL) -> L2_FLUSH_DIRTY -> SYS_MEMBAR ->
+		 * SEM_EXECUTE RELEASE with RELEASE_WFI_EN. Ping-pong between
+		 * +0x000 and +0x800 of VA_PB_TAIL. Only appended at a
+		 * guest-committed GP_PUT boundary so an open multi-entry guest
+		 * method packet (e.g. inline data spanning GPFIFO entries) can
+		 * never swallow our tail dwords as payload.
+		 */
+		half_off = (tail_seq & 1u) ? 0x800u : 0x0u;
+		p = (u32 *)(pb_base + half_off);
+		tail_va = hw->va_pb_tail + half_off;
+
+		p[0]  = 0x2001001eu; /* INC_METHOD(1) subch=0 mthd=0x0078 (WFI) */
+		p[1]  = 0x00000001u; /* WFI_SCOPE_ALL (waits for GR + GRCE/CE) */
+		p[2]  = 0x2004000au; /* INC_METHOD(4) subch=0 mthd=0x0028 (MEM_OP_A..D) */
+		p[3]  = 0x00000000u; /* MEM_OP_A */
+		p[4]  = 0x00000000u; /* MEM_OP_B */
+		p[5]  = 0x00000000u; /* MEM_OP_C */
+		/*
+		 * The suppressed flush must still be a DEFINED MEM_OP_D
+		 * operation. Operation 0 is not in the class interface, and
+		 * the PBDMA latches NV_PPBDMA_INTR_0_METHOD (intr 00200000,
+		 * Xid 32 "Channel ID N intr 00200000") when it decodes it -
+		 * the CE lane's first batch after the flush was disabled
+		 * faulted on this word while the batch's own SEM_RELEASE
+		 * still completed. Emit a redundant SYS_MEMBAR (op 5, the
+		 * same benign barrier the next group uses) instead: valid,
+		 * non-invalidating, and it keeps the 18-dword tail layout
+		 * and every other lane's bytes unchanged.
+		 */
+		p[6]  = (hw->is_ce && !READ_ONCE(gsp_phys_verb_ce_l2flush)) ?
+			(0x05u << 27) : /* MEM_OP_D: SYS_MEMBAR (no L2 invalidate) */
+			(0x10u << 27); /* MEM_OP_D: L2_FLUSH_DIRTY */
+		p[7]  = 0x2004000au; /* INC_METHOD(4) subch=0 mthd=0x0028 (MEM_OP_A..D) */
+		p[8]  = 0x00000000u; /* MEM_OP_A */
+		p[9]  = 0x00000000u; /* MEM_OP_B */
+		p[10] = 0x00000000u; /* MEM_OP_C: SYS_MEMBAR */
+		p[11] = 0x05u << 27; /* MEM_OP_D: OPERATION_MEMBAR */
+		p[12] = 0x20050017u; /* INC_METHOD(5) subch=0 mthd=0x005c (SEM_ADDR_LO..EXECUTE) */
+		p[13] = (u32)(hw->va_sem & ~3ULL);
+		p[14] = (u32)((hw->va_sem >> 32) & 0xffu);
+		p[15] = tail_seq;
+		p[16] = 0x00000000u;
+		p[17] = 0x00100001u; /* OPERATION_RELEASE(1) | RELEASE_WFI_EN(1<<20) */
+
+		/* Append tail GPFIFO entry (LEVEL=MAIN, SYNC=0, length=18 dwords). */
+		slot = (put + count) & mask;
+		tail_e0 = (u32)(tail_va & ~3ULL);
+		tail_e1 = (u32)((tail_va >> 32) & 0xffULL) | (18u << 10);
+		put_unaligned_le32(tail_e0, ring + (size_t)slot * 8);
+		put_unaligned_le32(tail_e1, ring + (size_t)slot * 8 + 4);
+	}
+
+	dma_wmb();
+	new_put = (put + total) & mask;
+	put_unaligned_le32(new_put, userd + GSP_PHYS_RMCALL_USERD_GPPUT_OFF);
+	wmb();
+	writel(gsp_phys_hw_doorbell_val(hw->token),
+	       bar0 + GSP_PHYS_RMCALL_DOORBELL_OFF);
+
+	*host_put_io = new_put;
+	return 0;
+}
+
+void gsp_phys_status_drain_tick(void)
+{
+	if (!gsp_phys_boot_rm_ready() || boot_stage.rm_unload_submitted)
+		return;
+	if (!mutex_trylock(&gsp_phys_rm_lock))
+		return;
+	if (gsp_phys_boot_rm_ready() && !boot_stage.rm_unload_submitted)
+		gsp_phys_status_drain_quiet_locked();
+	mutex_unlock(&gsp_phys_rm_lock);
+}
+
+void gsp_phys_hw_lane_fault_diag(struct gsp_phys_hw_lane *hw,
+				 struct gsp_phys_fault_info *fi)
+{
+	void __iomem *bar0;
+	struct gsp_phys_pb_dec d;
+
+	if (fi)
+		memset(fi, 0, sizeof(*fi));
+
+	mutex_lock(&gsp_phys_rm_lock);
+	bar0 = gsp_phys_gpu_bar0();
+	if (bar0 && gsp_phys_boot_rm_ready() && !boot_stage.rm_unload_submitted) {
+		gsp_phys_gr_pb_dec_read(bar0, &d);
+		pr_warn("vgsp-verbatim: fault diag type=%s eng=%u slot=%u token=0x%x: PBDMA0 chan=%08x (valid=%u chid=%u) st=%08x gp=%u/%u fetch=0x%llx len=%u get=0x%llx put=0x%llx hdr=%08x m0=%08x | FECS cur=%08x new=%08x fe0=%08x | PGRAPH st=%08x intr=%08x\n",
+			(hw && hw->is_ce) ? "CE" : "GR",
+			hw ? hw->engine_type : 0u,
+			hw ? hw->lane_slot : 0u, hw ? hw->token : 0u,
+			d.chan, !!(d.chan & GSP_PHYS_PBDMA_CHAN_VALID),
+			d.chan & 0xfffu, d.status, d.gp_get, d.gp_put,
+			(unsigned long long)d.fetch, d.len,
+			(unsigned long long)d.get, (unsigned long long)d.put,
+			d.hdr, d.m0,
+			ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_CURRENT_CTX),
+			ioread32(bar0 + GSP_PHYS_PGRAPH_FECS_NEW_CTX),
+			gsp_phys_gr_fecs_fe0(bar0),
+			ioread32(bar0 + 0x00400700u),
+			ioread32(bar0 + 0x00400100u));
+		if (hw && hw->is_ce)
+			gsp_phys_ce_method_fault_dump(hw->token & 0xfffu, hw,
+						      "diag");
+		if (fi)
+			gsp_phys_status_drain_fault(fi, NULL);
+		else
+			gsp_phys_status_drain_quiet_locked();
+	}
+	mutex_unlock(&gsp_phys_rm_lock);
+}
+
+/*
+ * GRWD: the FE's latched semaphore op. The PBDMA watchdog sees the batch
+ * parked with the flush tail fetched but not retired; these registers name
+ * the acquire (if any) the engine is actually waiting on, which the plain
+ * PBDMA fault dump cannot show. Read-only, lock-serialized with the RM.
+ */
+void gsp_phys_hw_fe_sem_read(u32 *addr_hi, u32 *addr_lo, u32 *payload,
+			     u32 *opword)
+{
+	void __iomem *bar0;
+
+	if (addr_hi)
+		*addr_hi = 0;
+	if (addr_lo)
+		*addr_lo = 0;
+	if (payload)
+		*payload = 0;
+	if (opword)
+		*opword = 0;
+
+	mutex_lock(&gsp_phys_rm_lock);
+	bar0 = gsp_phys_gpu_bar0();
+	if (bar0 && gsp_phys_boot_rm_ready() && !boot_stage.rm_unload_submitted) {
+		if (addr_hi)
+			*addr_hi = ioread32(bar0 + 0x0040413cu);
+		if (addr_lo)
+			*addr_lo = ioread32(bar0 + 0x00404140u);
+		if (payload)
+			*payload = ioread32(bar0 + 0x00404144u);
+		if (opword)
+			*opword = ioread32(bar0 + 0x00404148u);
+	}
+	mutex_unlock(&gsp_phys_rm_lock);
+}
+
+/*
+ * M1b USER-privilege async-CE host lane builder: reuses an existing host
+ * FERMI_VASPACE_A handle (sharing the 128 TiB mirrored VAS 1:1 with GR0) and
+ * allocates only the minimal CE control window (1 ctlpt PDE_2 for ring/tail/sem)
+ * + TSG + USER channel (DENY_PHYSICAL_MODE_CE, internalFlags=0x1c) + child
+ * 0xc5b5 (TURING_DMA_COPY_A) + BIND + GPFIFO_SCHEDULE + TSG_GPFIFO_SCHEDULE +
+ * work-submit token. Zero GR context buffers, zero PROMOTE_CTX, zero fault
+ * method buffers, zero ContextShare.
+ */
+int gsp_phys_hw_ce_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
+			      struct gsp_phys_hw_lane *out)
+{
+	struct gsp_phys_rmcall_tsg_params tsg;
+	struct gsp_phys_rmcall_channel_params ch;
+	struct gsp_phys_hw_ce_alloc_params ce_p;
+	struct gsp_phys_rmcall_timeslice_params ts;
+	void __iomem *bar0;
+	u8 sched[2] = { 1, 0 };
+	u32 bind;
+	u32 notif_index = GSP_PHYS_RMCALL_NOTIF_INDEX;
+	u32 hb, i, rpc = 0, status = 0, token = 0, aspace;
+	u32 entries, ch_flags, int_flags;
+	bool notif_sys = gsp_phys_rmcall_gr_notifier_sys_value() != 0;
+	int ret;
+
+	if (!cfg || !out || cfg->lane_slot >= GSP_PHYS_HW_CE_SLOT_MAX ||
+	    !cfg->h_vas || cfg->ce_engine_type < GSP_PHYS_RMCALL_ENGINE_COPY0 ||
+	    cfg->ce_engine_type > 13u)
+		return -EINVAL;
+	if (!gsp_phys_hw_verbatim_ready())
+		return -EAGAIN;
+
+	memset(out, 0, sizeof(*out));
+	out->lane_slot = cfg->lane_slot;
+	out->is_ce = true;
+	out->engine_type = cfg->ce_engine_type;
+	out->h_vas = cfg->h_vas;
+	entries = cfg->gp_fifo_entries ? cfg->gp_fifo_entries : 4096u;
+	if (entries < 8u || entries > 4096u || !is_power_of_2(entries))
+		return -EINVAL;
+	out->gp_fifo_entries = entries;
+	out->ring_pages = DIV_ROUND_UP(entries * 8u, GSP_PHYS_PAGE_SIZE);
+
+	out->va_base = GSP_PHYS_HW_VA_CE_BASE +
+		       (u64)cfg->lane_slot * GSP_PHYS_HW_VA_CE_SLOT_STRIDE;
+	out->va_ring = out->va_base + 0x0ULL;
+	out->va_pb_tail = out->va_base + 0x8000ULL;
+	out->va_sem = out->va_base + 0x10000ULL;
+	out->ctxpt_pages = 0;
+
+	/* Allocate coherent sysmem chunks outside gsp_phys_rm_lock. */
+	for (i = 0; i < GSP_PHYS_HW_LANE_C_COUNT; i++) {
+		if (i == GSP_PHYS_HW_C_RING) {
+			ret = gsp_phys_hw_pages_alloc(&out->c[i],
+						      out->ring_pages);
+			if (ret && out->ring_pages > 1u) {
+				pr_warn("vgsp-verbatim: CE slot %u %u-page ring alloc failed; falling back to 512-entry (1-page) ring\n",
+					cfg->lane_slot, out->ring_pages);
+				out->ring_pages = 1u;
+				out->gp_fifo_entries = 512u;
+				ret = gsp_phys_hw_pages_alloc(&out->c[i], 1u);
+			}
+		} else {
+			ret = gsp_phys_hw_pt_alloc(&out->c[i]);
+		}
+		if (ret)
+			goto err_chunks;
+	}
+
+	hb = GSP_PHYS_HW_HANDLE_CE_BASE +
+	     cfg->lane_slot * GSP_PHYS_HW_HANDLE_LANE_STRIDE;
+	bind = cfg->ce_engine_type;
+
+	mutex_lock(&gsp_phys_rm_lock);
+	bar0 = gsp_phys_gpu_bar0();
+	if (!bar0 || !gsp_phys_hw_verbatim_ready()) {
+		ret = -EAGAIN;
+		goto err_rm;
+	}
+
+	/*
+	 * (1) Register single-page sysmem chunks (skip ctlpt, FBMEM notif, and
+	 * the multi-page GPFIFO ring — fn4 ALLOC_MEMORY rejects multi-page
+	 * chunks with 0x1f and the ring is reached through its VAS PTEs).
+	 */
+	for (i = 0; i < GSP_PHYS_HW_LANE_C_COUNT; i++) {
+		char what[64];
+
+		if (i == GSP_PHYS_HW_C_CTLPT ||
+		    i == GSP_PHYS_HW_C_RING ||
+		    (i == GSP_PHYS_HW_C_NOTIF && !notif_sys))
+			continue;
+		scnprintf(what, sizeof(what), "verbatim CE slot%u %s",
+			  cfg->lane_slot, gsp_phys_hw_chunk_names[i]);
+		ret = gsp_phys_hw_register_pt_locked(bar0, &out->c[i],
+						     hb + 0x80u + 4u * i,
+						     what);
+		if (ret)
+			goto err_rm;
+		out->h_mem[i] = hb + 0x80u + 4u * i;
+		out->reg_mem[i] = true;
+	}
+
+	/* (2) CE TSG on the shared host VAS (engineType = COPY2/COPY3/etc). */
+	memset(&tsg, 0, sizeof(tsg));
+	tsg.h_va_space = cpu_to_le32(cfg->h_vas);
+	tsg.engine_type = cpu_to_le32(cfg->ce_engine_type);
+	ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
+				    boot_stage.rmcall_device, hb + 0x04u,
+				    GSP_PHYS_RMCALL_CLASS_TSG, &tsg,
+				    sizeof(tsg), false, NULL,
+				    "verbatim CE KEPLER_CHANNEL_GROUP_A", true,
+				    &rpc, &status);
+	if (ret)
+		goto err_rm;
+	out->h_tsg = hb + 0x04u;
+
+	/* (3) Pre-channel ctl PDE_2 window + leaf PTEs (ring, pb_tail, sem). */
+	ret = gsp_phys_hw_lane_install_windows_locked(bar0, out,
+						      "ce pre-channel");
+	if (ret)
+		goto err_rm;
+	gsp_phys_hw_lane_fill_ptes(out);
+
+	/* (4) Error notifier */
+	if (notif_sys) {
+		out->notif_pa = (u64)out->c[GSP_PHYS_HW_C_NOTIF].dma;
+		aspace = GSP_PHYS_RMCALL_ADDR_SYSMEM;
+	} else {
+		ret = gsp_phys_rmcall_alloc_fb_mem(bar0, hb + 0x24u,
+				GSP_PHYS_RMCALL_NOTIFIER_SIZE, &out->notif_pa,
+				"verbatim CE error notifier");
+		if (ret)
+			goto err_rm;
+		out->h_fb_notif = hb + 0x24u;
+		aspace = GSP_PHYS_RMCALL_ADDR_FBMEM;
+	}
+
+	/* (5) USER CE channel (0xc46f, DENY_PHYSICAL_MODE_CE, h_ctxshare=0). */
+	if (cfg->user_auth) {
+		ch_flags = GSP_PHYS_HW_CH_FLAG_DENY_PHYS_CE;
+		int_flags = GSP_PHYS_RMCALL_CHANNEL_INTERNALFLAGS_USER_LANE &
+			    ~0x3u; /* 0x1c = USER */
+	} else {
+		ch_flags = GSP_PHYS_RMCALL_CHANNEL_FLAG_PRIVILEGED;
+		int_flags = GSP_PHYS_RMCALL_CHANNEL_INTERNALFLAGS_USER_LANE;
+	}
+	memset(&ch, 0, sizeof(ch));
+	ch.h_object_error = cpu_to_le32(notif_sys ?
+					out->h_mem[GSP_PHYS_HW_C_NOTIF] :
+					out->h_fb_notif);
+	ch.gp_fifo_offset = cpu_to_le64(out->va_ring);
+	ch.gp_fifo_entries = cpu_to_le32(out->gp_fifo_entries);
+	ch.flags = cpu_to_le32(ch_flags);
+	ch.h_context_share = cpu_to_le32(0);
+	ch.h_va_space = cpu_to_le32(0);
+	ch.engine_type = cpu_to_le32(cfg->ce_engine_type);
+	ch.internal_flags = cpu_to_le32(int_flags);
+	ch.instance_mem = gsp_phys_hw_sys_mem_desc(&out->c[GSP_PHYS_HW_C_INST],
+						   GSP_PHYS_PAGE_SIZE);
+	ch.ramfc_mem = gsp_phys_hw_sys_mem_desc(&out->c[GSP_PHYS_HW_C_RAMFC],
+						0x200);
+	ch.userd_mem = gsp_phys_hw_sys_mem_desc(&out->c[GSP_PHYS_HW_C_USERD],
+						GSP_PHYS_PAGE_SIZE);
+	ch.h_userd_memory[0] = cpu_to_le32(out->h_mem[GSP_PHYS_HW_C_USERD]);
+	ch.mthdbuf_mem = gsp_phys_hw_sys_mem_desc(&out->c[GSP_PHYS_HW_C_MTHDBUF],
+						  GSP_PHYS_PAGE_SIZE);
+	ch.error_notifier_mem.base = cpu_to_le64(out->notif_pa);
+	ch.error_notifier_mem.size = cpu_to_le64(GSP_PHYS_RMCALL_NOTIFIER_SIZE);
+	ch.error_notifier_mem.address_space = cpu_to_le32(aspace);
+	ch.error_notifier_mem.cache_attrib =
+		cpu_to_le32(GSP_PHYS_RMCALL_CACHE_UNCACHED);
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client, out->h_tsg,
+				    hb + 0x0cu, GSP_PHYS_RMCALL_CLASS_CHANNEL,
+				    &ch, sizeof(ch), false, NULL,
+				    "verbatim CE TURING_CHANNEL_GPFIFO_A", true,
+				    &rpc, &status);
+	if (ret)
+		goto err_rm;
+	out->h_channel = hb + 0x0cu;
+
+	/* (6) Child 0xc5b5 (TURING_DMA_COPY_A) matching guest engineType. */
+	ce_p.version = cpu_to_le32(1u);
+	ce_p.engine_type = cpu_to_le32(cfg->ce_engine_type);
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
+				    out->h_channel, hb + 0x1cu,
+				    GSP_PHYS_RMCALL_CLASS_CE, &ce_p,
+				    sizeof(ce_p), false, NULL,
+				    "verbatim CE TURING_DMA_COPY_A", true,
+				    &rpc, &status);
+	if (ret)
+		goto err_rm;
+	out->h_obj_ce = hb + 0x1cu;
+
+	/*
+	 * (6b) M1f CHILD MIRROR (gsp_phys_verb_ce_objs, default 1): allocate the
+	 * same child class set the guest created on this CE channel. The async
+	 * GL/GLX CE channels observed so far carry only 0xc5b5, but a client that
+	 * binds an extra subchannel class (2D/I2M/3D/compute) would otherwise
+	 * SET_OBJECT a class the host lane never allocated and take the same
+	 * NV_PPBDMA_INTR_0_METHOD (Xid 32) fault this lane is meant to fix. A
+	 * server refusal is logged and skipped: the fallback keeps the lane
+	 * usable for 0xc5b5 work (and gsp_phys_verb_ce_objs=0 restores the
+	 * historical CE-only object set exactly).
+	 */
+	if (READ_ONCE(gsp_phys_verb_ce_objs)) {
+		int mret;
+		u32 mrpc = 0, mstatus = 0;
+
+		if (cfg->child_mask & GSP_PHYS_HW_CHILD_2D) {
+			mret = gsp_phys_rmcall_alloc(bar0,
+					boot_stage.rmcall_client, out->h_channel,
+					hb + 0x18u, GSP_PHYS_HW_CLASS_2D, NULL, 0,
+					false, NULL,
+					"verbatim CE mirror FERMI_TWOD_A", true,
+					&mrpc, &mstatus);
+			if (!mret)
+				out->h_obj_2d = hb + 0x18u;
+			else
+				pr_warn("vgsp-verbatim: CE slot %u mirror 0x902d rejected ret=%d status=0x%x (class skipped)\n",
+					cfg->lane_slot, mret, mstatus);
+		}
+		if (cfg->child_mask & GSP_PHYS_HW_CHILD_I2M) {
+			mrpc = 0;
+			mstatus = 0;
+			mret = gsp_phys_rmcall_alloc(bar0,
+					boot_stage.rmcall_client, out->h_channel,
+					hb + 0x20u, GSP_PHYS_HW_CLASS_I2M, NULL, 0,
+					false, NULL,
+					"verbatim CE mirror KEPLER_INLINE_TO_MEMORY_B",
+					true, &mrpc, &mstatus);
+			if (!mret)
+				out->h_obj_i2m = hb + 0x20u;
+			else
+				pr_warn("vgsp-verbatim: CE slot %u mirror 0xa140 rejected ret=%d status=0x%x (class skipped)\n",
+					cfg->lane_slot, mret, mstatus);
+		}
+		if (cfg->child_mask & GSP_PHYS_HW_CHILD_GR3D) {
+			mrpc = 0;
+			mstatus = 0;
+			mret = gsp_phys_rmcall_alloc_gr_object_class(bar0,
+					GSP_PHYS_RMCALL_CLASS_GR_3D, hb + 0x14u,
+					out->h_channel,
+					"verbatim CE mirror TURING_A",
+					&mrpc, &mstatus);
+			if (!mret)
+				out->h_obj_3d = hb + 0x14u;
+			else
+				pr_warn("vgsp-verbatim: CE slot %u mirror 0xc597 rejected ret=%d status=0x%x (class skipped)\n",
+					cfg->lane_slot, mret, mstatus);
+		}
+		if (cfg->child_mask & GSP_PHYS_HW_CHILD_COMPUTE) {
+			mrpc = 0;
+			mstatus = 0;
+			mret = gsp_phys_rmcall_alloc_gr_object_class(bar0,
+					GSP_PHYS_RMCALL_CLASS_COMPUTE, hb + 0x10u,
+					out->h_channel,
+					"verbatim CE mirror TURING_COMPUTE_A",
+					&mrpc, &mstatus);
+			if (!mret)
+				out->h_obj_compute = hb + 0x10u;
+			else
+				pr_warn("vgsp-verbatim: CE slot %u mirror 0xc5c0 rejected ret=%d status=0x%x (class skipped)\n",
+					cfg->lane_slot, mret, mstatus);
+		}
+	}
+
+	/* (7) Post-construct ctl PDE_2 re-install + leaf PTE refill. */
+	ret = gsp_phys_hw_lane_install_windows_locked(bar0, out,
+						      "ce post-construct");
+	if (ret)
+		goto err_rm;
+	gsp_phys_hw_lane_fill_ptes(out);
+
+	/* (8) BIND -> GPFIFO_SCHEDULE -> TSG_GPFIFO_SCHEDULE -> token. */
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_control(bar0, out->h_channel,
+				      GSP_PHYS_RMCALL_CTRL_BIND_CHANNEL, &bind,
+				      sizeof(bind), 16, NULL, 0, &rpc, &status,
+				      "verbatim CE BIND_CHANNEL");
+	if (ret)
+		goto err_rm;
+
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_control(bar0, out->h_channel,
+				      GSP_PHYS_RMCALL_CTRL_GPFIFO_SCHEDULE,
+				      sched, sizeof(sched), 16, NULL, 0, &rpc,
+				      &status, "verbatim CE GPFIFO_SCHEDULE");
+	if (ret)
+		goto err_rm;
+
+	rpc = 0;
+	status = 0;
+	gsp_phys_rmcall_control(bar0, out->h_tsg,
+				GSP_PHYS_RMCALL_CTRL_TSG_GPFIFO_SCHEDULE,
+				sched, sizeof(sched), 16, NULL, 0, &rpc,
+				&status, "verbatim CE TSG_GPFIFO_SCHEDULE");
+
+	memset(&ts, 0, sizeof(ts));
+	ts.timeslice = cpu_to_le32(GSP_PHYS_RMCALL_LANE_TIMESLICE);
+	rpc = 0;
+	status = 0;
+	gsp_phys_rmcall_control(bar0, out->h_tsg,
+				GSP_PHYS_RMCALL_CTRL_SET_TIMESLICE, &ts,
+				sizeof(ts), 16, NULL, 0, &rpc, &status,
+				"verbatim CE SET_TIMESLICE");
+
+	rpc = 0;
+	status = 0;
+	gsp_phys_rmcall_control(bar0, out->h_channel,
+			GSP_PHYS_RMCALL_CTRL_SET_WORK_SUBMIT_TOKEN_NOTIF_INDEX,
+			&notif_index, sizeof(notif_index), 16, NULL, 0, &rpc,
+			&status,
+			"verbatim CE SET_WORK_SUBMIT_TOKEN_NOTIF_INDEX");
+
+	token = 0;
+	rpc = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_control(bar0, out->h_channel,
+				      GSP_PHYS_RMCALL_CTRL_GET_WORK_SUBMIT_TOKEN,
+				      &token, sizeof(token), 28, &token,
+				      sizeof(token), &rpc, &status,
+				      "verbatim CE GET_WORK_SUBMIT_TOKEN");
+	if (ret && token)
+		ret = 0;
+	if (!ret && !token)
+		ret = -EIO;
+	if (ret)
+		goto err_rm;
+	out->token = token;
+
+	/* (9) Verify AUTH_LEVEL=USER in sysmem instance block. */
+	dma_rmb();
+	{
+		const u8 *inst = out->c[GSP_PHYS_HW_C_INST].va;
+		u32 inst_cfg = get_unaligned_le32(inst + 0xf4);
+		u32 inst_hce = get_unaligned_le32(inst + 0xe4);
+		u32 inst_tgt = get_unaligned_le32(inst + 0xac);
+
+		if (cfg->user_auth &&
+		    ((inst_cfg & BIT(8)) || (inst_hce & BIT(5)))) {
+			pr_err("vgsp-verbatim: REFUSING CE ce_slot=%u eng=%u hChan=0x%x: expected AUTH_LEVEL=USER but config=0x%08x hce=0x%08x\n",
+			       cfg->lane_slot, cfg->ce_engine_type,
+			       out->h_channel, inst_cfg, inst_hce);
+			ret = -EPERM;
+			goto err_rm;
+		}
+		pr_info("vgsp-verbatim: host CE lane READY ce_slot=%u eng=%u hVas=0x%x hTsg=0x%x hChan=0x%x token=0x%x (rl=%u ch=%u) entries=%u obj_ce=0x%x inst(cfg=0x%08x hce=0x%08x tgt=0x%08x AUTH=%s)\n",
+			cfg->lane_slot, cfg->ce_engine_type, out->h_vas,
+			out->h_tsg, out->h_channel, out->token,
+			(out->token >> 16) & 0x7fu, out->token & 0xfffu,
+			out->gp_fifo_entries, out->h_obj_ce,
+			inst_cfg, inst_hce, inst_tgt,
+			(inst_cfg & BIT(8)) ? "PRIVILEGED" : "USER");
+	}
+
+	gsp_phys_hw_lane_register(out);
+	out->ready = true;
+	gsp_phys_status_drain_quiet_locked();
+	mutex_unlock(&gsp_phys_rm_lock);
+	return 0;
+
+err_rm:
+	gsp_phys_hw_lane_destroy_rm_locked(bar0, out);
+	mutex_unlock(&gsp_phys_rm_lock);
+err_chunks:
+	gsp_phys_hw_lane_free_chunks(out);
+	memset(out, 0, sizeof(*out));
+	return ret;
+}
+
+void gsp_phys_hw_ce_lane_destroy(struct gsp_phys_hw_lane *hw)
+{
+	gsp_phys_hw_lane_destroy(hw);
+}

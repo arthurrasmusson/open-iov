@@ -67,4 +67,4 @@ optimization candidate. Link the compare.json path.>
 * `open-iov/tools/cuda-ab/perf/results/<stamp>-guest/results.json`
 * `open-iov/tools/cuda-ab/perf/results/<stamp>-guest/compare.json`
 * durable copy: `backups/evidence-<date>/perf-<stamp>/` (campaign evidence home)
-* `handoff-meta-plan.md` §2 delta: appended <date> (see snippet in PLAN §6)
+* campaign log delta: appended <date> (see snippet in PLAN §6)

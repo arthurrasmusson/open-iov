@@ -167,6 +167,13 @@ int nv_vgpu_bar_init(struct nv_vgpu_device *vgpu)
 		return ret;
 	}
 
+	ret = nv_vgpu_bar1_mmu_init(vgpu);
+	if (ret) {
+		nv_vgpu_err(vgpu, "BAR1 MMU init failed: %d", ret);
+		nv_vgpu_bar_cleanup(vgpu);
+		return ret;
+	}
+
 	/* MSI/MSI-X is managed by nvidia.ko - don't try to set up our own */
 	nv_vgpu_info(vgpu, "MSI/MSI-X managed by nvidia.ko");
 
@@ -188,6 +195,7 @@ void nv_vgpu_bar_cleanup(struct nv_vgpu_device *vgpu)
 	nv_vgpu_irq_teardown_msix(vgpu);
 	nv_vgpu_irq_teardown_msi(vgpu);
 	nv_vgpu_bar_emul_cleanup(vgpu);
+	nv_vgpu_bar1_mmu_cleanup(vgpu);
 
 	/* Free the emulated vidmem buffer (vzalloc'd, not ioremap'd) */
 	if (vgpu->bars[1].vaddr) {

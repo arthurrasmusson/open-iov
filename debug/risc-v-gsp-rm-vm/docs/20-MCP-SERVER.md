@@ -83,10 +83,10 @@ client configs use standalone mode. Use absolute paths.
     "risc-v-gsp-rm-debugger": {
       "command": "python3",
       "args": [
-        "/home/rmcore/Git/integdev_gpu_drv/open-iov/debug/risc-v-gsp-rm-vm/plugins/mcp_server.py",
+        "/path/to/open-iov/debug/risc-v-gsp-rm-vm/plugins/mcp_server.py",
         "--stdio",
         "--backend", "native",
-        "--kernel", "/home/rmcore/Git/integdev_gpu_drv/open-iov/debug/risc-v-gsp-rm-vm/firmware/uproc_demo/build/uproc_demo.elf",
+        "--kernel", "/path/to/open-iov/debug/risc-v-gsp-rm-vm/firmware/uproc_demo/build/uproc_demo.elf",
         "--record"
       ]
     }
@@ -107,7 +107,7 @@ Or, one line: `claude mcp add risc-v-gsp-rm-debugger -- python3
       "type": "local",
       "command": [
         "python3",
-        "/home/rmcore/Git/integdev_gpu_drv/open-iov/debug/risc-v-gsp-rm-vm/plugins/mcp_server.py",
+        "/path/to/open-iov/debug/risc-v-gsp-rm-vm/plugins/mcp_server.py",
         "--stdio", "--backend", "native", "--record"
       ],
       "enabled": true

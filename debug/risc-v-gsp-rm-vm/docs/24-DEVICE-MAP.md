@@ -147,7 +147,7 @@ python3 -m greeneye.device_map demo --instructions 200000
 ```
 
 ```text
-image: /home/rmcore/Git/integdev_gpu_drv/open-iov/firmware/57X-GSP/570.144/gsp-570.144.fwimage.bin
+image: /path/to/open-iov/firmware/57X-GSP/570.144/gsp-570.144.fwimage.bin
 sha256: 2d1bb5c60b208cfd115f015b17dd04a6fece05fd2c0dcba3625d9d48cce3ceea
 elf: entry=0x4009000 vaddr=[0x0,0x5bb9000)
 bias: 0x80000000  relocated entry: 0x84009000

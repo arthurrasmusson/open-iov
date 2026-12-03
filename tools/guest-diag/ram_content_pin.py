@@ -44,8 +44,8 @@ RAM = sys.argv[1] if len(sys.argv) > 1 else '/dev/shm/vgpu-guest-ram'
 SECS = float(sys.argv[2]) if len(sys.argv) > 2 else 120.0
 DEMAND = '/sys/kernel/debug/vgsp/sema_setup_demand'
 MAPADD = '/sys/module/vgsp/parameters/sema_map_add'
-GPS = ('/home/rmcore/Git/integdev_gpu_drv/open-iov/tools/guest-diag/'
-       'guest_pin_stream.py')
+GPS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                   'guest_pin_stream.py')
 SIGS = (0xa0100045, 0x20020047)   # INC 0x114 x16, INC 0x11c x2
 PAGE = 0x1000
 MAXHITS = 4096

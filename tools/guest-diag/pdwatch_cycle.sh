@@ -5,8 +5,8 @@
 # 0x200000..0x204000 (and the 0x208000 table) through a full cdt2 run, with
 # the walk state sampled during the CP park and after completion.
 set -uo pipefail
-HERE=/home/rmcore/Git/integdev_gpu_drv/open-iov/tools/guest-diag
-REPO=/home/rmcore/Git/integdev_gpu_drv/open-iov
+HERE="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$HERE/../.." && pwd)"
 VMEXEC="$REPO/scripts/vgpu_vm.py"
 OUT=/tmp/opencode
 SER=/tmp/vgpu-guest-serial.log

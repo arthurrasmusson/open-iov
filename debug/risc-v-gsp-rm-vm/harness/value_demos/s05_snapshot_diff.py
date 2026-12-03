@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """s05 - snapshot diff: which control-block fields did one command change?
 
-Real scenario (Handoff-vGPU-IO.md PART 91 ADDENDUM 6, 2026-10-01 cycle 12/13):
+Real scenario (campaign log PART 91 ADDENDUM 6, 2026-10-01 cycle 12/13):
 the fn72 ``GSP_SET_SYSTEM_INFO`` payload carried *unpacked* identity fields and
 the reference sends raw config-space dwords; the server read the device id
 back as zero and only a field-level comparison of the live payload/reply
@@ -53,7 +53,7 @@ def run() -> dict:
     ]
     scenario = C.scenario(
         ids=[
-            "Handoff-vGPU-IO.md PART 91 ADDENDUM 6 cycle 12 (2026-10-01): unpacked fn72 identity fields",
+            "campaign log PART 91 ADDENDUM 6 cycle 12 (2026-10-01): unpacked fn72 identity fields",
             "PART 91 ADDENDUM 7 (2026-10-01): 1656-byte static-config reply decoded field-by-field",
             "docs/06-ACCURACY.md M6: memory side-effect agreement / snapshot hashes",
         ],

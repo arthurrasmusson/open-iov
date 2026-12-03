@@ -2,7 +2,7 @@
 """s08 - mutation triage: mutate one field, classify the outcome.
 
 Real scenario (docs/18-HARNESS-AUTOMATION.md R5 and
-Handoff-vGPU-IO.md PART 77 / docs/19 3.4, 2026-09-30..2026-10-02): the
+campaign log PART 77 / docs/19 3.4, 2026-09-30..2026-10-02): the
 error-path corpus (sentinel/boundary pointers on ECHO/SUM, invalid command
 IDs) is how the emulation's fail-closed rules are derived.  Statically the
 demo's 4-of-24 outcomes were invisible; the discovery sweep found
@@ -96,7 +96,7 @@ def run() -> dict:
         ids=[
             "docs/18-HARNESS-AUTOMATION.md 2 (R5): bounded seeded mutation, outcome classes",
             "docs/19-CONTROL-DISCOVERY.md 3.4 (2026-10-02): sentinel/boundary pointer faults found by the sweep",
-            "Handoff-vGPU-IO.md PARTs 3-9 (2026-09-21..23): hand-derived assert/error paths",
+            "campaign log PARTs 3-9 (2026-09-21..23): hand-derived assert/error paths",
         ],
         baseline=(
             "statically the fault surface is invisible; the project derived error "

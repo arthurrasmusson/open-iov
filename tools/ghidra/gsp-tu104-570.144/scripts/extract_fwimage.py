@@ -22,7 +22,11 @@ print(f"Size: {fwimage_section.getLength()} bytes")
 data = getBytes(fwimage_section.getStart(), fwimage_section.getLength())
 
 # Save to file
-output_dir = "/home/rmcore/Git/integdev_gpu_drv/open-iov/firmware/570-GSP"
+repo_root = os.environ.get("OPEN_IOV_ROOT") or (
+    os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
+    if "__file__" in globals() else os.getcwd()
+)
+output_dir = os.path.join(repo_root, "firmware", "570-GSP")
 os.makedirs(output_dir, exist_ok=True)
 fwimage_path = os.path.join(output_dir, "gsp-570.144.fwimage.bin")
 

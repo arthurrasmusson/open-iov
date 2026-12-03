@@ -66,11 +66,13 @@
 #include <linux/fs.h>
 #include <linux/file.h>
 #include <linux/pagemap.h>
+#include <linux/highmem.h>
 
 #include "nvidia-vgpu-vfio.h"
 #include "gsp_phys_gpu.h"
 #include "gsp_phys_boot.h"
 #include "gsp_phys_booter.h"
+#include "gsp_phys_verbatim.h"
 #include "gsp_phys_fwsec.h"
 #include "gsp_sema_service.h"
 
@@ -969,6 +971,32 @@ int gsp_phys_rmcall_gr_r1_first_value(void)
 	return gsp_phys_rmcall_gr_r1_first_param;
 }
 EXPORT_SYMBOL_GPL(gsp_phys_rmcall_gr_r1_first_value);
+
+/*
+ * r76o class-object order on the mode-35 execution lane V7
+ * (gsp_phys_rmcall_gr_lane_class; default 0 = the plan-F order, TURING_COMPUTE_A
+ * then TURING_A). The first GR object construct after the promote is what arms
+ * the server's one-shot golden-image/first-init path, and the context image
+ * the FE loads must carry the 3D (TURING_A 0xc597) state for a 3D window to
+ * decode. This knob bisects the construct order without touching the promote:
+ *   0 = compute then 3D (legacy/plan-F), 1 = 3D then compute,
+ *   2 = 3D only, 3 = compute only.
+ */
+static int gsp_phys_rmcall_gr_lane_class_param;
+module_param_named(gsp_phys_rmcall_gr_lane_class,
+		   gsp_phys_rmcall_gr_lane_class_param, int, 0644);
+MODULE_PARM_DESC(gsp_phys_rmcall_gr_lane_class,
+		 "Mode-35 V7 GR class object(s): 0 = compute then 3D (default), 1 = 3D then compute, 2 = 3D only, 3 = compute only");
+
+int gsp_phys_rmcall_gr_lane_class_value(void)
+{
+	int v = gsp_phys_rmcall_gr_lane_class_param;
+
+	if (v < 0 || v > 3)
+		return 0;
+	return v;
+}
+EXPORT_SYMBOL_GPL(gsp_phys_rmcall_gr_lane_class_value);
 
 /*
  * m73 sysmem instance/RAMFC selector (gsp_phys_rmcall_gr_inst_sys; default 0).
@@ -2220,6 +2248,291 @@ int gsp_phys_gpa_to_hpa_vgpu(struct nv_vgpu_device *vgpu, u64 gpa, u64 *hpa_out)
 }
 EXPORT_SYMBOL_GPL(gsp_phys_gpa_to_hpa_vgpu);
 
+int gsp_phys_gpa_to_hpa_pin_vgpu(struct nv_vgpu_device *vgpu, u64 gpa,
+				 u64 *hpa_out, struct page **page_out)
+{
+	struct nv_vgpu_device *d;
+	struct nv_vgpu_device *first = NULL;
+	struct gsp_phys_guest_ram_rec *rec = NULL;
+	struct iommu_domain *dom;
+	struct page *pg;
+	phys_addr_t p;
+	unsigned int i;
+	bool vgpu_gone = false;
+
+	if (!vgpu || !hpa_out || !page_out)
+		return -EINVAL;
+
+	mutex_lock(&nv_vgpu_driver.lock);
+	list_for_each_entry(d, &nv_vgpu_driver.devices, list) {
+		if (atomic_read(&d->vfio_dev_open_count) > 0) {
+			first = d;
+			break;
+		}
+	}
+	if (atomic_read(&vgpu->vfio_dev_open_count) <= 0)
+		vgpu_gone = true;
+	mutex_unlock(&nv_vgpu_driver.lock);
+	if (vgpu_gone)
+		return -ENODEV;
+
+	mutex_lock(&guest_ram_lock);
+	rec = gsp_phys_guest_ram_rec_find_locked(vgpu);
+	if (!rec && vgpu == first)
+		rec = &guest_ram_legacy;
+	if (rec && rec->file) {
+		for (i = 0; i < rec->ranges_n; i++) {
+			const struct gsp_phys_guest_ram_range *r =
+				&rec->ranges[i];
+			struct page *page;
+			u64 file_off;
+
+			if (gpa < r->gpa_base ||
+			    gpa - r->gpa_base >= r->size)
+				continue;
+
+			file_off = r->file_offset + (gpa - r->gpa_base);
+			page = read_cache_page(rec->file->f_mapping,
+					       file_off >> PAGE_SHIFT,
+					       NULL, NULL);
+			mutex_unlock(&guest_ram_lock);
+			if (IS_ERR(page))
+				return -ENOENT;
+
+			p = page_to_phys(page) +
+			    (file_off & (PAGE_SIZE - 1));
+			if (!pfn_valid(p >> PAGE_SHIFT)) {
+				put_page(page);
+				return -ERANGE;
+			}
+
+			/* Refcount stays held until caller unpins post-TLB inval. */
+			*hpa_out = (u64)p;
+			*page_out = page;
+			return 0;
+		}
+	}
+	mutex_unlock(&guest_ram_lock);
+
+	dom = iommu_get_domain_for_dev(vgpu->vfio_dev.dev);
+	if (!dom)
+		return -ENODEV;
+
+	p = iommu_iova_to_phys(dom, gpa);
+	if (!p)
+		return -ENOENT;
+	if (!PAGE_ALIGNED(p) || !pfn_valid(p >> PAGE_SHIFT))
+		return -ERANGE;
+
+	pg = pfn_to_page(p >> PAGE_SHIFT);
+	get_page(pg);
+	*hpa_out = (u64)p;
+	*page_out = pg;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(gsp_phys_gpa_to_hpa_pin_vgpu);
+
+/*
+ * Resolve a GPA against this vgpu's guest-RAM record (falling back to the
+ * legacy record only when this vgpu has no per-mdev record) while taking ONLY
+ * guest_ram_lock. Bumps the file refcount via get_file() before dropping
+ * guest_ram_lock so callers can run read_cache_page() lock-free without
+ * touching nv_vgpu_driver.lock, mmap_lock, or vfio_dma_rw().
+ */
+static int gsp_phys_guest_ram_lookup_direct(struct nv_vgpu_device *vgpu,
+					    u64 gpa, struct file **file_out,
+					    u64 *file_off_out, u64 *avail_out)
+{
+	struct gsp_phys_guest_ram_rec *rec;
+	unsigned int i;
+
+	if (!vgpu || atomic_read(&vgpu->vfio_dev_open_count) <= 0)
+		return -ENODEV;
+
+	mutex_lock(&guest_ram_lock);
+	rec = gsp_phys_guest_ram_rec_find_locked(vgpu);
+	if ((!rec || !rec->file) && guest_ram_legacy.file)
+		rec = &guest_ram_legacy;
+	if (rec && rec->file) {
+		for (i = 0; i < rec->ranges_n; i++) {
+			const struct gsp_phys_guest_ram_range *r =
+				&rec->ranges[i];
+
+			if (gpa < r->gpa_base || gpa - r->gpa_base >= r->size)
+				continue;
+
+			*file_out = get_file(rec->file);
+			*file_off_out = r->file_offset + (gpa - r->gpa_base);
+			if (avail_out)
+				*avail_out = r->size - (gpa - r->gpa_base);
+			mutex_unlock(&guest_ram_lock);
+			return 0;
+		}
+	}
+	mutex_unlock(&guest_ram_lock);
+	return -ENOENT;
+}
+
+bool gsp_phys_guest_ram_active_vgpu(struct nv_vgpu_device *vgpu)
+{
+	struct gsp_phys_guest_ram_rec *rec;
+	bool active;
+
+	if (!vgpu || atomic_read(&vgpu->vfio_dev_open_count) <= 0)
+		return false;
+
+	mutex_lock(&guest_ram_lock);
+	rec = gsp_phys_guest_ram_rec_find_locked(vgpu);
+	if ((!rec || !rec->file) && guest_ram_legacy.file)
+		rec = &guest_ram_legacy;
+	active = (rec && rec->file && rec->ranges_n > 0);
+	mutex_unlock(&guest_ram_lock);
+	return active;
+}
+EXPORT_SYMBOL_GPL(gsp_phys_guest_ram_active_vgpu);
+
+int gsp_phys_gpa_pin_vgpu_direct(struct nv_vgpu_device *vgpu, u64 gpa,
+				 u64 *hpa_out, struct page **page_out)
+{
+	struct file *f = NULL;
+	struct page *page;
+	u64 file_off = 0;
+	phys_addr_t p;
+	int ret;
+
+	if (!vgpu || !hpa_out || !page_out)
+		return -EINVAL;
+
+	ret = gsp_phys_guest_ram_lookup_direct(vgpu, gpa, &f, &file_off, NULL);
+	if (ret)
+		return ret;
+
+	page = read_cache_page(f->f_mapping, file_off >> PAGE_SHIFT,
+			       NULL, NULL);
+	fput(f);
+	if (IS_ERR(page))
+		return -ENOENT;
+
+	p = page_to_phys(page) + (file_off & (PAGE_SIZE - 1));
+	if (!pfn_valid(p >> PAGE_SHIFT)) {
+		put_page(page);
+		return -ERANGE;
+	}
+
+	*hpa_out = (u64)p;
+	*page_out = page;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(gsp_phys_gpa_pin_vgpu_direct);
+
+int gsp_phys_gpa_read_vgpu_direct(struct nv_vgpu_device *vgpu, u64 gpa,
+				  void *buf, size_t len)
+{
+	size_t done = 0;
+
+	if (!len)
+		return 0;
+	if (!vgpu || !buf)
+		return -EINVAL;
+	if (gpa + len < gpa)
+		return -ERANGE;
+
+	while (done < len) {
+		struct file *f = NULL;
+		u64 file_off = 0, avail = 0;
+		size_t run_rem;
+		int ret;
+
+		ret = gsp_phys_guest_ram_lookup_direct(vgpu, gpa + done,
+						       &f, &file_off, &avail);
+		if (ret)
+			return ret;
+
+		run_rem = min_t(size_t, len - done,
+				(size_t)min_t(u64, avail, (u64)(len - done)));
+		while (run_rem > 0) {
+			size_t pgoff = (size_t)(file_off & (PAGE_SIZE - 1));
+			size_t chunk = min_t(size_t, run_rem, PAGE_SIZE - pgoff);
+			struct page *page;
+			void *kaddr;
+
+			page = read_cache_page(f->f_mapping,
+					       file_off >> PAGE_SHIFT,
+					       NULL, NULL);
+			if (IS_ERR(page)) {
+				fput(f);
+				return -ENOENT;
+			}
+			kaddr = kmap_local_page(page);
+			memcpy((u8 *)buf + done, (u8 *)kaddr + pgoff, chunk);
+			kunmap_local(kaddr);
+			put_page(page);
+
+			file_off += chunk;
+			done += chunk;
+			run_rem -= chunk;
+		}
+		fput(f);
+	}
+	return 0;
+}
+EXPORT_SYMBOL_GPL(gsp_phys_gpa_read_vgpu_direct);
+
+int gsp_phys_gpa_write_vgpu_direct(struct nv_vgpu_device *vgpu, u64 gpa,
+				   const void *buf, size_t len)
+{
+	size_t done = 0;
+
+	if (!len)
+		return 0;
+	if (!vgpu || !buf)
+		return -EINVAL;
+	if (gpa + len < gpa)
+		return -ERANGE;
+
+	while (done < len) {
+		struct file *f = NULL;
+		u64 file_off = 0, avail = 0;
+		size_t run_rem;
+		int ret;
+
+		ret = gsp_phys_guest_ram_lookup_direct(vgpu, gpa + done,
+						       &f, &file_off, &avail);
+		if (ret)
+			return ret;
+
+		run_rem = min_t(size_t, len - done,
+				(size_t)min_t(u64, avail, (u64)(len - done)));
+		while (run_rem > 0) {
+			size_t pgoff = (size_t)(file_off & (PAGE_SIZE - 1));
+			size_t chunk = min_t(size_t, run_rem, PAGE_SIZE - pgoff);
+			struct page *page;
+			void *kaddr;
+
+			page = read_cache_page(f->f_mapping,
+					       file_off >> PAGE_SHIFT,
+					       NULL, NULL);
+			if (IS_ERR(page)) {
+				fput(f);
+				return -ENOENT;
+			}
+			kaddr = kmap_local_page(page);
+			memcpy((u8 *)kaddr + pgoff, (const u8 *)buf + done,
+			       chunk);
+			kunmap_local(kaddr);
+			set_page_dirty(page);
+			put_page(page);
+
+			file_off += chunk;
+			done += chunk;
+			run_rem -= chunk;
+		}
+		fput(f);
+	}
+	return 0;
+}
+EXPORT_SYMBOL_GPL(gsp_phys_gpa_write_vgpu_direct);
+
 /*
  * Historical entry point: resolve through the first open mdev (and that
  * mdev's own record, else the legacy record). Used by the single-guest
@@ -3044,6 +3357,7 @@ void gsp_phys_gpu_release(void)
 	 * forwarding never queued anything.
 	 */
 	gsp_sema_service_work_quiesce();
+	gsp_phys_verbatim_quiesce_all();
 
 	/*
 	 * WPR2 teardown must run while this module still owns BAR0. A

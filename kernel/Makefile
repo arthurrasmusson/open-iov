@@ -4,6 +4,7 @@ vgsp-y := \
 	main.o \
 	bar_init.o \
 	bar_emulation.o \
+	bar1_mmu.o \
 	gsp_comm.o \
 	gsp_emulation.o \
 	gsp_rm_emulation.o \
@@ -23,6 +24,7 @@ vgsp-y := \
 	gsp_phys_vbios.o \
 	gsp_phys_fwsec.o \
 	gsp_phys_booter.o \
+	gsp_phys_verbatim.o \
 	architecture/architecture.o \
 	version/version.o
 

@@ -2,7 +2,7 @@
 
 Status: session 12 assessment (2026-10-06). Scope: the simulator workstream
 (`open-iov/debug/risc-v-gsp-rm-vm/`) and what it offers the GR campaign.
-Rule: nothing goes to `Handoff-vGPU-IO.md` unless a past wall proves it saved
+Rule: nothing goes to the campaign log unless a past wall proves it saved
 time. This document is that proof table and the coverage map for future walls.
 
 ## 1. What the emulator is for (and is not)

@@ -322,6 +322,26 @@ struct gsp_phys_backend_copy_result {
 	 * The sema service re-arms the same captured draw and retries.
 	 */
 	bool window_deferred;
+	/*
+	 * r129 LOST-PACK-RETIRE: window_deferred is part of a lost-pack
+	 * episode (a kept pack failed the strict reverify and the golden
+	 * pack-carry re-emission owns the lane). The sema service retires
+	 * this launch through the software-completion path instead of
+	 * re-arming the dropped window for a retry: the window cannot run
+	 * until the re-emission completes the pack, and re-offering it only
+	 * keeps the carrier from ever firing. See the booter's
+	 * gsp_phys_gr_mme_lostpack comment.
+	 */
+	bool lostpack_defer;
+	/*
+	 * r169 LOAD-CARRY: window_deferred is a next-entry carry
+	 * (sema_gl_mme_load_carry): the launch was a load-only carrier whose
+	 * release tail and poll used the module semaphore, so the client's
+	 * release word was not written for it. The sema service re-arms the
+	 * window and offers it first on its channel; that entry's own engine
+	 * release completes the client.
+	 */
+	bool window_carried;
 };
 
 int gsp_phys_backend_guest_ce_copy_ex(u64 src_hpa, u32 src_off, u64 dst_hpa,
@@ -535,6 +555,12 @@ struct gsp_phys_gr_submit {
 	 */
 	u32 stream_rel;
 	/*
+	 * r168: this window is one slice of a chunked 3D section (the next
+	 * slice of the same push starts at stream_rel + stream_n). Lets the
+	 * backend resume a method run the slicer cut across two launches.
+	 */
+	bool stream_chunked;
+	/*
 	 * Host-initiated MME pack-continuation carrier (sema_gl_mme_pack_carry):
 	 * the caller is the service's synthetic request, not a guest push.
 	 * The submit path then ignores req->stream/pages/inl/data/releases,
@@ -554,6 +580,17 @@ struct gsp_phys_gr_submit {
 	 * No guest release/semaphore fields are set.
 	 */
 	bool mme_release;
+	/*
+	 * r169 (sema_gl_rel_order): the client release of this window is
+	 * engine-owned - the service did not author it at decode, so the
+	 * client word normally still holds the previous push's value. The
+	 * backend then compares the word to the payload circularly (a word
+	 * BEHIND the payload is not "already advanced"), never zeroes it
+	 * before the attempt and never authors it from a PBDMA walk: the
+	 * window's own release tail (or the service's bounded fallback)
+	 * writes it.
+	 */
+	bool rel_order;
 	/*
 	 * SESSION 153-CONTINUED-87: the first program VA the captured
 	 * window binds (SET_PIPELINE_PROGRAM_ADDRESS pair; 0 when none).
@@ -627,6 +664,9 @@ void gsp_phys_gr_mme_carry_failed(int rc);
  * through the normal fill/build path with the CALL runs released.
  */
 bool gsp_phys_gr_mme_release_peek(u32 *h_object);
+bool gsp_phys_gr_mme_pack_resident(void);
+bool gsp_phys_gr_mme_carry_first_enabled(void);
+bool gsp_phys_gr_mme_lostpack_active(void);
 bool gsp_phys_gr_mme_release_waiting(void);
 bool gsp_phys_gr_mme_release_owed_for(u32 h_object);
 bool gsp_phys_gr_mme_release_chain_enabled(void);
@@ -637,6 +677,15 @@ void gsp_phys_gr_mme_release_cancel(const char *reason);
 void gsp_phys_gr_mme_release_failed(int rc);
 void gsp_phys_gr_mme_release_complete(void);
 bool gsp_phys_gr_mme_release_fill(struct gsp_phys_gr_submit *out);
+
+/*
+ * r169 LOAD-CARRY (sema_gl_mme_load_carry): true while the 3D window of
+ * (h_object, push_va) was carried by a load-only carrier to a later entry and
+ * has not retired yet (bounded by sema_gl_mme_load_carry_ms; fail-open).
+ * The GL decode hold-apply then leaves that push's client release to the
+ * engine, and the GR request offers the carried window first.
+ */
+bool gsp_phys_gr_load_carry_pending(u32 h_object, u64 push_va);
 
 /* GR forwarding counters (submitted/verified/cancelled), plain reads. */
 void gsp_phys_backend_gr_counters(u64 *submitted, u64 *ok, u64 *refused,
@@ -806,5 +855,117 @@ void gsp_phys_boot_debugfs_fini(void);
  * registration (fresh engine context); no-op unless the pack_keep_gen +
  * golden_force A/B knobs are on. */
 void gsp_phys_gr_mme_chan_ctx_reset(u32 h);
+
+/*
+ * M0.1 verbatim-replay hardware primitives (exported intra-module from
+ * gsp_phys_booter.c for gsp_phys_verbatim.c). All new behavior is gated by
+ * gsp_phys_verbatim_gl (default 0).
+ */
+struct gsp_phys_gp_entry {
+	u32 e0;
+	u32 e1;
+};
+
+struct gsp_phys_hw_pt {
+	void *va;		/* 1-page coherent CPU VA (4096 B) */
+	dma_addr_t dma;		/* 1-page GPU DMA addr (== HPA on identity) */
+};
+
+struct gsp_phys_hw_pde2_op {
+	u32 pde_index;		/* 2 MiB window index (va >> 21) */
+	dma_addr_t pt_dma;	/* zeroed leaf PT DMA addr for DMA_UPDATE_PDE_2 */
+	void *pt_va;		/* leaf PT CPU VA; populated AFTER PDE_2 */
+	const u64 *leaf_ptes;	/* 512 little-endian 4 KiB PTEs written post-PDE_2 */
+	bool done;		/* set true when DMA_UPDATE_PDE_2 succeeds */
+};
+
+struct gsp_phys_hw_vas {
+	u32 vas_slot;		/* 0..GSP_PHYS_VERBATIM_MAX_VAS-1 */
+	u32 h_vas;		/* 0xcaf10800 + vas_slot * 0x10 */
+	u32 h_root_mem;		/* 0xcaf10804 + vas_slot * 0x10 */
+	struct gsp_phys_hw_pt root;	/* 1-page PD3 root (4 entries) */
+	bool active;
+};
+
+#define GSP_PHYS_HW_CHILD_2D		BIT(0)	/* 0x902d */
+#define GSP_PHYS_HW_CHILD_CE		BIT(1)	/* 0xc5b5 */
+#define GSP_PHYS_HW_CHILD_I2M		BIT(2)	/* 0xa140 */
+#define GSP_PHYS_HW_CHILD_GR3D		BIT(3)	/* 0xc597 */
+#define GSP_PHYS_HW_CHILD_COMPUTE	BIT(4)	/* 0xc5c0 */
+
+struct gsp_phys_hw_lane_cfg {
+	u32 lane_slot;		/* 0..3 -> [0x100000000 + slot*64MiB, +64MiB) */
+	u32 h_vas;		/* parent host FERMI_VASPACE_A handle */
+	u32 child_mask;		/* GSP_PHYS_HW_CHILD_* bitmask */
+	u32 ce_engine_type;	/* 0xc5b5 engineType (9=COPY0/GRCE0, fallback 10) */
+	u32 gp_fifo_entries;	/* 4096 (8-page ring = 32 KiB; 512 fallback) */
+	bool user_auth;		/* true -> USER privilege + DENY_PHYS_CE */
+};
+
+enum gsp_phys_hw_lane_chunk_id {
+	GSP_PHYS_HW_C_CTLPT = 0,
+	GSP_PHYS_HW_C_RING,
+	GSP_PHYS_HW_C_PB_TAIL,
+	GSP_PHYS_HW_C_SEM,
+	GSP_PHYS_HW_C_USERD,
+	GSP_PHYS_HW_C_INST,
+	GSP_PHYS_HW_C_RAMFC,
+	GSP_PHYS_HW_C_MTHDBUF,
+	GSP_PHYS_HW_C_NOTIF,
+	GSP_PHYS_HW_LANE_C_COUNT,
+};
+
+#define GSP_PHYS_HW_LANE_CTX_PT_MAX	8u
+
+struct gsp_phys_hw_lane {
+	u32 lane_slot;
+	bool is_ce;
+	u32 engine_type;	/* GR0(1) or COPY0..COPY4(9..13) */
+	u32 h_vas, h_tsg, h_ctxshare, h_channel;
+	u32 h_obj_2d, h_obj_ce, h_obj_i2m, h_obj_3d, h_obj_compute;
+	u32 h_fb_main, h_fb_pm, h_fb_patch, h_fb_fault[2], h_fb_notif, h_fb_inst;
+	u32 h_mem[GSP_PHYS_HW_LANE_C_COUNT];
+	bool reg_mem[GSP_PHYS_HW_LANE_C_COUNT];
+	struct gsp_phys_hw_pt c[GSP_PHYS_HW_LANE_C_COUNT];
+	struct gsp_phys_hw_pt ctxpt[GSP_PHYS_HW_LANE_CTX_PT_MAX];
+	u32 ring_pages;		/* contiguous coherent pages backing c[RING] */
+	u32 ctxpt_pages, ctx_first_win;
+	u64 main_pa, pm_pa, patch_pa, notif_pa, inst_fb;
+	u32 main_size, pm_size, patch_size;
+	u64 va_base, va_ring, va_pb_tail, va_sem;
+	u32 gp_fifo_entries;	/* 4096 (or 512 fallback) */
+	u32 token;		/* host PF doorbell token */
+	bool ready;
+};
+
+bool gsp_phys_hw_verbatim_ready(void);
+int gsp_phys_hw_pt_alloc(struct gsp_phys_hw_pt *pt);
+void gsp_phys_hw_pt_free(struct gsp_phys_hw_pt *pt);
+int gsp_phys_hw_vas_create(u32 vas_slot, struct gsp_phys_hw_vas *out);
+void gsp_phys_hw_vas_destroy(struct gsp_phys_hw_vas *vas);
+int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
+			   struct gsp_phys_hw_lane *out);
+void gsp_phys_hw_lane_destroy(struct gsp_phys_hw_lane *hw);
+int gsp_phys_hw_ce_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
+			      struct gsp_phys_hw_lane *out);
+void gsp_phys_hw_ce_lane_destroy(struct gsp_phys_hw_lane *hw);
+int gsp_phys_hw_vas_commit_ptes(u32 h_vas, struct gsp_phys_hw_pde2_op *ops,
+				u32 n_ops, bool tlb_inval);
+int gsp_phys_hw_tlb_invalidate(u32 h_vas);
+int gsp_phys_hw_ring_submit(struct gsp_phys_hw_lane *hw,
+			    const struct gsp_phys_gp_entry *entries, u32 count,
+			    u32 *host_put_io, u32 tail_seq, bool append_tail);
+void gsp_phys_status_drain_tick(void);
+void gsp_phys_hw_lane_fault_diag(struct gsp_phys_hw_lane *hw,
+				 struct gsp_phys_fault_info *fi);
+/*
+ * GRWD (gsp_phys_verbatim_grwd): read the FE's latched semaphore state
+ * (PRI_FE_SEMAPHORE_STATE_A..D, BAR0 0x40413c..0x404148). The verbatim
+ * watchdog uses it to name (and, when gated on, satisfy) the acquire the
+ * replayed push left the FE waiting on. Zeroes the outputs when the GPU is
+ * not ready. Takes gsp_phys_rm_lock internally; never call with it held.
+ */
+void gsp_phys_hw_fe_sem_read(u32 *addr_hi, u32 *addr_lo, u32 *payload,
+			     u32 *opword);
 
 #endif /* GSP_PHYS_BOOTER_H */

@@ -11,10 +11,9 @@
 > Companion contracts: `docs/05-operations/01-performance-correctness-security.md`
 > §3 (metrics, A/B method, targets) and §5 (reporting); `docs/eng-ops.md`
 > (admission rule: scenario + measurable outcome + baseline + threshold +
-> failure signal — this document supplies all five per metric);
-> `handoff-meta-plan.md` (live state, §2 deltas; step 6 of the next-session
-> protocol: "near-native performance numbers — the 189 ms r3 launch is the
-> baseline").
+> failure signal — this document supplies all five per metric); and the
+> campaign log (live state deltas; "near-native performance numbers — the
+> 189 ms r3 launch is the baseline").
 
 ---
 
@@ -157,7 +156,7 @@ stays as docs §3.5 requires.
 ### 3.2 Exact commands
 
 ```bash
-cd ~/Git/integdev_gpu_drv/open-iov/tools/cuda-ab/perf
+cd <repo>/tools/cuda-ab/perf
 
 ./perf.sh check                    # nvcc, VM reachability, host-GPU/state readability
 
@@ -300,9 +299,8 @@ still accepted for the `elapsed_ms` values, just not for scoping).
    `results-template.md`, and link it from
    `docs/05-operations/01-performance-correctness-security.md` §5 (reporting
    list) and the `docs/README.md` reading-order table. Tracked docs stay
-   component/behaviour-only (no private paths, per AGENTS.md).
-5. **Handoff §2 delta.** Append to `handoff-meta-plan.md` §2 (the live-state
-   section; `Handoff-vGPU-IO.md` stays frozen), template:
+   component/behaviour-only (no private paths).
+5. **Campaign log delta.** Append a live-state delta to the campaign log, template:
 
    ```markdown
    ### 📈 SESSION <date> <time> — PERFORMANCE BASELINE (near-native program, run <stamp>)

@@ -19,6 +19,7 @@
 #include "gsp_sema_service.h"
 #include "gsp_phys_booter.h"
 #include "gsp_phys_gpu.h"
+#include "gsp_phys_verbatim.h"
 #include "gsp_display_engine.h"
 
 /* ============================================================
@@ -1053,6 +1054,122 @@ int gsp_rm_post_channel_event_force(struct nv_vgpu_device *vgpu, u32 h_src)
 	return gsp_rm_post_channel_event_common(vgpu, h_src, true, false);
 }
 
+int gsp_rm_post_channel_event_client_force_alt(struct nv_vgpu_device *vgpu,
+					       u32 h_client, u32 h_src,
+					       u32 h_alt_src)
+{
+	struct gsp_emu_context *ctx = vgpu ? vgpu->gsp_comm_ctx : NULL;
+	struct gsp_rm_emu *rm;
+	u8 payload[32];
+	u32 i;
+	int posted = 0;
+
+	if (!h_client)
+		return gsp_rm_post_channel_event_force(vgpu, h_src);
+	if (!ctx)
+		return -ENODEV;
+	rm = ctx->rm_emu;
+	if (!rm || !h_src)
+		return -ENODEV;
+	if (!rm->parsed)
+		return -EAGAIN;
+
+	/* Pass 1: exact match on channel handle (or wildcard h_src == 0). */
+	for (i = 0; i < rm->events_n; i++) {
+		int rc;
+
+		if (!rm->events[i].valid || rm->events[i].h_client != h_client)
+			continue;
+		if (rm->events[i].h_src && rm->events[i].h_src != h_src)
+			continue;
+		if (gsp_disp_engine_owns_object(vgpu, rm->events[i].h_src))
+			continue;
+		gsp_rm_fill_ev_payload(rm, i, payload);
+		rc = gsp_rm_send_flags(ctx, gsp_rm_ev_function(),
+				       gsp_rm_ev_sequence(rm), 0,
+				       payload, sizeof(payload), true);
+		gsp_rm_evlog_post(vgpu, rm, i, "vchan", rc);
+		if (rc)
+			continue;
+		rm->events[i].last_post = jiffies;
+		posted++;
+	}
+
+	/*
+	 * Pass 2: exact match on the channel's 3D child object (e.g. Xorg DDX
+	 * allocates its 0x79 completion event on child 0xc597 hSrc=0x19700
+	 * rather than on the parent channel 0x1000014).
+	 */
+	if (!posted && h_alt_src && h_alt_src != h_src) {
+		for (i = 0; i < rm->events_n; i++) {
+			int rc;
+
+			if (!rm->events[i].valid ||
+			    rm->events[i].h_client != h_client)
+				continue;
+			if (rm->events[i].h_src != h_alt_src)
+				continue;
+			if (gsp_disp_engine_owns_object(vgpu,
+							rm->events[i].h_src))
+				continue;
+			gsp_rm_fill_ev_payload(rm, i, payload);
+			rc = gsp_rm_send_flags(ctx, gsp_rm_ev_function(),
+					       gsp_rm_ev_sequence(rm), 0,
+					       payload, sizeof(payload), true);
+			gsp_rm_evlog_post(vgpu, rm, i, "vchan3d", rc);
+			if (rc)
+				continue;
+			rm->events[i].last_post = jiffies;
+			posted++;
+		}
+	}
+
+	/*
+	 * Pass 3: same-client fallback for valid non-display channel/engine
+	 * completion events (low 16-bit notify_index == 0 excludes subdevice,
+	 * VBLANK and hotplug notifiers; display channels are shielded by
+	 * gsp_disp_engine_owns_object). Never cross clients: when h_client
+	 * registered zero events (e.g. a direct-GL client), return -ENOENT
+	 * instead of spamming unrelated clients.
+	 */
+	if (!posted) {
+		for (i = 0; i < rm->events_n; i++) {
+			int rc;
+
+			if (!rm->events[i].valid ||
+			    rm->events[i].h_client != h_client)
+				continue;
+			if (gsp_disp_engine_owns_object(vgpu,
+							rm->events[i].h_src))
+				continue;
+			if ((rm->events[i].notify_index & 0xffffu) != 0u)
+				continue;
+			gsp_rm_fill_ev_payload(rm, i, payload);
+			rc = gsp_rm_send_flags(ctx, gsp_rm_ev_function(),
+					       gsp_rm_ev_sequence(rm), 0,
+					       payload, sizeof(payload), true);
+			gsp_rm_evlog_post(vgpu, rm, i, "vchanfb", rc);
+			if (rc)
+				continue;
+			rm->events[i].last_post = jiffies;
+			posted++;
+		}
+	}
+
+	if (posted) {
+		rm->events_posted += posted;
+		return 0;
+	}
+	return -ENOENT;
+}
+
+int gsp_rm_post_channel_event_client_force(struct nv_vgpu_device *vgpu,
+					   u32 h_client, u32 h_src)
+{
+	return gsp_rm_post_channel_event_client_force_alt(vgpu, h_client,
+							  h_src, 0);
+}
+
 int gsp_rm_post_channel_event_force_strict(struct nv_vgpu_device *vgpu,
 					   u32 h_src)
 {
@@ -1486,6 +1603,8 @@ static const char *gsp_rm_rpc_name(u32 function)
 	case GSPRM_RPC_FUNC_UNLOADING_GUEST_DRIVER:	return "UNLOADING_GUEST_DRIVER";
 	case GSPRM_RPC_FUNC_UPDATE_BAR_PDE:		return "UPDATE_BAR_PDE";
 	case GSPRM_RPC_FUNC_DUP_OBJECT:			return "DUP_OBJECT";
+	case GSPRM_RPC_FUNC_SET_SURFACE_PROPERTIES:	return "SET_SURFACE_PROPERTIES";
+	case GSPRM_RPC_FUNC_CLEANUP_SURFACE:		return "CLEANUP_SURFACE";
 	default:					return "UNKNOWN";
 	}
 }
@@ -1652,11 +1771,11 @@ static void gsp_rm_build_static_info(u8 *buf, u64 fb_size)
 	buf[TU104_GSCI_OFF_bIsMobile] = 1;	/* Mobile/Max-Q */
 
 	/* bar1PdeBase (offset 1536, 8 bytes) */
-	val64 = 0;
+	val64 = (fb_size >= 0x400000ULL) ? (fb_size - 0x200000ULL) : 0;
 	memcpy(buf + TU104_GSCI_OFF_bar1PdeBase, &val64, 8);
 
 	/* bar2PdeBase (offset 1544, 8 bytes) */
-	val64 = 0;
+	val64 = (fb_size >= 0x400000ULL) ? (fb_size - 0x1ff000ULL) : 0;
 	memcpy(buf + TU104_GSCI_OFF_bar2PdeBase, &val64, 8);
 
 	/* bVbiosValid (offset 1552, 1 byte) */
@@ -3307,7 +3426,7 @@ static void gsp_rm_handle_bus_get_info_v2(struct gsp_emu_context *ctx,
 #define GSPRM_COPY_PDES_MAX_LEVELS	6
 
 static void gsp_rm_handle_copy_server_pdes(struct gsp_emu_context *ctx,
-					   u32 h_object,
+					   u32 h_client, u32 h_object,
 					   const u8 *params, u32 params_size)
 {
 	struct gsp_rm_emu *rm = ctx->rm_emu;
@@ -3392,6 +3511,10 @@ static void gsp_rm_handle_copy_server_pdes(struct gsp_emu_context *ctx,
 		gsp_sema_service_vaspace_candidate_add(
 			h_object, rm->pt.levels[0].phys,
 			(u32)(rm->pt.levels[0].size / 8), vidmem);
+		gsp_phys_verbatim_vas_note(ctx->vgpu, h_client, h_object,
+					   rm->pt.levels[0].phys,
+					   (u32)(rm->pt.levels[0].size / 8),
+					   vidmem);
 		nv_vgpu_info(ctx->vgpu,
 			     "vgsp-rm: VAS 0x%x page directory offered as candidate pdb=0x%llx entries=%u (%s; registered only after a content-verified ring walk)",
 			     h_object, (u64)rm->pt.levels[0].phys,
@@ -3958,8 +4081,8 @@ static void gsp_rm_note_notifier_candidates(struct gsp_rm_emu *rm,
 
 static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 				    u32 h_parent,
-				    u32 h_object, const u8 *params,
-				    u32 params_size)
+				    u32 h_object, u32 class_id,
+				    const u8 *params, u32 params_size)
 {
 	struct sema_channel_desc desc;
 	u64 userd_wire_base = 0;
@@ -4007,11 +4130,28 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 	memset(&desc, 0, sizeof(desc));
 	desc.vgpu = ctx->vgpu;
 	desc.h_object = h_object;
+	desc.h_client = h_client;
+	desc.ch_class = class_id;
 	/* r82: class-0x3e pages are the nvPush notifier-block candidates. */
 	gsp_rm_note_notifier_candidates(ctx->rm_emu, h_client, &desc);
 	memcpy(&desc.gpfifo_va, params + GSPRM_CHAN_GPFIFO_OFFSET, 8);
 	memcpy(&desc.gpfifo_entries, params + GSPRM_CHAN_GPFIFO_ENTRIES, 4);
 	memcpy(&desc.engine_type, params + GSPRM_CHAN_ENGINE_TYPE, 4);
+	desc.raw_engine_type = desc.engine_type;
+	if (h_parent &&
+	    (gsp_rm_tsg_vas_lookup(ctx->vgpu, h_client, h_parent) ||
+	     gsp_rm_tsg_engine_lookup(ctx->vgpu, h_client, h_parent))) {
+		desc.h_tsg = h_parent;
+		if (!desc.raw_engine_type)
+			desc.raw_engine_type = gsp_rm_tsg_engine_lookup(
+				ctx->vgpu, h_client, h_parent);
+	}
+	if (params_size >= 28)
+		memcpy(&desc.h_ctxshare, params + 24, 4);
+	if (params_size >= 248)
+		memcpy(&desc.internal_flags, params + 244, 4);
+	if (params_size >= 300)
+		memcpy(&desc.process_id, params + 296, 4);
 	/*
 	 * The wire carries NV2080_ENGINE_TYPE_*: NULL = 0, GR0 (== GRAPHICS)
 	 * = 1, COPY0 = 9, NVDEC0 = 0x13, ... The progress service's
@@ -4129,6 +4269,25 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 		u32 sd = 0;
 		u64 uo = 0;
 		u32 flags = 0;
+		/*
+		 * When the guest already resolved userdMem to a non-4K-aligned
+		 * 512-byte slot (e.g. 0x16fe00/0x16fc00/0x16fa00), adding
+		 * userdOffset[sd] and idx*0x200 double-offsets it past the
+		 * descriptor and corrupts the low-12-bit slot offset.
+		 * CUDA channel-pool allocations (gpfifo_va in [0x200000000,
+		 * 0x300000000)) also pass their exact 4K-aligned USERD PA
+		 * (ring + 0x2000) in userdMem, so double-adding userdOffset[sd]
+		 * and pg*0x1000 + idx*0x200 lands on a dead offset.
+		 * Keep other 4K-aligned bases (e.g. Xorg 0x10000/0xc0000 with
+		 * size==0x200, GL, RC watchdog, UVM CE) taking the CONT.404
+		 * offset.
+		 */
+		bool userd_already_slotted =
+			(READ_ONCE(gsp_phys_verbatim_gl) &&
+			 (userd_wire_base & 0xfffULL) != 0) ||
+			(userd_wire_base != 0 &&
+			 desc.gpfifo_va >= 0x200000000ULL &&
+			 desc.gpfifo_va < 0x300000000ULL);
 
 		if (params_size >= 140)
 			memcpy(&sd, params + 136, 4);
@@ -4142,7 +4301,8 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 			sd = 0;
 		if (params_size >= 64 + (sd + 1) * 8) {
 			memcpy(&uo, params + 64 + (u64)sd * 8, 8);
-			desc.userd_pa += uo;
+			if (!userd_already_slotted)
+				desc.userd_pa += uo;
 		}
 		/*
 		 * CONT.402: NVOS04_FLAGS_CHANNEL_USERD_INDEX_VALUE (bits 10:8)
@@ -4165,12 +4325,13 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 			memcpy(&flags, params + 20, 4);
 			idx = (flags >> 8) & 0x7;
 			pg = (flags >> 12) & 0x1ff;
-			if (idx != 0 || pg != 0)
+			if (!userd_already_slotted && (idx != 0 || pg != 0))
 				desc.userd_pa += (u64)pg * 0x1000 +
 						 (u64)idx * 0x200;
-			pr_info("vgsp-rm: chan userd flags=0x%x idx=%u page=%u base=0x%llx block=0x%llx/%u hObject=0x%x\n",
+			pr_info("vgsp-rm: chan userd flags=0x%x idx=%u page=%u base=0x%llx block=0x%llx/%u hObject=0x%x%s\n",
 				flags, idx, pg, base, desc.userd_pa,
-				desc.userd_as, h_object);
+				desc.userd_as, h_object,
+				userd_already_slotted ? " (slotted)" : "");
 		}
 		/*
 		 * CONT.438: a GSP-client kernel channel carries its USERD as
@@ -4310,6 +4471,11 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 				desc.userd_as);
 		}
 	}
+	/*
+	 * Evaluate verbatim candidate exemption BEFORE registering in svc.chan[]
+	 * so the software pump never races between ALLOC(0xc46f) and child alloc.
+	 */
+	gsp_phys_verbatim_on_chan_alloc(&desc);
 	gsp_sema_service_channel_add(&desc);
 	/*
 	 * r75c: every direct-GL client (beef = glcore kernel channel, bfef =
@@ -4318,8 +4484,9 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 	 * the service re-applies the held GL release and re-arms the RM event
 	 * hint window, closing the skipped-section and late-waiter races.
 	 */
-	if ((h_object & 0xffff0000u) == 0xbeef0000u ||
-	    (h_object & 0xffffff00u) == 0xbfef0000u)
+	if (((h_object & 0xffff0000u) == 0xbeef0000u ||
+	     (h_object & 0xffffff00u) == 0xbfef0000u) &&
+	    !gsp_phys_verbatim_chan_exempt(ctx->vgpu, h_client, h_object))
 		gsp_sema_service_gl_bringup(ctx->vgpu, h_object);
 }
 
@@ -4512,7 +4679,8 @@ static void gsp_rm_handle_rm_alloc(struct gsp_emu_context *ctx,
 	}
 
 	if (gsp_rm_is_channel_class(class_id))
-		gsp_rm_register_channel(ctx, hc, hp, ho, params, params_size);
+		gsp_rm_register_channel(ctx, hc, hp, ho, class_id,
+					params, params_size);
 
 	/*
 	 * r1621: display channel objects (core 0xc57d, window 0xc57e, cursor
@@ -4672,44 +4840,39 @@ static void gsp_rm_handle_rm_alloc(struct gsp_emu_context *ctx,
 	 * defined bits for c597 in any 570 header, so the echoed 0 is the
 	 * value the golden/physical path also sends and accepts.
 	 */
-	if (class_id == 0xc597u) {
-		u32 rp[4] = { 0, 0, 0, 0 };
+	{
+		bool verbatim_promoted = false;
 
-		if (echo_len >= 4)
-			memcpy(&rp[0], reply + GSPRM_ALLOC_HDR_SIZE, 4);
-		if (echo_len >= 8)
-			memcpy(&rp[1], reply + GSPRM_ALLOC_HDR_SIZE + 4, 4);
-		if (echo_len >= 12)
-			memcpy(&rp[2], reply + GSPRM_ALLOC_HDR_SIZE + 8, 4);
-		if (echo_len >= 16)
-			memcpy(&rp[3], reply + GSPRM_ALLOC_HDR_SIZE + 12, 4);
+		if (class_id == 0x902du || class_id == 0xc5b5u ||
+		    class_id == 0xa140u || class_id == 0xc597u ||
+		    class_id == 0xc5c0u)
+			verbatim_promoted = gsp_phys_verbatim_on_child_alloc(
+				ctx->vgpu, hc, hp, ho, class_id,
+				params, params_size);
 
-		gsp_rm_grobj_note(ho, class_id);
-		/*
-		 * eng23 (CONT.483): the RM record is the direct-GL lane's
-		 * class bind. The X lane carries its C597 SET_OBJECT inline
-		 * in the init push (hw class bind, sticky); the direct-GL
-		 * client's channel (0xbeef01xx family) binds the class
-		 * channel-side - it allocates TURING_A (0xc597) with
-		 * hParent = its own channel (measured: alloc 0xc597
-		 * h=0xbeef9097 parent=0xbeef0100 client=0xc1d0001a, twice,
-		 * while 0xbeef0100 was a registered channel with engine 0)
-		 * and never re-emits a bind push. Without the note the
-		 * section recognizer's sticky-attachment gate drops every
-		 * one of that channel's pushes and no C597 section is ever
-		 * opened (CONT.481/482: 0 sections for 0xbeef0100 on a boot
-		 * where the whole setup push was readable). Report hParent
-		 * to the sema service, which applies it as the sticky 3D
-		 * bind on its own thread.
-		 */
-		if (hp && hp != hc)
-			gsp_sema_service_gl_attach(hp, 0);
-		if (rm->gr3d_alloc_log < GSPRM_GR3D_LOG_MAX) {
-			rm->gr3d_alloc_log++;
-			nv_vgpu_info(ctx->vgpu,
-				     "vgsp-rm: alloc 0xc597 h=0x%x status=0x%x size=0x%x reply=%08x %08x %08x %08x (parent=0x%x client=0x%x)",
-				     ho, 0, params_size,
-				     rp[0], rp[1], rp[2], rp[3], hp, hc);
+		if (class_id == 0xc597u) {
+			u32 rp[4] = { 0, 0, 0, 0 };
+
+			if (echo_len >= 4)
+				memcpy(&rp[0], reply + GSPRM_ALLOC_HDR_SIZE, 4);
+			if (echo_len >= 8)
+				memcpy(&rp[1], reply + GSPRM_ALLOC_HDR_SIZE + 4, 4);
+			if (echo_len >= 12)
+				memcpy(&rp[2], reply + GSPRM_ALLOC_HDR_SIZE + 8, 4);
+			if (echo_len >= 16)
+				memcpy(&rp[3], reply + GSPRM_ALLOC_HDR_SIZE + 12, 4);
+
+			gsp_rm_grobj_note(ho, class_id);
+			if (hp && hp != hc && !verbatim_promoted &&
+			    !gsp_phys_verbatim_chan_exempt(ctx->vgpu, hc, hp))
+				gsp_sema_service_gl_attach(hp, 0);
+			if (rm->gr3d_alloc_log < GSPRM_GR3D_LOG_MAX) {
+				rm->gr3d_alloc_log++;
+				nv_vgpu_info(ctx->vgpu,
+					     "vgsp-rm: alloc 0xc597 h=0x%x status=0x%x size=0x%x reply=%08x %08x %08x %08x (parent=0x%x client=0x%x)",
+					     ho, 0, params_size,
+					     rp[0], rp[1], rp[2], rp[3], hp, hc);
+			}
 		}
 	}
 
@@ -5660,6 +5823,11 @@ module_param_named(gsp_rm_log_ffff, gsp_rm_log_ffff_param, bool, 0644);
 MODULE_PARM_DESC(gsp_rm_log_ffff,
 	"Log every RM_CONTROL reply carrying a 0xFFFFFFFF word in its params (default 0, read-only)");
 
+static bool gsp_rm_vgpu_ctrl_log = 1;
+module_param_named(vgpu_ctrl_log, gsp_rm_vgpu_ctrl_log, bool, 0644);
+MODULE_PARM_DESC(vgpu_ctrl_log,
+	"Log every NVA080/NVA081/NVA084 control the guest RM forwards (default 1, read-only)");
+
 static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 				     const u8 *elem, u32 sequence)
 {
@@ -5706,6 +5874,21 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 			     req.cmd, req.hClient, req.hObject, req.paramsSize,
 			     req.flags);
 
+	/*
+	 * Narrow virtual-display control trace: every A080/A081/A084
+	 * control the guest RM forwards (device handle config, console/head
+	 * setup, cleanup, vGPU config) and its host reply.  The X virtual
+	 * display HAL drives these; when a control never appears here the
+	 * guest RM rejected it before the RPC, which is a different defect
+	 * from a host-side reply mismatch.
+	 */
+	if (gsp_rm_vgpu_ctrl_log &&
+	    ((req.cmd >> 16) == 0xa080u || (req.cmd >> 16) == 0xa081u ||
+	     (req.cmd >> 16) == 0xa084u))
+		nv_vgpu_info(ctx->vgpu,
+			     "vgsp-rm: VGPU-CTRL cmd=0x%x hClient=0x%x hObject=0x%x params=%u",
+			     req.cmd, req.hClient, req.hObject, req.paramsSize);
+
 	/* Allocate reply: control header + max possible params */
 	reply_data_len = GSP_RM_CTRL_HDR_SIZE + max(req.paramsSize, (u32)4096);
 	reply = kzalloc(reply_data_len, GFP_KERNEL);
@@ -5741,6 +5924,124 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 		goto rm_control_reply;
 
 	switch (req.cmd) {
+	/*
+	 * NV2081 BINAPI virtual-display support query.  The X driver's
+	 * virtual display setup asks this single-byte question before it
+	 * asks GET_VIRTUALIZATION_MODE; a zero reply makes it abandon the
+	 * virtual HAL before any A080/A083 control.  The lane is present
+	 * (gsp_disp_vgpu), so advertise support with a one-byte TRUE.
+	 */
+	case 0x20810103:
+		if (gsp_disp_engine_vgpu_enabled()) {
+			u8 *rp = reply + GSP_RM_CTRL_HDR_SIZE;
+
+			if (req.paramsSize >= 1)
+				rp[0] = 1;
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: BINAPI virtual-display support -> 1 (params=%u)",
+				     req.paramsSize);
+		}
+		out_status = 0;
+		out_params_size = req.paramsSize;
+		break;
+
+	/*
+	 * NV2081 BINAPI virtual-display parameter queries used by the 570.144
+	 * X driver's virtual HAL.  This driver does not query the A083 class
+	 * for its head parameters: nvInitDispHalVirtual() asks
+	 *
+	 *   0x20810105 -> { numHeads, maxNumHeads, maxPixels, per-head max }
+	 *   0x20810108 -> licensable-features blob; reply byte 0 is the
+	 *                 driver's nvIsVgpu() flag.  Without it the driver
+	 *                 never allocates the A080 vGPU device handle, and
+	 *                 DestroyVirtual later issues the surface cleanup on
+	 *                 a null handle ("NVA080 ... CLEANUP_SURFACE failed
+	 *                 on vGPU" / "Failed to select a display subsystem").
+	 *   0x20810109 -> frame-rate-limiter / interrupt-optimization config
+	 *                 (zeros = no FRL, no interrupt optimization)
+	 *
+	 * Answering these makes the guest see a valid vGPU display device;
+	 * the A080 controls then run through the guest RM and the vGPU
+	 * surface RPCs.  Host-side only; the guest driver is unmodified.
+	 */
+	case 0x20810105: {
+		struct {
+			u32 num_heads;
+			u32 max_num_heads;
+			u64 max_pixels;
+			struct { u32 max_h; u32 max_v; } res[4];
+		} __packed p;
+		u8 *rp = reply + GSP_RM_CTRL_HDR_SIZE;
+
+		memset(&p, 0, sizeof(p));
+		if (gsp_disp_engine_vgpu_enabled()) {
+			p.num_heads = 1;
+			p.max_num_heads = 1;
+			p.max_pixels = GSPRM_VGPU_MAX_PIXELS;
+			p.res[0].max_h = GSPRM_VGPU_MAX_H_RES;
+			p.res[0].max_v = GSPRM_VGPU_MAX_V_RES;
+			memcpy(rp, &p, min_t(u32, req.paramsSize, sizeof(p)));
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: BINAPI display params -> heads=%u/%u maxPixels=0x%llx res=%ux%u (params=%u)",
+				     p.num_heads, p.max_num_heads,
+				     (unsigned long long)p.max_pixels,
+				     p.res[0].max_h, p.res[0].max_v,
+				     req.paramsSize);
+		}
+		out_status = 0;
+		out_params_size = req.paramsSize;
+		break;
+	}
+
+	case 0x20810108: {
+		u8 *rp = reply + GSP_RM_CTRL_HDR_SIZE;
+
+		if (gsp_disp_engine_vgpu_enabled() && req.paramsSize >= 1) {
+			/*
+			 * reply[0] = nvIsVgpu().  The X driver reads the
+			 * first byte of this reply (nvInitDispHalVirtual ->
+			 * SetGridLicenseSupportInfo); the license feature
+			 * count it parses at reply[0x84] stays zero, so no
+			 * signed license blob is required.
+			 */
+			rp[0] = 1;
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: BINAPI licensable features -> isVgpu=1 features=0 (params=%u)",
+				     req.paramsSize);
+		}
+		out_status = 0;
+		out_params_size = req.paramsSize;
+		break;
+	}
+
+	case 0x20810109: {
+		u8 *rp = reply + GSP_RM_CTRL_HDR_SIZE;
+
+		if (gsp_disp_engine_vgpu_enabled() && req.paramsSize >= 4) {
+			/*
+			 * +0x00 currentState = 5 (licensed); +0x04 fpsValue and
+			 * +0x08 cudaSleepInterval remain 0. Leaving
+			 * currentState == 0 while 0x20810108 sets isVgpu=1
+			 * causes guest libcuda.so.570.144 context init to fail
+			 * with CUDA_ERROR_DEVICE_NOT_LICENSED, while Xorg reads
+			 * fpsValue=0 at +0x04.
+			 */
+			__le32 state = cpu_to_le32(5u);
+
+			memcpy(rp, &state, sizeof(state));
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: BINAPI virtual display config -> currentState=5 fpsValue=0 cudaSleepInterval=0 (params=%u)",
+				     req.paramsSize);
+		} else {
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: BINAPI virtual display config -> zero FRL/irq opt (params=%u)",
+				     req.paramsSize);
+		}
+		out_status = 0;
+		out_params_size = req.paramsSize;
+		break;
+	}
+
 	case GSPRM_VGPU_CTRL_GET_CLASSLIST_V2: {
 		u8 *rp = reply + GSP_RM_CTRL_HDR_SIZE;
 		u32 n = 0;
@@ -5902,7 +6203,7 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 		break;
 
 	case 0x90f10106: /* NV90F1_CTRL_CMD_VASPACE_COPY_SERVER_RESERVED_PDES */
-		gsp_rm_handle_copy_server_pdes(ctx, req.hObject,
+		gsp_rm_handle_copy_server_pdes(ctx, req.hClient, req.hObject,
 					       req_data + GSP_RM_CTRL_HDR_SIZE,
 					       req.paramsSize);
 		out_status = 0;
@@ -6767,6 +7068,8 @@ static void gsp_rm_handle_dup_object(struct gsp_emu_context *ctx,
 		nv_vgpu_info(ctx->vgpu,
 			     "vgsp-rm: DUP_OBJECT VAS alias h=0x%x -> src h=0x%x (gpfifo VA now resolves through the source directory)\n",
 			     hDstObject, hSrcObject);
+	gsp_phys_verbatim_vas_alias(ctx->vgpu, hDstClient, hDstObject,
+				    hSrcClient, hSrcObject);
 
 	/*
 	 * CONT.438: a duplicated memory object keeps the same physical base
@@ -6819,7 +7122,13 @@ static void gsp_rm_handle_free(struct gsp_emu_context *ctx, const u8 *elem,
 	memset(params + 12, 0, 4); /* status = NV_OK */
 
 	gsp_rm_mem_object_retire(rm, hRoot, hObjOld);
-	gsp_sema_service_channel_del(ctx->vgpu, hObjOld);
+	/*
+	 * Remove the dying channel from svc.chan[] BEFORE tearing down its
+	 * verbatim host lane/VAS (which may sleep on host GSP-RM RPCs), so
+	 * the software pump can never sweep or rebuild a dying verbatim channel.
+	 */
+	gsp_sema_service_channel_del_client(ctx->vgpu, hRoot, hObjOld);
+	gsp_phys_verbatim_on_free(ctx->vgpu, hRoot, hObjOld);
 	gsp_rm_tsg_vas_retire(ctx->vgpu, hRoot, hObjOld);
 	gsp_rm_ctxshare_vas_retire(ctx->vgpu, hRoot, hObjOld);
 
@@ -6928,6 +7237,7 @@ static void gsp_rm_handle_set_page_directory(struct gsp_emu_context *ctx,
 		      sizeof(struct gsprm_rpc_header);
 	struct sema_vaspace_desc desc;
 	u64 phys = 0;
+	u32 h_client = 0;
 	u32 num_entries = 0, flags = 0, h_vas = 0, ch_id = 0, subdev = 0, pasid = 0;
 
 	/*
@@ -6936,6 +7246,8 @@ static void gsp_rm_handle_set_page_directory(struct gsp_emu_context *ctx,
 	 * { u64 physAddress; u32 numEntries; u32 flags; u32 hVASpace; u32 chId;
 	 *   u32 subDeviceId; u32 pasid; }.
 	 */
+	if (length >= 4)
+		memcpy(&h_client, p + 0, 4);
 	if (length >= 44) {
 		memcpy(&phys, p + 16, 8);
 		memcpy(&num_entries, p + 24, 4);
@@ -6975,6 +7287,8 @@ static void gsp_rm_handle_set_page_directory(struct gsp_emu_context *ctx,
 		/* CONT.400: RM's own SET_PAGE_DIRECTORY is authoritative. */
 		desc.verified = true;
 		gsp_sema_service_vaspace_add(&desc);
+		gsp_phys_verbatim_vas_note(ctx->vgpu, h_client, h_vas, phys,
+					   num_entries, desc.b_vidmem);
 
 		/* Show the first entries of the directory: they are the ground
 		 * truth for the walk. */
@@ -7032,10 +7346,85 @@ static void gsp_rm_handle_unset_page_directory(struct gsp_emu_context *ctx,
 		     "vgsp-rm: UNSET_PAGE_DIRECTORY hVASpace=0x%x len=%u",
 		     h_vas, length);
 	gsp_sema_service_vaspace_del(h_vas);
+	gsp_phys_verbatim_vas_unset(ctx->vgpu, 0, h_vas);
 
 	if (gsp_rm_send(ctx, GSPRM_RPC_FUNC_UNSET_PAGE_DIRECTORY, sequence, 0,
 			NULL, 0))
 		nv_vgpu_err(ctx->vgpu, "vgsp-rm: UNSET_PAGE_DIRECTORY reply send failed");
+}
+
+/*
+ * NVA080 virtual-display surface RPCs.
+ *
+ * The guest kernel's vgpuapiCtrlCmdVgpuDisplaySetSurfaceProperties_IMPL
+ * converts the X driver's hMemory surface to a physical offset inside the
+ * vGPU frame buffer and forwards it as NV_VGPU_MSG_FUNCTION_SET_SURFACE_
+ * PROPERTIES.  The payload is rpc_set_surface_properties_v07_07: hClient
+ * followed by the 18-word NVA080_CTRL_VGPU_DISPLAY_SET_SURFACE_PROPERTIES_
+ * v07_07 structure.  The emulated vGPU frame buffer is the BAR1 shadow, so
+ * the physical offset is a shadow offset; record it and present it through
+ * the same scanout window the physical path uses.  CLEANUP_SURFACE clears
+ * the head (headIndex is the first word of rpc_cleanup_surface_v03_00).
+ *
+ * This is the console/VNC surface hand-off the X virtual display HAL uses;
+ * it is a vGPU RPC, not a GSP_RM_CONTROL, so it needs its own reply.
+ */
+#define GSPRM_VGPU_SURF_WORDS	18
+static void gsp_rm_handle_vgpu_surface_rpc(struct gsp_emu_context *ctx,
+					   const struct gsprm_rpc_header *hdr,
+					   u32 sequence)
+{
+	const u8 *p = (const u8 *)hdr + sizeof(*hdr);
+	u32 plen = hdr->length > sizeof(*hdr) ? hdr->length - sizeof(*hdr) : 0;
+	u32 v[GSPRM_VGPU_SURF_WORDS] = { 0 };
+
+	if (hdr->function == GSPRM_RPC_FUNC_SET_SURFACE_PROPERTIES) {
+		struct gsp_disp_surface s;
+		u32 h_client = 0;
+
+		if (plen >= 4)
+			memcpy(&h_client, p, 4);
+		if (plen > 4)
+			memcpy(v, p + 4, min_t(u32, plen - 4, sizeof(v)));
+		memset(&s, 0, sizeof(s));
+		s.head = v[0];
+		s.is_primary = v[1];
+		s.offset = v[2];
+		s.layout = v[3];
+		s.block_height = v[4];
+		s.pitch = v[5];
+		s.format = v[6];
+		s.width = v[7];
+		s.height = v[8];
+		s.rect_width = v[11];
+		s.rect_height = v[12];
+		s.size = v[13];
+		s.fb_offset = v[2];
+		s.from_fb = true;
+		nv_vgpu_info(ctx->vgpu,
+			     "vgsp-rm: VGPU SET_SURFACE hClient=0x%x head=%u primary=%u off=0x%x type=%u blk=%u pitch=%u fmt=0x%x %ux%u rect=%ux%u size=0x%x kind=0x%x hwdev=0x%x hwh=0x%x page=0x%x plen=%u",
+			     h_client, v[0], v[1], v[2], v[3], v[4], v[5],
+			     v[6], v[7], v[8], v[11], v[12], v[13], v[14],
+			     v[15], v[16], v[17], plen);
+		if (gsp_disp_engine_vgpu_enabled())
+			gsp_disp_engine_surface_set(ctx->vgpu, &s);
+	} else {
+		u32 head = 0;
+
+		if (plen >= 4)
+			memcpy(&head, p, 4);
+		nv_vgpu_info(ctx->vgpu,
+			     "vgsp-rm: VGPU CLEANUP_SURFACE head=%u plen=%u",
+			     head, plen);
+		if (gsp_disp_engine_vgpu_enabled())
+			gsp_disp_engine_surface_cleanup(ctx->vgpu, head);
+	}
+
+	if (gsp_rm_send(ctx, hdr->function, sequence, 0, NULL, 0))
+		nv_vgpu_err(ctx->vgpu, "vgsp-rm: %s reply send failed",
+			    gsp_rm_rpc_name(hdr->function));
+	else
+		ctx->rm_emu->rpcs_replied++;
 }
 
 static void gsp_rm_handle_element(struct gsp_emu_context *ctx, const u8 *elem)
@@ -7106,10 +7495,14 @@ static void gsp_rm_handle_element(struct gsp_emu_context *ctx, const u8 *elem)
 		gsp_rm_handle_unset_page_directory(ctx, elem, sequence, hdr->length);
 		return;
 
+	case GSPRM_RPC_FUNC_SET_SURFACE_PROPERTIES:
+	case GSPRM_RPC_FUNC_CLEANUP_SURFACE:
+		gsp_rm_handle_vgpu_surface_rpc(ctx, hdr, sequence);
+		return;
+
 	case GSPRM_RPC_FUNC_UPDATE_BAR_PDE:
 		/* UPDATE_BAR_PDE: guest updates BAR page directory entries.
-		 * For vGPU, we just acknowledge success. */
-		nv_vgpu_info(ctx->vgpu, "vgsp-rm: RPC UPDATE_BAR_PDE(%u) seq=%u len=%u -> SUCCESS",
+		 * For vGPU, we just acknowledge success. */		nv_vgpu_info(ctx->vgpu, "vgsp-rm: RPC UPDATE_BAR_PDE(%u) seq=%u len=%u -> SUCCESS",
 			     function, sequence, hdr->length);
 		{
 			const u8 *pl = (const u8 *)hdr + sizeof(*hdr);
@@ -7311,9 +7704,15 @@ void gsp_rm_emu_fini(struct gsp_emu_context *ctx)
  */
 void gsp_rm_emu_reset(struct gsp_emu_context *ctx)
 {
-	struct gsp_rm_emu *rm = ctx->rm_emu;
+	struct gsp_rm_emu *rm;
 	u32 i, stale;
 
+	if (!ctx)
+		return;
+	if (ctx->vgpu)
+		nv_vgpu_bar1_reset(ctx->vgpu);
+
+	rm = ctx->rm_emu;
 	if (!rm)
 		return;
 

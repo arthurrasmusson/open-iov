@@ -3,6 +3,7 @@
 # Ghidra script to extract version from .fwversion section of GSP binary
 # Usage: analyzeHeadless ... -postScript extract_gsp_version.py
 
+import os
 import sys
 
 # Get the current program
@@ -17,7 +18,12 @@ if fwversion_section:
     print(f"GSP Firmware Version: {version_str}")
     
     # Also save to a file
-    with open("/home/rmcore/Git/integdev_gpu_drv/open-iov/tools/ghidra/gsp-tu104-570.144/gsp_version.txt", "w") as f:
+    repo_root = os.environ.get("OPEN_IOV_ROOT") or (
+        os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
+        if "__file__" in globals() else os.getcwd()
+    )
+    out_path = os.path.join(repo_root, "tools", "ghidra", "gsp-tu104-570.144", "gsp_version.txt")
+    with open(out_path, "w") as f:
         f.write(version_str)
 else:
     print("No .fwversion section found")

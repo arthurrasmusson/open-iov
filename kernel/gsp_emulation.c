@@ -22,6 +22,7 @@
 #include "nvidia-vgpu-vfio.h"
 #include "gsp_emulation.h"
 #include "gsp_rm_emulation.h"
+#include "gsp_phys_verbatim.h"
 #include "gsp_rpc_client.h"
 #include "bar_emulation.h"
 #include "irq.h"
@@ -244,9 +245,32 @@ static void gsp_emu_poll_boot(struct gsp_emu_context *ctx)
 
 		for (i = 0; i < ARRAY_SIZE(tlb_inv_regs); i++) {
 			u32 val = gsp_emu_shadow_read32(ctx, tlb_inv_regs[i]);
+			u32 lo, hi;
+			u64 pdb_gpa;
+			bool pdb_sys, all_pdb;
 
 			if (!(val & GSP_EMU_MMU_INVALIDATE_TRIGGER))
 				continue;
+
+			lo = gsp_emu_shadow_read32(ctx,
+				i ? GSP_EMU_REG_MMU_INVALIDATE_PDB_WIN :
+				    GSP_EMU_REG_MMU_INVALIDATE_PDB);
+			hi = gsp_emu_shadow_read32(ctx,
+				i ? GSP_EMU_REG_MMU_INVALIDATE_UPPER_PDB_WIN :
+				    GSP_EMU_REG_MMU_INVALIDATE_UPPER_PDB);
+			pdb_gpa = ((u64)(lo & 0xfffffff0U) << 8) |
+				  ((u64)(hi & 0xfffffU) << 40);
+			pdb_sys = !!(lo & (1U << 1));
+			all_pdb = !!(val & (1U << 1));
+
+			nv_vgpu_bar1_on_mmu_invalidate(ctx->vgpu, pdb_gpa,
+						       pdb_sys, all_pdb, val);
+			if (gsp_phys_verbatim_active()) {
+				gsp_phys_verbatim_on_mmu_invalidate(ctx->vgpu,
+								    pdb_gpa,
+								    pdb_sys,
+								    all_pdb);
+			}
 			gsp_emu_shadow_write32(ctx, tlb_inv_regs[i],
 					       val & ~GSP_EMU_MMU_INVALIDATE_TRIGGER);
 			pr_info_ratelimited("vgsp-boot: MMU_INVALIDATE[0x%x] trigger auto-cleared (val=0x%x)\n",

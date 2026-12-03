@@ -54,7 +54,7 @@ def run() -> dict:
     scenario = C.scenario(
         ids=[
             "docs/19-CONTROL-DISCOVERY.md (2026-10-02): 189-probe demo sweep in ~36 s",
-            "Handoff-vGPU-IO.md PART 91 (2026-10-01): new controls appear between images (0x59 era)",
+            "campaign log PART 91 (2026-10-01): new controls appear between images (0x59 era)",
             "docs/14-ADVERSARIAL-INTEROP-GUIDE.md 4.1: static diff says code changed, not which input activates it",
         ],
         baseline=(

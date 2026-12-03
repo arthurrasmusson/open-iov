@@ -23,6 +23,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_ROOT = os.path.abspath(os.path.join(HERE, ".."))
+REPO_ROOT = os.path.abspath(os.path.join(TOOL_ROOT, "..", ".."))
 if TOOL_ROOT not in sys.path:
     sys.path.insert(0, TOOL_ROOT)
 
@@ -35,12 +36,12 @@ from harness.server_snapshot import (  # noqa: E402
     main,
 )
 
-EVIDENCE_VICTORY = ("/home/rmcore/Git/integdev_gpu_drv/open-iov/backups/"
-                    "evidence-20261002-victory")
+EVIDENCE_VICTORY = os.path.join(
+    REPO_ROOT, "backups", "evidence-20261002-victory"
+)
 LADDER_M12 = os.path.join(EVIDENCE_VICTORY, "06-ladder-m12.txt")
 PHYS_STATE_M26 = os.path.join(EVIDENCE_VICTORY, "20-gsp-phys-state-m26.txt")
-EVIDENCE_GR = ("/home/rmcore/Git/integdev_gpu_drv/open-iov/backups/"
-               "evidence-20261002-gr")
+EVIDENCE_GR = os.path.join(REPO_ROOT, "backups", "evidence-20261002-gr")
 LOGDUMP_GRCTX4 = os.path.join(EVIDENCE_GR, "21-logdump-grctx4.txt")
 
 FIXED_CREATED = "2026-01-01T00:00:00Z"

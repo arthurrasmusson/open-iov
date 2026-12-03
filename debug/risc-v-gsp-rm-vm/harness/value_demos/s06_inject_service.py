@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """s06 - inject a service: add an RM engine without rebuilding the firmware.
 
-Real scenario (Handoff-vGPU-IO.md PART 92 ADDENDUM 5-11, 2026-10-02): the P6
+Real scenario (campaign log PART 92 ADDENDUM 5-11, 2026-10-02): the P6
 work wired guest-originated CE copies through the real engine; every change to
 the service/wiring path cost a kernel rebuild plus a supervised physical boot
 cycle (P6a/b/c, ~5-8 min each, one device-write experiment per cycle) and was
@@ -40,7 +40,7 @@ def run() -> dict:
     ]
     scenario = C.scenario(
         ids=[
-            "Handoff-vGPU-IO.md PART 92 ADDENDUM 5-11 (2026-10-02): P6 service/wiring rungs",
+            "campaign log PART 92 ADDENDUM 5-11 (2026-10-02): P6 service/wiring rungs",
             "PART 92 ADDENDUM 6 (2026-10-02): p6run7 first real engine copy after service wiring",
             "docs/12-INJECTION-SDK.md: blob/ABI contract for injecting RM services",
         ],

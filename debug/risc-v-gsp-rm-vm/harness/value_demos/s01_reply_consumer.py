@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """s01 - reply consumer: did the server consume the command, and what came back?
 
-Real scenario (Handoff-vGPU-IO.md, PART 91 + ADDENDA 2-7, 2026-10-01):
+Real scenario (campaign log, PART 91 + ADDENDA 2-7, 2026-10-01):
 the physical backend booted the real GSP-RM and sent the pre-boot
 ``GSP_SET_SYSTEM_INFO`` (fn72) / ``SET_REGISTRY`` (fn73) RPCs; the only reply
 the host could see was a generic ``GSP_INIT_DONE rpc_result=0x59``
@@ -42,7 +42,7 @@ def run() -> dict:
     ]
     scenario = C.scenario(
         ids=[
-            "Handoff-vGPU-IO.md PART 91 (2026-10-01) cycles 2-3",
+            "campaign log PART 91 (2026-10-01) cycles 2-3",
             "PART 91 ADDENDUM 2-7 (2026-10-01): NOCAT, fn72/fn73, LOGRM id, identity",
         ],
         baseline=(

@@ -22,6 +22,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_ROOT = os.path.abspath(os.path.join(HERE, ".."))
+REPO_ROOT = os.path.abspath(os.path.join(TOOL_ROOT, "..", ".."))
 if TOOL_ROOT not in sys.path:
     sys.path.insert(0, TOOL_ROOT)
 
@@ -36,9 +37,8 @@ from harness.log_decode import (  # noqa: E402
     run_demo,
 )
 
-REAL_LOGDUMP = (
-    "/home/rmcore/Git/integdev_gpu_drv/open-iov/backups/"
-    "evidence-20261002-gr/21-logdump-grctx4.txt"
+REAL_LOGDUMP = os.path.join(
+    REPO_ROOT, "backups", "evidence-20261002-gr", "21-logdump-grctx4.txt"
 )
 
 RAW_TEXT = """\

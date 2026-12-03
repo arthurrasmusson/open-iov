@@ -2,7 +2,7 @@
 """s09 - grab a Ghidra address: did the firmware actually execute it?
 
 Real scenario (docs/05-GHIDRA-BRIDGE.md, docs/13, docs/14 5; and
-Handoff-vGPU-IO.md PART 91 ADDENDUM 9 cycle 24, 2026-10-01): a static
+campaign log PART 91 ADDENDUM 9 cycle 24, 2026-10-01): a static
 hypothesis (the GPFIFO GET encodes entry VA ``0x101000``) was only accepted
 after the decoded status-queue fault showed the engine actually fetched
 ``0x40000`` because the GET field dropped the high VA bits (fix ``6f9cbfa``).
@@ -72,7 +72,7 @@ def run() -> dict:
     scenario = C.scenario(
         ids=[
             "docs/05-GHIDRA-BRIDGE.md / docs/13: static/dynamic address join",
-            "Handoff-vGPU-IO.md PART 91 ADDENDUM 9 cycle 24 (2026-10-01): GET fault at 0x40000 vs hypothesis 0x101000",
+            "campaign log PART 91 ADDENDUM 9 cycle 24 (2026-10-01): GET fault at 0x40000 vs hypothesis 0x101000",
             "docs/14-ADVERSARIAL-INTEROP-GUIDE.md 5: program vs runtime addresses and bias",
         ],
         baseline=(

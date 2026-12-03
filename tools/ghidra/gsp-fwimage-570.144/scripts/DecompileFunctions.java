@@ -13,11 +13,18 @@ import java.util.HashSet;
 import java.util.Set;
 
 public class DecompileFunctions extends GhidraScript {
-    private static final String OUTPUT_DIR = "/home/rmcore/Git/integdev_gpu_drv/open-iov/firmware/570-GSP/decompiled/";
+    private String outputDir;
 
     @Override
     protected void run() throws Exception {
-        File outDir = new File(OUTPUT_DIR);
+        String repoRoot = System.getenv("OPEN_IOV_ROOT");
+        if (repoRoot == null || repoRoot.isEmpty()) {
+            repoRoot = new File(getSourceFile().getAbsolutePath())
+                .getParentFile().getParentFile().getParentFile().getParentFile().getParentFile()
+                .getAbsolutePath();
+        }
+        outputDir = new File(repoRoot, "firmware/570-GSP/decompiled").getAbsolutePath();
+        File outDir = new File(outputDir);
         if (!outDir.exists()) {
             outDir.mkdirs();
         }
@@ -68,7 +75,7 @@ public class DecompileFunctions extends GhidraScript {
         String name = func.getName();
         Address entry = func.getEntryPoint();
         String safeName = name.replaceAll("[^a-zA-Z0-9_]", "_");
-        File outFile = new File(OUTPUT_DIR, safeName + "_" + entry.toString().replace(":", "_") + ".c");
+        File outFile = new File(outputDir, safeName + "_" + entry.toString().replace(":", "_") + ".c");
 
         DecompileResults results = decompiler.decompileFunction(func, 60, TaskMonitor.DUMMY);
         if (results.decompileCompleted()) {

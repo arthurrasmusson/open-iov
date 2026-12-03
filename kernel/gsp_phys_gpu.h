@@ -169,6 +169,16 @@ bool gsp_phys_gr_forward_enabled(void);
 u32 gsp_phys_gr_surf_alias_gen(u64 va);
 
 /*
+ * r168 CE reader witness: when va lies inside a tracked GR colour target's
+ * alias run, return true with the page the engine stores to for it (the
+ * programmed alias PTE; 0 when no valid PTE), the target's base VA, the
+ * number of emitted windows that have bound the target so far, and whether
+ * the PTE names the module zero page. Lockless; sema service context.
+ */
+bool gsp_phys_gr_surf_engine_page(u64 va, u64 *eng_hpa, u64 *surf_va,
+				  u32 *binds, bool *dummy);
+
+/*
  * rt0-design admission helper: true when the launch builder is configured to
  * bind a colour target for a draw window without one of its own (the
  * explicit sema_gl_rt0_* synth has a usable target and size). The sema
@@ -522,6 +532,10 @@ int gsp_phys_rmcall_gr_inst_sys_value(void);
  * ordering; default 0 = legacy R1-after-F2). */
 int gsp_phys_rmcall_gr_r1_first_value(void);
 
+/* r76o: mode-35 V7 GR class-object construct order (default 0 = compute then
+ * 3D; 1 = 3D then compute; 2 = 3D only; 3 = compute only). */
+int gsp_phys_rmcall_gr_lane_class_value(void);
+
 /* m76: send the R2 #1073/#1075/#1077 lane tail after the mode-35 lane
  * enable (TSG preempt bWait, device-sched off, perf boost; default 0). */
 int gsp_phys_rmcall_gr_lane_tail_value(void);
@@ -584,6 +598,30 @@ int gsp_phys_gpa_to_hpa(u64 gpa, u64 *hpa_out);
  */
 int gsp_phys_gpa_to_hpa_vgpu(struct nv_vgpu_device *vgpu, u64 gpa,
 			     u64 *hpa_out);
+
+/*
+ * Pinned per-mdev variant: like gsp_phys_gpa_to_hpa_vgpu() except vgpu is
+ * required (never retargets to first open mdev) and the returned struct page
+ * retains a page reference that the caller MUST release via put_page() only
+ * after no hardware TLB or engine can reference *hpa_out.
+ */
+struct page;
+int gsp_phys_gpa_to_hpa_pin_vgpu(struct nv_vgpu_device *vgpu, u64 gpa,
+				 u64 *hpa_out, struct page **page_out);
+
+/*
+ * Direct guest-RAM helpers for contexts that already hold mmap_lock (such as
+ * BAR1 vm_ops->fault): acquire ONLY guest_ram_lock (never nv_vgpu_driver.lock,
+ * never mmap_lock, never vfio_dma_rw), release guest_ram_lock before calling
+ * read_cache_page(), and operate directly on the backing shmem/file page cache.
+ */
+bool gsp_phys_guest_ram_active_vgpu(struct nv_vgpu_device *vgpu);
+int gsp_phys_gpa_pin_vgpu_direct(struct nv_vgpu_device *vgpu, u64 gpa,
+				 u64 *hpa_out, struct page **page_out);
+int gsp_phys_gpa_read_vgpu_direct(struct nv_vgpu_device *vgpu, u64 gpa,
+				  void *buf, size_t len);
+int gsp_phys_gpa_write_vgpu_direct(struct nv_vgpu_device *vgpu, u64 gpa,
+				   const void *buf, size_t len);
 
 /*
  * Guest RAM backing-file configuration (debugfs gsp-phys-guest-ram). One

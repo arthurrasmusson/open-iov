@@ -20,7 +20,13 @@ public class ExtractFunctions extends GhidraScript {
         FunctionManager functionManager = program.getFunctionManager();
         Memory memory = program.getMemory();
 
-        String outputDir = "/home/rmcore/Git/integdev_gpu_drv/open-iov/firmware/570-GSP";
+        String repoRoot = System.getenv("OPEN_IOV_ROOT");
+        if (repoRoot == null || repoRoot.isEmpty()) {
+            repoRoot = new java.io.File(getSourceFile().getAbsolutePath())
+                .getParentFile().getParentFile().getParentFile().getParentFile().getParentFile()
+                .getAbsolutePath();
+        }
+        String outputDir = new java.io.File(repoRoot, "firmware/570-GSP").getAbsolutePath();
 
         // 1. Extract memory blocks
         List<MemoryBlockInfo> memBlocks = new ArrayList<>();

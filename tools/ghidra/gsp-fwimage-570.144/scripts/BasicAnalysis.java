@@ -25,7 +25,12 @@ public class BasicAnalysis extends GhidraScript {
         println("Architecture: " + program.getLanguage().toString());
 
         // Create output directory
-        String outputDir = "/home/rmcore/Git/integdev_gpu_drv/open-iov/firmware/570-GSP";
+        String repoRoot = System.getenv("OPEN_IOV_ROOT");
+        if (repoRoot == null || repoRoot.isEmpty()) {
+            repoRoot = Paths.get(getSourceFile().getAbsolutePath())
+                .getParent().getParent().getParent().getParent().getParent().toString();
+        }
+        String outputDir = Paths.get(repoRoot, "firmware", "570-GSP").toString();
         Files.createDirectories(Paths.get(outputDir));
 
         // 1. Check memory blocks

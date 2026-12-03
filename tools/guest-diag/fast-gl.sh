@@ -6,7 +6,7 @@
 # captures the guest frame + the host journal window, then tears the stack
 # down (exact-PID QEMU kill, mdev remove, rmmod vgsp, /dev/shm clean).
 set -u
-REPO=/home/rmcore/Git/integdev_gpu_drv/open-iov
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 TAG="${1:?tag}"; MOD="${2:-$REPO/kernel/vgsp.ko}"
 PARAMS="${3:-$REPO/tests/acceptance/params-gl-r78.txt}"; COMBOS="${4:?combo}"
 EV="$REPO/backups/evidence-20261002-victory/r1780/r63/fast-$TAG"

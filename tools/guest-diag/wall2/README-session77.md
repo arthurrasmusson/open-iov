@@ -728,8 +728,8 @@ thread does syscalls at a catchable rate.
 **24. Session 98: THE POST-DEVICE SPIN NAMED - THE SEC2 SCRUBBER AUTH-TAG WAIT.**
 perf (no ptrace!) on the spun client: top symbol `channelReadChannelMemdesc`
 24.33% (then scheduler internals) - the guest's nvidia driver hot-loops
-reading the CHANNEL MEMDESC. Source decode (nvidia-570.144-reference,
-sec2_utils.c): the only reference caller is
+reading the CHANNEL MEMDESC. OpenRM decode (sec2_utils.c):
+the only reference caller is
 `_sec2utilsUpdateGetPtr` -> `channelReadChannelMemdesc(pChannel,
 authTagBufSemaOffset)` inside `_sec2utilsGetNextAuthTagSlot`, whose loop
 waits for the scrub auth-tag slots to free; `authTagBufSemaOffset =

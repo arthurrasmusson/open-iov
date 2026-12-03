@@ -3,6 +3,7 @@
 
 #include <linux/types.h>
 #include <linux/mutex.h>
+#include <linux/rwsem.h>
 #include <linux/list.h>
 #include <linux/workqueue.h>
 #include <linux/vfio.h>
@@ -10,6 +11,10 @@
 #include <linux/pci.h>
 #include <linux/dma-mapping.h>
 #include <linux/atomic.h>
+
+struct address_space;
+struct page;
+struct vm_area_struct;
 
 #define VGSP_VERSION "0.1.0"
 #define VGSP_NAME "vgsp"
@@ -164,6 +169,26 @@ struct nv_vgpu_device {
 	 * matching gsp_phys_backend_stop() runs in cleanup_work after the
 	 * emulation thread is stopped. */
 	bool phys_backend_ref;
+
+	/* Host-side BAR1 GMMU demand-paged translation */
+	struct rw_semaphore bar1_mmu_sem;
+	struct mutex bar1_mapping_lock;
+	struct address_space *bar1_mapping;
+	u32 bar1_vma_count;
+	struct page *bar1_sparse_page;
+	bool bar1_pd2_valid;
+	u64 bar1_pd2_pa;
+	u32 bar1_pd2_ap;
+	u64 bar1_pdb_bar3_off;
+	u64 *bar1_snap;
+	u32 bar1_snap_pages;
+	struct mutex bar1_sys_pin_lock;
+	struct page **bar1_sys_pins;
+	u32 bar1_sys_pin_count;
+	u32 bar1_sys_pin_cap;
+	atomic64_t bar1_faults;
+	atomic64_t bar1_invals;
+	u32 bar1_log_count;
  };
 
 typedef struct nv_vgpu_device nv_vgpu_device;
@@ -234,6 +259,32 @@ static inline u64 nv_vgpu_fb_emul_size(const struct nv_vgpu_device *vgpu)
 	return (vgpu && vgpu->fb_emul_size) ? vgpu->fb_emul_size :
 					      NV_VGPU_EMUL_FB_SIZE;
 }
+
+static inline u64 nv_vgpu_bar1_pde_base(const struct nv_vgpu_device *vgpu)
+{
+	u64 fb = nv_vgpu_fb_emul_size(vgpu);
+
+	return (fb >= 0x400000ULL) ? (fb - 0x200000ULL) : 0;
+}
+
+static inline u64 nv_vgpu_bar2_pde_base(const struct nv_vgpu_device *vgpu)
+{
+	u64 fb = nv_vgpu_fb_emul_size(vgpu);
+
+	return (fb >= 0x400000ULL) ? (fb - 0x1ff000ULL) : 0;
+}
+
+int nv_vgpu_bar1_mmu_init(struct nv_vgpu_device *vgpu);
+void nv_vgpu_bar1_mmu_cleanup(struct nv_vgpu_device *vgpu);
+void nv_vgpu_bar1_reset(struct nv_vgpu_device *vgpu);
+void nv_vgpu_bar1_on_mmu_invalidate(struct nv_vgpu_device *vgpu, u64 pdb_gpa,
+				    bool pdb_sys, bool all_pdb, u32 val);
+bool nv_vgpu_bar1_mmu_active(const struct nv_vgpu_device *vgpu);
+int nv_vgpu_bar1_mmap(struct nv_vgpu_device *vgpu, struct vm_area_struct *vma);
+int nv_vgpu_bar1_read(struct nv_vgpu_device *vgpu, u64 bar1_off,
+		      void *dst, size_t count);
+int nv_vgpu_bar1_write(struct nv_vgpu_device *vgpu, u64 bar1_off,
+		       const void *src, size_t count);
 
 /* NULL-tolerant logging: emulation paths may run with a NULL vgpu
  * (e.g. unit tests, early init) - fall back to plain pr_*. */

@@ -1,7 +1,7 @@
 # risc-v-gsp-rm-debugger value-validation demos
 
 Runnable demonstrations that tie risc-v-gsp-rm-debugger tool capabilities to **real**
-Open-IOV scenarios (cited from `Handoff-vGPU-IO.md` and the project docs) and
+Open-IOV scenarios (cited from the campaign log and the project docs) and
 measure the time-to-value against the static/Ghidra-only baseline.
 
 Each demo:

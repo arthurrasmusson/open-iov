@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """s07 - version diff: same stimulus against two firmware versions.
 
-Real scenario (Handoff-vGPU-IO.md PART 91, 2026-10-01 cycles 2-3): the staged
+Real scenario (campaign log PART 91, 2026-10-01 cycles 2-3): the staged
 570.211 image and a verified 570.144 image both failed ``GSP_INIT_DONE`` with
 ``rpc_result=0x59``; disproving the image-pairing hypothesis cost one full
 supervised boot cycle per version, and docs/14 section 4.1 exists because
@@ -80,7 +80,7 @@ def run() -> dict:
     ]
     scenario = C.scenario(
         ids=[
-            "Handoff-vGPU-IO.md PART 91 (2026-10-01) cycles 2-3: 570.211 vs 570.144 pairing disproven",
+            "campaign log PART 91 (2026-10-01) cycles 2-3: 570.211 vs 570.144 pairing disproven",
             "PART 91 ADDENDUM 6 (2026-10-01): LOGRM id + fn72 identity changed behaviour between cycles",
             "docs/14-ADVERSARIAL-INTEROP-GUIDE.md 4.1: version-diff decision table",
         ],

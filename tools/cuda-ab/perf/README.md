@@ -21,4 +21,4 @@ in §1.
 Recording: raw results stay under `results/` (gitignored); the durable copy
 and the public summary go to the campaign evidence directory and
 `docs/05-operations/05-performance-results.md`, with a dated delta appended to
-`handoff-meta-plan.md` §2.
+the campaign log.

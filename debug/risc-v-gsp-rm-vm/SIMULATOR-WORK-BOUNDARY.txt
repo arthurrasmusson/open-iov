@@ -11,8 +11,8 @@ NOT TOUCHED, EVER, WITHOUT EXPLICIT HUMAN APPROVAL:
   - any file outside open-iov/debug/risc-v-gsp-rm-vm/
 
 CONDITIONAL EXCEPTION (owner-granted 2026-10-03, session 4):
-  Backups of AGENTS.md, Handoff-vGPU-IO.md, STATE-CURRENT.md and
-  Handoff-gsp-accurate-emulation-tools.md exist under
+  Backups of project handoff/status docs (AGENTS.md, campaign log, STATE-CURRENT.md,
+  and tool notes) exist under
   HANDOFF-BACKUPS/simulator-wave-20261003/. Those four files may be edited
   ONLY after: (a) measured time-to-value proof, (b) first and second
   adversarial review pass, (c) changes are additive/trimming with solid
@@ -20,7 +20,7 @@ CONDITIONAL EXCEPTION (owner-granted 2026-10-03, session 4):
 
 DEFERRED UNTIL HUMAN APPROVAL (recorded in the simulator handoff):
   The private live handoff lives at the workspace root (directory above
-  open-iov): /home/rmcore/Git/integdev_gpu_drv/handoff-simulator.md
+  open-iov): /path/to/workspace/handoff-simulator.md
   (its §14.4 lists the deferrals).
   - vgsp kernel-module changes for a simulator-backed VFIO/PCIe device
   - any use of physical GPU / mdev / module load / guest / reboot

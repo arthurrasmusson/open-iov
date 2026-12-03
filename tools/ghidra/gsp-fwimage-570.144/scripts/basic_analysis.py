@@ -18,7 +18,11 @@ print(f"Program: {program.getName()}")
 print(f"Architecture: {program.getLanguage().toString()}")
 
 # Create output directory
-output_dir = "/home/rmcore/Git/integdev_gpu_drv/open-iov/firmware/570-GSP"
+repo_root = os.environ.get("OPEN_IOV_ROOT") or (
+    os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
+    if "__file__" in globals() else os.getcwd()
+)
+output_dir = os.path.join(repo_root, "firmware", "570-GSP")
 os.makedirs(output_dir, exist_ok=True)
 
 # 1. Check memory blocks

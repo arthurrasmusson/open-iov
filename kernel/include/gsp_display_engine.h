@@ -103,6 +103,15 @@ struct gsp_disp_surface {
 	u32 rect_height;
 	u32 size;
 	u64 gpa;		/* resolved guest physical base, 0 = unknown */
+	/*
+	 * NVA080 SET_SURFACE_PROPERTIES arrives through the vGPU RPC (function
+	 * 45) with a physical offset into the vGPU frame buffer, not a guest
+	 * physical address.  In this emulation the vGPU frame buffer is the
+	 * BAR1 shadow (vgpu->bars[1].vaddr), so from_fb selects that backing
+	 * for present/capture instead of the vfio_dma_rw() GPA path.
+	 */
+	u64 fb_offset;
+	bool from_fb;
 };
 
 bool gsp_disp_engine_vgpu_enabled(void);

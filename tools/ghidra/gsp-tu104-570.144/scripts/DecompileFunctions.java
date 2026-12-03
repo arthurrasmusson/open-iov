@@ -117,8 +117,14 @@ public class DecompileFunctions extends GhidraScript {
             String cCode = results.getDecompiledFunction().getC();
             
             // Save to file
-            String filename = "/home/rmcore/Git/integdev_gpu_drv/open-iov/firmware/570-GSP/decompiled_" 
-                            + func.getName() + ".c";
+            String repoRoot = System.getenv("OPEN_IOV_ROOT");
+            if (repoRoot == null || repoRoot.isEmpty()) {
+                repoRoot = new File(getSourceFile().getAbsolutePath())
+                    .getParentFile().getParentFile().getParentFile().getParentFile().getParentFile()
+                    .getAbsolutePath();
+            }
+            String filename = new File(repoRoot, "firmware/570-GSP/decompiled_" + func.getName() + ".c")
+                            .getAbsolutePath();
             try (PrintWriter pw = new PrintWriter(new FileWriter(filename))) {
                 pw.println("// Function: " + func.getName());
                 pw.println("// Address: " + func.getEntryPoint());

@@ -143,18 +143,111 @@ The host module implements this lane:
   `disp_vgpu_scanout_off`.
 
 **Current limitation (measured).** The stock X driver's built-in virtual HAL
-is selected only when the guest kernel's class list advertises
-`NVA083_GRID_DISPLAYLESS` (`0xA083`). That class list is answered inside the
-guest kernel from its compiled TU104 descriptor list, which carries the
-Kepler vGPU device and the `NVA081`/`NVA084` classes but not `0xA083`. The
-host's `GET_CLASSLIST_V2` emulation therefore never sees the query, and the
-stock DDX cannot select the virtual HAL. The guest-side virtual-display
+is selected only when the class list returned by
+`NV0080_CTRL_CMD_GPU_GET_CLASSLIST_V2` (`0x800292`) advertises
+`NVA083_GRID_DISPLAYLESS` (`0xA083`). The guest kernel answers that query
+locally from its active TU104 class DB, not from the host's
+`GET_CLASSLIST_V2` emulation. The compiled TU104 list in the guest module
+does contain `0xA083` (and `0xA082`), but the active class DB is built per RM
+client and the driver's GRID/displayless gate deletes `0xA083` before the DDX
+queries the list. The live active class DB measured on 2026-11-29 had 44
+entries, `NVA082` at index 25, and no `NVA083`; the DDX scans the returned
+copy for `0xA083` at `nvidia_drv.so+0xe449d`. The host's
+`GET_CLASSLIST_V2` emulation therefore never sees the query, and the stock
+DDX cannot select the virtual HAL on its own. The guest-side virtual-display
 program (§2) is the supported route; the host lane remains the interface for
 a guest program that chooses to use the vGPU display controls directly.
 
-The live cycle confirmed the expected path: the guest-side virtual HAL did
-not run (the class-list gate), and the host lane stayed inert — no `0xA08x`
-control reached it.
+### 4.1 Host-side `NVA083` class-list injection (pilot)
+
+The host can make the stock DDX see `0xA083` without changing a guest driver
+file by patching the active class DB in guest RAM during the DDX's class-list
+query. Design and implementation:
+
+* **Find the active DB.** The active class DB is an array of 8-byte
+  `GPU_RESOURCE_DESC` records. Its first eight descriptors form a distinctive
+  TU104 signature (including the classes whose engines are present); the
+  `NVA082` descriptor is at index 25. `a083_inject.py` scans the QEMU RAM
+  backing file for that signature, verifies the record is `0xA082`, and
+  writes `0xA083` over it. It writes no guest file and changes no driver
+  image; the guest boot is stock.
+* **Inject inside the query window.** The class DB is per RM client and is
+  freed when the X screen exits; a pre-X injection is lost. The host must
+  catch the DDX's `0x800292` control after the X client's DB is built. Two
+  triggers are implemented: a QEMU gdbstub hardware breakpoint at
+  `__x64_sys_ioctl` (inspect the pt_regs argument and match the
+  `NVOS54_PARAMETERS.cmd == 0x800292`), and a guest userspace `ioctl`
+  interposer (`nvrm_pause.c`) that pauses on the control and waits for the
+  host. The host injector runs while the guest is stopped.
+* **Why the host can do this.** The class list is data, not executable code.
+  Patching one record authors exactly the capability the compiled TU104 list
+  already describes; the host is not adding a new class or synthesising a
+  reply. The subsequent `NVA083` allocation and controls still go through
+  the guest kernel's normal RM path and the host's `NVA080`/`NVA083` lane.
+
+Measured status (2026-11-29, `r654j`/`r654l`): the active class DB is a
+44-entry array of 8-byte `{externalClassId, engDesc}` records, present while
+the X client's screen is alive and freed afterwards. The DDX's decision to
+use the virtual HAL is **not** a plain "is `0xA083` in the list" test: the
+DDX first scans the returned list for `NV04_DISPLAY_COMMON` (`0x73`, the
+physical-display class) and only when it is absent does it scan the same
+list for `0xA083` and allocate that class. Injecting `0xA083` alone is
+therefore invisible: with `0x73` present the DDX allocates the physical
+display object and the virtual path is never tried.
+
+Two injection variants were measured end to end:
+
+* `NVA083` in the `0x73` record's slot (carrying the display engine
+  descriptor): `0x73` absent, `0xA083` present;
+* `0x73` → `NVA082` and the index-25 `NVA082` → `NVA083` (so `NVA083`
+  carries the `ENG_GPU` descriptor), keeping an `NVA082` entry.
+
+In both cases the DDX received the patched reply (the list contained
+`0xA083`, and the live gate scan read exactly that buffer), entered its A083
+scan, and called the class allocation with `hClass = 0xA083` (the DDX
+allocation helper at `nvidia_drv.so+0xf5100`). The guest kernel's RM
+returned `NV_ERR_NOT_SUPPORTED` (`0x56`) for the A083 object; the request
+never reached the host `GSP_RM_ALLOC` handler (no host allocation receipt).
+The virtual HAL is therefore not selectable by the class-DB patch alone: the
+guest driver's A083 object is only constructible for a vGPU whose
+type/capability is GRID displayless, and this vGPU is not presented as one.
+The remaining host-side lever is the vGPU type/config the guest sees at
+boot, not the class list.
+
+Trigger details measured on the same stack: the RM control ioctl arrives at
+`__x64_sys_ioctl` as `0xc020462a` (low byte is `NV_ESC_RM_CONTROL`, `0x2a`),
+not as a raw `0x2a`, and `$rdi` at the entry is a kernel `pt_regs *` whose
+signed display needs unsigned masking before the `+0x68`/`+0x60`/`+0x70`
+field reads. The class-list reply itself can be observed with a user-mode
+read watchpoint on the params buffer: a user address cannot be read through
+the gdbstub at the kernel-mode syscall stop under KPTI, but the watchpoint
+fires when the DDX reads the reply in user mode.
+
+The host `NVA080`/`NVA083` control handlers stay inert because the guest RM
+never forwards an A083 control: the allocation fails first. The class-list
+patch is therefore a validated *DDX-gate* experiment but not yet a present
+route.
+
+**Update 2026-11-29 17:10 — the guest is pass-through; the gate is
+`_nv029353rm`.** `nvidia-smi -q` reports `Virtualization Mode: Pass-Through`:
+the host sets `NV_PMC_BOOT_1.VGPU = REAL`, and the guest 570.144 build's
+`os_is_grid_supported()` and `os_is_vgx_hyper()` are literal
+`xor eax,eax; ret`. The guest A083 object is gated by `_nv029353rm` at guest
+module base+`0x5b6350`: it returns true for `pGpu+0x620b`, a displayless
+`KernelDisplay`, `pGpu+0x620c`, or the `RmForceGridDisplayless` registry
+dword. `RmForceGridDisplayless=1` alone makes `RmInitAdapter` fail before
+the falcon boot; it must be paired with a display-disabled host fuse. Host
+levers added: `vdisp_pci_dev`/`vdisp_pci_subdev` (guest-visible PCI IDs;
+`0x1e37` still inits) and `vdisp_display_fuse` (BAR0 fuse bit; 1 =
+displayless). With `0x1e37` the class DB is still 44 entries, `0xA083`
+absent and `0x73` at index 18. The next step is to make the gate true at
+driver init and combine it with `vdisp_display_fuse=1`, so the master class
+DB keeps `0xA083` and the DDX selects it naturally. The
+`__x64_sys_ioctl` breakpoint's per-ioctl overhead wedges X; prefer a
+user-mode read watchpoint on the class-list reply buffer, or patch the gate
+before the driver's first `gpuStatePreInit`. If A083 cannot be made
+constructible, the DDX per-submission present wait (`+0x92d22`) and the GR
+client draw store remain the fallbacks.
 
 ## 5. Current state and walls (2026-11-29)
 
@@ -277,17 +370,158 @@ The remaining wall is the **GLX X11 window map/present**: on both
 (`Wait for channel idle timed out`; the `0xbfef0002` nvPush notifier class
 0x3e/0x40, raw slot 19/27/77) and GZDoom hangs at `Creating window [640x480]`,
 while GL context probes that do not map a visible window still pass.
-`sdl_cap`/x11grab produce zero bytes. A reboot to host 6.8.0-149 (where the
-original vid76 module loads; it cannot load on 151) is requested and awaiting
-human approval. Next steps:
+`sdl_cap`/x11grab produce zero bytes. A fresh 2026-11-29 cycle with the
+committed DDX completion mirror enabled (`sema_ddx_xring=1`,
+`sema_ddx_get_mirror=1`) left the present wait unchanged: `xwd -root` still
+hung, a restarted X still failed `glxinfo`, and `globjprobe` still reported
+`WINDOW nonblack=0`. The X DDX head decode ran
+(`sema-ddx: head-decode MISS h=0x1000013`), but no mirror-driven progress was
+observable; the mirror is not the gate.
 
-1. Boot host 6.8.0-149, load the original vid76 module with the 2 GiB era
-   map, and run the GLX window harness.
-2. If the window path is green, capture 60 fps of the X desktop + GZDoom
+The class-list gate (§4.1) is now the best-understood path to the stock DDX
+virtual HAL: with `0x73` removed and `0xA083` injected the DDX scans and
+allocates A083, but the guest RM returns `NV_ERR_NOT_SUPPORTED` and never
+forwards an A08x control. The next host-side lever is the vGPU type/config
+the guest sees (GRID displayless capability), not the class list.
+
+Next steps:
+
+1. Make the guest see a GRID displayless vGPU type/capability at boot (host
+   vGPU config/type path), so the guest RM's A083 object is constructible;
+   then re-run the class-list injection and gate on host `0xA083` controls
+   (`GET_NUM_HEADS`, `SET_SURFACE`) and a non-black frame.
+2. In parallel, implement the DDX per-submission completion fix (the wait
+   chases a per-submission target; one-shot GET pokes do not satisfy it).
+3. If the window path is green, capture 60 fps of the X desktop + GZDoom
    window and upload the checksum-verified video.
-3. Fallbacks: implement the DDX notifier completion (slot 19/27/77 at
-   `push+0x420`) in the 151 source, or author the VTG image at the QMD entry
-   the engine actually fetches (`FAULT-CAP off=0x200`).
+
+### 5.3 The 2026-11-29 18:05 wave: A083 allocation reached; the DDX virtual gate is three-stage; VF state is the wall
+
+A083 is no longer deleted. Patching the guest module's A083 gate
+(`_nv029353rm`, module base + `0x5b6350`) to `mov eax,1; ret` **before the
+module init runs** makes the master class DB keep A083, and the stock X
+driver's A083 allocation then completes with `NV_OK`:
+
+* The patch is applied with a QEMU gdbstub hardware breakpoint on
+  `do_init_module`, filtered to `mod.name == "nvidia"`. At that stop the
+  module's `mem[0].base` gives the text base and the gate is overwritten
+  before `gpuStatePreInit` can delete A083. Tool:
+  `tools/guest-diag/vdisp/gate-init.gdb`.
+* With `vdisp_display_fuse=1` the same class DB has no `0x73`; with
+  `UseDisplayDevice "None"` the DDX never selects the virtual subsystem
+  (the driver itself contains "UseDisplayDevice \"None\" is not supported
+  with virtual display"). Removing that option lets the virtual setup run.
+* Removing `0x73` and keeping A083 in the DDX's reply gives a 36-class reply
+  (`has73=0 hasA083=1`). An `LD_PRELOAD` observer/injector for the RM
+  class-list control and the A08x controls
+  (`tools/guest-diag/vdisp/nvrm_clslog.c`) records it and can replace the
+  `0x73` record at the DDX boundary for A/B runs. The A083 allocation ioctl
+  then returns rc=0 (`ALLOCLOG hClass=0xa083 rc=0`).
+
+The DDX virtual gate has three stages after the class scan:
+
+1. NV2081 BINAPI `0x20810103` (paramsSize=1) asks for a virtual-display
+   support byte. The host generic control path answered zero, so the DDX
+   abandoned the virtual HAL before the mode query. The host now answers
+   one (`095cdd54`).
+2. NV0080 `0x800289` GET_VIRTUALIZATION_MODE. The guest answers **NMOS (1)**
+   because the GPU is passthrough (`pGpu+0x4486`), not VF. The handler's NMOS
+   immediate is at module base + `0x5b1471` (one byte, `1 → 2`); with that
+   change the guest itself reports VGX (2), including its internal setup
+   callers.
+3. The DDX then allocates the A080 vGPU device handle and exercises the
+   virtual console setup. Measured result with mode VGX:
+   `NVA080_CTRL_CMD_VGPU_DISPLAY_CLEANUP_SURFACE failed on vGPU`,
+   `Console VNC clean up failed while destroying!`, and
+   `Failed to select a display subsystem`; X exits with no screen.
+
+Forcing the guest's `IS_VIRTUAL` byte (`pGpu+0xd48`) to one at the mode query
+is fatal without a vGPU object: the guest panics in `_nv057431rm` (NULL
+dereference) from the NVIDIA ISR. With the display fuse on and the virtual
+path active the guest also panicked in `free_swap_cache` (RCU callback on a
+bad page). The virtual display subsystem therefore needs a real vGPU/VF
+object model, not only the A083 gate.
+
+Measured A/B summary (same host, one mdev, stock guest 570.144):
+
+| Arm | Class reply | A083 alloc | Mode | Result |
+|---|---|---|---|---|
+| fuse=1, gate unpatched | 35, no `0x73`, no A083 | not attempted | NMOS | NoScanout/physical |
+| fuse=1, gate patched, `UseDisplayDevice None` | 36, A083 | rc=0 | NMOS | physical path, `WINDOW nonblack=0` |
+| fuse=1, gate patched, no `None` | 36, A083 | rc=0 | NMOS | NoScanout fallback |
+| + BINAPI support 1 + mode rewrite 2 | 36, A083 | rc=0 | VGX (rewritten) | virtual setup fails at A080 cleanup; no screen |
+| + guest mode immediate `1 → 2` | 36, A083 | rc=0 | VGX (native) | same A080 failure |
+| + `IS_VIRTUAL` forced | 36, A083 | rc=0 | VGX | guest panic in `_nv057431rm` |
+
+Next: either build the guest-visible vGPU/VF object model, or return to the
+physical NoScanout path and fix the GR draw admission/present wait so the FBO
+clear is no longer black. Do not force `IS_VIRTUAL` without the object.
+
+### 5.4 The 2026-11-29 18:40 wave: the A080 virtual console is fixed; the
+host receives and can capture the guest X surface; the GL draw store is the
+remaining video wall
+
+The A080 failure in §5.3 was not the console cleanup: it was the missing
+BINAPI replies that make the driver allocate the A080 device handle at all.
+The 570.144 X driver's `nvInitDispHalVirtual()` does **not** query the A083
+class for its head parameters. It asks:
+
+* NV2081 BINAPI `0x20810105` for `{numHeads, maxNumHeads, maxPixels,
+  per-head max resolution}`;
+* NV2081 BINAPI `0x20810108` for the licensable-features blob. **Reply byte
+  0 is the driver's `nvIsVgpu()` flag**; with it zero the driver skips
+  `AllocVgpuDeviceHandle()`, later issues the surface cleanup on a null
+  handle, and prints the `NVA080 ... CLEANUP_SURFACE failed` /
+  `Failed to select a display subsystem` pair;
+* NV2081 BINAPI `0x20810109` for the FRL/interrupt-optimization config.
+
+The host now answers `0x20810105` with one 1920x1080 head, `0x20810108` with
+`reply[0] = 1` (isVgpu) and zero license features, and `0x20810109` with
+zeros. The A080 `KEPLER_DEVICE_VGPU` constructor
+(`vgpuapiConstruct_IMPL`, guest module `_nv057435rm` at base+`0xf7f10`)
+still tests `IS_VIRTUAL(pGpu)` and returns `NV_ERR_NOT_SUPPORTED` on this
+pass-through guest. Only construct/destruct test that flag; the A080 control
+handlers do not. The boot gate script (`gate-init.gdb`) therefore also NOPs
+the two-byte conditional at base+`0xf7f2e` (`74 29` → `90 90`) before module
+init, alongside the A083 gate. This is a runtime guest-RAM injection, not a
+guest driver change; forcing `pGpu->isVirtual` itself remains forbidden (it
+panics).
+
+Measured with the stock 570.144 guest on one mdev (`vdisp_display_fuse=1`,
+A083 gate + VGPUAPI constructor patch, class reply 36 with A083 and no
+`0x73`, mode rewritten to VGX at the DDX boundary):
+
+1. `ALLOCLOG hClass=0xa080 rc=0`; the driver allocates the A080 device
+   handle and no longer logs the allocation failure.
+2. The A080 controls reach the guest RM in order: `0xa0800301` GET_CONFIG,
+   then `0xa0800103` SET_SURFACE_PROPERTIES with
+   `head=0 primary=1 hMemory=0xcaf00006 off=0x200000 type=0 blk=4
+   pitch=7680 fmt=0xcf 1920x1080`.
+3. The guest kernel's `vgpuapiCtrlCmdVgpuDisplaySetSurfaceProperties_IMPL`
+   resolves the X pixmap to a vGPU frame-buffer offset and forwards it as
+   `NV_VGPU_MSG_FUNCTION_SET_SURFACE_PROPERTIES` (RPC function 45). The host
+   handles that RPC, records the surface, and exposes it at
+   `/sys/kernel/debug/vgsp-disp/surface`
+   (`head=0 ... fb_offset=0x200000 layout=0 blk=4 pitch=7680 fmt=0xcf
+   w=1920 h=1080 rect=1920x1080`). The emulated vGPU frame buffer is the BAR1
+   shadow, so the surface is readable through `gsp-phys-bar1` at that offset
+   and decodes as blocklinear (block height 16 GOBs).
+4. With the X server's 2D acceleration disabled (`Option "Accel" "false"`,
+   software fb) the xfce desktop is drawn into that surface; a host 30 fps
+   capture of the BAR1 shadow decodes a 1920x1080 desktop frame that is 100%
+   non-black (evidence
+   `backups/evidence-20261122-vdisp/r76v2-vgpu-display/`). With 2D
+   acceleration enabled the X server uses the DDX 2D engine, whose
+   per-submission present wait is still the campaign wall, and `Accel false`
+   removes the GLX extension (the NVIDIA GLX server module refuses a screen
+   with acceleration disabled), so this desktop path cannot run GZDoom.
+
+Remaining wall for the video: the client GL draw store and the DDX
+per-submission present wait (§5.2/§5.3). The A080 virtual console itself is
+no longer the blocker: the host has the guest X surface and can present /
+capture it; what it does not yet have is non-black guest GL content in that
+surface.
+
 
 ## 6. How to run it
 
@@ -323,11 +557,91 @@ cc -shared -fPIC -O2 -o sdl_cap.so sdl_cap.c -lX11 -lGL -ldl
   draw stores zero fragments, and the current GLX X11 window map/present
   stalls in the DDX GPU-channel wait, so `sdl_cap` produced zero frames and
   `mp4=0` in every cycle. No vGPU-rendered video exists yet.
+* **2026-11-29 (measured): GLX completes; the wall is speed and the draw
+  store, not a hung GLX.** With the virtual display HAL and the A080 surface
+  active, `glxinfo -B` returns after ~80 s with `direct rendering: Yes`,
+  `OpenGL vendor: NVIDIA Corporation`, `OpenGL core profile 4.6.0 NVIDIA
+  570.144`. The X server answers `xset q`/`xdpyinfo` immediately while GLX
+  requests queue, logs one `Wait for channel idle timed out` and then
+  `Error recovery was successful`. `glxgears` then renders at 0.15-0.27 FPS;
+  each frame is dominated by the host GR launch lane (`GR-PHASE ...
+  total_ms=12538 tracked=1025 wrote=0`, `GR LAUNCH ... polling
+  ch_rel=0xc0ffee02` timing out). The draw still stores 0 pages, so there is
+  no non-black GL content to capture at 60 fps. The per-submission progress
+  wait is a separate, secondary lane: its `target` is the client's own
+  `pb+0x20[idx]` counter and the host-authored releases match it, but the
+  request retries until the channel-idle timeout recovers.
 * The host `NVA080`/`NVA083` lane is **implemented and wire-correct**, but
   the stock DDX does not select its virtual HAL on the stock guest kernel's
   class list. It is not the mechanism the current sink uses.
 * No frame-rate claim is made here; the X/GLX speed wall is tracked on
   [`OpenGL.md`](OpenGL.md) and [`Graphics-Execution.md`](Graphics-Execution.md).
+
+### 7.1 Mode parity is the GL-client gate (2026-11-29)
+
+The first X server of a boot settles the shared `nvClip screens[0].modeNum`
+at an **odd** value; a restarted X server settles it **even**. The parity is
+the GL client's mode-switch-complete bit, and it gates object creation before
+any host GR work:
+
+| `modeNum` | `glBufferData` | `glMapBufferRange` | FBO | GL client channel and setup push |
+|---|---|---|---|---|
+| odd (3) | `0x505` | `NULL` | `0x8cdd` | never allocated/captured |
+| even (2) | `err=0` | valid, mapped `0xa5` | `complete=1` | channel + full 59 KB context push captured |
+
+With even parity the sweep captures the full MME program (`ir_words=3198
+sa=54 covered=55`), the GL windows are admitted and launched, and the A080
+surface becomes non-black. Bring-up therefore samples `/tmp/guest_mode.sh`
+after X start and restarts X once when the word is odd
+(`tools/guest-diag/vdisp/mode-even-gate.sh`).
+
+The non-black content is **not** a rendered frame: the surface at BAR1
+`0x200000` holds the GL client's own shader/context code (SASS words), and
+the physical GR block is never fetched (`GFX-FETCH ... GP_GET-frozen`,
+`ch_rel` software-authored). A whole-vidmem hash bracket shows zero A080
+surface pages change across a glxgears run, and the raw surface bytes are
+byte-identical before and after it. The earlier "the engine writes non-black
+pixels" reading was a mis-attribution of the client's context upload (the
+code VA resolves into the same FB range as the display surface). See §7.2.
+
+Two host fixes made the lane observable and repeatable: the X/DDX
+`0x1000014` 3D-replay channel is now in the DDX skip family (it used to hold
+the single GR slot for the full 15 s ladder between GL windows), and the
+surface alias now survives rebuilds (pool-boundary skip, dummy tail, alias
+range guard, bounded failures). On the alias path `GR-PHASE ... wrote` counts
+the tracked bounce pages and is 0; the store witness must be a byte/hash
+scan of the BAR1 surface.
+
+### 7.2 Correction: the GL launch does not fetch a block yet (2026-11-29)
+
+A targeted re-measurement of the §7.1 result on a fresh boot corrects it:
+
+* `VIDMEM-BRACKET launch changed=0/65536` (whole 256 MiB BAR1 page hash)
+  across the GL launches, and the 8.29 MiB A080 surface (`1920x1080`, BAR1
+  `0x200000`) hashes to the same value before and after a 25 s glxgears run.
+* The surface bytes are MME/SASS instructions from offset 0, not pixels.
+  `walk_probe` resolves the client code VA `0x121201000` into the **same FB
+  range** as the display surface (`pa=0x26c000`, inside
+  `0x200000..0xa0e000`); the guest's GL context allocation and the external
+  display surface overlap.
+* In the measured boot the packed MME program stayed partial
+  (`ir_words=1335/3198`) and every draw window was dropped
+  (`MME-PACK-GATE ... dropped`), so the draw block was not emitted and the
+  fetch froze (`FETCH-WIT ... GP_GET-frozen`, `GFX-FETCH ...
+  (outside-block)`); the release was authored in software. In an earlier
+  boot whose pack completed, one launch retired fast (`ch_rel` written in
+  53 ms) and the surface still stayed byte-identical. A completed pack and
+  an executed release are therefore necessary but not sufficient.
+* The MME PC sits at the first stalled instruction of the client's packed
+  setup body (`pc=931`); replacing that instruction with the packed end-noop
+  terminator (`sema_gl_mme_park_pc=931`) changes the IR shown in `MME-REGS`
+  but does not make the launch fetch or retire.
+* Consequence: the "scrambled store" in the previous entry was not a store
+  at all. The ordered next defects are (1) make the GR channel fetch and
+  retire its block, (2) keep the pack complete long enough to emit the draw
+  window, and (3) separate the guest GL context allocations from the
+  external display-surface FB range. Only then can the draw target
+  layout/format and the draw program be judged.
 
 ## 8. Related pages
 

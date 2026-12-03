@@ -48,6 +48,14 @@ struct gsp_emu_context;
 #define GSPRM_RPC_FUNC_DUP_OBJECT		21
 #define GSPRM_RPC_FUNC_UNLOADING_GUEST_DRIVER	47
 #define GSPRM_RPC_FUNC_UPDATE_BAR_PDE		70
+/*
+ * vGPU display RPCs (NV_VGPU_MSG_FUNCTION_*): the guest kernel's NVA080
+ * control implementation (vgpuapiCtrlCmdVgpuDisplay*) forwards the X
+ * driver's virtual-display surface through these messages.  The payloads
+ * are rpc_set_surface_properties_v07_07 / rpc_cleanup_surface_v03_00.
+ */
+#define GSPRM_RPC_FUNC_SET_SURFACE_PROPERTIES	45
+#define GSPRM_RPC_FUNC_CLEANUP_SURFACE		46
 #define GSPRM_RPC_EVENT_POST_EVENT		0x1003
 #define GSPRM_MAX_EVENTS			128
 /*
@@ -277,6 +285,11 @@ int  gsp_rm_emu_init(struct nv_vgpu_device *vgpu, struct gsp_emu_context *ctx);
 void gsp_rm_emu_fini(struct gsp_emu_context *ctx);
 int  gsp_rm_post_channel_event(struct nv_vgpu_device *vgpu, u32 h_src);
 int  gsp_rm_post_channel_event_force(struct nv_vgpu_device *vgpu, u32 h_src);
+int  gsp_rm_post_channel_event_client_force(struct nv_vgpu_device *vgpu,
+					    u32 h_client, u32 h_src);
+int  gsp_rm_post_channel_event_client_force_alt(struct nv_vgpu_device *vgpu,
+						u32 h_client, u32 h_src,
+						u32 h_alt_src);
 /*
  * r1765 strict variants: post only to events registered on h_src; a miss
  * returns -ENOENT instead of running the all-events fallback (the display

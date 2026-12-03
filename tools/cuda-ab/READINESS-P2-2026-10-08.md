@@ -115,14 +115,14 @@ bit-identical fp32 and correctly-rounded `fmaf`); `bad=0` is a real check.
 
 ## 6. Exact run commands, expected outputs, pass/fail
 
-Run from the host (`~/Git/integdev_gpu_drv/open-iov`), with the VM green and
+Run from the host (`<repo>`), with the VM green and
 `scripts/vgpu_vm.py exec` answering. No CUDA toolkit is needed in the guest —
 all binaries link cudart statically.
 
 ### 6.1 P2 suite (11 programs)
 
 ```bash
-cd ~/Git/integdev_gpu_drv/open-iov/tools/cuda-ab/p2
+cd <repo>/tools/cuda-ab/p2
 ./run_guest.sh                      # P2_GUEST_TIMEOUT=600 ./run_guest.sh for slower boots
 ```
 
@@ -163,7 +163,7 @@ P2: PASS (11 programs; guest output in .../p2/guest)
 ### 6.2 Smiley (user deliverable)
 
 ```bash
-cd ~/Git/integdev_gpu_drv/open-iov/tools/cuda-ab
+cd <repo>/tools/cuda-ab
 WORKLOAD=smiley ./ab.sh host        # oracle -> run/host.txt (needs the host GPU; not now)
 WORKLOAD=smiley ./ab.sh guest       # push + run in the guest -> run/guest.txt
 WORKLOAD=smiley ./ab.sh compare     # A/B: RESULT + STATUS must match

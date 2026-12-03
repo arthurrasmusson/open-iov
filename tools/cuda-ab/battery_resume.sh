@@ -7,7 +7,7 @@
 # HANG_S is a real hang.
 # Usage: battery_resume2.sh <outfile> <client...>
 set -u
-cd /home/rmcore/Git/integdev_gpu_drv/open-iov
+cd "$(dirname "$0")/../.."
 OUT="${1:?usage: battery_resume2.sh <out> <client...>}"; shift
 CLIENTS="$*"
 HANG_S=600

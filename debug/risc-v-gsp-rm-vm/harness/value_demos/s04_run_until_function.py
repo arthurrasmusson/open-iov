@@ -2,7 +2,7 @@
 """s04 - run-until a function: is this code on the live path, and with what args?
 
 Real scenario (docs/19-CONTROL-DISCOVERY.md 4.4 and
-Handoff-vGPU-IO.md PART 91 ADDENDUM 9, 2026-10-01 cycles 18-25): the
+campaign log PART 91 ADDENDUM 9, 2026-10-01 cycles 18-25): the
 ``gsp-phys-rm-call`` RM-client ladder asked, per cycle, whether a symbolized
 function had executed under the current stimulus (VAS commit, token, BIND,
 fetch, semaphore).  Cycles 18->25 (~1 h 41 m, eight supervised boots) walked
@@ -43,7 +43,7 @@ def run() -> dict:
     scenario = C.scenario(
         ids=[
             "docs/19-CONTROL-DISCOVERY.md 4.4 (2026-10-02): reach.py measured ~0.5 s per target",
-            "Handoff-vGPU-IO.md PART 91 ADDENDUM 9 (2026-10-01): RM-client ladder cycles 18-25",
+            "campaign log PART 91 ADDENDUM 9 (2026-10-01): RM-client ladder cycles 18-25",
             "docs/14-ADVERSARIAL-INTEROP-GUIDE.md 5: run_until timeouts are not unreachability",
         ],
         baseline=(

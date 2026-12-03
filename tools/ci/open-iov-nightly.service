@@ -12,9 +12,10 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 User=root
-WorkingDirectory=/home/rmcore/Git/integdev_gpu_drv/open-iov
-Environment=OPEN_IOV_ROOT=/home/rmcore/Git/integdev_gpu_drv/open-iov
-ExecStart=/home/rmcore/Git/integdev_gpu_drv/open-iov/tools/ci/nightly.sh --lane nightly
+# Set OPEN_IOV_ROOT / paths below to your Open-IOV checkout directory.
+WorkingDirectory=/opt/open-iov
+Environment=OPEN_IOV_ROOT=/opt/open-iov
+ExecStart=/opt/open-iov/tools/ci/nightly.sh --lane nightly
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=6

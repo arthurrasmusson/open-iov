@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """s02 - counter publication: which of N slots advanced, and when?
 
-Real scenario (Handoff-vGPU-IO.md PART 46-64, 2026-09-24..2026-09-29):
+Real scenario (campaign log PART 46-64, 2026-09-24..2026-09-29):
 ``cuCtxCreate`` waits on 20 GR per-channel completion counters.  The host saw
 the client's releases but could not translate the counter page; for many boots
 only 4 of 20 client-visible slots ever moved (PART 49).  The exact slot layout
@@ -42,7 +42,7 @@ def run() -> dict:
     ]
     scenario = C.scenario(
         ids=[
-            "Handoff-vGPU-IO.md PART 49/50 (2026-09-29): only 4/20 counters moved; all 20 reached 1 after the queue fix",
+            "campaign log PART 49/50 (2026-09-29): only 4/20 counters moved; all 20 reached 1 after the queue fix",
             "PART 64 (2026-09-29 ~16:55): raw page dump proves 20 slots at 16-byte stride",
             "PART 46/48 (2026-09-29): rescue/sweep latency and tracker waits",
         ],

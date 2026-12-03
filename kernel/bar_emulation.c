@@ -7,6 +7,9 @@
 #include <linux/highmem.h>
 #include <linux/eventfd.h>
 #include <linux/firmware.h>
+#include <linux/debugfs.h>
+#include <linux/seq_file.h>
+#include <linux/uaccess.h>
 
 #include "nvidia-vgpu-vfio.h"
 #include "bar_emulation.h"
@@ -182,6 +185,156 @@ module_param_named(disp_caps_seed, nv_vgpu_disp_caps_seed, bool, 0644);
 MODULE_PARM_DESC(disp_caps_seed,
 	"Seed the NVC573 display caps window (BAR0+0x640000: head0|SOR0, windows 0-7) so the guest display subsystem selects the window path (default 0; A/B)");
 
+/*
+ * r654m: display-present fuse override.  The guest driver gates the
+ * physical display engine on NV_FUSE_STATUS_OPT_DISPLAY (BAR0+0x21c04,
+ * DATA bit 0: 0 = display enabled, 1 = display disabled).  Presenting a
+ * display-disabled fuse makes the stock driver drop KernelDisplay and the
+ * display classes, which is exactly the GRID-displayless shape the
+ * NVA083 virtual HAL expects.  -1 = leave the shadow untouched (legacy).
+ */
+static int nv_vgpu_display_fuse = -1;
+module_param_named(vdisp_display_fuse, nv_vgpu_display_fuse, int, 0644);
+MODULE_PARM_DESC(vdisp_display_fuse,
+	"Override NV_FUSE_STATUS_OPT_DISPLAY DATA bit (0=display, 1=displayless; -1=legacy)");
+
+/*
+ * r654n: NV_PMC_BOOT_1 override.  The stock guest driver decides its
+ * virtualization mode from NV_PMC_BOOT_1.VGPU (bits 17:16: REAL=0, PV=1,
+ * VF=2) and reports "Pass-Through" for REAL.  -1 keeps the captured
+ * physical value (0x00000000).  A non-negative value seeds the shadow at
+ * BAR0+0x004; the same word can be changed at runtime through the
+ * /sys/kernel/debug/vgsp-vdisp/boot1 file so a guest driver reload can be
+ * A/B tested without a host module cycle.
+ */
+static int nv_vgpu_boot1 = -1;
+module_param_named(vdisp_boot1, nv_vgpu_boot1, int, 0644);
+MODULE_PARM_DESC(vdisp_boot1,
+	"Override NV_PMC_BOOT_1 (BAR0+0x004; VGPU field bits 17:16: 0=REAL, 1=PV, 2=VF; -1=legacy)");
+
+/* Single active emulated device for the development debugfs knobs (the
+ * campaign runs one mdev at a time).  Set in bar init, cleared in cleanup. */
+static struct nv_vgpu_bar_emul_ctx *nv_vgpu_vdisp_dbg_ctx;
+static struct dentry *nv_vgpu_vdisp_dbg_dir;
+
+static ssize_t nv_vgpu_vdisp_boot1_read(struct file *file, char __user *ubuf,
+					size_t count, loff_t *ppos)
+{
+	struct nv_vgpu_bar_emul_ctx *ctx = READ_ONCE(nv_vgpu_vdisp_dbg_ctx);
+	char buf[32];
+	int len;
+
+	if (!ctx)
+		return -ENODEV;
+	len = scnprintf(buf, sizeof(buf), "0x%08x\n",
+			*(u32 *)((u8 *)ctx->bar0_shadow + 0x004));
+	return simple_read_from_buffer(ubuf, count, ppos, buf, len);
+}
+
+static ssize_t nv_vgpu_vdisp_boot1_write(struct file *file,
+					 const char __user *ubuf,
+					 size_t count, loff_t *ppos)
+{
+	struct nv_vgpu_bar_emul_ctx *ctx = READ_ONCE(nv_vgpu_vdisp_dbg_ctx);
+	char buf[32];
+	unsigned long flags;
+	u32 val;
+	int ret;
+
+	if (!ctx)
+		return -ENODEV;
+	if (count >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, count))
+		return -EFAULT;
+	buf[count] = '\0';
+	ret = kstrtou32(buf, 0, &val);
+	if (ret)
+		return ret;
+	spin_lock_irqsave(&ctx->shadow_lock, flags);
+	*(u32 *)((u8 *)ctx->bar0_shadow + 0x004) = val;
+	spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+	pr_info("vgsp: vdisp boot1 -> 0x%08x\n", val);
+	return count;
+}
+
+static const struct file_operations nv_vgpu_vdisp_boot1_fops = {
+	.owner = THIS_MODULE,
+	.read = nv_vgpu_vdisp_boot1_read,
+	.write = nv_vgpu_vdisp_boot1_write,
+	.llseek = default_llseek,
+};
+
+/*
+ * Generic BAR0 shadow poke: write "0x<offset> 0x<value>" to set one 32-bit
+ * word.  Used to exercise device registers the stock guest driver reads
+ * before a driver reload (e.g. the vGPU register page at BAR0+0xf020) and
+ * to change the fuse/display words without reloading vgsp.  Development
+ * knob only.
+ */
+static ssize_t nv_vgpu_vdisp_bar0_write(struct file *file,
+					const char __user *ubuf,
+					size_t count, loff_t *ppos)
+{
+	struct nv_vgpu_bar_emul_ctx *ctx = READ_ONCE(nv_vgpu_vdisp_dbg_ctx);
+	char buf[64], *sep;
+	unsigned long flags;
+	u32 off, val;
+	int ret;
+
+	if (!ctx)
+		return -ENODEV;
+	if (count >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, count))
+		return -EFAULT;
+	buf[count] = '\0';
+	sep = strchr(buf, ' ');
+	if (!sep)
+		return -EINVAL;
+	*sep = '\0';
+	ret = kstrtou32(buf, 0, &off);
+	if (ret)
+		return ret;
+	ret = kstrtou32(sep + 1, 0, &val);
+	if (ret)
+		return ret;
+	if (off >= ctx->bar0_shadow_size || (off & 3))
+		return -EINVAL;
+	spin_lock_irqsave(&ctx->shadow_lock, flags);
+	*(u32 *)((u8 *)ctx->bar0_shadow + off) = val;
+	spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+	pr_info("vgsp: vdisp bar0[0x%x] -> 0x%08x\n", off, val);
+	return count;
+}
+
+static const struct file_operations nv_vgpu_vdisp_bar0_fops = {
+	.owner = THIS_MODULE,
+	.write = nv_vgpu_vdisp_bar0_write,
+	.llseek = default_llseek,
+};
+
+static void nv_vgpu_vdisp_debugfs_init(void)
+{
+	if (nv_vgpu_vdisp_dbg_dir)
+		return;
+	nv_vgpu_vdisp_dbg_dir = debugfs_create_dir("vgsp-vdisp", NULL);
+	if (IS_ERR_OR_NULL(nv_vgpu_vdisp_dbg_dir)) {
+		nv_vgpu_vdisp_dbg_dir = NULL;
+		return;
+	}
+	debugfs_create_file("boot1", 0644, nv_vgpu_vdisp_dbg_dir, NULL,
+			    &nv_vgpu_vdisp_boot1_fops);
+	debugfs_create_file("bar0", 0200, nv_vgpu_vdisp_dbg_dir, NULL,
+			    &nv_vgpu_vdisp_bar0_fops);
+}
+
+void nv_vgpu_vdisp_debugfs_fini(void)
+{
+	debugfs_remove_recursive(nv_vgpu_vdisp_dbg_dir);
+	nv_vgpu_vdisp_dbg_dir = NULL;
+}
+
 int nv_vgpu_bar_emul_init(struct nv_vgpu_device *vgpu)
 {
 	struct nv_vgpu_bar_emul_ctx *ctx;
@@ -233,6 +386,29 @@ int nv_vgpu_bar_emul_init(struct nv_vgpu_device *vgpu)
 	*(u32 *)((u8 *)ctx->bar0_shadow + 0x000) = 0x164000a1;
 	*(u32 *)((u8 *)ctx->bar0_shadow + 0x004) = 0x00000000;
 	*(u32 *)((u8 *)ctx->bar0_shadow + 0xa00) = 0x164a1000;
+
+	/*
+	 * r654n: optional NV_PMC_BOOT_1 override (VGPU field, bits 17:16).
+	 * See the module_param comment above.  Runtime A/B is available via
+	 * /sys/kernel/debug/vgsp-vdisp/boot1 before a guest driver reload.
+	 */
+	if (nv_vgpu_boot1 >= 0) {
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x004) = (u32)nv_vgpu_boot1;
+		nv_vgpu_info(vgpu, "boot1 override: BAR0+0x004 = 0x%08x",
+			     (u32)nv_vgpu_boot1);
+	}
+
+	/*
+	 * r654m: optional display-present fuse override.  A non-negative
+	 * value sets NV_FUSE_STATUS_OPT_DISPLAY.DATA (BAR0+0x21c04 bit 0).
+	 * See the module_param comment above.
+	 */
+	if (nv_vgpu_display_fuse >= 0) {
+		u32 v = *(u32 *)((u8 *)ctx->bar0_shadow + 0x21c04);
+		v = (v & ~1u) | ((u32)nv_vgpu_display_fuse & 1u);
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x21c04) = v;
+		nv_vgpu_info(vgpu, "display fuse override: BAR0+0x21c04 = 0x%08x", v);
+	}
 	/*
 	 * SESSION 155 CONT 32: display caps window seed (A/B, default 0).
 	 * The guest NVIDIA display driver's NV_PGRAPH/NV_PDISP SYS_CAP /
@@ -434,6 +610,8 @@ int nv_vgpu_bar_emul_init(struct nv_vgpu_device *vgpu)
 	}
 
 	vgpu->bar_emul_ctx = ctx;
+	WRITE_ONCE(nv_vgpu_vdisp_dbg_ctx, ctx);
+	nv_vgpu_vdisp_debugfs_init();
 	return 0;
 
 err_free:
@@ -447,6 +625,9 @@ void nv_vgpu_bar_emul_cleanup(struct nv_vgpu_device *vgpu)
 
 	if (!ctx)
 		return;
+
+	if (READ_ONCE(nv_vgpu_vdisp_dbg_ctx) == ctx)
+		WRITE_ONCE(nv_vgpu_vdisp_dbg_ctx, NULL);
 
 	if (ctx->bar0_shadow)
 		vfree(ctx->bar0_shadow);

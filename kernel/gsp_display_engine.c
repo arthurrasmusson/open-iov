@@ -59,9 +59,6 @@
  * No guess can corrupt an unrelated guest page; when the lookup fails the
  * engine does not write (the driver's 3 s lost-notification WAR still
  * completes the wait).
- *
- * Session r1621; see Handoff-vGPU-IO.md and
- * backups/evidence-20261002-victory/r1621/.
  */
 
 #define pr_fmt(fmt) "vgsp-disp: " fmt
@@ -74,6 +71,8 @@
 #include <linux/ktime.h>
 #include <linux/vfio.h>
 #include <linux/delay.h>
+#include <linux/debugfs.h>
+#include <linux/uaccess.h>
 
 #include "nvidia-vgpu-vfio.h"
 #include "bar_emulation.h"
@@ -359,11 +358,19 @@ static void gsp_disp_surf_present(struct nv_vgpu_device *vgpu,
 		return;
 	if (READ_ONCE(gsp_disp_vgpu_surf_gpa))
 		gpa = READ_ONCE(gsp_disp_vgpu_surf_gpa);
-	if (!fb || !gpa) {
+	if (!fb) {
 		if (present_logs < 4) {
 			present_logs++;
-			pr_info("surface head=%u hMem=0x%x not presented (fb=%d gpa=0x%llx)\n",
-				s->head, s->h_memory, fb != NULL, gpa);
+			pr_info("surface head=%u hMem=0x%x not presented (no fb shadow)\n",
+				s->head, s->h_memory);
+		}
+		return;
+	}
+	if (!s->from_fb && !gpa) {
+		if (present_logs < 4) {
+			present_logs++;
+			pr_info("surface head=%u hMem=0x%x not presented (gpa=0)\n",
+				s->head, s->h_memory);
 		}
 		return;
 	}
@@ -384,6 +391,13 @@ static void gsp_disp_surf_present(struct nv_vgpu_device *vgpu,
 				    doff, fb_size);
 		return;
 	}
+	if (s->from_fb && s->fb_offset + (u64)spitch * s->height > fb_size) {
+		pr_info_ratelimited("surface head=%u fb offset=0x%llx+0x%llx beyond FB 0x%llx\n",
+				    s->head, s->fb_offset,
+				    (unsigned long long)spitch * s->height,
+				    fb_size);
+		return;
+	}
 
 	row = kmalloc(spitch, GFP_KERNEL);
 	if (!row) {
@@ -392,16 +406,22 @@ static void gsp_disp_surf_present(struct nv_vgpu_device *vgpu,
 		return;
 	}
 	for (y = 0; y < s->height; y++) {
-		rc = gsp_disp_read(vgpu, gpa + (u64)y * spitch, row, spitch);
-		if (rc)
-			break;
+		if (s->from_fb) {
+			memcpy(row, fb + s->fb_offset + (u64)y * spitch, spitch);
+		} else {
+			rc = gsp_disp_read(vgpu, gpa + (u64)y * spitch, row, spitch);
+			if (rc)
+				break;
+		}
 		memcpy(fb + doff + (u64)y * spitch, row, row_bytes);
 	}
 	kfree(row);
 	if (present_logs < 4 || (present_logs & 63) == 0) {
 		present_logs++;
-		pr_info("surface presented head=%u %ux%u pitch=%u fmt=0x%x gpa=0x%llx -> BAR1+0x%llx rows=%u/%u rc=%d\n",
-			s->head, s->width, s->height, spitch, s->format, gpa,
+		pr_info("surface presented head=%u %ux%u pitch=%u fmt=0x%x %s=0x%llx -> BAR1+0x%llx rows=%u/%u rc=%d\n",
+			s->head, s->width, s->height, spitch, s->format,
+			s->from_fb ? "fb" : "gpa",
+			s->from_fb ? s->fb_offset : gpa,
 			doff, y, s->height, rc);
 	}
 }
@@ -436,10 +456,11 @@ void gsp_disp_engine_surface_set(struct nv_vgpu_device *vgpu,
 	disp.surf[slot].at = jiffies;
 	spin_unlock_irqrestore(&disp.lock, flags);
 
-	pr_info("surface set head=%u primary=%u hMem=0x%x off=0x%x layout=%u blk=%u pitch=%u fmt=0x%x %ux%u rect=%ux%u size=0x%x gpa=0x%llx\n",
+	pr_info("surface set head=%u primary=%u hMem=0x%x off=0x%x layout=%u blk=%u pitch=%u fmt=0x%x %ux%u rect=%ux%u size=0x%x gpa=0x%llx fb=0x%llx from_fb=%d\n",
 		s->head, s->is_primary, s->h_memory, s->offset, s->layout,
 		s->block_height, s->pitch, s->format, s->width, s->height,
-		s->rect_width, s->rect_height, s->size, s->gpa);
+		s->rect_width, s->rect_height, s->size, s->gpa,
+		s->fb_offset, s->from_fb);
 
 	gsp_disp_surf_present(vgpu, s);
 }
@@ -1949,6 +1970,50 @@ void gsp_disp_engine_vgpu_cleanup(struct nv_vgpu_device *vgpu)
 	spin_unlock_irqrestore(&disp.lock, flags);
 }
 
+/*
+ * Host-capture surface descriptor: the vGPU display RPC records the guest's
+ * scanout surface (FB offset, layout, pitch, size) but the capture side must
+ * know where to sample.  Expose the newest valid surface as one text line so
+ * a sampler never has to parse dmesg.  Read-only.
+ */
+static struct dentry *gsp_disp_dbg_dir;
+
+static ssize_t gsp_disp_surf_dbg_read(struct file *file, char __user *ubuf,
+				      size_t count, loff_t *ppos)
+{
+	char buf[256];
+	unsigned long flags;
+	int n = 0;
+	int i;
+
+	spin_lock_irqsave(&disp.lock, flags);
+	for (i = 0; i < GSP_DISP_SURF_MAX; i++) {
+		const struct gsp_disp_surface *s;
+
+		if (!disp.surf[i].valid)
+			continue;
+		s = &disp.surf[i].s;
+		n = scnprintf(buf, sizeof(buf),
+			      "head=%u primary=%u off=0x%x fb_offset=0x%llx layout=%u blk=%u pitch=%u fmt=0x%x w=%u h=%u rect=%ux%u size=0x%x from_fb=%d\n",
+			      s->head, s->is_primary, s->offset,
+			      (unsigned long long)s->fb_offset, s->layout,
+			      s->block_height, s->pitch, s->format, s->width,
+			      s->height, s->rect_width, s->rect_height, s->size,
+			      s->from_fb);
+		break;
+	}
+	spin_unlock_irqrestore(&disp.lock, flags);
+	if (!n)
+		n = scnprintf(buf, sizeof(buf), "none\n");
+	return simple_read_from_buffer(ubuf, count, ppos, buf, n);
+}
+
+static const struct file_operations gsp_disp_surf_dbg_fops = {
+	.owner = THIS_MODULE,
+	.read = gsp_disp_surf_dbg_read,
+	.llseek = default_llseek,
+};
+
 int gsp_disp_engine_init(void)
 {
 	spin_lock_init(&disp.lock);
@@ -1970,6 +2035,12 @@ int gsp_disp_engine_init(void)
 	disp.push_dumps = 0;
 	disp.im_logs = 0;
 	disp.gen_seq = 0;
+	gsp_disp_dbg_dir = debugfs_create_dir("vgsp-disp", NULL);
+	if (!IS_ERR_OR_NULL(gsp_disp_dbg_dir))
+		debugfs_create_file("surface", 0444, gsp_disp_dbg_dir, NULL,
+				    &gsp_disp_surf_dbg_fops);
+	else
+		gsp_disp_dbg_dir = NULL;
 	pr_info("display engine emulation %s\n",
 		gsp_disp_engine ? "enabled" : "disabled");
 	return 0;
@@ -1977,6 +2048,10 @@ int gsp_disp_engine_init(void)
 
 void gsp_disp_engine_fini(void)
 {
+	if (gsp_disp_dbg_dir) {
+		debugfs_remove_recursive(gsp_disp_dbg_dir);
+		gsp_disp_dbg_dir = NULL;
+	}
 	kfree(disp.pbuf);
 	disp.pbuf = NULL;
 	kfree(disp.ibuf);

@@ -6,9 +6,10 @@
 
 set -euo pipefail
 
+REPO_ROOT="${OPEN_IOV_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 FIRMWARE_BIN="${1:-~/Git/nvidia-linux-firmware/nvidia/tu102/gsp/gsp-570.144.bin}"
-OUTPUT_DIR="${2:-/home/rmcore/Git/integdev_gpu_drv/open-iov/firmware/570-GSP}"
-PROJECT_DIR="/home/rmcore/Git/integdev_gpu_drv/open-iov/tools/ghidra/gsp-tu104-570.144"
+OUTPUT_DIR="${2:-$REPO_ROOT/firmware/570-GSP}"
+PROJECT_DIR="$REPO_ROOT/tools/ghidra/gsp-tu104-570.144"
 PROJECT_NAME="gsp-tu104-570.144"
 
 FIRMWARE_BIN=$(eval echo $FIRMWARE_BIN)
@@ -49,7 +50,7 @@ echo "Step 4: Creating Ghidra project for ELF container..."
 
 # Step 5: Create Ghidra project for .fwimage binary
 echo "Step 5: Creating Ghidra project for .fwimage binary..."
-FWIMAGE_PROJECT_DIR="/home/rmcore/Git/integdev_gpu_drv/open-iov/tools/ghidra/gsp-fwimage-570.144"
+FWIMAGE_PROJECT_DIR="$REPO_ROOT/tools/ghidra/gsp-fwimage-570.144"
 FWIMAGE_PROJECT_NAME="gsp-fwimage-570.144"
 mkdir -p "$FWIMAGE_PROJECT_DIR/scripts"
 cp "$PROJECT_DIR/scripts/analyze_gsp_fwimage.py" "$FWIMAGE_PROJECT_DIR/scripts/"
@@ -74,7 +75,7 @@ cp ~/Git/nvidia-linux-firmware/nvidia/tu102/gsp/booter_unload-570.144.bin "$BOOT
 
 for name in bootloader booter_load booter_unload; do
     bin_file="$OUTPUT_DIR/${name}-570.144.bin"
-    proj_dir="/home/rmcore/Git/integdev_gpu_drv/open-iov/tools/ghidra/gsp-${name}-570.144"
+    proj_dir="$REPO_ROOT/tools/ghidra/gsp-${name}-570.144"
     proj_name="gsp-${name}-570.144"
     mkdir -p "$proj_dir/scripts"
     cp "$PROJECT_DIR/scripts/analyze_gsp_fwimage.py" "$proj_dir/scripts/analyze_${name}.py"

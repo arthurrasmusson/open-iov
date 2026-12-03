@@ -12,6 +12,11 @@ import subprocess
 import json
 import hashlib
 
+REPO_ROOT = os.environ.get(
+    "OPEN_IOV_ROOT",
+    os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")),
+)
+
 def extract_fwimage(firmware_path, output_path):
     """Extract .fwimage section from GSP firmware ELF."""
     cmd = ["readelf", "-x", ".fwimage", firmware_path]
@@ -45,7 +50,7 @@ def run_ghidra_analysis(fwimage_path, project_dir, project_name):
     if not os.path.exists(analyze_headless):
         analyze_headless = "/opt/ghidra/support/analyzeHeadless"
     
-    script_path = "/home/rmcore/Git/integdev_gpu_drv/open-iov/tools/ghidra/gsp-tu104-570.144/scripts"
+    script_path = os.path.join(REPO_ROOT, "tools", "ghidra", "gsp-tu104-570.144", "scripts")
     
     cmd = [
         analyze_headless,
@@ -209,9 +214,9 @@ def main():
         sys.exit(1)
     
     # Load results
-    old_results = load_analysis_results("/home/rmcore/Git/integdev_gpu_drv/open-iov/firmware/570-GSP")
+    old_results = load_analysis_results(os.path.join(REPO_ROOT, "firmware", "570-GSP"))
     # For new firmware, we'd need a separate output dir
-    new_results = load_analysis_results("/home/rmcore/Git/integdev_gpu_drv/open-iov/firmware/NEW-GSP")
+    new_results = load_analysis_results(os.path.join(REPO_ROOT, "firmware", "NEW-GSP"))
     
     # Generate diff report
     generate_diff_report(old_firmware, new_firmware, old_results, new_results, output_report)
