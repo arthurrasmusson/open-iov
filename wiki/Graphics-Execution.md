@@ -378,8 +378,9 @@ survives as a hardening item.
    stalls in the DDX GPU-channel wait (`Wait for channel idle timed out`; the
    `0xbfef0002` nvPush notifier class 0x3e/0x40, raw slot 19/27/77) and
    GZDoom hangs at `Creating window [640x480]`, while GL context probes
-   without a mapped window pass. A reboot to host 6.8.0-149 (where the
-   original vid76 module loads) is requested and awaiting approval.
+   without a mapped window pass. (A reboot to host 6.8.0-149 was requested
+   then; it was superseded by the 12-03 pivot, which works on the current
+   6.8.0-151 host — see §71.)
 3. **Boot lottery** `[wall]`. On 2026-11-24 roughly half the boots reached a
    3D window: vid131 panicked (double fault in interrupt), vid132/134/135
    never admitted a window (GZDoom stuck at `V_Init`), vid136 soft-locked

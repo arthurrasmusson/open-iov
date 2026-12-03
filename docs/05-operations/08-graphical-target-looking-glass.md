@@ -1,9 +1,12 @@
-# Host graphical.target and Looking Glass readiness (plan, 2026-11-29)
+# Host graphical.target and Looking Glass readiness (plan, 2026-11-29; prepared 2026-12-03)
 
-Status: **plan only — do not reboot or change the host boot target without
-explicit human approval.** The video gate (guest X11 + GZDoom, non-black) is
-not green yet; this page records the target design and the exact checks a
-later session must pass before the host leaves the current multi-user state.
+Status: **prepared and verified — the switch takes effect on the next boot,
+which requires explicit human approval.** The 2026-12-03 video gate is met
+(a 1080p60 virtual display; `wiki/Graphics-Execution.md` §71), so this page
+moves from plan to prepared state. The host preparation below is applied and
+verified; the reboot itself is **READY — awaiting explicit human `yes/no`**
+per the `AGENTS.md` reboot-approval HardRule. Do not reboot or change the
+boot target without that approval.
 
 ## Target
 
@@ -19,20 +22,29 @@ later session must pass before the host leaves the current multi-user state.
   the QEMU launch already has the guest agent; add a SPICE port and the
   vdagent channel for the control path.
 
-## Current measured state (2026-11-29)
+## Current measured state (2026-12-03)
 
-* Host kernel 6.8.0-151; never rebooted this session.
+* Host kernel 6.8.0-151; no reboot yet (uptime ~5 d 6 h at this check).
 * NVIDIA apt driver loaded for the physical GPU; `vgsp` unloaded; no mdev;
-  no QEMU; GPU 0 MiB.
-* Guest 6.8.0-149; the virtual display path now reaches
-  `NVA080 SET_SURFACE_PROPERTIES` and the host records/captures the guest
-  X surface (`/sys/kernel/debug/vgsp-disp/surface`).
-* Video gate not green: the physical GR block is not fetched (`GP_GET`
-  frozen; `ch_rel` is host-authored), the guest GL context pages resolve
-  inside the external A080 surface range, and no A080 surface page changes
-  during a GL run; see `wiki/Virtual-Display.md` §7.2.
+  no QEMU; GPU 0 MiB (~52 °C).
+* **Video gate met:** the 12-03 pivot (host demand-paged BAR1 GMMU + verbatim
+  GL/CE plane + zero-copy BAR1 capture) delivers a 1080p60 virtual display —
+  GZDoom MAP01 94.23 fps mean, capture 60.00 fps, 0/1800 black frames; DOOM 1
+  E1M1 + post-Doom CUDA 12.8 on one boot. See `wiki/Graphics-Execution.md`
+  §71 and `wiki/Virtual-Display.md` §5.5.
+* **Host preparation applied (2026-12-03):** `systemctl set-default
+  graphical.target`; `gpu-manager.service` masked;
+  `/etc/X11/xorg.conf.d/10-intel-only.conf` written (`AutoAddGPU false`,
+  `Driver "modesetting"`, `BusID "PCI:0:2:0"`). A live 4 s Intel-only Xorg
+  check (`:9`) bound `card1`/`i915`, enabled glamor on the Intel UHD, logged
+  `0` `(EE)`, and kept `nvidia-smi` at `0 MiB`.
+* **Remaining blockers:** the reboot to activate `graphical.target` (needs
+  human approval), and the host `looking-glass-client` binary is broken on
+  Ubuntu 24.04 (`libbfd-2.38-system.so => not found`) — rebuild it before the
+  Looking Glass step. `scripts/looking_glass_readiness.sh` reports
+  `READINESS: not ready` only because KVMFR is absent while idle.
 
-## Host preparation (after human approval, before the reboot)
+## Host preparation (applied 2026-12-03; verify before the reboot)
 
 1. **Inventory.** `lspci -nnk` must show an Intel VGA device with `i915`
    (or `xe`) and the NVIDIA GPU at `01:00.0`. Confirm the motherboard

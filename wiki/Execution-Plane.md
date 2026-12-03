@@ -233,8 +233,9 @@ guest: push + QMD + GPFIFO entry + doorbell (BAR0 0x88704)
   module) while a host dump of the resolved 1552x991 scene surface was noise
   only. The current wall is the **GLX X11 window map/present**: the X server
   stalls in the DDX GPU-channel wait on both 151-rebuilt modules and GZDoom
-  hangs at `Creating window [640x480]`, with a reboot to host 6.8.0-149
-  requested and awaiting approval; the boot lottery remains a throughput
+  hangs at `Creating window [640x480]`. (That reboot-to-149 request was
+  superseded by the 12-03 pivot, which works on the current 6.8.0-151 host.)
+  The boot lottery remains a throughput
   limiter ([`Virtual-Display.md`](Virtual-Display.md)). Those are
   the named blockers. The lanes and the ladder are on
   [`Graphics-Execution.md`](Graphics-Execution.md).

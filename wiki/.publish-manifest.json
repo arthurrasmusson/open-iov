@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24327,
-  "old_revid": 24314,
-  "source_sha": "9c47930b37a5dbfe",
+  "new_revid": 24339,
+  "old_revid": 24327,
+  "source_sha": "0abc667eb162db44",
   "summary": "Update from tracked wiki/ source",
-  "timestamp": "2026-12-03T18:50:23Z",
+  "timestamp": "2026-12-03T19:10:43Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -226,11 +226,11 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24329,
-  "old_revid": 24316,
-  "source_sha": "7e6af508d4119ade",
+  "new_revid": 24340,
+  "old_revid": 24329,
+  "source_sha": "ef7da5c02d04d545",
   "summary": "Update from tracked wiki/ source",
-  "timestamp": "2026-12-03T18:50:25Z",
+  "timestamp": "2026-12-03T19:10:44Z",
   "title": "OpenGL"
  },
  "Performance": {
@@ -244,38 +244,38 @@
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 24330,
-  "old_revid": 24317,
-  "source_sha": "9c1764de471fd701",
+  "new_revid": 24341,
+  "old_revid": 24330,
+  "source_sha": "c7e9d1ed8687b0e6",
   "summary": "Update from tracked wiki/ source",
-  "timestamp": "2026-12-03T18:50:26Z",
+  "timestamp": "2026-12-03T19:10:44Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24331,
-  "old_revid": 24318,
-  "source_sha": "2205c1e67b67c15d",
+  "new_revid": 24342,
+  "old_revid": 24331,
+  "source_sha": "d15dea7fa6c5b834",
   "summary": "Update from tracked wiki/ source",
-  "timestamp": "2026-12-03T18:50:26Z",
+  "timestamp": "2026-12-03T19:10:45Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24332,
-  "old_revid": 24319,
-  "source_sha": "89226cd9eef75f2c",
+  "new_revid": 24343,
+  "old_revid": 24332,
+  "source_sha": "f69340a7ab8dc4f0",
   "summary": "Update from tracked wiki/ source",
-  "timestamp": "2026-12-03T18:50:27Z",
+  "timestamp": "2026-12-03T19:10:45Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24333,
-  "old_revid": 24320,
-  "source_sha": "05bea76ce8347d1b",
+  "new_revid": 24344,
+  "old_revid": 24333,
+  "source_sha": "acbd1dc45996f59e",
   "summary": "Update from tracked wiki/ source",
-  "timestamp": "2026-12-03T18:50:27Z",
+  "timestamp": "2026-12-03T19:10:46Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -325,11 +325,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24324,
-  "old_revid": 24311,
-  "source_sha": "7b5f050587cab2e9",
+  "new_revid": 24337,
+  "old_revid": 24324,
+  "source_sha": "73aea4e8aa10bf65",
   "summary": "Update from tracked wiki/ source",
-  "timestamp": "2026-12-03T18:50:20Z",
+  "timestamp": "2026-12-03T19:10:42Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
@@ -352,11 +352,11 @@
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 24325,
-  "old_revid": 24312,
-  "source_sha": "beebb61ef328a69d",
+  "new_revid": 24338,
+  "old_revid": 24325,
+  "source_sha": "d347e9ae8e0be4e5",
   "summary": "Update from tracked wiki/ source",
-  "timestamp": "2026-12-03T18:50:21Z",
+  "timestamp": "2026-12-03T19:10:42Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {
@@ -379,11 +379,11 @@
  },
  "Virtual Display": {
   "file": "Virtual-Display.wiki",
-  "new_revid": 24335,
-  "old_revid": 24322,
-  "source_sha": "8dbb35c8c90bef4b",
+  "new_revid": 24345,
+  "old_revid": 24335,
+  "source_sha": "90a580b470602f3b",
   "summary": "Update from tracked wiki/ source",
-  "timestamp": "2026-12-03T18:50:28Z",
+  "timestamp": "2026-12-03T19:10:46Z",
   "title": "Virtual Display"
  },
  "Vulkan": {

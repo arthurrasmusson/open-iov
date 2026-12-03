@@ -290,9 +290,9 @@ both 151-rebuilt modules the X server stalls in the DDX GPU-channel wait
 (`Wait for channel idle timed out`; the `0xbfef0002` nvPush notifier class
 0x3e/0x40, raw slot 19/27/77) and GZDoom hangs at `Creating window
 [640x480]`, while GL context probes without a mapped window pass.
-`sdl_cap`/x11grab produce zero bytes. A reboot to host 6.8.0-149 (where the
-original vid76 module loads) is requested and awaiting human approval. Chrome
-158 is installed in the guest (158.0.8127.36) but reports no GPU while
+`sdl_cap`/x11grab produce zero bytes. (That reboot-to-149 request was
+superseded by the 12-03 pivot, which works on the current 6.8.0-151 host.)
+Chrome 158 is installed in the guest (158.0.8127.36) but reports no GPU while
 headless; `chrome://gpu` on a healthy X desktop is the gate.
 
 ## 6. What is not claimed

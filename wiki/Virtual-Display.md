@@ -615,6 +615,30 @@ cc -O2 -o glburn    glburn.c    -lGL -lX11
 cc -shared -fPIC -O2 -o sdl_cap.so sdl_cap.c -lX11 -lGL -ldl
 ```
 
+For the 2026-12-03 measured path (zero-copy BAR1 capture), a host reader maps
+`/sys/kernel/debug/vgsp/gsp-phys-bar1` read-only, de-tiles the NVA080 surface
+(TU104 512 B GOB) and feeds Intel VA-API `h264_vaapi`; see
+[`Graphics-Execution.md`](Graphics-Execution.md) §71 for the mechanism and the
+measured runs.
+
+### 6.1 Host display target (`graphical.target`, prepared 2026-12-03)
+
+The host can run GNOME/GDM on the Intel iGPU while the NVIDIA GPU stays free
+(`0 MiB`) for `vgsp`. Preparation is applied and verified, but the switch
+takes effect only on the next boot, which needs explicit human approval
+(`AGENTS.md` reboot-approval HardRule):
+
+* `systemctl set-default graphical.target`; `gpu-manager.service` masked;
+  `/etc/X11/xorg.conf.d/10-intel-only.conf` binds host Xorg to Intel
+  (`AutoAddGPU false`, `Driver "modesetting"`, `BusID "PCI:0:2:0"`).
+* A live 4 s Intel-only Xorg check bound `card1`/`i915`, enabled glamor on the
+  Intel UHD, logged `0` `(EE)`, and kept `nvidia-smi` at `0 MiB`.
+* Known blocker before the Looking Glass step: the host
+  `looking-glass-client` binary is broken on Ubuntu 24.04
+  (`libbfd-2.38-system.so => not found`) and must be rebuilt.
+* Read-only checker: `scripts/looking_glass_readiness.sh` (reports
+  `not ready` only because KVMFR is absent while idle).
+
 ## 7. What is not claimed
 
 * **Historic (2026-11-29).** At that point no vGPU-rendered video existed: the

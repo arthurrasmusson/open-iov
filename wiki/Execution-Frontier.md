@@ -287,10 +287,10 @@ map/present**: on both 151-rebuilt modules the X server stalls in the DDX
 GPU-channel wait (`Wait for channel idle timed out`; the `0xbfef0002` nvPush
 notifier class 0x3e/0x40, raw slot 19/27/77) and GZDoom hangs at `Creating
 window [640x480]`, while GL context probes without a mapped window pass.
-`sdl_cap`/x11grab produce zero bytes. A reboot to host 6.8.0-149 (where the
-original vid76 module loads) is requested and awaiting approval. The boot
-lottery (~1/3 good boots) also remains a throughput limiter. No non-black
-window frame or video exists yet.
+`sdl_cap`/x11grab produce zero bytes. (That reboot-to-149 request was
+superseded: the 12-03 BAR1 GMMU + verbatim pivot works on the current
+6.8.0-151 host and delivered the 1080p60 display.) The boot lottery
+(~1/3 good boots) also remained a throughput limiter at that time.
 
 **Issue A — the staged-transfer class.** Multi-megabyte transfers between
 guest memory and device memory are under repair: some large multi-chunk
@@ -318,8 +318,9 @@ its program page (`fault_et=0xd`), and reproduced 209 guest-page stores on
 the era stack while the host-read scene surface stayed noise. The current
 wall is the **GLX X11 window map/present**: the X server stalls in the DDX
 GPU-channel wait on both 151-rebuilt modules and GZDoom hangs at `Creating
-window [640x480]`, with a reboot to host 6.8.0-149 requested and awaiting
-approval. The boot lottery (~1/3 good boots) remains a throughput
+window [640x480]`. (The reboot-to-149 request was superseded by the 12-03
+pivot, which works on the current 6.8.0-151 host.) The boot lottery
+(~1/3 good boots) remains a throughput
 limiter ([`Graphics-Execution.md`](Graphics-Execution.md),
 [`Virtual-Display.md`](Virtual-Display.md)).
 
@@ -339,9 +340,10 @@ surface was noise only. The wall is now the **GLX X11 window map/present**:
 the X server stalls in the DDX GPU-channel wait on both 151-rebuilt modules
 (`Wait for channel idle timed out`; the `0xbfef0002` nvPush notifier class
 0x3e/0x40, raw slot 19/27/77) and GZDoom hangs at `Creating window [640x480]`,
-while GL context probes without a mapped window pass. The next unit is a
-reboot to host 6.8.0-149 so the original vid76 module loads (requested and
-awaiting approval), then the era stack plus the GLX window harness. In
+while GL context probes without a mapped window pass. The next unit was a
+reboot to host 6.8.0-149 so the original vid76 module loads; that was
+superseded by the 12-03 pivot (host BAR1 GMMU + verbatim GL/CE plane on the
+current 6.8.0-151 host, which delivered the 1080p60 display). In
 parallel: the client-program fix (author the VTG image at the QMD entry the
 engine actually fetches, `FAULT-CAP off=0x200`) and the DDX notifier
 completion (slot 19/27/77 at `push+0x420`) as the fallback. The boot lottery

@@ -170,8 +170,9 @@ fault in its program page (`fault_et=0xd`), and the era stack (guest
 stores while a host dump of the resolved 1552x991 scene surface was noise
 only. The current wall is the **GLX X11 window map/present** (the X server
 stalls in the DDX GPU-channel wait on both 151-rebuilt modules; GZDoom hangs
-at `Creating window [640x480]`), with a reboot to host 6.8.0-149 requested
-and awaiting approval; the boot lottery is the other limiter. The compute
+at `Creating window [640x480]`). (That reboot-to-149 request was superseded
+by the 12-03 pivot, which works on the current 6.8.0-151 host.) The boot
+lottery is the other limiter. The compute
 battery gate is closed (2026-11-19, two consecutive clean-boot accepts and a
 green live `t/03`), though the latest full acceptance run is red on the known
 UVM/GR-wait lottery; the remaining

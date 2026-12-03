@@ -121,8 +121,8 @@ source-rebuilt vid76 module) reproduced 209 `GUEST-WIT` guest-page stores
 while a host dump of the resolved 1552x991 scene surface was noise only. The
 current wall is the **GLX X11 window map/present**: the X server stalls in
 the DDX GPU-channel wait on both 151-rebuilt modules and GZDoom hangs at
-`Creating window [640x480]`; a reboot to host 6.8.0-149 (where the original
-vid76 module loads) is requested and awaiting approval, with the boot lottery
+`Creating window [640x480]`. (That reboot-to-149 request was superseded by
+the 12-03 pivot, which works on the current 6.8.0-151 host.) The boot lottery
 as the other limiter (see
 [`OpenGL.md`](OpenGL.md) and [`Virtual-Display.md`](Virtual-Display.md)). The
 risc-v-gsp-rm-debugger workbench
