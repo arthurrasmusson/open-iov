@@ -12,8 +12,9 @@
 > [`../docs/04-implementation/04-real-render-walls.md`](../docs/04-implementation/04-real-render-walls.md)
 > (the measured walls); the docs tree wins on disagreement.
 
-Status: 2026-11-29, tree `vgpu/campaign/r76 @ 9e5c101d` (`vgpu/master @
-6b62730f`; both carry the 2026-11-25 docs refresh). Tags: `[live]`
+Status: 2026-12-03, tree `vgpu/master @ 3cc887ac` (the 2026-12-03
+master tip: host demand-paged BAR1 GMMU, verbatim GL/CE execution, the
+60 FPS virtual display and same-boot OpenGL+CUDA coexistence). Tags: `[live]`
 observed end to end; `[wip]` partially built; `[wall]` current blocker;
 `[target]` defined success state; `[planned]` designed, not built.
 
@@ -301,6 +302,13 @@ requires it switched off, along with any external poke.
 
 ## 6. Where the frontier is (ranked walls)
 
+> **Superseded 2026-12-03.** The ranked walls below are the 2026-11-25 →
+> 11-29 record. They were closed by the host BAR1 GMMU + verbatim execution
+> plane pivot: real GZDoom and DOOM 1 frames now present on a 1080p60 virtual
+> display, and OpenGL + CUDA 12.8 coexist in one boot (§71). Read the wall
+> list as history; the live status is §71 and the tables in §7/§8 below are
+> updated to match.
+
 **Closed - the GL pixel gate (2026-11-18).** The long per-draw-MME-macro
 investigation ended without that body being needed. The host archives the
 first accepted window that carries the client clear (0x19d0) or the direct-GL
@@ -449,58 +457,44 @@ survives as a hardening item.
 | r1783 tail-trim (`3b7310e1`): the emitted 3D window is walked with the FIFO run grammar and cut at the last complete run boundary; measured zero `Ch ... Off` data faults, zero `ILLEGAL_OPCODE`, direct-GL launches complete | `[live]` |
 | r1784 KGR snapshot clamp (`841b51b5`): seven `NV_U32_MAX` entries in the physical context-buffer snapshot are clamped to 0; the 4 GiB/OOM class is gone | `[live]` |
 | r1785 diagnostics (`1c4c9bd2`): BLOCKVAL with the hardware's 13-bit count plus an emitted-block dump; 0 bad words in every emitted block, confirming the window grammar and tail trim | `[live]` (diagnostic) |
-| The second direct-GL window runs against a partial MME pack (`ir_words=1608/2805`, `pack_done_gen=0`); the missing continuation is never emitted, the MME latches `esr=badf1201 pc=513`, and the lane is poisoned; GZDoom stops at `V_Init: allocate screen` and never reaches a swap | `[wall]` |
-| Captured virtual-display frames (`sdl_cap` frames > 0, non-black, motion) | `[wall]` |
-| X/GLX bring-up lottery: a hung GLX client blocks in `poll()` on an unsignalled dma-fence `sync_file`; a DDX channel-idle timeout leads to `Failed to initialize DMA`/`Failed to allocate push buffer` and Xorg exit; r70 reached a beef launch in 0/5 boots, r71 in 2/7 | `[wall]` |
-| Pack-completion and shallow-boot lotteries gate the deterministic release (throughput limiters) | `[wip]` |
-| Window/screen present produces non-black window pixels | `[wall]` |
-| X screen-init first-generation lottery (`modeNum` parity; only an immediately-post-boot X passes DDX DMA init; dominant throughput limiter) | `[wip]` |
-| Non-black **window/screen** pixels from the emulated vGPU's 3D pipeline | `[wall]` |
+| **Host demand-paged BAR1 GMMU** (`kernel/bar1_mmu.c`, `bar1_mmu=1`): `BAR3`/`PDB3` latch, Turing `VER2` walk, `MMU_INVALIDATE` zap, `DUAL_PDE_BIG` shift-8 fix; zero SPH errors, zero GPU faults (the black-pixel/`seq=17` `ESR 0x405840` class is gone) | `[live]` |
+| **Verbatim GL/CE execution plane** (`gsp_phys_verbatim_gl=2`, `gsp_phys_verbatim_ce=1`): the guest's own GL and copy submissions execute on the physical engines; no guest driver change | `[live]` |
+| **60 FPS zero-copy virtual-display capture**: read-only `mmap()` of `gsp-phys-bar1`, TU104 512 B GOB de-tile, isolated Intel VA-API `h264_vaapi`, no `glReadPixels` | `[live]` |
+| **Non-black window/screen pixels from the emulated vGPU's 3D pipeline** — GZDoom MAP01 at 94.23 fps mean on a 1920×1080 desktop; capture 60.00 fps, 0/1800 black frames, 0 tears | `[live]` |
+| **Same-boot OpenGL 4.6 + CUDA 12.8 coexistence** — X + GZDoom, then `victory_mail` `rc=0` `STATUS OK` (`VADD bad=0`) on the same boot; `coexist5` and `showcase2` | `[live]` |
+| Captured 1080p60 videos: `vdisp13` (30 s GZDoom) and `showcase2` (123 s driver + DOOM 1 E1M1 + post-Doom CUDA), both full-decode verified | `[live]` |
+| X/GLX bring-up lottery (`modeNum` parity, the DDX channel-idle timeout, ~1/3 good boots) still limits run rate, though the video path no longer depends on the DDX present | `[wip]` (throughput) |
+| Multi-tenant presents (two VMs, two mdevs, non-black frames in both) | `[target]` |
 | Windows/DirectX guests | `[planned]` |
 
 ## 8. What is not claimed
 
-* No **window/screen** pixel has been produced by the emulated vGPU's 3D
-  pipeline yet; every vGPU screen capture so far is black. What is proven is
-  a **guest GL readback**: a stock `glReadPixels` reads a non-black frame
-  (`GL_FRAME nonblack=291840 px0=(255,0,0)`, two consecutive boots) produced
-  by the physical engine through the emulated vGPU, enforced by the live
-  acceptance lane (`EXPECT_GL_PIXELS=closed`). The non-black frames and the
-  videos (45.4 s and 50 s) also come from the off-screen pbuffer path
-  (pbuffer -> sysmem -> kvmfr ivshmem -> host reader), not from a windowed X
-  screen capture.
-* **The 2026-11-22 virtual-display work is not yet a captured-frame result.**
-  The deterministic mode-parity gate, the VBO gate, r1783's tail trim and
-  r1784's context-buffer clamp are green, but the second direct-GL window runs
-  against a partial MME pack (1608/2805 IR words), the MME priv-error poisons
-  the lane, and GZDoom stops at `V_Init: allocate screen`; no swap is reached
-  and the capture sink produced **zero frames** (`mp4=0`) in every cycle.
-  [`Virtual-Display.md`](Virtual-Display.md) records the gates, the A/Bs and
-  the named next step.
-* **No vGPU-rendered GZDoom video exists yet.** The virtual-display gates are
-  green up to the partial-MME-pack wall; no swap and no captured frame have
-  been reached ([`Virtual-Display.md`](Virtual-Display.md)).
-* Display/KMS bring-up (NvKms, `/dev/dri`, X, a real GL context) is not a
-  rendered-frame claim. GZDoom reaching `V_Init: allocate screen` proves the
-  client's GL init, not the game loop or a presented frame. The late-11-16
-  wave went further — a real NVIDIA GL context without Xorg/DDX, the real
-  op=4 CALL(0) draw admitted and replayed, `CALL(0)` entering its captured
-  macro without trapping, and a clean DS with real stage data — but the
-  client's per-draw MME macro body was never captured, the surviving wedge
-  is the synthetic golden body, and no surface store or pixel exists yet
-  (`wrote=0`, no `px_nonblack`), so the window stays black.
-* The real-NVIDIA EGL context is a guest-GL-path result, not a vGPU pixel
-  result: it proves the guest's GL stack now submits through the emulated
-  device, not that the draw's stores reached a render target.
-* The engine-zero-write (NOWRITE) campaign is not a rendering result: it and
-  the draw census together proved the submission is macro-driven (no
-  method-grammar draw header exists), that RT routing is not the cause, and
-  that the store wall is macro/front-end execution; they are measurements of
-  the wall, not a 3D-pipeline defect or a pixels claim.
-* No frame-rate **claim**: the one measured number is the current X/GLX floor
-  (`glxgears` 0.255 FPS, r64-r72), reported as a wall measurement, not as a
-  performance result. The scheduled 60 fps target (over 60 s, no forcing) is
-  not met.
+> **Updated 2026-12-03.** The 11-29 "no window pixels / no video" statements
+> below are superseded: non-black window pixels and 1080p60 videos now exist
+> in the measured configuration (§71). What remains unclaimed is stated after
+> the historical record.
+
+* **Historic (2026-11-18 → 11-29).** At that point no **window/screen** pixel
+  had been produced by the emulated vGPU's 3D pipeline; every vGPU screen
+  capture was black. The proven result then was a **guest GL readback**
+  (`GL_FRAME nonblack=291840 px0=(255,0,0)`, two consecutive boots) and the
+  off-screen pbuffer videos (45.4 s and 50 s), not a windowed X capture. The
+  2026-11-22 virtual-display gates were green up to the partial-MME-pack wall
+  (1608/2805 IR words), the MME priv-error poisoned the lane, GZDoom stopped
+  at `V_Init: allocate screen`, and the capture sink produced zero frames.
+* **No frame-rate claim beyond the measured runs.** The 94.23 fps GZDoom mean
+  (`vdisp13`) and the 60.00 fps capture are measurements of those specific
+  runs on the reference host (RTX 2080 SUPER, TU104, stock guest 570.144);
+  they are not a general performance guarantee. `glxgears` on the old direct-GL
+  stack measured 0.255 FPS; that figure is history, not the current result.
+* **Not yet claimed:** multi-tenant presents (two VMs, two mdevs, non-black
+  frames in both), an every-boot acceptance campaign for graphics, the
+  Windows/DirectX path, and hardware other than the TU104 reference. The
+  boot lottery (~1/3 good boots on the old X/DDX path) still limits run rate,
+  though the video path no longer depends on the DDX present.
+* **Not a latency/isolation claim.** The capture path is a host read of the
+  BAR1 scanout surface; it says nothing about guest-visible present latency
+  or per-tenant isolation.
 
 ## 9. Related pages
 
@@ -4260,3 +4254,69 @@ reports `changed=0` for a legitimate store. r166 fixes the measurement first.
   offset and fix the copy/overwrite so the world block retires without
   PB-FAULT; gate on the scene-FBO sentinel flipping NO-STORE -> STORE. Keep
   the sentinel as the store truth; do not reopen the closed items.
+
+## 71. 2026-12-03 (r1770–r1813, `3cc887ac`): THE PIVOT LANDS — THE HOST BAR1 GMMU AND THE VERBATIM EXECUTION PLANE PUT REAL GZDOOM AND DOOM FRAMES ON A 1080p60 VIRTUAL DISPLAY, AND OPENGL + CUDA 12.8 COEXIST IN ONE BOOT. THE VIDEO GATE IS MET.
+
+The 11-29 wall was the GLX X11 window map/present: the client's draw retired but
+stored nothing visible, the present stalled in the DDX GPU-channel wait, and
+every host capture was black. The 12-02 → 12-03 wave stopped trying to make the
+X/DDX path present and instead ran the guest's own GL and CE submissions
+verbatim on a host-owned BAR1 GMMU, then captured the guest's virtual-display
+surface directly from BAR1. That pivot is the breakthrough.
+
+* **Host demand-paged BAR1 GMMU (`kernel/bar1_mmu.c`, `bar1_mmu=1` default).**
+  The host now owns a demand-paged GPU page table over BAR1: a `BAR3`/`PDB3`
+  latch, the Turing `VER2` walk, and an `MMU_INVALIDATE` zap translate the guest's
+  BAR1 window on demand. The `DUAL_PDE_BIG` shift-8 defect was fixed. This
+  removes the black-pixel / Xorg `seq=17` SPH-error class
+  (`ESR 0x405840=0xa2040800`): zero SPH errors, zero GPU faults.
+* **Verbatim GL/CE execution plane (`kernel/gsp_phys_verbatim.c`,
+  `gsp_phys_verbatim_gl=2`, `gsp_phys_verbatim_ce=1`).** The guest's own GL and
+  copy submissions are executed verbatim on the physical engines instead of
+  being re-synthesized from captured windows. `mode=2` promotes the Xorg
+  `0x1000014` draw directly; the CE lane runs the guest's copies. No guest
+  driver change.
+* **60 FPS zero-copy virtual-display capture.** The module exports
+  `/sys/kernel/debug/vgsp/gsp-phys-bar1` for **read-only `mmap()`**
+  (`e8a2fa52`, `75503a65`). A host capture tool maps the NVA080 primary surface
+  (`off=0x200000`, TU104 512 B GOB block-linear de-tile, `layout=0`, `blk=4`,
+  `pitch=7680`, `fmt=0xcf`, `1920x1080`, `raw_size=0x870000`) and feeds an
+  Intel VA-API `h264_vaapi` encoder on an isolated core. There is **no
+  `glReadPixels`** and no guest readback.
+* **Frame-rate recovery (`3cad7fa5`, `9268b57a`).** Idle async-CE lanes were
+  scanning 512 MiB of BAR1 every 25 ms inside the verbatim tick while holding
+  `verbatim_lock`, quantizing `wait_us` by 12–55 ms; the scan is now skipped
+  while sibling lanes are inflight/empty. Unguarded `svc_userd_ddx_reprobe()`
+  (a 512 MiB RAM scan) caused 65–247 ms stutters and a 2.38 s mid-video
+  `rebuild` freeze; the verbatim-busy hold is widened from 100 ms to 2000 ms.
+* **Same-boot OpenGL + CUDA 12.8 coexistence.** Three fixes make a stock CUDA
+  client run in the same boot as the X desktop and GZDoom: the UVM SYSMEM
+  semaphore pool and CE-pool pushes are isolated from the Xorg GPU-VA overlap
+  (`774c7346`, `PAIR_MAX` 65536 via `kvmalloc_array`); CUDA channel-pool USERD
+  registration, `svc_gr_ring_autopin` and CE stride are fixed under `bar1_mmu`
+  (`37176549`); BINAPI `0x20810109` reports `currentState=5` (licensed) when the
+  vGPU display is enabled (`bb700705`), which removes
+  `CUDA_ERROR_DEVICE_NOT_LICENSED`; and dirty recycled VRAM `GP_GET` plus
+  shifted CE rings after desktop/3D use are handled (`c3a78b82`).
+
+**Measured deliverables (all on `3cc887ac`; the video gate is met).**
+
+* `vdisp13` — XFCE 1920×1080 desktop + windowed 1280×720 GZDoom (Freedoom
+  MAP01) on stock guest 570.144: **94.23 fps mean** (3454 swaps), `p50=9 ms`
+  (111 fps), `p95=16 ms`, 98.2% of intervals <20 ms. Capture: 1800 frames in
+  29.998 s = **60.00 fps**, 0 overruns, `mean_work=2.99 ms`; **0/1800 black
+  frames**, 0 tears, 0 freezes; 1736/1800 unique (57.87 unique fps).
+* `showcase2` — one boot showing stock driver info, then DOOM 1 E1M1 (Hangar)
+  at 75.2 fps active gameplay (2280 frames), then live post-Doom CUDA 12.8
+  (`victory_mail` `rc=0`, 61 s, `VADD n=32768 bad=0`, `STATUS OK`). Capture:
+  7380 frames in 123.011 s = 59.99 fps, **0/7380 black frames**, 0 tears.
+* `coexist5` — CUDA acceptance pass (`GUEST_ACCEPT_RESULT pass assertions=6
+  failed=0`), `victory_mail rc=0` 53.085 s with `glburn` 558 frames before it.
+
+**State.** `master` = `3cc887ac` (pushed `vgpu/master`); `kernel/vgsp.ko`
+sha256 `d420df3c…`. Two videos and driver src+bin tarballs were uploaded and
+round-trip verified. Host clean after every cycle (GPU 0 MiB, `vgsp` unloaded,
+no QEMU, `/dev/shm` empty). No reboot. This closes the M-GL2/M-GL3/M-GL4/M-GL6
+graphics ladder rungs in the measured configuration; the remaining work is
+multi-tenant presents, the every-boot campaign, and hardening — not the
+present path.

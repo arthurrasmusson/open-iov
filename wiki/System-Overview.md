@@ -7,8 +7,9 @@
 > and [`../docs/03-architecture/10-interaction-and-scheduling.md`](../docs/03-architecture/10-interaction-and-scheduling.md)
 > for the full picture); the docs tree wins on disagreement.
 
-Status: 2026-11-29, tree `vgpu/campaign/r76 @ 9e5c101d` (`vgpu/master @
-6b62730f`; both carry the 2026-11-25 docs refresh). Tags: `[live]` proven with the
+Status: 2026-12-03, tree `vgpu/master @ 3cc887ac` (the 2026-12-03
+master tip: host demand-paged BAR1 GMMU, verbatim GL/CE execution, the
+60 FPS virtual display and same-boot OpenGL+CUDA coexistence). Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented default-off; `[wip]` partial;
 `[wall]` current blocker; `[target]` designed end state.
 
@@ -118,6 +119,16 @@ RPC from the guest to "firmware":
        accessor, parses the element, dispatches the RPC
     -> handler produces a reply element in the status queue
     -> emulation injects an MSI-X interrupt to the guest
+
+Graphics work and display (2026-12-03 path):
+  guest GL/CE submissions (verbatim)
+    -> host demand-paged BAR1 GMMU translates the guest's BAR1 window on demand
+       (Turing VER2 walk, MMU_INVALIDATE zap)
+    -> the guest's draws and copies execute verbatim on the physical engines
+    -> the rendered frame lands in the guest virtual-display (NVA080) surface
+       in BAR1
+    -> a host reader mmaps gsp-phys-bar1 read-only, de-tiles the TU104 GOB
+       blocks and encodes 1080p60 with Intel VA-API (no glReadPixels)
 ```
 
 ## 5. What runs today
@@ -138,8 +149,10 @@ RPC from the guest to "firmware":
    with engine-authored completions relayed to the guest; the direct GL
    client's GR and CE channels submit and retire, and graphics method streams
    execute in three shapes ([`Graphics-Execution.md`](Graphics-Execution.md));
-   guest-readable non-black frames are proven (2026-11-18); the window/screen
-   present is the graphics frontier. On the compute side the acceptance
+   guest-readable non-black frames were proven 2026-11-18, and since
+   2026-12-03 a **real 1080p60 virtual display** presents stock GZDoom
+   (94.23 fps mean, captured 60.00 fps, 0/1800 black frames) with OpenGL +
+   CUDA 12.8 coexisting in one boot. On the compute side the acceptance
    battery gate is **closed** (2026-11-19): two consecutive clean-boot
    `guest-accept --cuda` runs and a green live `t/03`
    (`VADD n=32768 bad=0`, `STATUS OK`, `EXPECT_CUDA_BATTERY=closed`),
@@ -150,7 +163,8 @@ RPC from the guest to "firmware":
    buffers and the display notifier/completion (class-aware arm), so
    nvidia-modeset/NvKms registers (`/dev/dri`), X settles and the stock NVIDIA
    GLX path brings up on a good boot (`glxinfo -B` OpenGL 4.6.0 direct; the
-   current direct-GL stack measures 0.255 FPS in `glxgears`, r64-r72); the X
+   old direct-GL stack measured 0.255 FPS in `glxgears`, r64-r72, now
+   history); the X
    DDX waits are fixed (the idle-DMA/ScreenInit, USERD-latch,
    re-probe, kernel-mode-spin and flip-event walls are closed, and X has stayed
    green >10 minutes), the DDX 3D replay executes, captured GL sections now
@@ -195,13 +209,19 @@ RPC from the guest to "firmware":
    falsified, the client's own draw path was shown to fault in its program
    page (`fault_et=0xd`), and the era stack (guest 6.8.0-149, 3 GiB map,
    source-rebuilt vid76 module) reproduced 209 guest-page stores while a host
-   dump of the resolved 1552x991 scene surface was noise only. The wall is
-   now the **GLX X11 window map/present**: the X server stalls in the DDX
-   GPU-channel wait on both 151-rebuilt modules and GZDoom hangs at
-   `Creating window [640x480]`, with a reboot to host 6.8.0-149 requested and
-   awaiting approval. The boot lottery (~1/3 good boots) remains a throughput
-   limiter
+   dump of the resolved 1552x991 scene surface was noise only. The 11-29 wall
+   was the **GLX X11 window map/present** (the X server stalls in the DDX
+   GPU-channel wait and GZDoom hangs at `Creating window [640x480]`). **The
+   2026-12-03 pivot closed it:** the host demand-paged BAR1 GMMU
+   (`kernel/bar1_mmu.c`) plus the verbatim GL/CE execution plane
+   (`gsp_phys_verbatim_gl=2`, `gsp_phys_verbatim_ce=1`) run the guest's GL and
+   copies verbatim, and a read-only `gsp-phys-bar1` `mmap()` captures the
+   NVA080 surface zero-copy at 60 fps. Real GZDoom (94.23 fps mean) and DOOM 1
+   present on a 1080p60 virtual display, and OpenGL + CUDA 12.8 coexist in one
+   boot. The boot lottery (~1/3 good boots on the old DDX path) still limits
+   run rate but no longer gates the video
    ([`Virtual-Display.md`](Virtual-Display.md),
+   [`Graphics-Execution.md`](Graphics-Execution.md),
    [`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md)).
 
 ## 6. Where the detail lives

@@ -13,8 +13,9 @@
 > (the plan and the separate-scanout decision) and the tracked
 > `tools/guest-diag/vdisp/` guest program and its measured recipe.
 
-Status: 2026-11-29, tree `vgpu/campaign/r76 @ 9e5c101d` (`vgpu/master @
-6b62730f`; both carry the 2026-11-25 docs refresh). Tags: `[live]`
+Status: 2026-12-03, tree `vgpu/master @ 3cc887ac` (the 2026-12-03
+master tip: host demand-paged BAR1 GMMU, verbatim GL/CE execution, the
+60 FPS virtual display and same-boot OpenGL+CUDA coexistence). Tags: `[live]`
 observed end to end; `[wip]` partially built; `[wall]` current blocker;
 `[target]` defined success state.
 
@@ -55,7 +56,15 @@ that route, described below.
 
 ## 2. The guest virtual-display program `[live]`
 
-The supported presentation mechanism today is a **guest userspace program**
+> **Current (2026-12-03).** The measured 60 FPS path is now the host
+> **zero-copy BAR1 capture** (§5.5): a read-only `mmap()` of
+> `/sys/kernel/debug/vgsp/gsp-phys-bar1` de-tiles the NVA080 surface and
+> encodes it with Intel VA-API, with no guest readback and no `glReadPixels`.
+> The guest `sdl_cap` LD_PRELOAD sink described below is the earlier mechanism
+> and remains useful for guest-side diagnostics; it is no longer the capture
+> path used for the delivered videos.
+
+The original presentation mechanism is a **guest userspace program**
 that makes the real GL rendering observable without a second pDev and
 without a host display round-trip. It lives in the tracked
 `tools/guest-diag/vdisp/` package:
@@ -249,7 +258,19 @@ before the driver's first `gpuStatePreInit`. If A083 cannot be made
 constructible, the DDX per-submission present wait (`+0x92d22`) and the GR
 client draw store remain the fallbacks.
 
-## 5. Current state and walls (2026-11-29)
+## 5. Current state and walls (2026-12-03)
+
+> **Met 2026-12-03.** A real 1080p60 virtual display now exists: the host
+> demand-paged BAR1 GMMU (`kernel/bar1_mmu.c`, `bar1_mmu=1`) plus the verbatim
+> GL/CE execution plane (`gsp_phys_verbatim_gl=2`, `gsp_phys_verbatim_ce=1`)
+> run the guest's GL/CE verbatim, and a read-only `mmap()` of
+> `gsp-phys-bar1` captures the NVA080 primary surface (`off=0x200000`, TU104
+> 512 B GOB de-tile) zero-copy at 60 fps with no `glReadPixels`. Measured:
+> GZDoom MAP01 at 94.23 fps mean, capture 60.00 fps, 0/1800 black frames,
+> 0 tears (`vdisp13`); a same-boot showcase runs DOOM 1 E1M1 then live CUDA
+> 12.8 (`showcase2`). §5.5 records the pivot; §5.1–§5.4 are the earlier
+> history. The host display-control lane (§4) is still wire-correct but the
+> capture path no longer depends on the DDX selecting it.
 
 Both old blockers on the path to a captured frame are closed:
 
@@ -523,6 +544,51 @@ capture it; what it does not yet have is non-black guest GL content in that
 surface.
 
 
+### 5.5 The 2026-12-03 pivot: BAR1 GMMU + verbatim execution + zero-copy BAR1 capture = a real 1080p60 virtual display
+
+The 11-29 plan was to make the GLX X11 window map/present work through the DDX.
+The 12-03 wave sidestepped it: the host runs the guest's own GL and CE
+submissions verbatim on a host-owned BAR1 page table and captures the guest's
+virtual-display surface straight out of BAR1.
+
+* **Host demand-paged BAR1 GMMU** (`kernel/bar1_mmu.c`, `bar1_mmu=1`): a
+  `BAR3`/`PDB3` latch, the Turing `VER2` walk and an `MMU_INVALIDATE` zap
+  translate the guest's BAR1 window on demand; the `DUAL_PDE_BIG` shift-8
+  defect was fixed. This removes the black-pixel / Xorg `seq=17` SPH-error
+  class (`ESR 0x405840=0xa2040800`): zero SPH errors, zero GPU faults.
+* **Verbatim GL/CE execution** (`gsp_phys_verbatim_gl=2`,
+  `gsp_phys_verbatim_ce=1`): the guest's GL draws and copies execute on the
+  physical engines as submitted. `mode=2` promotes the Xorg `0x1000014` draw
+  directly; the CE lane runs the guest's copies. No guest driver change.
+* **Zero-copy capture**: `/sys/kernel/debug/vgsp/gsp-phys-bar1` is exported
+  for read-only `mmap()` (`e8a2fa52`, `75503a65`). A host tool maps the NVA080
+  surface (`off=0x200000`, `layout=0`, `blk=4`, `pitch=7680`, `fmt=0xcf`,
+  `1920x1080`, `raw_size=0x870000`), de-tiles the TU104 512 B GOB blocks, and
+  feeds Intel VA-API `h264_vaapi` on an isolated core. There is no
+  `glReadPixels` and no guest readback.
+* **Frame-rate recovery** (`3cad7fa5`, `9268b57a`): idle async-CE lanes no
+  longer scan 512 MiB of BAR1 every 25 ms under `verbatim_lock` (which
+  quantized `wait_us` by 12–55 ms), and the verbatim-busy hold for
+  `svc_rebuild`/`svc_apply_sweep_slice`/`svc_userd_ddx_reprobe` is widened
+  from 100 ms to 2000 ms (removing 65–247 ms stutters and a 2.38 s
+  mid-video `rebuild` freeze).
+* **Same-boot OpenGL + CUDA 12.8**: the UVM SYSMEM semaphore pool and CE-pool
+  pushes are isolated from the Xorg GPU-VA overlap (`774c7346`), CUDA
+  channel-pool USERD/autopin/CE-stride are fixed under `bar1_mmu` (`37176549`),
+  BINAPI `0x20810109` reports licensed state 5 (`bb700705`), and dirty recycled
+  VRAM `GP_GET`/shifted CE rings are handled (`c3a78b82`).
+
+Measured (`vdisp13`, `3cc887ac`): GZDoom MAP01 on a 1920×1080 XFCE desktop at
+**94.23 fps mean** (`p50=9 ms`, `p95=16 ms`, 98.2% of intervals <20 ms); host
+capture 1800 frames in 29.998 s = **60.00 fps**, 0 overruns, `mean_work=2.99
+ms`, **0/1800 black frames**, 0 tears, 1736/1800 unique. `showcase2` adds stock
+driver info + DOOM 1 E1M1 (75.2 fps active) + live post-Doom CUDA 12.8
+(`victory_mail rc=0`, 61 s, `STATUS OK`) on one boot: 7380 frames, 59.99 fps,
+0/7380 black. `coexist5` is the CUDA acceptance pass
+(`pass assertions=6 failed=0`). Both 1080p60 videos and driver tarballs are
+uploaded and full-decode verified.
+
+
 ## 6. How to run it
 
 Host (clean host: `vgsp` unloaded, no QEMU, no mdev):
@@ -551,33 +617,34 @@ cc -shared -fPIC -O2 -o sdl_cap.so sdl_cap.c -lX11 -lGL -ldl
 
 ## 7. What is not claimed
 
-* This page does **not** claim a vGPU-rendered video yet. The mode parity,
-  VBO and engine-fault gates are green, and the era stack reproduces 209
-  guest-page stores, but the host-read scene surface is noise, the synthetic
-  draw stores zero fragments, and the current GLX X11 window map/present
-  stalls in the DDX GPU-channel wait, so `sdl_cap` produced zero frames and
-  `mp4=0` in every cycle. No vGPU-rendered video exists yet.
-* **2026-11-29 (measured): GLX completes; the wall is speed and the draw
-  store, not a hung GLX.** With the virtual display HAL and the A080 surface
-  active, `glxinfo -B` returns after ~80 s with `direct rendering: Yes`,
-  `OpenGL vendor: NVIDIA Corporation`, `OpenGL core profile 4.6.0 NVIDIA
-  570.144`. The X server answers `xset q`/`xdpyinfo` immediately while GLX
-  requests queue, logs one `Wait for channel idle timed out` and then
-  `Error recovery was successful`. `glxgears` then renders at 0.15-0.27 FPS;
-  each frame is dominated by the host GR launch lane (`GR-PHASE ...
-  total_ms=12538 tracked=1025 wrote=0`, `GR LAUNCH ... polling
-  ch_rel=0xc0ffee02` timing out). The draw still stores 0 pages, so there is
-  no non-black GL content to capture at 60 fps. The per-submission progress
-  wait is a separate, secondary lane: its `target` is the client's own
-  `pb+0x20[idx]` counter and the host-authored releases match it, but the
-  request retries until the channel-idle timeout recovers.
-* The host `NVA080`/`NVA083` lane is **implemented and wire-correct**, but
-  the stock DDX does not select its virtual HAL on the stock guest kernel's
-  class list. It is not the mechanism the current sink uses.
-* No frame-rate claim is made here; the X/GLX speed wall is tracked on
-  [`OpenGL.md`](OpenGL.md) and [`Graphics-Execution.md`](Graphics-Execution.md).
+* **Historic (2026-11-29).** At that point no vGPU-rendered video existed: the
+  mode-parity, VBO and engine-fault gates were green and the era stack
+  reproduced 209 guest-page stores, but the host-read scene surface was noise,
+  the synthetic draw stored zero fragments, and the GLX X11 window map/present
+  stalled in the DDX GPU-channel wait, so `sdl_cap` produced zero frames and
+  `mp4=0` in every cycle.
+* **2026-12-03, claimed:** a real 1080p60 virtual display now exists (§5.5) —
+  GZDoom MAP01 94.23 fps mean, capture 60.00 fps with 0/1800 black frames
+  (`vdisp13`), and a same-boot stock-driver + DOOM 1 E1M1 + post-Doom CUDA 12.8
+  showcase (`showcase2`). Both videos and driver tarballs are full-decode
+  verified. This is a measurement of the named runs on the reference RTX 2080
+  SUPER / TU104 / stock 570.144.
+* **Still not claimed:** multi-tenant presents (two VMs, two mdevs, non-black
+  frames in both), an every-boot graphics acceptance campaign, other hardware,
+  and any guest-visible present-latency number. The capture path is a host read
+  of the BAR1 scanout surface; it does not by itself prove guest-visible
+  present latency.
+* The host `NVA080`/`NVA083` display-control lane is **implemented and
+  wire-correct**, but the stock DDX does not select its virtual HAL on the
+  stock guest kernel's class list. The 12-03 capture path does not depend on
+  the DDX selecting it.
 
-### 7.1 Mode parity is the GL-client gate (2026-11-29)
+### 7.1 Mode parity is the GL-client gate (2026-11-29) — history, superseded 2026-12-03
+
+> The observations in §7.1 and §7.2 are the 11-29 record and are kept for
+> the audit trail. The 12-03 pivot (§5.5) makes the A080 surface change and
+> be captured: real GZDoom and DOOM 1 frames present at 60 fps. Read §7.1/§7.2
+> as what was true before the BAR1 GMMU + verbatim plane.
 
 The first X server of a boot settles the shared `nvClip screens[0].modeNum`
 at an **odd** value; a restarted X server settles it **even**. The parity is
@@ -612,7 +679,7 @@ range guard, bounded failures). On the alias path `GR-PHASE ... wrote` counts
 the tracked bounce pages and is 0; the store witness must be a byte/hash
 scan of the BAR1 surface.
 
-### 7.2 Correction: the GL launch does not fetch a block yet (2026-11-29)
+### 7.2 Correction: the GL launch does not fetch a block yet (2026-11-29) — history, superseded 2026-12-03
 
 A targeted re-measurement of the §7.1 result on a fresh boot corrects it:
 

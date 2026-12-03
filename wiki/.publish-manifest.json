@@ -64,11 +64,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24313,
-  "old_revid": 24299,
-  "source_sha": "3225c27fafaf0d69",
-  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
-  "timestamp": "2026-11-29T17:39:45Z",
+  "new_revid": 24326,
+  "old_revid": 24313,
+  "source_sha": "1348765203898f82",
+  "summary": "Update from tracked wiki/ source",
+  "timestamp": "2026-12-03T18:50:22Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -127,11 +127,11 @@
  },
  "Graphics Execution": {
   "file": "Graphics-Execution.wiki",
-  "new_revid": 24314,
-  "old_revid": 24300,
-  "source_sha": "66f985df38c09bf7",
-  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
-  "timestamp": "2026-11-29T17:39:45Z",
+  "new_revid": 24327,
+  "old_revid": 24314,
+  "source_sha": "9c47930b37a5dbfe",
+  "summary": "Update from tracked wiki/ source",
+  "timestamp": "2026-12-03T18:50:23Z",
   "title": "Graphics Execution"
  },
  "Guest Driver Lifecycle: A Field Guide": {
@@ -190,11 +190,11 @@
  },
  "Main Page": {
   "file": "Main-Page.wiki",
-  "new_revid": 24323,
-  "old_revid": 24310,
-  "source_sha": "4c309062a16cc463",
-  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
-  "timestamp": "2026-11-29T17:39:54Z",
+  "new_revid": 24336,
+  "old_revid": 24323,
+  "source_sha": "7b1d470996fd0b34",
+  "summary": "2026-12-03: graphics met in the measured configuration (1080p60 virtual display, GZDoom 94.23 fps, OpenGL+CUDA coexistence)",
+  "timestamp": "2026-12-03T18:50:32Z",
   "title": "Main Page"
  },
  "MediaWiki:Sidebar": {
@@ -226,11 +226,11 @@
  },
  "OpenGL": {
   "file": "OpenGL.wiki",
-  "new_revid": 24316,
-  "old_revid": 24302,
-  "source_sha": "47092c374259c486",
-  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
-  "timestamp": "2026-11-29T17:39:46Z",
+  "new_revid": 24329,
+  "old_revid": 24316,
+  "source_sha": "7e6af508d4119ade",
+  "summary": "Update from tracked wiki/ source",
+  "timestamp": "2026-12-03T18:50:25Z",
   "title": "OpenGL"
  },
  "Performance": {
@@ -244,38 +244,38 @@
  },
  "Physical GPU Backend and Guest Wiring": {
   "file": "Physical-GPU-Backend.wiki",
-  "new_revid": 24317,
-  "old_revid": 24304,
-  "source_sha": "66b9dcada02c3b83",
-  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
-  "timestamp": "2026-11-29T17:39:47Z",
+  "new_revid": 24330,
+  "old_revid": 24317,
+  "source_sha": "9c1764de471fd701",
+  "summary": "Update from tracked wiki/ source",
+  "timestamp": "2026-12-03T18:50:26Z",
   "title": "Physical GPU Backend and Guest Wiring"
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24318,
-  "old_revid": 24305,
-  "source_sha": "4415b7a2987531a9",
-  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
-  "timestamp": "2026-11-29T17:39:47Z",
+  "new_revid": 24331,
+  "old_revid": 24318,
+  "source_sha": "2205c1e67b67c15d",
+  "summary": "Update from tracked wiki/ source",
+  "timestamp": "2026-12-03T18:50:26Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24319,
-  "old_revid": 24306,
-  "source_sha": "a2efbb3787ac14e6",
-  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
-  "timestamp": "2026-11-29T17:39:48Z",
+  "new_revid": 24332,
+  "old_revid": 24319,
+  "source_sha": "89226cd9eef75f2c",
+  "summary": "Update from tracked wiki/ source",
+  "timestamp": "2026-12-03T18:50:27Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24320,
-  "old_revid": 24307,
-  "source_sha": "b94855768b04b28d",
-  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
-  "timestamp": "2026-11-29T17:39:48Z",
+  "new_revid": 24333,
+  "old_revid": 24320,
+  "source_sha": "05bea76ce8347d1b",
+  "summary": "Update from tracked wiki/ source",
+  "timestamp": "2026-12-03T18:50:27Z",
   "title": "Project Status"
  },
  "RPC Message Format": {
@@ -289,11 +289,11 @@
  },
  "System Overview": {
   "file": "System-Overview.wiki",
-  "new_revid": 24321,
-  "old_revid": 24308,
-  "source_sha": "80f2f19ba3af7cab",
-  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
-  "timestamp": "2026-11-29T17:39:49Z",
+  "new_revid": 24334,
+  "old_revid": 24321,
+  "source_sha": "6f94f170cd111151",
+  "summary": "Update from tracked wiki/ source",
+  "timestamp": "2026-12-03T18:50:28Z",
   "title": "System Overview"
  },
  "Template:About message": {
@@ -325,11 +325,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24311,
+  "new_revid": 24324,
   "old_revid": 24311,
-  "source_sha": "7e165790a80deceb",
-  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
-  "timestamp": "2026-11-29T17:39:38Z",
+  "source_sha": "7b5f050587cab2e9",
+  "summary": "Update from tracked wiki/ source",
+  "timestamp": "2026-12-03T18:50:20Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {
@@ -343,20 +343,20 @@
  },
  "The Host Module (vgsp.ko)": {
   "file": "Host-Module.wiki",
-  "new_revid": 24315,
-  "old_revid": 24301,
-  "source_sha": "9b94b83d71f98208",
-  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
-  "timestamp": "2026-11-29T17:39:46Z",
+  "new_revid": 24328,
+  "old_revid": 24315,
+  "source_sha": "607958b905f313e0",
+  "summary": "Update from tracked wiki/ source",
+  "timestamp": "2026-12-03T18:50:24Z",
   "title": "The Host Module (vgsp.ko)"
  },
  "The vGSP Execution Plane (vEP)": {
   "file": "Execution-Plane.wiki",
-  "new_revid": 24312,
-  "old_revid": 24298,
-  "source_sha": "ca3e0173fda8542a",
-  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
-  "timestamp": "2026-11-29T17:39:44Z",
+  "new_revid": 24325,
+  "old_revid": 24312,
+  "source_sha": "beebb61ef328a69d",
+  "summary": "Update from tracked wiki/ source",
+  "timestamp": "2026-12-03T18:50:21Z",
   "title": "The vGSP Execution Plane (vEP)"
  },
  "UVM in the Guest": {
@@ -379,11 +379,11 @@
  },
  "Virtual Display": {
   "file": "Virtual-Display.wiki",
-  "new_revid": 24322,
-  "old_revid": 24309,
-  "source_sha": "5bb4a1da2d352195",
-  "summary": "2026-11-29 status refresh: synthetic store hunt closed by elimination; era-stack guest-page stores; GLX X11 window map/present wall; reboot to host 149 pending",
-  "timestamp": "2026-11-29T17:39:49Z",
+  "new_revid": 24335,
+  "old_revid": 24322,
+  "source_sha": "8dbb35c8c90bef4b",
+  "summary": "Update from tracked wiki/ source",
+  "timestamp": "2026-12-03T18:50:28Z",
   "title": "Virtual Display"
  },
  "Vulkan": {

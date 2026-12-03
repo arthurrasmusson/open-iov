@@ -5,8 +5,9 @@
 > [`../docs/09-reference/glossary-and-faq.md`](../docs/09-reference/glossary-and-faq.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-29, tree `vgpu/campaign/r76 @ 9e5c101d` (`vgpu/master @
-6b62730f`; both carry the 2026-11-25 docs refresh).
+Status: 2026-12-03, tree `vgpu/master @ 3cc887ac` (the 2026-12-03 master
+tip: host demand-paged BAR1 GMMU, verbatim GL/CE execution, the 60 FPS
+virtual display and same-boot OpenGL+CUDA coexistence).
 
 ## Project and positioning
 
@@ -48,12 +49,18 @@ see [`Project-Status.md`](Project-Status.md) and
 [`Execution-Frontier.md`](Execution-Frontier.md).
 
 **Can I run OpenGL or Vulkan applications in the guest?**
-Partially, and it is an active frontier. The display/KMS stack and the X
-server run on the emulated vGPU with the stock driver: nvidia-modeset/NvKms
-registers (`/dev/dri`), the stock NVIDIA GLX path brings up on a good boot
-(`glxinfo -B` returns OpenGL 4.6.0 with direct rendering; the current
-direct-GL stack measures 0.255 FPS in `glxgears`, r64-r72, not the older
-~520 FPS figure), the 2D path is green and the DDX 3D replay executes. The
+Yes in the measured configuration (2026-12-03), and it remains an active
+frontier for breadth. A stock guest GZDoom renders real pixels on a **1080p60
+virtual display**: MAP01 at **94.23 fps mean**, captured zero-copy from BAR1
+at 60.00 fps with 0/1800 black frames, and a same-boot showcase runs DOOM 1
+E1M1 then live CUDA 12.8 (`victory_mail rc=0`, `STATUS OK`). The mechanism is
+the host demand-paged BAR1 GMMU (`kernel/bar1_mmu.c`) plus the verbatim GL/CE
+execution plane (`gsp_phys_verbatim_gl=2`, `gsp_phys_verbatim_ce=1`) with a
+read-only `gsp-phys-bar1` `mmap()` capture — no guest driver change. History:
+the display/KMS stack and the X server run on the emulated vGPU with the stock
+driver (nvidia-modeset/NvKms registers, `glxinfo -B` OpenGL 4.6.0 direct; the
+old direct-GL stack measured 0.255 FPS in `glxgears`, r64-r72, now history),
+the 2D path is green and the DDX 3D replay executes. The
 **first non-black GPU-rendered output** is proven: a pbuffer probe returns
 `pixel=ff0000ff`, the off-screen path produced 500/500 non-black animated
 frames per run, and videos were captured (45.4 s on 2026-11-11, 50 s on
@@ -103,22 +110,24 @@ GS/TCS; 0/900 FBO pages), the white-colour store was falsified, the client's
 own draw path was shown to fault in its program page (`fault_et=0xd`), and
 the era stack (guest 6.8.0-149, 3 GiB map, source-rebuilt vid76 module)
 reproduced 209 guest-page stores while a host dump of the resolved 1552x991
-scene surface was noise only. The wall is now the **GLX X11 window
-map/present**: the X server stalls in the DDX GPU-channel wait on both
-151-rebuilt modules and GZDoom hangs at `Creating window [640x480]`, so no
-non-black window frame exists yet. A reboot to host 6.8.0-149 (where the
-original vid76 module loads) is requested and awaiting approval; the boot
-lottery (~1/3 good boots) remains a limiter. The
+scene surface was noise only. That 11-29 wall was the **GLX X11 window
+map/present** (the X server stalls in the DDX GPU-channel wait and GZDoom
+hangs at `Creating window [640x480]`); the 2026-12-03 pivot closed it with the
+host BAR1 GMMU + verbatim GL/CE plane and zero-copy BAR1 capture (see the
+first answer above). The boot lottery (~1/3 good boots on the old DDX path)
+still limits run rate but no longer gates the video. The
 guest Vulkan pipeline runs end to end (device
 → command buffer → fence → readback) but frames are black. See
 [`OpenGL.md`](OpenGL.md), [`Vulkan.md`](Vulkan.md) and
 [`Graphics-Execution.md`](Graphics-Execution.md).
 
 **How fast is it?**
-No published performance claim yet. Kernel launches execute on the physical
-engine; the one measured number is the last measured X/GLX floor (`glxgears`
-0.255 FPS), which is a wall measurement, not a result. The first scheduled
-measurement is the graphics target (60 fps sustained in one VM, no forcing).
+The first measurements are published for the graphics path (2026-12-03):
+GZDoom MAP01 **94.23 fps mean** (`p50=9 ms`, `p95=16 ms`, 98.2% of intervals
+<20 ms), host capture **60.00 fps** with `mean_work=2.99 ms` / `max_work=10.17
+ms`, on the reference RTX 2080 SUPER / TU104 / stock 570.144. These are per-run
+numbers on one host with their methodology (full-decode video verification),
+not a general guarantee. The old `glxgears` 0.255 FPS figure is history.
 
 ## Compatibility
 

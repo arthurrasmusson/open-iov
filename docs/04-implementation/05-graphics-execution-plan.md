@@ -831,3 +831,43 @@ the GLS buffer path and even parity are no longer mutually exclusive. The
 guest driver is not patched; the control path is exercised through the
 normal RM interface.
 
+
+## H. 2026-12-03: the graphics ladder is met in the measured configuration
+
+The plan's M-GL2/M-GL3/M-GL4/M-GL6 gates are met on the reference host
+(RTX 2080 SUPER, TU104, stock guest 570.144) by a different mechanism than the
+X/DDX present path this plan anticipated. Instead of making the DDX virtual
+HAL present, the host executes the guest's own GL and CE submissions verbatim
+on a host-owned page table and captures the guest virtual-display surface
+directly from BAR1:
+
+* **Host demand-paged BAR1 GMMU** (`kernel/bar1_mmu.c`, `bar1_mmu=1`
+  default): `BAR3`/`PDB3` latch, Turing `VER2` walk, `MMU_INVALIDATE` zap, and
+  the `DUAL_PDE_BIG` shift-8 fix. Removes the black-pixel / Xorg `seq=17`
+  SPH-error class (`ESR 0x405840=0xa2040800`): zero SPH errors, zero GPU
+  faults.
+* **Verbatim GL/CE execution plane** (`kernel/gsp_phys_verbatim.c`,
+  `gsp_phys_verbatim_gl=2`, `gsp_phys_verbatim_ce=1`): the guest's GL draws
+  and copies run on the physical engines as submitted; no guest driver change.
+* **Zero-copy BAR1 capture**: `/sys/kernel/debug/vgsp/gsp-phys-bar1` is
+  exported for read-only `mmap()`; a host tool de-tiles the NVA080 surface
+  (TU104 512 B GOB, `off=0x200000`, `layout=0`, `blk=4`, `pitch=7680`,
+  `fmt=0xcf`, `1920x1080`, `raw_size=0x870000`) and encodes 1080p60 with Intel
+  VA-API. No `glReadPixels`, no guest readback.
+* **Same-boot OpenGL + CUDA 12.8 coexistence**: UVM SYSMEM/CE-pool isolation
+  from the Xorg GPU-VA overlap, CUDA channel-pool USERD/autopin/CE-stride
+  under `bar1_mmu`, licensed-state BINAPI `0x20810109`, and dirty recycled
+  `GP_GET`/shifted CE rings handled.
+
+Measured, all on `master @ 3cc887ac`:
+
+| Gate | Result |
+|---|---|
+| M-GL2/M-GL3 (GZDoom GL non-black) | GZDoom MAP01 at **94.23 fps mean** (`p50=9 ms`, `p95=16 ms`, 98.2% of intervals <20 ms) on a 1920×1080 XFCE desktop |
+| M-GL4 (60 fps, no forcing) | capture **60.00 fps** (1800 frames in 29.998 s, 0 overruns, `mean_work=2.99 ms`), **0/1800 black frames**, 0 tears |
+| M-GL6 (video) | `vdisp13` (30 s GZDoom) and `showcase2` (123 s: stock driver info + DOOM 1 E1M1 at 75.2 fps active + post-Doom CUDA 12.8 `victory_mail rc=0`), both uploaded and full-decode verified |
+| CUDA on the same boot | `coexist5` `GUEST_ACCEPT_RESULT pass assertions=6 failed=0`; `showcase2` `victory_mail rc=0`, `VADD n=32768 bad=0`, `STATUS OK` |
+
+M-GL5 (two VMs, two mdevs concurrently) remains open; the every-boot graphics
+acceptance campaign and the Windows/DirectX path remain. The gate is measured,
+not a general performance claim: it is the named runs on the reference host.

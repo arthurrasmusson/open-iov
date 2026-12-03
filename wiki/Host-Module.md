@@ -6,8 +6,9 @@
 > source: [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md);
 > the docs tree wins on disagreement with this page.
 >
-> Status: 2026-11-29, tree `vgpu/campaign/r76 @ 9e5c101d` (`vgpu/master @
-> 6b62730f`; both carry the 2026-11-25 docs refresh). Tags: `[live]` observed with
+> Status: 2026-12-03, tree `vgpu/master @ 3cc887ac` (the 2026-12-03
+master tip: host demand-paged BAR1 GMMU, verbatim GL/CE execution, the
+60 FPS virtual display and same-boot OpenGL+CUDA coexistence). Tags: `[live]` observed with
 > the stock guest driver; `[wip]` demonstrated live, being productized;
 > `[gated]` implemented default-off behind supervised gates; `[wall]` known
 > blocking limit; `[target]` designed, not built; `[planned]` roadmap.
@@ -131,8 +132,8 @@ completion. The DDX 3D replay renders and reads back a pbuffer pixel
 animated frames per run and captured videos (45.4 s and 50 s), the RM
 write-lock holder (Xorg in the DDX vidheap scrub wait) is fixed
 (`df6e71bb`), X and the stock GLX path bring up on a good boot (`glxinfo -B`
-returns OpenGL 4.6.0 direct rendering; the current direct-GL stack measures
-0.255 FPS in `glxgears`, r64-r72, not the older ~520 FPS figure), the X
+returns OpenGL 4.6.0 direct rendering; the old direct-GL stack measured
+0.255 FPS in `glxgears`, r64-r72 — now history), the X
 DDX/ScreenInit stability walls are closed (X green >10 minutes), and the
 direct-GL ring/VAS and USERD machinery is
 hardened (verified page-directory discovery, eager push pins,
@@ -183,12 +184,21 @@ fault in its program page (`fault_et=0xd`), and the era stack (guest
 stores while a host dump of the resolved 1552x991 scene surface was noise
 only. The module now also exports read-only `gsp-phys-surf-map` /
 `gsp-phys-surf` debugfs files for the resolved big-surface alias pages, so
-the host can sample the scene surface without a guest readback. The current
-wall is the **GLX X11 window map/present**: the X server stalls in the DDX
-GPU-channel wait on both 151-rebuilt modules and GZDoom hangs at `Creating
-window [640x480]`; a reboot to host 6.8.0-149 (where the original vid76
-module loads) is requested and awaiting approval
-([`Virtual-Display.md`](Virtual-Display.md)).
+the host can sample the scene surface without a guest readback. **The
+2026-12-03 pivot closed the present wall** with two new module pieces: a host
+**demand-paged BAR1 GMMU** (`kernel/bar1_mmu.c`, `bar1_mmu=1`: `BAR3`/`PDB3`
+latch, Turing `VER2` walk, `MMU_INVALIDATE` zap, `DUAL_PDE_BIG` shift-8 fix)
+and the **verbatim GL/CE execution plane** (`kernel/gsp_phys_verbatim.c`,
+`gsp_phys_verbatim_gl=2`, `gsp_phys_verbatim_ce=1`) that runs the guest's GL
+and copies as submitted. The module also exports `/sys/kernel/debug/vgsp/
+gsp-phys-bar1` for **read-only `mmap()`** (`e8a2fa52`, `75503a65`), so a host
+tool captures the NVA080 surface zero-copy and encodes 1080p60 with Intel
+VA-API — no `glReadPixels`, no guest readback. Same-boot OpenGL + CUDA 12.8
+coexistence is live (UVM SYSMEM/CE-pool isolation, CUDA USERD/autopin/CE
+stride under `bar1_mmu`, licensed-state BINAPI `0x20810109`, dirty recycled
+`GP_GET` handling). Measured: GZDoom MAP01 94.23 fps mean, capture 60.00 fps,
+0/1800 black frames ([`Virtual-Display.md`](Virtual-Display.md),
+[`Graphics-Execution.md`](Graphics-Execution.md) §71).
 
 ## 6. Debug parameters
 
@@ -232,6 +242,10 @@ The physical-backend path adds a default-off set of backend controls
 | Guest-RAM physical path + server-owned page-table population [gated] | default-off; GPA→HPA via shared-file page cache verified live on the CE |
 | GPU work forwarding: CE copy, release and fault relay [gated] | default-off, verified live; GR execution live for forwarded CUDA launches |
 | Execution backend (module-owned GPU, direct real-GSP session) [live] | boot, static configuration, CE copies and GR execution proven; failed mutating attempts park the device in a locked fail-safe, never auto-retried |
+| Host demand-paged BAR1 GMMU (`kernel/bar1_mmu.c`, `bar1_mmu=1`) [live] | implemented; Turing VER2 walk, `MMU_INVALIDATE` zap, `DUAL_PDE_BIG` fix; zero SPH errors, zero GPU faults |
+| Verbatim GL/CE execution plane (`gsp_phys_verbatim_gl=2`, `gsp_phys_verbatim_ce=1`) [live] | implemented; the guest's own GL draws and copies execute on the physical engines |
+| Zero-copy BAR1 virtual-display capture (`gsp-phys-bar1` read-only `mmap()`) [live] | implemented; TU104 GOB de-tile + Intel VA-API 1080p60, no `glReadPixels` |
+| Same-boot OpenGL + CUDA 12.8 coexistence [live] | implemented; UVM SYSMEM/CE-pool isolation, CUDA USERD/autopin/CE stride, licensed-state BINAPI, dirty recycled `GP_GET` |
 | Real VRAM backing [target]; Windows, Xen, aarch64 [planned] | designed, not implemented |
 
 ## 9. Related documentation

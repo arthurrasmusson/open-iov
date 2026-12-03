@@ -1,5 +1,62 @@
 # Open-IOV Current State
 
+> **Snapshot: 2026-12-03 ~14:10 (observer wiki/status round; code tip
+> `vgpu/master @ 3cc887ac`; supersedes the 2026-11-29 ~12:35 entry below).**
+> **The graphics video gate is met.** The host demand-paged BAR1 GMMU plus the
+> verbatim GL/CE execution plane put real stock-guest GZDoom and DOOM 1 frames
+> on a **1080p60 virtual display**, captured zero-copy from BAR1; OpenGL 4.6 +
+> CUDA 12.8 coexist in one boot. Two 1080p60 videos and driver src+bin
+> tarballs are uploaded and full-decode verified.
+>
+> - **Mechanism.** Host demand-paged BAR1 GMMU (`kernel/bar1_mmu.c`,
+>   `bar1_mmu=1` default; `BAR3`/`PDB3` latch, Turing `VER2` walk,
+>   `MMU_INVALIDATE` zap, `DUAL_PDE_BIG` shift-8 fix) removes the black-pixel /
+>   Xorg `seq=17` SPH-error class (zero SPH, zero GPU faults). The verbatim
+>   GL/CE plane (`kernel/gsp_phys_verbatim.c`, `gsp_phys_verbatim_gl=2`,
+>   `gsp_phys_verbatim_ce=1`) runs the guest's own GL and copies verbatim, no
+>   guest driver change. `/sys/kernel/debug/vgsp/gsp-phys-bar1` is exported for
+>   read-only `mmap()`; a host tool de-tiles the NVA080 surface (TU104 512 B
+>   GOB) and encodes 1080p60 with Intel VA-API — no `glReadPixels`.
+> - **Frame-rate recovery.** `3cad7fa5` skips idle async-CE BAR1 scans (which
+>   quantized `wait_us` 12–55 ms under `verbatim_lock`); `9268b57a` widens the
+>   verbatim-busy deferral 100→2000 ms for rebuild/sweep-slice/DDX-reprobe
+>   (removing 65–247 ms stutters and a 2.38 s mid-video rebuild freeze).
+> - **Same-boot OpenGL + CUDA 12.8.** `774c7346` isolates the UVM SYSMEM
+>   semaphore pool and CE-pool pushes from the Xorg GPU-VA overlap
+>   (`PAIR_MAX=65536` via `kvmalloc_array`); `37176549` fixes CUDA
+>   channel-pool USERD registration/autopin/CE-stride under `bar1_mmu`;
+>   `bb700705` reports licensed state 5 at BINAPI `0x20810109`;
+>   `c3a78b82` handles dirty recycled VRAM `GP_GET` and shifted CE rings.
+> - **Measured deliverables (`3cc887ac`).**
+>   * `vdisp13`: XFCE 1920×1080 + windowed 1280×720 GZDoom (Freedoom MAP01),
+>     **94.23 fps mean** (3454 swaps), `p50=9 ms`, `p95=16 ms`, 98.2% <20 ms;
+>     capture 1800 frames / 29.998 s = **60.00 fps**, `mean_work=2.99 ms`,
+>     **0/1800 black frames**, 0 tears, 1736/1800 unique.
+>   * `showcase2`: one boot — stock driver info, DOOM 1 E1M1 (75.2 fps active,
+>     2280 frames), live post-Doom CUDA 12.8 (`victory_mail rc=0`, 61 s,
+>     `VADD n=32768 bad=0`, `STATUS OK`); capture 7380 frames / 123.011 s =
+>     59.99 fps, **0/7380 black frames**.
+>   * `coexist5`: CUDA acceptance pass (`pass assertions=6 failed=0`);
+>     `victory_mail rc=0` 53.085 s with `glburn` 558 frames before it.
+> - **Uploads.** `gzdoom-x11-vgpu-20261203-60fps-vdisp13`
+>   (video sha256 `a00af9e0…`, 26,835,897 B) and
+>   `doom1-e1m1-cuda-vgpu-20261203-60fps-showcase2`
+>   (video sha256 `32b00b73…`, 37,051,792 B) on files.vgpu.io, with matching
+>   driver src+bin tarballs; all full-decode verified.
+> - **Wiki round.** `open-iov/wiki/` refreshed on 12 pages (Project-Status,
+>   Project-Goals, Project-Plan, FAQ, System-Overview, Host-Module,
+>   Physical-GPU-Backend, Execution-Frontier, Execution-Plane,
+>   Graphics-Execution, OpenGL, Virtual-Display) plus the site-only Main Page,
+>   and this snapshot; **published** to open-iov.org and audited with
+>   `check_site.py`.
+>
+> Live at check (read-only): host kernel `6.8.0-151-generic`, uptime ~5 d 5 h;
+> `vgsp` unloaded; no mdev; no QEMU; `/dev/shm` empty; the distribution
+> `nvidia` driver owns the physical GPU (`nvidia-smi` 0 MiB, ~55 °C). No module
+> action, no guest command, no reboot initiated during this check. Reboot
+> readiness: NO (not required, not requested, not approved).
+
+
 > **Snapshot: 2026-11-29 ~12:35 (observer wiki/status round; code tip
 > `vgpu/campaign/r76 @ 9e5c101d`; `vgpu/master` at `6b62730f`; both carry the
 > 2026-11-25 docs refresh; the campaign work is on `b1-sa-stub`

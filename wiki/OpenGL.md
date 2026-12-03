@@ -12,8 +12,9 @@
 > [`../docs/03-architecture/02-guest-stack-and-cudasw.md`](../docs/03-architecture/02-guest-stack-and-cudasw.md)
 > (the guest stack). The docs tree wins on disagreement.
 
-Status: 2026-11-29, tree `vgpu/campaign/r76 @ 9e5c101d` (`vgpu/master @
-6b62730f`; both carry the 2026-11-25 docs refresh). Tags: `[live]`
+Status: 2026-12-03, tree `vgpu/master @ 3cc887ac` (the 2026-12-03
+master tip: host demand-paged BAR1 GMMU, verbatim GL/CE execution, the
+60 FPS virtual display and same-boot OpenGL+CUDA coexistence). Tags: `[live]`
 observed with the stock guest driver; `[wip]` partial; `[wall]` current
 blocker; `[target]` defined success state.
 
@@ -75,7 +76,8 @@ Rated honestly, against the milestone ladder in the plan:
 | X server initialises on the emulated vGPU (driver push-DMA sanity test, ScreenInit) | `[live]` |
 | nvidia-modeset/NvKms registers (`/dev/dri/card0`, `renderD128`, `fb0`); `nvidia-smi -L` enumerates | `[live]` (campaign configuration) |
 | `glxinfo -B` reports the NVIDIA renderer (OpenGL 4.6.0, driver 570.144, direct rendering) | `[live]` |
-| The stock GLX path brings up on a good boot: `glxinfo -B` returns OpenGL 4.6.0 with direct rendering; the current direct-GL stack measures **0.255 FPS** in `glxgears` (r64-r72), not the older ~520 FPS figure | `[live]` |
+| **A stock guest GZDoom renders real pixels on a 1080p60 virtual display (2026-12-03):** MAP01 at **94.23 fps mean** (`p50=9 ms`, `p95=16 ms`, 98.2% of intervals <20 ms), captured zero-copy from BAR1 at **60.00 fps** with **0/1800 black frames** and 0 tears; a same-boot showcase runs DOOM 1 E1M1 (75.2 fps active) then live CUDA 12.8 (`victory_mail rc=0`) | `[live]` |
+| The stock GLX path brings up on a good boot: `glxinfo -B` returns OpenGL 4.6.0 with direct rendering (the old direct-GL stack measured **0.255 FPS** in `glxgears`, r64-r72; that figure is history, see the 2026-12-03 result above) | `[live]` |
 | The X driver's RC-watchdog channel registers and its notifier is authored | `[live]` |
 | X green on attempt 1 in three consecutive cycles (`ebf3130f`) | `[live]` |
 | GSP event-IRQ fix wakes the guest poll; glxgears completes swaps | `[live]` |
@@ -145,8 +147,12 @@ the NVIDIA renderer in use.
 The graphics plan defines M-GL1 (client context-init decodes and executes; the
 client leaves its retry loop), M-GL2 (`glxgears` non-black), M-GL3 (GZDoom GL
 non-black through the mdev), M-GL4 (60 fps, no forcing), M-GL5 (two VMs, two
-mdevs), M-GL6 (split-screen video). The project sits **between M-GL1 and
-M-GL2, with M-GL2's off-screen half proven**: the display/KMS stack registers,
+mdevs), M-GL6 (split-screen video). **As of 2026-12-03, M-GL2/M-GL3/M-GL4/
+M-GL6 are met in the measured configuration** via the host demand-paged BAR1
+GMMU + verbatim GL/CE execution plane and zero-copy BAR1 capture (see the
+status table above and [`Graphics-Execution.md`](Graphics-Execution.md) §71);
+M-GL5 (two VMs, two mdevs) remains. History of how the ladder was reached: the
+display/KMS stack registers,
 X and the stock GLX path bring up on a good boot (`glxinfo -B` OpenGL 4.6.0
 direct; the current direct-GL stack measures 0.255 FPS in `glxgears`,
 r64-r72), the DDX/X-stability walls were closed (X green for
@@ -215,9 +221,10 @@ generation-pinned snapshot and a fence delivered with the copy (the driver's
 read `GL_FRAME nonblack=291840 px0=(255,0,0)`, live `t/04` was green on that
 proof, and `EXPECT_GL_PIXELS=closed` remains set (re-confirmed by the r62b
 two-boot proof; the latest full run is red on the readback pin/copy race).
-What remains is the **screen present through X/GLX**: the 0.255 FPS floor was
-measured and its diagnosis corrected (r72b — the PBDMA fetches the launch and
-the engine releases it; the floor was host-side), and the native-X11
+What then remained was the **screen present through X/GLX** (now met
+2026-12-03, see above): the 0.255 FPS floor was measured and its diagnosis
+corrected (r72b — the PBDMA fetches the launch and the engine releases it; the
+floor was host-side), and the native-X11
 buffer/display deadlock was resolved by presenting through the guest
 virtual-display program (deterministic mode parity, VBO gate green). The
 2026-11-24/25 wave then executed the draw through the client's own macro body
@@ -249,7 +256,17 @@ j1 (VTG) bind made the synthetic `DRAW_IAB` execute on the physical engine
 with zero DS fault (vid169). The DS poison was a DS fault
 (`EN+VSA+SPH18_ERR`) from the missing slot-j1 bind, not an MME data fault.
 
-**Current wall (2026-11-29): the GLX X11 window map/present.** The draw now
+**Resolved 2026-12-03 (the 11-29 wall below is history).** The GLX X11 window
+map/present wall was sidestepped, not fixed: the host demand-paged BAR1 GMMU
+(`kernel/bar1_mmu.c`, `bar1_mmu=1`) plus the verbatim GL/CE execution plane
+(`gsp_phys_verbatim_gl=2`, `gsp_phys_verbatim_ce=1`) run the guest's own GL and
+copies verbatim, and a read-only `mmap()` of `gsp-phys-bar1` captures the
+NVA080 surface zero-copy at 60 fps. Real GZDoom MAP01 (94.23 fps mean) and
+DOOM 1 E1M1 present on a 1920×1080 virtual display, and OpenGL + CUDA 12.8
+coexist in one boot. See [`Graphics-Execution.md`](Graphics-Execution.md) §71
+and [`Virtual-Display.md`](Virtual-Display.md) §5.5.
+
+**The 11-29 wall (history): the GLX X11 window map/present.** The draw now
 executes (`MME-EXEC-CALL slot=34 addr=0x265 mac=0x22`, `trap=80000000
 ds_esr=80000000`, no WEDGE) but the 2026-11-26 → 11-29 wave closed the
 synthetic store hunt by elimination: pass-through constant banks, the VTG
@@ -280,28 +297,23 @@ headless; `chrome://gpu` on a healthy X desktop is the gate.
 
 ## 6. What is not claimed
 
-* No **window/screen** frame has rendered real pixels through the emulated
-  vGPU yet; every vGPU screen capture so far is black. What is proven is a
-  **guest GL readback**: a stock `glReadPixels` reads a non-black frame
-  (`GL_FRAME nonblack=291840 px0=(255,0,0)`, two consecutive boots) produced
-  by the physical engine through the emulated vGPU, and the live acceptance
-  lane enforces it (`EXPECT_GL_PIXELS=closed`). The non-black frames and the
-  videos (45.4 s and 50 s) also come from the off-screen pbuffer path
-  (pbuffer -> sysmem -> kvmfr ivshmem -> host reader), not from a windowed X
-  screen capture. The window/screen present is still unproven: the synthetic
-  draw executes on the physical engine with zero DS fault (vid169) but stores
-  zero fragments (0/900 FBO pages), the era stack reproduces 209 guest-page
-  stores while the host-read scene surface is noise, and the current blocker
-  is the GLX X11 window map/present (the X server stalls in the DDX
-  GPU-channel wait and GZDoom hangs at `Creating window [640x480]`), so no
-  swap and no captured virtual-display frame exist yet
-  ([`Virtual-Display.md`](Virtual-Display.md)).
-* GZDoom reaching `V_Init: allocate screen` is not a rendered-frame claim; it
-  proves the client's GL init and the direct-GL GR lane, not the game loop or
-  a presented frame.
-* No frame-rate **claim**: the one measured number is the current X/GLX floor
-  (`glxgears` 0.255 FPS, r64-r72), reported as a wall measurement, not as a
-  performance result. The 60 fps target is not met.
+* **Historic (2026-11-18 → 11-29).** At that point no **window/screen** frame
+  had rendered real pixels through the emulated vGPU; every vGPU screen capture
+  was black. The proven result then was a **guest GL readback**
+  (`GL_FRAME nonblack=291840 px0=(255,0,0)`, two consecutive boots) plus the
+  off-screen pbuffer videos (45.4 s and 50 s). That history is superseded by
+  the 2026-12-03 result.
+* **2026-12-03, claimed:** a stock guest GZDoom renders real pixels on a
+  1080p60 virtual display (MAP01 94.23 fps mean; capture 60.00 fps, 0/1800
+  black frames), and OpenGL 4.6 + CUDA 12.8 coexist in one boot
+  (`victory_mail rc=0`, `STATUS OK`). These are measurements of the named runs
+  on the reference RTX 2080 SUPER / TU104 / stock 570.144, with full-decode
+  video verification.
+* **Still not claimed:** multi-tenant presents (two VMs, two mdevs, non-black
+  frames in both), an every-boot graphics acceptance campaign, the
+  Windows/DirectX path, other hardware, and any guest-visible present-latency
+  or isolation number. The `glxgears` 0.255 FPS figure is history, not the
+  current performance.
 
 ## 7. Related pages
 

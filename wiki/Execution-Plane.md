@@ -8,8 +8,9 @@
 > when the two disagree, the docs tree wins. Front door:
 > [`../docs/README.md`](../docs/README.md).
 
-Status: 2026-11-29, tree `vgpu/campaign/r76 @ 9e5c101d` (`vgpu/master @
-6b62730f`; both carry the 2026-11-25 docs refresh). Tags: `[live]` proven with the
+Status: 2026-12-03, tree `vgpu/master @ 3cc887ac` (the 2026-12-03
+master tip: host demand-paged BAR1 GMMU, verbatim GL/CE execution, the
+60 FPS virtual display and same-boot OpenGL+CUDA coexistence). Tags: `[live]` proven with the
 stock guest driver; `[gated]` implemented, default-off or parameter-gated;
 `[wip]` partial; `[wall]` current blocker; `[target]` named success latch;
 `[planned]` designed, not built.
@@ -157,14 +158,19 @@ guest: push + QMD + GPFIFO entry + doorbell (BAR0 0x88704)
 * **Multiple clients and per-guest isolation.** Two guests with different
   emulated VRAM sizes coexist at the device level; per-guest execution
   isolation for simultaneous CUDA guests is in progress.
-* **The graphics pixel frontier.** Graphics work rides this plane in three
-  shapes (verbatim 3D method-stream replay, synthesized launches, and the
-  direct GL client's own GR/CE channels). The display/KMS path is served by
+* **The graphics pixel frontier — met in the measured configuration
+  (2026-12-03).** The plane now executes the guest's GL/CE verbatim on a host
+  demand-paged BAR1 GMMU, and a read-only `gsp-phys-bar1` `mmap()` captures
+  the NVA080 surface zero-copy at 60 fps: GZDoom MAP01 94.23 fps mean, capture
+  60.00 fps, 0/1800 black frames, and OpenGL + CUDA 12.8 coexist in one boot
+  ([`Graphics-Execution.md`](Graphics-Execution.md) §71). History: graphics
+  work rides this plane in three shapes (verbatim 3D method-stream replay,
+  synthesized launches, and the direct GL client's own GR/CE channels). The display/KMS path is served by
   the emulated display engine (modeset push buffers plus the
   notifier/`UPDATE` completion, class-aware arm), so NvKms registers, X
   settles and the stock NVIDIA GLX path brings up on a good boot
-  (`glxinfo -B` OpenGL 4.6.0 direct; the current direct-GL stack measures
-  0.255 FPS in `glxgears`, r64-r72); the X DDX waits are fixed (the
+  (`glxinfo -B` OpenGL 4.6.0 direct; the old direct-GL stack measured
+  0.255 FPS in `glxgears`, r64-r72, now history); the X DDX waits are fixed (the
   idle-DMA/ScreenInit, USERD-latch, re-probe, kernel-mode-spin and flip-event
   walls are closed, and X has stayed green >10 minutes), and the guest's real
   GL draws now forward and execute on the physical GPU (`backend_ok=5-7`,
@@ -200,8 +206,13 @@ guest: push + QMD + GPFIFO entry + doorbell (BAR0 0x88704)
   `GL_FRAME nonblack=291840 px0=(255,0,0)`, live `t/04` was green on that
   proof, and `EXPECT_GL_PIXELS=closed` remains set (re-confirmed by the r62b
   two-boot proof; the latest full run is red on the readback pin/copy race).
-  What remains is the **window/screen present**: `glxgears` measures 0.255 FPS
-  on the direct-GL stack (r64-r72). r72b corrected the earlier diagnosis: the
+  At that point what remained was the **window/screen present**: `glxgears`
+  measured 0.255 FPS on the direct-GL stack (r64-r72). **2026-12-03: met** —
+  the host demand-paged BAR1 GMMU plus the verbatim GL/CE execution plane run
+  the guest's GL/copies verbatim, and a read-only `gsp-phys-bar1` `mmap()`
+  captures the NVA080 surface zero-copy at 60 fps; GZDoom MAP01 runs at 94.23
+  fps mean and OpenGL + CUDA 12.8 coexist in one boot. The history: r72b
+  corrected the earlier diagnosis: the
   PBDMA fetches the direct-GL client-ring launch (`h=0xbeef0100`,
   `push=0x400108c`, 59580 B) in ~1 ms and the engine writes the channel
   release; the floor was host-side (a 2.8 s forensic MME spin enabled by

@@ -14,9 +14,9 @@
 > [`../docs/04-implementation/03-execution-frontier.md`](../docs/04-implementation/03-execution-frontier.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-11-29, tree `vgpu/campaign/r76 @ 9e5c101d` (`vgpu/master @
-6b62730f`; both carry the 2026-11-25 docs refresh).
-Tags: `[live]` observed; `[wip]` partial; `[wall]` current blocker; theories
+Status: 2026-12-03, tree `vgpu/master @ 3cc887ac` (the 2026-12-03
+master tip: host demand-paged BAR1 GMMU, verbatim GL/CE execution, the
+60 FPS virtual display and same-boot OpenGL+CUDA coexistence). Tags: `[live]` observed; `[wip]` partial; `[wall]` current blocker; theories
 are labelled as such.
 
 ## 1. The chain that should fire
@@ -117,12 +117,20 @@ battery gate is closed — to breadth and hardening around it:
 
 ### A parallel frontier: 3D graphics
 
+> **Met 2026-12-03.** The graphics frontier now produces a real 1080p60
+> virtual display: GZDoom MAP01 at 94.23 fps mean, captured at 60.00 fps with
+> 0/1800 black frames, and OpenGL 4.6 + CUDA 12.8 coexist in one boot. The
+> mechanism is the host demand-paged BAR1 GMMU + verbatim GL/CE execution
+> plane with zero-copy BAR1 capture
+> ([`Graphics-Execution.md`](Graphics-Execution.md) §71). The text below is
+> the pre-pivot history.
+
 Graphics execution shares this page's submission and completion machinery but
 runs a different engine workload. The display and GL stacks now run end to
 end in the guest: the emulated display engine serves the modeset push buffers,
 nvidia-modeset/NvKms registers (`/dev/dri`), X settles, and the stock NVIDIA
-GLX path brings up on a good boot (`glxinfo -B` OpenGL 4.6.0 direct; the
-current direct-GL stack measures 0.255 FPS in `glxgears`, r64-r72). The X
+GLX path brings up on a good boot (`glxinfo -B` OpenGL 4.6.0 direct; the old
+direct-GL stack measured 0.255 FPS in `glxgears`, r64-r72). The X
 DDX waits are fixed and its 3D
 replay executes; the **first non-black GPU-rendered output** landed: a
 pbuffer probe returns `pixel=ff0000ff`, the off-screen path produced 500/500
@@ -154,8 +162,10 @@ the calls released once the pack is resident (c772 end to end: save 240/68 ->
 fire -> synthetic `GR LAUNCH 0x6d6d6500` -> `MME-PACK-REARM` -> DS
 `0x84000420`), and the held-CALL census plus the SA[34] golden fill prove the
 `DRAW_IAB` call and its target are present (`MME-CALL-TARGET slot=34
-method=0x3910 client=0x265 golden=0x265 used=0x265`). What is missing is
-**window/screen pixels through the NVIDIA path**. The draw macro executes end
+method=0x3910 client=0x265 golden=0x265 used=0x265`). What was missing then was
+**window/screen pixels through the NVIDIA path** (now delivered 2026-12-03:
+the host demand-paged BAR1 GMMU + verbatim GL/CE plane, with GZDoom MAP01 at
+94.23 fps captured at 60.00 fps and 0/1800 black frames). The draw macro executes end
 to end (c788 ran `DRAW_IAB` (`mac=0x22`) on a released held window after the
 `MME-DRAW-MOVE` reorder; TCS-off, `45dbcdcd`, clears the DS latch; a synthetic
 full-RT viewport, `dab4a02c`, and a chained release, `3481e62d`, complete the
@@ -190,15 +200,19 @@ and a fence delivered with the copy (the measured ~11 s wait fell to
 px0=(255,0,0)`, live `t/04` was green on that proof, and
 `EXPECT_GL_PIXELS=closed` remains set (re-confirmed by the r62b two-boot
 proof; the latest full run is red on the readback pin/copy race); the
-proof frame is `r23j-artifact/`. What remains is the **X/GLX frame rate**
-(0.255 FPS; the PBDMA fetch and release are proven, the draw still stores 0
-pages and faults `Illegal Instruction Encoding`, and X/GLX bring-up is a
-lottery). The guest Vulkan
+proof frame is `r23j-artifact/`. At that point what remained was the **X/GLX
+frame rate** (0.255 FPS; the PBDMA fetch and release are proven, the draw
+still stored 0 pages and faulted `Illegal Instruction Encoding`, and X/GLX
+bring-up was a lottery). The 2026-12-03 pivot replaced that path with the host
+BAR1 GMMU + verbatim GL/CE plane and closed it, delivering a 1080p60 virtual
+display (GZDoom 94.23 fps mean, capture 60.00 fps, 0/1800 black frames). The guest Vulkan
 pipeline's inline-to-memory upload arm is its gap. The full picture lives on
 [`Graphics-Execution.md`](Graphics-Execution.md).
 
-No breadth beyond these is claimed: Windows guests, migration and performance
-numbers remain planned.
+No breadth beyond these is claimed: Windows guests, migration and
+multi-tenant present numbers remain planned. The 2026-12-03 graphics result is
+a per-run measurement on the reference RTX 2080 SUPER / TU104 / stock 570.144,
+not a general performance claim.
 
 ## 3. How we know (observables and their limits)
 
@@ -237,8 +251,11 @@ boots.
 
 ## 5. The clear issues (ranked)
 
-**Current wall (2026-11-29) — the GLX X11 window map/present.** The compute
-battery gate is closed; the open gate is graphics. The 2026-11-22 → 11-25
+**Current state (2026-12-03) — graphics met; compute hardening continues.**
+The compute battery gate is closed and the graphics present gate is now met in
+the measured configuration (1080p60 virtual display, GZDoom 94.23 fps,
+OpenGL + CUDA 12.8 same-boot). The 11-29 GLX X11 window map/present wall is
+history, recorded next. The 2026-11-22 → 11-25
 wave closed the partial-MME/DS-poison class: the V_Init 4 GiB wave was the
 guest MEMSYS static config (`comprPageSize=0` -> alignment `0xFFFFFFFF`,
 fixed by serving the TU104 MEMSYS static config), the client's own macro body
@@ -308,7 +325,10 @@ limiter ([`Graphics-Execution.md`](Graphics-Execution.md),
 
 ## 6. Lines of investigation (live)
 
-**Current work unit (2026-11-29):** make a mapped GLX window present. The
+**Current work unit (2026-12-03):** hardening and multi-tenancy. Graphics
+present is met in the measured configuration; the open work is multi-tenant
+presents (M-GL5), the every-boot acceptance campaign, and the Windows path.
+History of the 11-29 unit: make a mapped GLX window present. The
 2026-11-26 → 11-29 wave closed the synthetic store hunt by elimination
 (constant banks, VTG body, position-only shader, vertex bind, GS/TCS; 0/900
 FBO pages), falsified the white-colour store, showed the client's own draw
