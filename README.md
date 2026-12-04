@@ -15,7 +15,9 @@ patching any driver or firmware, and without forking any hypervisor.
   read to deep developer material.
 * **Just want it running?** [Install and first run](docs/02-getting-started/01-install-and-first-run.md).
 * **Want to know how it works?** [System overview](docs/03-architecture/01-system-overview.md).
-* **Want to help?** [Developer onboarding](docs/07-developers/onboarding-and-standards.md)
+* **Want to help?** Read [CONTRIBUTING.md](CONTRIBUTING.md) (feature-branch,
+  stabilization, and testing workflow),
+  [Developer onboarding](docs/07-developers/onboarding-and-standards.md),
   and [known-knowns/known-unknowns](docs/04-implementation/01-known-knowns-and-unknowns.md).
 
 ## What is in this repository
