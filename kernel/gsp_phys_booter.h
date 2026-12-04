@@ -896,6 +896,8 @@ struct gsp_phys_hw_vas {
 struct gsp_phys_hw_lane_cfg {
 	u32 lane_slot;		/* 0..15 -> [0x100000000 + slot*16MiB, +16MiB) */
 	u32 h_vas;		/* parent host FERMI_VASPACE_A handle */
+	u32 shared_h_tsg;	/* optional existing host TSG to join */
+	u32 shared_h_ctxshare;	/* optional existing host ContextShare to join */
 	u32 child_mask;		/* GSP_PHYS_HW_CHILD_* bitmask */
 	u32 ce_engine_type;	/* 0xc5b5 engineType (9=COPY0/GRCE0, fallback 10) */
 	u32 gp_fifo_entries;	/* 4096 (8-page ring = 32 KiB; 512 fallback) */
@@ -920,6 +922,7 @@ enum gsp_phys_hw_lane_chunk_id {
 struct gsp_phys_hw_lane {
 	u32 lane_slot;
 	bool is_ce;
+	bool shared_tsg;	/* joined another lane's h_tsg/h_ctxshare */
 	u32 engine_type;	/* GR0(1) or COPY0..COPY4(9..13) */
 	u32 h_vas, h_tsg, h_ctxshare, h_channel;
 	u32 h_obj_2d, h_obj_ce, h_obj_i2m, h_obj_3d, h_obj_compute;

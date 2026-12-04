@@ -4532,17 +4532,46 @@ void gsp_sema_service_vaspace_add(const struct sema_vaspace_desc *desc)
 	 */
 	if (!vs) {
 		unsigned long oldest = 0;
-		int oi = 0;
+		unsigned long oldest_any = 0;
+		int oi = -1, oi_any = 0;
+		unsigned long cflags;
 
+		spin_lock_irqsave(&svc.chan_lock, cflags);
 		for (i = 0; i < SVC_MAX_VASPACES; i++) {
+			bool in_use = false;
+			int ci;
+
 			if (!svc.vas[i].valid)
 				continue;
-			if (!oldest || time_before(svc.vas[i].stamp, oldest)) {
+			if (!oldest_any ||
+			    time_before(svc.vas[i].stamp, oldest_any)) {
+				oldest_any = svc.vas[i].stamp;
+				oi_any = i;
+			}
+			/*
+			 * Never evict a VAS that still owns an active channel
+			 * (e.g. UVM's kernel CE VAS 0xcaf00000/0xcaf00565 or
+			 * Xorg's 0x10005) while dead-client slots exist.
+			 */
+			if (svc.vas[i].h_vaspace == 0x10005u ||
+			    svc.vas[i].h_vaspace == 0xcaf00000u ||
+			    svc.vas[i].fb_sys_pdb)
+				in_use = true;
+			for (ci = 0; !in_use && ci < SVC_MAX_CHANNELS; ci++) {
+				if (svc.chan[ci].valid &&
+				    svc.chan[ci].h_vaspace ==
+				    svc.vas[i].h_vaspace)
+					in_use = true;
+			}
+			if (in_use)
+				continue;
+			if (oi < 0 || time_before(svc.vas[i].stamp, oldest)) {
 				oldest = svc.vas[i].stamp;
 				oi = i;
 			}
 		}
-		vs = &svc.vas[oi];
+		spin_unlock_irqrestore(&svc.chan_lock, cflags);
+		vs = &svc.vas[oi >= 0 ? oi : oi_any];
 		pr_info("sema-svc: VA space table full; evicting 0x%x (pdb=0x%llx) for 0x%x\n",
 			vs->h_vaspace, vs->pdb, desc->h_vaspace);
 	}
@@ -20738,6 +20767,7 @@ src_page_done:
 			if (!base || dst + o + chunk > size)
 				SVC_COPY_TRUNC_RET(-EINVAL);
 			memcpy(base + dst + o, bounce, chunk);
+			gsp_phys_verbatim_note_pte_dirty();
 			if (audit && (!o || o + chunk == total))
 				svc_copy_audit_chunk(vgpu, dst_orig, o, bounce,
 						     chunk, false, dst + o,
@@ -71563,14 +71593,19 @@ static int svc_thread(void *arg)
 			}
 
 			if (any_inflight) {
-				u64 deadline = ktime_get_ns() + 5000000ULL;
+				u64 now_ns = ktime_get_ns();
+				u64 spin_until = now_ns + 150000ULL;
+				u64 deadline = now_ns + 5000000ULL;
 
 				while (!svc.stop && !kthread_should_stop() &&
 				       ktime_get_ns() < deadline) {
 					bool still_inflight = false;
 					bool completed = false;
 
-					usleep_range(50, 150);
+					if (ktime_get_ns() < spin_until)
+						cpu_relax();
+					else
+						usleep_range(20, 60);
 					for (g = 0; g < n_vgpus; g++) {
 						if (!gsp_phys_verbatim_has_inflight(vgpus[g]))
 							continue;
@@ -71598,13 +71633,16 @@ static int svc_thread(void *arg)
 			}
 
 			if (any_inflight) {
-				usleep_range(50, 150);
+				usleep_range(20, 60);
 				continue;
 			}
 			if (any_busy) {
 				for (g = 0; g < n_vgpus; g++)
 					svc_bar0_pcfg_scan(vgpus[g]);
-				usleep_range(100, 300);
+				if (pumped)
+					cond_resched();
+				else
+					usleep_range(20, 60);
 				continue;
 			}
 		}

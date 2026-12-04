@@ -62690,10 +62690,10 @@ static void gsp_phys_hw_lane_destroy_rm_locked(void __iomem *bar0,
 	if (hw->h_channel)
 		gsp_phys_rmcall_free_locked(bar0, hw->h_tsg, hw->h_channel,
 					    "channel");
-	if (hw->h_ctxshare)
+	if (!hw->shared_tsg && hw->h_ctxshare)
 		gsp_phys_rmcall_free_locked(bar0, hw->h_tsg, hw->h_ctxshare,
 					    "ctxshare");
-	if (hw->h_tsg)
+	if (!hw->shared_tsg && hw->h_tsg)
 		gsp_phys_rmcall_free_locked(bar0, boot_stage.rmcall_device,
 					    hw->h_tsg, "tsg");
 	if (hw->h_fb_notif)
@@ -62764,6 +62764,7 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	u32 entries, ch_flags, int_flags;
 	u64 first_va, last_va;
 	bool notif_sys = gsp_phys_rmcall_gr_notifier_sys_value() != 0;
+	bool shared_tsg = !!(cfg && cfg->shared_h_tsg && cfg->shared_h_ctxshare);
 	int ret;
 
 	if (!cfg || !out || cfg->lane_slot >= GSP_PHYS_HW_LANE_SLOT_MAX ||
@@ -62775,6 +62776,7 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	memset(out, 0, sizeof(*out));
 	out->lane_slot = cfg->lane_slot;
 	out->is_ce = false;
+	out->shared_tsg = shared_tsg;
 	out->engine_type = GSP_PHYS_RMCALL_ENGINE_GR0;
 	out->h_vas = cfg->h_vas;
 	entries = cfg->gp_fifo_entries ? cfg->gp_fifo_entries : 4096u;
@@ -62790,16 +62792,18 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	out->va_pb_tail = out->va_base + 0x8000ULL;
 	out->va_sem = out->va_base + 0x10000ULL;
 
-	first_va = gsp_phys_hw_lane_ctx_va(out, GSP_PHYS_RMCALL_VA_GR_CTX);
-	last_va = gsp_phys_hw_lane_ctx_va(out, GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL) +
-		  boot_stage.rmcall_rtv_size - 1;
-	out->ctx_first_win = (u32)(first_va >> 21);
-	out->ctxpt_pages = (u32)(last_va >> 21) - out->ctx_first_win + 1;
-	if (out->ctxpt_pages > GSP_PHYS_HW_LANE_CTX_PT_MAX ||
-	    last_va >= out->va_base + GSP_PHYS_HW_VA_SLOT_STRIDE) {
-		pr_err("vgsp-verbatim: slot %u ctx layout 0x%llx..0x%llx exceeds slice\n",
-		       cfg->lane_slot, first_va, last_va);
-		return -E2BIG;
+	if (!shared_tsg) {
+		first_va = gsp_phys_hw_lane_ctx_va(out, GSP_PHYS_RMCALL_VA_GR_CTX);
+		last_va = gsp_phys_hw_lane_ctx_va(out, GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL) +
+			  boot_stage.rmcall_rtv_size - 1;
+		out->ctx_first_win = (u32)(first_va >> 21);
+		out->ctxpt_pages = (u32)(last_va >> 21) - out->ctx_first_win + 1;
+		if (out->ctxpt_pages > GSP_PHYS_HW_LANE_CTX_PT_MAX ||
+		    last_va >= out->va_base + GSP_PHYS_HW_VA_SLOT_STRIDE) {
+			pr_err("vgsp-verbatim: slot %u ctx layout 0x%llx..0x%llx exceeds slice\n",
+			       cfg->lane_slot, first_va, last_va);
+			return -E2BIG;
+		}
 	}
 
 	/* Allocate coherent host chunks outside gsp_phys_rm_lock. */
@@ -62864,88 +62868,99 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 		out->reg_mem[i] = true;
 	}
 
-	/* (2) TSG (GR0) bound to cfg->h_vas */
-	memset(&tsg, 0, sizeof(tsg));
-	tsg.h_va_space = cpu_to_le32(cfg->h_vas);
-	tsg.engine_type = cpu_to_le32(GSP_PHYS_RMCALL_ENGINE_GR0);
-	ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
-				    boot_stage.rmcall_device, hb + 0x04u,
-				    GSP_PHYS_RMCALL_CLASS_TSG, &tsg,
-				    sizeof(tsg), false, NULL,
-				    "verbatim KEPLER_CHANNEL_GROUP_A", true,
-				    &rpc, &status);
-	if (ret)
-		goto err_rm;
-	out->h_tsg = hb + 0x04u;
-
-	/* (3) TSG fault-method buffer pair (2 x 8 KiB FBMEM) */
-	memset(&fbp, 0, sizeof(fbp));
-	for (i = 0; i < 2; i++) {
-		u32 fh = hb + 0x34u + 4u * i;
-		u64 fb = 0;
-
-		ret = gsp_phys_rmcall_alloc_fb_mem(bar0, fh,
-				GSP_PHYS_RMCALL_TSG_FAULT_BUF_SIZE, &fb,
-				"verbatim TSG fault buffer");
+	if (shared_tsg) {
+		out->h_tsg = cfg->shared_h_tsg;
+		out->h_ctxshare = cfg->shared_h_ctxshare;
+	} else {
+		/* (2) TSG (GR0) bound to cfg->h_vas */
+		memset(&tsg, 0, sizeof(tsg));
+		tsg.h_va_space = cpu_to_le32(cfg->h_vas);
+		tsg.engine_type = cpu_to_le32(GSP_PHYS_RMCALL_ENGINE_GR0);
+		ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
+					    boot_stage.rmcall_device, hb + 0x04u,
+					    GSP_PHYS_RMCALL_CLASS_TSG, &tsg,
+					    sizeof(tsg), false, NULL,
+					    "verbatim KEPLER_CHANNEL_GROUP_A",
+					    true, &rpc, &status);
 		if (ret)
 			goto err_rm;
-		out->h_fb_fault[i] = fh;
-		fbp.memdesc[i].base = cpu_to_le64(fb);
-		fbp.memdesc[i].size =
-			cpu_to_le64(GSP_PHYS_RMCALL_TSG_FAULT_BUF_SIZE);
-		fbp.memdesc[i].alignment = cpu_to_le64(1);
-		fbp.memdesc[i].address_space =
-			cpu_to_le32(GSP_PHYS_RMCALL_ADDR_FBMEM);
+		out->h_tsg = hb + 0x04u;
+
+		/* (3) TSG fault-method buffer pair (2 x 8 KiB FBMEM) */
+		memset(&fbp, 0, sizeof(fbp));
+		for (i = 0; i < 2; i++) {
+			u32 fh = hb + 0x34u + 4u * i;
+			u64 fb = 0;
+
+			ret = gsp_phys_rmcall_alloc_fb_mem(bar0, fh,
+					GSP_PHYS_RMCALL_TSG_FAULT_BUF_SIZE, &fb,
+					"verbatim TSG fault buffer");
+			if (ret)
+				goto err_rm;
+			out->h_fb_fault[i] = fh;
+			fbp.memdesc[i].base = cpu_to_le64(fb);
+			fbp.memdesc[i].size =
+				cpu_to_le64(GSP_PHYS_RMCALL_TSG_FAULT_BUF_SIZE);
+			fbp.memdesc[i].alignment = cpu_to_le64(1);
+			fbp.memdesc[i].address_space =
+				cpu_to_le32(GSP_PHYS_RMCALL_ADDR_FBMEM);
+		}
+		fbp.num_valid_entries = cpu_to_le32(2);
+		rpc = 0;
+		status = 0;
+		ret = gsp_phys_rmcall_control(bar0, out->h_tsg,
+				GSP_PHYS_RMCALL_CTRL_TSG_PROMOTE_FAULT_BUFFERS,
+				&fbp, sizeof(fbp), 16, NULL, 0, &rpc, &status,
+				"verbatim INTERNAL_PROMOTE_FAULT_METHOD_BUFFERS");
+		if (ret)
+			goto err_rm;
+
+		/* (4) ContextShare (SYNC/VEID0) on cfg->h_vas */
+		memset(&cs, 0, sizeof(cs));
+		cs.h_va_space = cpu_to_le32(cfg->h_vas);
+		cs.flags = cpu_to_le32(0);
+		cs.subctx_id = cpu_to_le32(0xffffffffu);
+		rpc = 0;
+		status = 0;
+		ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
+					    out->h_tsg, hb + 0x08u,
+					    GSP_PHYS_RMCALL_CLASS_CTXSHARE, &cs,
+					    sizeof(cs), false, NULL,
+					    "verbatim FERMI_CONTEXT_SHARE_A",
+					    true, &rpc, &status);
+		if (ret)
+			goto err_rm;
+		out->h_ctxshare = hb + 0x08u;
+
+		/* (5) Per-lane FBMEM context buffers (MAIN/PM/PATCH) */
+		out->main_size = boot_stage.rmcall_ctx_size;
+		ret = gsp_phys_rmcall_alloc_fb_mem(bar0, hb + 0x28u,
+						   out->main_size,
+						   &out->main_pa,
+						   "verbatim MAIN ctx");
+		if (ret)
+			goto err_rm;
+		out->h_fb_main = hb + 0x28u;
+
+		out->pm_size = GSP_PHYS_RMCALL_USER_LANE_PM_RAW_SIZE;
+		ret = gsp_phys_rmcall_alloc_fb_mem(bar0, hb + 0x2cu,
+						   ALIGN(out->pm_size,
+							 GSP_PHYS_PAGE_SIZE),
+						   &out->pm_pa,
+						   "verbatim PM ctxsw");
+		if (ret)
+			goto err_rm;
+		out->h_fb_pm = hb + 0x2cu;
+
+		out->patch_size = boot_stage.rmcall_patch_size;
+		ret = gsp_phys_rmcall_alloc_fb_mem(bar0, hb + 0x30u,
+						   out->patch_size,
+						   &out->patch_pa,
+						   "verbatim PATCH");
+		if (ret)
+			goto err_rm;
+		out->h_fb_patch = hb + 0x30u;
 	}
-	fbp.num_valid_entries = cpu_to_le32(2);
-	rpc = 0;
-	status = 0;
-	ret = gsp_phys_rmcall_control(bar0, out->h_tsg,
-			GSP_PHYS_RMCALL_CTRL_TSG_PROMOTE_FAULT_BUFFERS,
-			&fbp, sizeof(fbp), 16, NULL, 0, &rpc, &status,
-			"verbatim INTERNAL_PROMOTE_FAULT_METHOD_BUFFERS");
-	if (ret)
-		goto err_rm;
-
-	/* (4) ContextShare (SYNC/VEID0) on cfg->h_vas */
-	memset(&cs, 0, sizeof(cs));
-	cs.h_va_space = cpu_to_le32(cfg->h_vas);
-	cs.flags = cpu_to_le32(0);
-	cs.subctx_id = cpu_to_le32(0xffffffffu);
-	rpc = 0;
-	status = 0;
-	ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
-				    out->h_tsg, hb + 0x08u,
-				    GSP_PHYS_RMCALL_CLASS_CTXSHARE, &cs,
-				    sizeof(cs), false, NULL,
-				    "verbatim FERMI_CONTEXT_SHARE_A", true,
-				    &rpc, &status);
-	if (ret)
-		goto err_rm;
-	out->h_ctxshare = hb + 0x08u;
-
-	/* (5) Per-lane FBMEM context buffers (MAIN/PM/PATCH) */
-	out->main_size = boot_stage.rmcall_ctx_size;
-	ret = gsp_phys_rmcall_alloc_fb_mem(bar0, hb + 0x28u, out->main_size,
-					   &out->main_pa, "verbatim MAIN ctx");
-	if (ret)
-		goto err_rm;
-	out->h_fb_main = hb + 0x28u;
-
-	out->pm_size = GSP_PHYS_RMCALL_USER_LANE_PM_RAW_SIZE;
-	ret = gsp_phys_rmcall_alloc_fb_mem(bar0, hb + 0x2cu,
-					   ALIGN(out->pm_size, GSP_PHYS_PAGE_SIZE),
-					   &out->pm_pa, "verbatim PM ctxsw");
-	if (ret)
-		goto err_rm;
-	out->h_fb_pm = hb + 0x2cu;
-
-	out->patch_size = boot_stage.rmcall_patch_size;
-	ret = gsp_phys_rmcall_alloc_fb_mem(bar0, hb + 0x30u, out->patch_size,
-					   &out->patch_pa, "verbatim PATCH");
-	if (ret)
-		goto err_rm;
-	out->h_fb_patch = hb + 0x30u;
 
 	/* (6) Pre-channel ctl & ctx PDE_2 windows + leaf PTEs */
 	ret = gsp_phys_hw_lane_install_windows_locked(bar0, out, "pre-channel");
@@ -63015,72 +63030,74 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 		goto err_rm;
 	out->h_channel = hb + 0x0cu;
 
-	/* (9) 3-entry PA-only promote of fresh MAIN/PM/PATCH */
-	gsp_phys_rmcall_promote_entry_fill(p, 0,
-		GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_MAIN, out->main_pa, 0,
-		out->main_size, GSP_PHYS_RMCALL_GR_CTX_PHYS_ATTR_FB, 1, 1);
-	gsp_phys_rmcall_promote_entry_fill(p, 1,
-		GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PM, out->pm_pa, 0,
-		out->pm_size, GSP_PHYS_RMCALL_GR_CTX_PHYS_ATTR_FB, 1, 1);
-	gsp_phys_rmcall_promote_entry_fill(p, 2,
-		GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PATCH, out->patch_pa, 0,
-		out->patch_size, GSP_PHYS_RMCALL_GR_CTX_PHYS_ATTR_FB, 1, 1);
-	ret = gsp_phys_hw_lane_promote_locked(bar0, out, p, 3,
-					      "verbatim PROMOTE_CTX 3-entry");
-	if (ret)
-		goto err_rm;
-
-	/* (10)+(11) R1 VA-only booking + F2 mapped MAIN promote (ladder order) */
-	for (i = 0; i < 2; i++) {
-		bool do_r1 = (i == 0) == !!gsp_phys_rmcall_gr_r1_first_value();
-
-		memset(p, 0, sizeof(*p));
-		if (do_r1) {
-			static const struct {
-				u16 id;
-				u64 va;
-			} e[] = {
-				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_ATTRIBUTE_CB,
-				  GSP_PHYS_RMCALL_VA_GOLDEN9_ATTRIBUTE_CB },
-				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_UNR_PRIV_MAP,
-				  GSP_PHYS_RMCALL_VA_GOLDEN9_UNR },
-				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_FECS_EVENT,
-				  GSP_PHYS_RMCALL_VA_GOLDEN9_FECS },
-				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PRIV_MAP,
-				  GSP_PHYS_RMCALL_VA_GOLDEN9_PRIV },
-				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PAGEPOOL,
-				  GSP_PHYS_RMCALL_VA_GOLDEN9_PAGEPOOL },
-				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_RTV_CB_GLOBAL,
-				  GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL },
-				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_MAIN,
-				  GSP_PHYS_RMCALL_VA_GR_CTX },
-				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_BUNDLE_CB,
-				  GSP_PHYS_RMCALL_VA_GOLDEN9_BUNDLE_CB },
-				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PM,
-				  GSP_PHYS_RMCALL_VA_GOLDEN9_PM },
-				{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PATCH,
-				  GSP_PHYS_RMCALL_VA_GR_PATCH },
-			};
-			u32 k;
-
-			for (k = 0; k < ARRAY_SIZE(e); k++)
-				gsp_phys_rmcall_promote_entry_fill(p, k, e[k].id,
-					0, gsp_phys_hw_lane_ctx_va(out, e[k].va), 0, 0, 0, 0);
-			ret = gsp_phys_hw_lane_promote_locked(bar0, out, p,
-					ARRAY_SIZE(e),
-					"verbatim PROMOTE_CTX R1");
-		} else {
-			gsp_phys_rmcall_promote_entry_fill(p, 0,
-				GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_MAIN,
-				out->main_pa,
-				gsp_phys_hw_lane_ctx_va(out, GSP_PHYS_RMCALL_VA_GR_CTX),
-				out->main_size,
-				GSP_PHYS_RMCALL_GR_CTX_PHYS_ATTR_FB, 1, 0);
-			ret = gsp_phys_hw_lane_promote_locked(bar0, out, p, 1,
-					"verbatim PROMOTE_CTX F2");
-		}
+	if (!shared_tsg) {
+		/* (9) 3-entry PA-only promote of fresh MAIN/PM/PATCH */
+		gsp_phys_rmcall_promote_entry_fill(p, 0,
+			GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_MAIN, out->main_pa, 0,
+			out->main_size, GSP_PHYS_RMCALL_GR_CTX_PHYS_ATTR_FB, 1, 1);
+		gsp_phys_rmcall_promote_entry_fill(p, 1,
+			GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PM, out->pm_pa, 0,
+			out->pm_size, GSP_PHYS_RMCALL_GR_CTX_PHYS_ATTR_FB, 1, 1);
+		gsp_phys_rmcall_promote_entry_fill(p, 2,
+			GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PATCH, out->patch_pa, 0,
+			out->patch_size, GSP_PHYS_RMCALL_GR_CTX_PHYS_ATTR_FB, 1, 1);
+		ret = gsp_phys_hw_lane_promote_locked(bar0, out, p, 3,
+						      "verbatim PROMOTE_CTX 3-entry");
 		if (ret)
 			goto err_rm;
+
+		/* (10)+(11) R1 VA-only booking + F2 mapped MAIN promote (ladder order) */
+		for (i = 0; i < 2; i++) {
+			bool do_r1 = (i == 0) == !!gsp_phys_rmcall_gr_r1_first_value();
+
+			memset(p, 0, sizeof(*p));
+			if (do_r1) {
+				static const struct {
+					u16 id;
+					u64 va;
+				} e[] = {
+					{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_ATTRIBUTE_CB,
+					  GSP_PHYS_RMCALL_VA_GOLDEN9_ATTRIBUTE_CB },
+					{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_UNR_PRIV_MAP,
+					  GSP_PHYS_RMCALL_VA_GOLDEN9_UNR },
+					{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_FECS_EVENT,
+					  GSP_PHYS_RMCALL_VA_GOLDEN9_FECS },
+					{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PRIV_MAP,
+					  GSP_PHYS_RMCALL_VA_GOLDEN9_PRIV },
+					{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PAGEPOOL,
+					  GSP_PHYS_RMCALL_VA_GOLDEN9_PAGEPOOL },
+					{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_RTV_CB_GLOBAL,
+					  GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL },
+					{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_MAIN,
+					  GSP_PHYS_RMCALL_VA_GR_CTX },
+					{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_BUNDLE_CB,
+					  GSP_PHYS_RMCALL_VA_GOLDEN9_BUNDLE_CB },
+					{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PM,
+					  GSP_PHYS_RMCALL_VA_GOLDEN9_PM },
+					{ GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PATCH,
+					  GSP_PHYS_RMCALL_VA_GR_PATCH },
+				};
+				u32 k;
+
+				for (k = 0; k < ARRAY_SIZE(e); k++)
+					gsp_phys_rmcall_promote_entry_fill(p, k, e[k].id,
+						0, gsp_phys_hw_lane_ctx_va(out, e[k].va), 0, 0, 0, 0);
+				ret = gsp_phys_hw_lane_promote_locked(bar0, out, p,
+						ARRAY_SIZE(e),
+						"verbatim PROMOTE_CTX R1");
+			} else {
+				gsp_phys_rmcall_promote_entry_fill(p, 0,
+					GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_MAIN,
+					out->main_pa,
+					gsp_phys_hw_lane_ctx_va(out, GSP_PHYS_RMCALL_VA_GR_CTX),
+					out->main_size,
+					GSP_PHYS_RMCALL_GR_CTX_PHYS_ATTR_FB, 1, 0);
+				ret = gsp_phys_hw_lane_promote_locked(bar0, out, p, 1,
+						"verbatim PROMOTE_CTX F2");
+			}
+			if (ret)
+				goto err_rm;
+		}
 	}
 
 	/* (12) Child engine class objects on h_channel */
@@ -63194,21 +63211,23 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	if (ret)
 		goto err_rm;
 
-	rpc = 0;
-	status = 0;
-	gsp_phys_rmcall_control(bar0, out->h_tsg,
-				GSP_PHYS_RMCALL_CTRL_TSG_GPFIFO_SCHEDULE,
-				sched, sizeof(sched), 16, NULL, 0, &rpc,
-				&status, "verbatim TSG_GPFIFO_SCHEDULE");
+	if (!shared_tsg) {
+		rpc = 0;
+		status = 0;
+		gsp_phys_rmcall_control(bar0, out->h_tsg,
+					GSP_PHYS_RMCALL_CTRL_TSG_GPFIFO_SCHEDULE,
+					sched, sizeof(sched), 16, NULL, 0, &rpc,
+					&status, "verbatim TSG_GPFIFO_SCHEDULE");
 
-	memset(&ts, 0, sizeof(ts));
-	ts.timeslice = cpu_to_le32(GSP_PHYS_RMCALL_LANE_TIMESLICE);
-	rpc = 0;
-	status = 0;
-	gsp_phys_rmcall_control(bar0, out->h_tsg,
-				GSP_PHYS_RMCALL_CTRL_SET_TIMESLICE, &ts,
-				sizeof(ts), 16, NULL, 0, &rpc, &status,
-				"verbatim SET_TIMESLICE");
+		memset(&ts, 0, sizeof(ts));
+		ts.timeslice = cpu_to_le32(GSP_PHYS_RMCALL_LANE_TIMESLICE);
+		rpc = 0;
+		status = 0;
+		gsp_phys_rmcall_control(bar0, out->h_tsg,
+					GSP_PHYS_RMCALL_CTRL_SET_TIMESLICE, &ts,
+					sizeof(ts), 16, NULL, 0, &rpc, &status,
+					"verbatim SET_TIMESLICE");
+	}
 
 	/* (15) Work-submit token */
 	rpc = 0;

@@ -14,6 +14,7 @@ struct sema_channel_desc;
  */
 extern uint gsp_phys_verbatim_gl;
 extern uint gsp_phys_verbatim_ce;
+extern uint gsp_phys_verbatim_cuda;
 extern bool gsp_sema_verbatim_fast_poll;
 
 /* Fast lockless/leaf-locked queries (safe from any context). */
@@ -73,6 +74,8 @@ void gsp_phys_verbatim_on_free(struct nv_vgpu_device *vgpu, u32 h_root,
 void gsp_phys_verbatim_on_mmu_invalidate(struct nv_vgpu_device *vgpu,
 					 u64 pdb_gpa, bool pdb_sys,
 					 bool all_pdb);
+/* Mark guest page tables potentially modified (UFLUSH / UVM CE vidmem write). */
+void gsp_phys_verbatim_note_pte_dirty(void);
 
 /* Pump tick (called on gsp-sema-svc thread) & optional doorbell counter. */
 bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,

@@ -7128,6 +7128,8 @@ static void gsp_rm_handle_free(struct gsp_emu_context *ctx, const u8 *elem,
 	 * the software pump can never sweep or rebuild a dying verbatim channel.
 	 */
 	gsp_sema_service_channel_del_client(ctx->vgpu, hRoot, hObjOld);
+	if (hObjOld != hRoot)
+		gsp_sema_service_vaspace_del(hObjOld);
 	gsp_phys_verbatim_on_free(ctx->vgpu, hRoot, hObjOld);
 	gsp_rm_tsg_vas_retire(ctx->vgpu, hRoot, hObjOld);
 	gsp_rm_ctxshare_vas_retire(ctx->vgpu, hRoot, hObjOld);
