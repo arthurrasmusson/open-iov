@@ -10274,6 +10274,7 @@ static int svc_fill(struct nv_vgpu_device *vgpu, u64 addr, u64 value, u32 elem,
 		    u32 count, u32 phys, u32 aperture, u64 *done_out,
 		    u32 rows, u32 dpitch)
 {
+	gsp_phys_verbatim_note_pte_dirty();
 	if (rows > 1 && dpitch) {
 		u64 done = 0;
 		int rc = 0;
@@ -19707,6 +19708,7 @@ static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 		    u64 *done_out, u32 rows, u32 dpitch, u32 spitch,
 		    u32 owner_ch, u32 owner_idx, u64 owner_hash)
 {
+	gsp_phys_verbatim_note_pte_dirty();
 	/*
 	 * fail4: name every copy the executor is asked to run (pre-
 	 * resolution), so a copy that fails or is held before any witness
@@ -71445,7 +71447,9 @@ static int svc_thread(void *arg)
 			    !sess ||
 			    (time_after(jiffies,
 					(unsigned long)(sess->last_build +
-							10 * HZ)) &&
+							((READ_ONCE(gsp_phys_verbatim_cuda) &&
+							  gsp_phys_verbatim_active()) ?
+							 120 * HZ : 10 * HZ))) &&
 			     !hold_rebuild)) {
 				svc_rebuild(vgpu);
 				if (sess)

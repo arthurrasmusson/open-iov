@@ -7475,26 +7475,32 @@ static void gsp_rm_handle_element(struct gsp_emu_context *ctx, const u8 *elem)
 
 	case GSPRM_RPC_FUNC_GSP_RM_ALLOC:
 		gsp_rm_handle_rm_alloc(ctx, elem, sequence);
+		gsp_phys_verbatim_note_pte_dirty();
 		return;
 
 	case GSPRM_RPC_FUNC_GSP_RM_CONTROL:
 		gsp_rm_handle_rm_control(ctx, elem, sequence);
+		gsp_phys_verbatim_note_pte_dirty();
 		return;
 
 	case GSPRM_RPC_FUNC_FREE:
 		gsp_rm_handle_free(ctx, elem, sequence);
+		gsp_phys_verbatim_note_pte_dirty();
 		return;
 
 	case GSPRM_RPC_FUNC_DUP_OBJECT:
 		gsp_rm_handle_dup_object(ctx, elem, sequence);
+		gsp_phys_verbatim_note_pte_dirty();
 		return;
 
 	case GSPRM_RPC_FUNC_SET_PAGE_DIRECTORY:
 		gsp_rm_handle_set_page_directory(ctx, elem, sequence, hdr->length);
+		gsp_phys_verbatim_note_pte_dirty();
 		return;
 
 	case GSPRM_RPC_FUNC_UNSET_PAGE_DIRECTORY:
 		gsp_rm_handle_unset_page_directory(ctx, elem, sequence, hdr->length);
+		gsp_phys_verbatim_note_pte_dirty();
 		return;
 
 	case GSPRM_RPC_FUNC_SET_SURFACE_PROPERTIES:

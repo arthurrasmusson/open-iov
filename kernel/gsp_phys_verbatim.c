@@ -68,7 +68,7 @@ static uint gsp_phys_verb_pte_smart;
 module_param_named(gsp_phys_verb_pte_smart, gsp_phys_verb_pte_smart,
 		   uint, 0644);
 MODULE_PARM_DESC(gsp_phys_verb_pte_smart,
-	"Optional event-driven pre-submit PDB mirror skip (default 0 = always walk pre-submit; 1 = skip when pte_gen unchanged)");
+	"Optional event-driven pre-submit PDB mirror skip (default 0 = always walk with 2M/64K fast-skip; 1 = skip when pte_gen unchanged)");
 
 uint gsp_phys_verb_full_mirror = 1u;
 module_param_named(gsp_phys_verb_full_mirror, gsp_phys_verb_full_mirror,
@@ -99,7 +99,7 @@ module_param_named(gsp_phys_verbatim_pte_mode, gsp_phys_verbatim_pte_mode,
 MODULE_PARM_DESC(gsp_phys_verbatim_pte_mode,
 	"M0.1: host mirror leaf PTE sysmem flags (1 = 0xd SYS_COH|VOL=1 [default], 2 = 0x5 SYS_COH|VOL=0)");
 
-static uint gsp_phys_verbatim_timeout_ms = 5000u;
+static uint gsp_phys_verbatim_timeout_ms = 60000u;
 module_param_named(gsp_phys_verbatim_timeout_ms, gsp_phys_verbatim_timeout_ms,
 		   uint, 0644);
 MODULE_PARM_DESC(gsp_phys_verbatim_timeout_ms,
@@ -192,9 +192,9 @@ MODULE_PARM_DESC(gsp_phys_verb_mirror_debounce_ms,
  * Constants & Data Structures
  * ============================================================ */
 
-#define GSP_VERBATIM_WIN_HASH_BITS	9	/* 512 buckets */
-#define GSP_VERBATIM_WIN_MAX		2048u	/* up to 4 GiB mapped VA/VAS */
-#define GSP_VERBATIM_FULL_MIRROR_WIN_MAX 2048u	/* M1 full-PDB mirror cap */
+#define GSP_VERBATIM_WIN_HASH_BITS	10	/* 1024 buckets */
+#define GSP_VERBATIM_WIN_MAX		4096u	/* up to 8 GiB mapped VA/VAS */
+#define GSP_VERBATIM_FULL_MIRROR_WIN_MAX 4096u	/* M1 full-PDB mirror cap */
 #define GSP_VERBATIM_PDB_MAX_ENTRIES	256u	/* bounded guest PDB walk */
 #define GSP_VERBATIM_MAX_VAS		32u	/* tracked guest VAS records */
 #define GSP_VERBATIM_MAX_VAS_ALIASES	64u	/* DUP_OBJECT VAS alias pairs */
@@ -246,6 +246,9 @@ struct gsp_verbatim_win {
 	struct hlist_node node;
 	u32 pde_index;
 	bool installed;
+	u8 fast_shape;		/* 2 = 2M huge leaf, 3 = 64K leaf table */
+	u64 fast_big;
+	u64 fast_pt64k[32];
 	u64 pte_hash;
 	u32 gen;
 	struct gsp_phys_hw_pt pt;
@@ -1336,6 +1339,43 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 					if (!big && !small)
 						continue;
 
+					w = verbatim_vas_find_win(vas, pde_index);
+					if (w && w->installed && !small) {
+						/* Fast-path 1: unchanged 2 MiB huge leaf (1 compare). */
+						if ((big & 1ULL) &&
+						    w->fast_shape == 2u &&
+						    w->fast_big == big) {
+							w->gen = vas->sync_gen;
+							win_seen++;
+							continue;
+						}
+						/* Fast-path 2: unchanged 64 KiB leaf table (256 B compare). */
+						if (!(big & 1ULL) &&
+						    w->fast_shape == 3u &&
+						    w->fast_big == big) {
+							bap = verbatim_pde_ap(big);
+							if (bap >= 0) {
+								u64 tpa = verbatim_dual_pde_big_addr(
+									big,
+									bap == (int)GSP_VERBATIM_AP_FB);
+
+								if (tpa &&
+								    !gsp_sema_service_guest_read(
+									vas->vgpu, tpa,
+									(u32)bap,
+									sc->pt64k,
+									sizeof(sc->pt64k)) &&
+								    memcmp(w->fast_pt64k,
+									   sc->pt64k,
+									   sizeof(sc->pt64k)) == 0) {
+									w->gen = vas->sync_gen;
+									win_seen++;
+									continue;
+								}
+							}
+						}
+					}
+
 					memset(sc->eff_pte, 0,
 					       sizeof(sc->eff_pte));
 
@@ -1428,14 +1468,26 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 						continue;
 					win_seen++;
 
-					w = verbatim_vas_find_win(vas, pde_index);
 					if (w) {
 						w->gen = vas->sync_gen;
 						if (w->installed &&
 						    memcmp(w->guest_pte,
 							   sc->eff_pte,
-							   sizeof(sc->eff_pte)) == 0)
+							   sizeof(sc->eff_pte)) == 0) {
+							if (!small && (big & 1ULL)) {
+								w->fast_shape = 2u;
+								w->fast_big = big;
+							} else if (!small && !(big & 1ULL) &&
+								   verbatim_pde_ap(big) >= 0) {
+								w->fast_shape = 3u;
+								w->fast_big = big;
+								memcpy(w->fast_pt64k, sc->pt64k,
+								       sizeof(sc->pt64k));
+							} else {
+								w->fast_shape = 0u;
+							}
 							continue;
+						}
 					} else {
 						if (vas->nwins >= win_cap) {
 							pr_warn_once("vgsp-verbatim: VAS hc=0x%x hVas=0x%x hit window cap %u\n",
@@ -1626,6 +1678,18 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 					}
 
 					w->pte_hash = verbatim_hash_ptes(w->guest_pte);
+					if (!small && (big & 1ULL)) {
+						w->fast_shape = 2u;
+						w->fast_big = big;
+					} else if (!small && !(big & 1ULL) &&
+						   verbatim_pde_ap(big) >= 0) {
+						w->fast_shape = 3u;
+						w->fast_big = big;
+						memcpy(w->fast_pt64k, sc->pt64k,
+						       sizeof(sc->pt64k));
+					} else {
+						w->fast_shape = 0u;
+					}
 
 					if (!w->installed) {
 						if (n_new_ops < win_cap) {
@@ -1700,6 +1764,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 				}
 			}
 			if (had_any) {
+				w->fast_shape = 0u;
 				w->pte_hash = 0;
 				need_tlb_inval = true;
 				vanished++;
