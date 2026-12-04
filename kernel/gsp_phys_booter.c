@@ -5205,8 +5205,9 @@ static int gsp_phys_status_queue_next(struct gsp_phys_status_queue *sq,
 		return -EIO;
 	}
 	if (wp != sq->last_wp) {
-		pr_info("vgsp-boot: status queue writePtr (ring slot) %u -> %u\n",
-			sq->last_wp, wp);
+		if (!boot_stage.rmcall_gr_exec_ok)
+			pr_info("vgsp-boot: status queue writePtr (ring slot) %u -> %u\n",
+				sq->last_wp, wp);
 		sq->last_wp = wp;
 	}
 	available = gsp_phys_ring_distance(sq->read_ptr, wp, sq->msg_count);
@@ -5305,17 +5306,29 @@ static int gsp_phys_status_wait_locked(struct gsp_phys_status_queue *sq,
 				       struct gsp_phys_rx_record *rec)
 {
 	unsigned long deadline = jiffies + msecs_to_jiffies(timeout_ms);
+	u64 start_ns = ktime_get_ns();
+	bool quiet_link = boot_stage.rmcall_gr_exec_ok;
 	int ret;
 
 	for (;;) {
 		struct gsp_phys_rx_record one;
 
 		if (!sq->linked) {
-			ret = gsp_phys_status_queue_link(sq, &boot_stage.queue);
+			ret = gsp_phys_status_queue_link_ex(sq,
+							    &boot_stage.queue,
+							    quiet_link);
 			if (ret == -EAGAIN) {
+				u64 el_ns;
+
 				if (time_after_eq(jiffies, deadline))
 					return -ETIMEDOUT;
-				msleep(GSP_PHYS_RM_PROBE_POLL_MS);
+				el_ns = ktime_get_ns() - start_ns;
+				if (el_ns < 25ULL * NSEC_PER_MSEC)
+					usleep_range(50, 120);
+				else if (el_ns < 200ULL * NSEC_PER_MSEC)
+					usleep_range(500, 1000);
+				else
+					msleep(5);
 				continue;
 			}
 			if (ret)
@@ -5324,9 +5337,27 @@ static int gsp_phys_status_wait_locked(struct gsp_phys_status_queue *sq,
 
 		ret = gsp_phys_status_queue_next(sq, &one);
 		if (ret == -EAGAIN) {
+			u64 el_ns;
+
 			if (time_after_eq(jiffies, deadline))
 				return -ETIMEDOUT;
-			msleep(GSP_PHYS_RM_PROBE_POLL_MS);
+			/*
+			 * Physical GSP replies to control RPCs (such as
+			 * DMA_INVALIDATE_TLB / DMA_UPDATE_PDE_2 during
+			 * verbatim GL/CE execution) land in ~50-200 us.
+			 * Polling with msleep(20) added a ~30 ms stall to
+			 * every invalidate and dragged 3D frame rate down to
+			 * ~11-15 fps; adaptive sub-ms polling catches hot
+			 * replies within ~100 us without burning CPU on
+			 * long waits.
+			 */
+			el_ns = ktime_get_ns() - start_ns;
+			if (el_ns < 25ULL * NSEC_PER_MSEC)
+				usleep_range(50, 120);
+			else if (el_ns < 200ULL * NSEC_PER_MSEC)
+				usleep_range(500, 1000);
+			else
+				msleep(5);
 			continue;
 		}
 		if (ret)
@@ -7878,16 +7909,17 @@ int gsp_phys_queue_tx_submit(void __iomem *bar0, u32 function,
 		tx_free = msg_count - 1;
 	}
 
-	pr_info("vgsp-boot: TX preflight: cmd hdr v%u size=0x%x msgSize=%u msgCount=%u entryOff=0x%x rxHdrOff=0x%x writePtr(slot)=%u txFree=%u; peer readPtr candidates: cmd+0x%x=%u, status+0x%x=%u (status flags=0x%x swapRx=%u) -> %s; status hdr v%u writePtr=%u msgCount=%u %s\n",
-		version, size, msg_size, msg_count, entry_off, rx_hdr_off, wp,
-		tx_free, rx_hdr_off, cmd_read_cmd, stat_rx_hdr_off,
-		cmd_read_status, stat_flags, stat_rx_swapped,
-		stat_linked ? (peer_from_status ? "status+rxHdrOff" :
-			       "cmd+rxHdrOff") :
-			      "unlinked, cached txFree",
-		stat_version, stat_wp, stat_msg_count,
-		stat_linked ? "(status TX linked)" :
-			      "(WARNING: status TX header not linked)");
+	if (!boot_stage.rmcall_gr_exec_ok)
+		pr_info("vgsp-boot: TX preflight: cmd hdr v%u size=0x%x msgSize=%u msgCount=%u entryOff=0x%x rxHdrOff=0x%x writePtr(slot)=%u txFree=%u; peer readPtr candidates: cmd+0x%x=%u, status+0x%x=%u (status flags=0x%x swapRx=%u) -> %s; status hdr v%u writePtr=%u msgCount=%u %s\n",
+			version, size, msg_size, msg_count, entry_off, rx_hdr_off, wp,
+			tx_free, rx_hdr_off, cmd_read_cmd, stat_rx_hdr_off,
+			cmd_read_status, stat_flags, stat_rx_swapped,
+			stat_linked ? (peer_from_status ? "status+rxHdrOff" :
+				       "cmd+rxHdrOff") :
+				      "unlinked, cached txFree",
+			stat_version, stat_wp, stat_msg_count,
+			stat_linked ? "(status TX linked)" :
+				      "(WARNING: status TX header not linked)");
 
 	/*
 	 * One zeroed staging buffer holds the whole record; only the first
@@ -7955,11 +7987,12 @@ int gsp_phys_queue_tx_submit(void __iomem *bar0, u32 function,
 	 */
 	writel(0, bar0 + GSP_PHYS_QUEUE_HEAD_REG);
 
-	pr_info("vgsp-boot: TX submitted: function=%u (0x%x) slot=%u length=%u (rpc.length=%u elemCount=%u seqNum=%u checksum=0x%08x) writePtr slot %u -> %u; doorbell QUEUE_HEAD(%u)@0x%x<-0\n",
-		function, function, slot, msg_len,
-		GSP_PHYS_MSG_RPC_HEADER_SIZE + payload_len, elem_count,
-		boot_stage.tx_seq_num, checksum, wp, new_wp,
-		GSP_PHYS_QUEUE_HEAD_IDX, GSP_PHYS_QUEUE_HEAD_REG);
+	if (!boot_stage.rmcall_gr_exec_ok)
+		pr_info("vgsp-boot: TX submitted: function=%u (0x%x) slot=%u length=%u (rpc.length=%u elemCount=%u seqNum=%u checksum=0x%08x) writePtr slot %u -> %u; doorbell QUEUE_HEAD(%u)@0x%x<-0\n",
+			function, function, slot, msg_len,
+			GSP_PHYS_MSG_RPC_HEADER_SIZE + payload_len, elem_count,
+			boot_stage.tx_seq_num, checksum, wp, new_wp,
+			GSP_PHYS_QUEUE_HEAD_IDX, GSP_PHYS_QUEUE_HEAD_REG);
 	boot_stage.tx_seq_num++;
 	return 0;
 }
@@ -9964,10 +9997,11 @@ static int gsp_phys_rmcall_rpc(void __iomem *bar0, u32 function,
 		return ret;
 	}
 
-	pr_info("vgsp-boot: rm-call: fn%u (txSeqNum=%u) reply: rpc.length=%u payload=%u seqNum=%u rpc.seq=%u rpc_result=0x%x private=0x%x checksum=0x%08x\n",
-		function, tx_seq, rec->rpc_length, rec->payload_len,
-		rec->seq_num, rec->rpc_sequence, rec->rpc_result,
-		rec->rpc_result_private, rec->checksum);
+	if (!boot_stage.rmcall_gr_exec_ok)
+		pr_info("vgsp-boot: rm-call: fn%u (txSeqNum=%u) reply: rpc.length=%u payload=%u seqNum=%u rpc.seq=%u rpc_result=0x%x private=0x%x checksum=0x%08x\n",
+			function, tx_seq, rec->rpc_length, rec->payload_len,
+			rec->seq_num, rec->rpc_sequence, rec->rpc_result,
+			rec->rpc_result_private, rec->checksum);
 	if (out_rpc_result)
 		*out_rpc_result = rec->rpc_result;
 	gsp_phys_rmcall_dump_reply(rec);
@@ -10663,8 +10697,9 @@ static int gsp_phys_rmcall_control(void __iomem *bar0, u32 h_object, u32 cmd,
 	}
 	gsp_phys_rx_record_free(&rec);
 
-	pr_info("vgsp-boot: rm-call: %s ctrl 0x%x (hObject=0x%x, params %u B) status=0x%x\n",
-		what, cmd, h_object, params_len, status);
+	if (!boot_stage.rmcall_gr_exec_ok || cmd != 0x0080180cu)
+		pr_info("vgsp-boot: rm-call: %s ctrl 0x%x (hObject=0x%x, params %u B) status=0x%x\n",
+			what, cmd, h_object, params_len, status);
 	if (status != 0) {
 		pr_err("vgsp-boot: rm-call: %s server status=0x%x (%s)\n",
 		       what, status, gsp_phys_rmcall_status_str(status));
@@ -62050,16 +62085,16 @@ static_assert(offsetof(struct gsp_phys_packed_registry_table, num_entries) == 4,
 #define GSP_PHYS_HW_VAS_SIZE_128T		0x800000000000ULL
 #define GSP_PHYS_HW_VA_RESERVED_BASE		0x100000000ULL
 #define GSP_PHYS_HW_VA_RESERVED_END		0x120000000ULL
-#define GSP_PHYS_HW_VA_SLOT_STRIDE		0x04000000ULL	/* 64 MiB */
-#define GSP_PHYS_HW_LANE_SLOT_MAX		4u
-#define GSP_PHYS_HW_CE_SLOT_MAX			4u
-#define GSP_PHYS_HW_VA_CE_BASE			0x110000000ULL
-#define GSP_PHYS_HW_VA_CE_SLOT_STRIDE		0x02000000ULL	/* 32 MiB */
+#define GSP_PHYS_HW_VA_SLOT_STRIDE		0x03000000ULL	/* 48 MiB */
+#define GSP_PHYS_HW_LANE_SLOT_MAX		8u
+#define GSP_PHYS_HW_CE_SLOT_MAX			16u
+#define GSP_PHYS_HW_VA_CE_BASE			0x118000000ULL
+#define GSP_PHYS_HW_VA_CE_SLOT_STRIDE		0x00400000ULL	/* 4 MiB */
 #define GSP_PHYS_HW_VAS_SLOT_MAX		32u
 #define GSP_PHYS_HW_HANDLE_LANE_BASE		0xcaf10000u
 #define GSP_PHYS_HW_HANDLE_LANE_STRIDE		0x100u
-#define GSP_PHYS_HW_HANDLE_CE_BASE		0xcaf10400u
-#define GSP_PHYS_HW_HANDLE_VAS_BASE		0xcaf10800u
+#define GSP_PHYS_HW_HANDLE_CE_BASE		0xcaf11000u
+#define GSP_PHYS_HW_HANDLE_VAS_BASE		0xcaf12000u
 #define GSP_PHYS_HW_HANDLE_VAS_STRIDE		0x10u
 #define GSP_PHYS_HW_CH_FLAG_DENY_PHYS_CE	BIT(7)
 #define GSP_PHYS_HW_CTRL_DMA_INVALIDATE_TLB	0x0080180cu
@@ -62111,6 +62146,10 @@ static_assert(GSP_PHYS_HW_HANDLE_VAS_BASE +
 	      GSP_PHYS_HW_VAS_SLOT_MAX * GSP_PHYS_HW_HANDLE_VAS_STRIDE <
 	      0xcaf80000u,
 	      "verbatim host RM handles must stay below 0xcaf80000");
+static_assert(GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL +
+	      GSP_PHYS_RMCALL_GR_RTV_CB_GLOBAL_MAX <=
+	      GSP_PHYS_HW_VA_SLOT_STRIDE,
+	      "verbatim host GR0 ctx layout must fit inside one lane VA slice");
 static_assert(GSP_PHYS_HW_VA_RESERVED_BASE +
 	      GSP_PHYS_HW_LANE_SLOT_MAX * GSP_PHYS_HW_VA_SLOT_STRIDE <=
 	      GSP_PHYS_HW_VA_CE_BASE,

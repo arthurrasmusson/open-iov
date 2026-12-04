@@ -881,8 +881,8 @@ struct gsp_phys_hw_pde2_op {
 
 struct gsp_phys_hw_vas {
 	u32 vas_slot;		/* 0..GSP_PHYS_VERBATIM_MAX_VAS-1 */
-	u32 h_vas;		/* 0xcaf10800 + vas_slot * 0x10 */
-	u32 h_root_mem;		/* 0xcaf10804 + vas_slot * 0x10 */
+	u32 h_vas;		/* 0xcaf12000 + vas_slot * 0x10 */
+	u32 h_root_mem;		/* 0xcaf12004 + vas_slot * 0x10 */
 	struct gsp_phys_hw_pt root;	/* 1-page PD3 root (4 entries) */
 	bool active;
 };
@@ -894,7 +894,7 @@ struct gsp_phys_hw_vas {
 #define GSP_PHYS_HW_CHILD_COMPUTE	BIT(4)	/* 0xc5c0 */
 
 struct gsp_phys_hw_lane_cfg {
-	u32 lane_slot;		/* 0..3 -> [0x100000000 + slot*64MiB, +64MiB) */
+	u32 lane_slot;		/* 0..7 -> [0x100000000 + slot*48MiB, +48MiB) */
 	u32 h_vas;		/* parent host FERMI_VASPACE_A handle */
 	u32 child_mask;		/* GSP_PHYS_HW_CHILD_* bitmask */
 	u32 ce_engine_type;	/* 0xc5b5 engineType (9=COPY0/GRCE0, fallback 10) */

@@ -65,11 +65,11 @@ module_param_named(gsp_phys_verb_full_mirror, gsp_phys_verb_full_mirror,
 MODULE_PARM_DESC(gsp_phys_verb_full_mirror,
 	"M1: mirror every populated 2 MiB window of the guest VAS (0 = legacy incremental-only window set, 1 = full-PDB mirror [default])");
 
-static uint gsp_phys_verbatim_max_lanes = 4u;
+static uint gsp_phys_verbatim_max_lanes = 8u;
 module_param_named(gsp_phys_verbatim_max_lanes, gsp_phys_verbatim_max_lanes,
 		   uint, 0644);
 MODULE_PARM_DESC(gsp_phys_verbatim_max_lanes,
-	"M0.1: maximum concurrent host USER verbatim GR0 lanes (default 4, clamped 1..4)");
+	"M0.1: maximum concurrent host USER verbatim GR0 lanes (default 8, clamped 1..8)");
 
 static uint gsp_phys_verbatim_debug;
 module_param_named(gsp_phys_verbatim_debug, gsp_phys_verbatim_debug,
@@ -183,13 +183,13 @@ MODULE_PARM_DESC(gsp_phys_verb_mirror_debounce_ms,
 
 #define GSP_VERBATIM_WIN_HASH_BITS	7	/* 128 buckets */
 #define GSP_VERBATIM_WIN_MAX		512u	/* up to 1 GiB mapped VA/VAS */
-#define GSP_VERBATIM_FULL_MIRROR_WIN_MAX 256u	/* M1 full-PDB mirror cap */
+#define GSP_VERBATIM_FULL_MIRROR_WIN_MAX 512u	/* M1 full-PDB mirror cap */
 #define GSP_VERBATIM_PDB_MAX_ENTRIES	256u	/* bounded guest PDB walk */
 #define GSP_VERBATIM_MAX_VAS		32u	/* tracked guest VAS records */
-#define GSP_VERBATIM_MAX_GR_LANES	4u	/* GR0 hardware slots 0..3 */
-#define GSP_VERBATIM_MAX_CE_LANES	4u	/* async CE hardware slots 0..3 */
+#define GSP_VERBATIM_MAX_GR_LANES	8u	/* GR0 hardware slots 0..7 */
+#define GSP_VERBATIM_MAX_CE_LANES	16u	/* async CE hardware slots 0..15 */
 #define GSP_VERBATIM_MAX_LANES		(GSP_VERBATIM_MAX_GR_LANES + GSP_VERBATIM_MAX_CE_LANES)
-#define GSP_VERBATIM_MAX_CANDS		32u	/* tracked pre-promotion channels */
+#define GSP_VERBATIM_MAX_CANDS		64u	/* tracked pre-promotion channels */
 #define GSP_VERBATIM_RING_ENT		4096u	/* 8-page (32 KiB) host ring */
 #define GSP_VERBATIM_BATCH_MAX		4094u	/* leaves 1 tail + 1 full slot */
 #define GSP_VERBATIM_USERD_RELATCH_MS	3000u	/* bounded no-advance re-latch */
@@ -2016,8 +2016,9 @@ static bool verbatim_promote_gr_cand_locked(struct gsp_verbatim_cand *cand,
 	lane->process_id = cand->process_id;
 	lane->guest_cid = cand->guest_cid;
 	lane->ch_class = cand->ch_class;
-	/* Always enable standard GL runlist-0 classes alongside 0xc597. */
+	/* Always enable standard GL/Vulkan runlist-0 classes alongside 0xc597/0xc5c0. */
 	lane->child_mask = cand->child_mask | GSP_PHYS_HW_CHILD_GR3D |
+			   GSP_PHYS_HW_CHILD_COMPUTE |
 			   GSP_PHYS_HW_CHILD_2D | GSP_PHYS_HW_CHILD_I2M |
 			   GSP_PHYS_HW_CHILD_CE;
 	lane->ce_engine_type = cand->ce_engine_type ? cand->ce_engine_type : 9u;
@@ -2117,7 +2118,6 @@ void gsp_phys_verbatim_on_chan_alloc(const struct sema_channel_desc *desc)
 	is_gr_cand = (desc->raw_engine_type == 1u) &&
 		     (mode != 1u || (desc->h_tsg && desc->h_ctxshare));
 	is_ce_cand = (ce_mode != 0u) &&
-		     !desc->h_tsg && !desc->h_ctxshare &&
 		     desc->h_vaspace != 0u &&
 		     desc->raw_engine_type >= 9u &&
 		     desc->raw_engine_type <= 13u;
@@ -2277,11 +2277,15 @@ bool gsp_phys_verbatim_on_child_alloc(struct nv_vgpu_device *vgpu,
 	}
 
 	/*
-	 * Belt-and-suspenders: TURING_COMPUTE_A (0xc5c0) allocated on an
-	 * unpromoted GR0 candidate marks a compute channel rather than a GL 3D
-	 * channel awaiting 0xc597. Release the candidate exemption and clear
-	 * ch->verbatim_gl so the channel returns to V7 cleanly (L1 -> L6,
-	 * then L1 -> L5).
+	 * TURING_COMPUTE_A (0xc5c0) allocated on an unpromoted GR0 candidate:
+	 * - If the candidate's VAS already owns a promoted verbatim GR0 lane,
+	 *   this is a Vulkan/GL compute queue sharing the client's verbatim
+	 *   VAS (e.g. 0xbeed0104 alongside 0xbeef0100/0xbeed0100): promote it
+	 *   onto a verbatim GR0 lane so cross-queue semaphores execute on the
+	 *   physical GPU instead of deadlocking waiting for V7.
+	 * - Otherwise it marks a standalone CUDA/compute channel: release the
+	 *   candidate exemption and clear ch->verbatim_gl so it returns to V7
+	 *   cleanly (L1 -> L6, then L1 -> L5).
 	 */
 	if (class_id == GSP_VERBATIM_CLASS_COMPUTE) {
 		static u32 compute_release_log;
@@ -2290,6 +2294,14 @@ bool gsp_phys_verbatim_on_child_alloc(struct nv_vgpu_device *vgpu,
 		u32 pid = cand->process_id;
 		u64 gp_va = cand->gpfifo_va;
 		u32 gp_ent = cand->gpfifo_entries;
+
+		if (h_vas &&
+		    verbatim_vas_has_gr_lane_locked(vgpu, h_client, h_vas)) {
+			promoted = verbatim_promote_gr_cand_locked(
+				cand, h_object,
+				"compute child on verbatim VAS; lazy HW build queued");
+			goto out_unlock;
+		}
 
 		verbatim_cand_exempt_clear(cand_idx);
 		memset(cand, 0, sizeof(*cand));
@@ -4917,6 +4929,7 @@ bool gsp_phys_verbatim_tick_all(struct nv_vgpu_device *vgpu)
 	u32 rest_chans[GSP_VERBATIM_MAX_LANES];
 	u32 i, n_prio = 0, n_rest = 0;
 	bool any = false;
+	bool stalled_inflight = false;
 
 	if (!vgpu || !atomic_read(&verbatim_active_lanes))
 		return false;
@@ -4925,19 +4938,29 @@ bool gsp_phys_verbatim_tick_all(struct nv_vgpu_device *vgpu)
 	 * Pass 1 prioritizes inflight, burst-active, and USERD-latched lanes
 	 * so an unlatched channel can never delay completion detection of an
 	 * inflight GR batch inside the 5 ms fast-poll loop. Pass 2 ticks
-	 * remaining unlatched READY lanes only while no lane is inflight.
+	 * remaining PROMOTED or unlatched READY lanes while no lane is
+	 * inflight, OR once an inflight lane has waited >= 20 ms (breaking
+	 * cross-queue Vulkan semaphore waits on a newly-promoted/unlatched
+	 * sibling compute or transfer lane without slowing normal <10 ms
+	 * GL frames).
 	 */
 	mutex_lock(&verbatim_lock);
 	for (i = 0; i < GSP_VERBATIM_MAX_LANES; i++) {
 		const struct gsp_verbatim_lane *l = &verbatim_lanes[i];
 
-		if (l->state != VERBATIM_LANE_READY || l->vgpu != vgpu ||
-		    !l->h_channel)
+		if ((l->state != VERBATIM_LANE_READY &&
+		     l->state != VERBATIM_LANE_PROMOTED) ||
+		    l->vgpu != vgpu || !l->h_channel)
 			continue;
-		if (l->inflight || l->burst_active || l->guest_userd_latched) {
+		if (l->state == VERBATIM_LANE_READY &&
+		    (l->inflight || l->burst_active || l->guest_userd_latched)) {
 			prio_clients[n_prio] = l->h_client;
 			prio_chans[n_prio] = l->h_channel;
 			n_prio++;
+			if (l->inflight &&
+			    time_after(jiffies,
+				       l->inflight_since + msecs_to_jiffies(20)))
+				stalled_inflight = true;
 		} else {
 			rest_clients[n_rest] = l->h_client;
 			rest_chans[n_rest] = l->h_channel;
@@ -4952,9 +4975,11 @@ bool gsp_phys_verbatim_tick_all(struct nv_vgpu_device *vgpu)
 			any = true;
 	}
 
-	if (n_rest && !gsp_phys_verbatim_has_inflight(vgpu)) {
+	if (n_rest && (!gsp_phys_verbatim_has_inflight(vgpu) ||
+		       stalled_inflight)) {
 		for (i = 0; i < n_rest; i++) {
-			if (gsp_phys_verbatim_has_inflight(vgpu))
+			if (!stalled_inflight &&
+			    gsp_phys_verbatim_has_inflight(vgpu))
 				break;
 			if (gsp_phys_verbatim_tick(vgpu, rest_clients[i],
 						   rest_chans[i]))
