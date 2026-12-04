@@ -65,11 +65,11 @@ module_param_named(gsp_phys_verb_full_mirror, gsp_phys_verb_full_mirror,
 MODULE_PARM_DESC(gsp_phys_verb_full_mirror,
 	"M1: mirror every populated 2 MiB window of the guest VAS (0 = legacy incremental-only window set, 1 = full-PDB mirror [default])");
 
-static uint gsp_phys_verbatim_max_lanes = 8u;
+static uint gsp_phys_verbatim_max_lanes = 16u;
 module_param_named(gsp_phys_verbatim_max_lanes, gsp_phys_verbatim_max_lanes,
 		   uint, 0644);
 MODULE_PARM_DESC(gsp_phys_verbatim_max_lanes,
-	"M0.1: maximum concurrent host USER verbatim GR0 lanes (default 8, clamped 1..8)");
+	"M0.1: maximum concurrent host USER verbatim GR0 lanes (default 16, clamped 1..16)");
 
 static uint gsp_phys_verbatim_debug;
 module_param_named(gsp_phys_verbatim_debug, gsp_phys_verbatim_debug,
@@ -181,12 +181,12 @@ MODULE_PARM_DESC(gsp_phys_verb_mirror_debounce_ms,
  * Constants & Data Structures
  * ============================================================ */
 
-#define GSP_VERBATIM_WIN_HASH_BITS	7	/* 128 buckets */
-#define GSP_VERBATIM_WIN_MAX		512u	/* up to 1 GiB mapped VA/VAS */
-#define GSP_VERBATIM_FULL_MIRROR_WIN_MAX 512u	/* M1 full-PDB mirror cap */
+#define GSP_VERBATIM_WIN_HASH_BITS	9	/* 512 buckets */
+#define GSP_VERBATIM_WIN_MAX		2048u	/* up to 4 GiB mapped VA/VAS */
+#define GSP_VERBATIM_FULL_MIRROR_WIN_MAX 2048u	/* M1 full-PDB mirror cap */
 #define GSP_VERBATIM_PDB_MAX_ENTRIES	256u	/* bounded guest PDB walk */
 #define GSP_VERBATIM_MAX_VAS		32u	/* tracked guest VAS records */
-#define GSP_VERBATIM_MAX_GR_LANES	8u	/* GR0 hardware slots 0..7 */
+#define GSP_VERBATIM_MAX_GR_LANES	16u	/* GR0 hardware slots 0..15 */
 #define GSP_VERBATIM_MAX_CE_LANES	16u	/* async CE hardware slots 0..15 */
 #define GSP_VERBATIM_MAX_LANES		(GSP_VERBATIM_MAX_GR_LANES + GSP_VERBATIM_MAX_CE_LANES)
 #define GSP_VERBATIM_MAX_CANDS		64u	/* tracked pre-promotion channels */
@@ -271,6 +271,8 @@ struct gsp_verbatim_vas {
 	/* Heavy host mirror state — protected by mirror_lock */
 	struct mutex mirror_lock;
 	u32 lane_refs;
+	atomic_t inflight_lanes;
+	bool unmap_deferred;
 	struct gsp_phys_hw_vas hw_vas;
 	struct gsp_verbatim_sync_scratch *scratch;
 	DECLARE_HASHTABLE(win_ht, GSP_VERBATIM_WIN_HASH_BITS);
@@ -1146,6 +1148,27 @@ static u32 verbatim_sanitize_kind(u32 kind)
  *   + DMA_INVALIDATE_TLB (0x80180c).
  * Phase 3 (strictly AFTER 0x80180c returns): put_page() on deferred unpins.
  */
+static inline void verbatim_lane_set_inflight(struct gsp_verbatim_lane *lane,
+					      bool v)
+{
+	if (lane->inflight == v)
+		return;
+	WRITE_ONCE(lane->inflight, v);
+	if (lane->vas) {
+		if (v) {
+			atomic_inc(&lane->vas->inflight_lanes);
+		} else if (atomic_dec_and_test(&lane->vas->inflight_lanes) &&
+			   READ_ONCE(lane->vas->unmap_deferred)) {
+			/*
+			 * Last in-flight lane on this VAS just retired while
+			 * unmaps were deferred; force the next sync pass to
+			 * reclaim vanished/cleared PTEs promptly.
+			 */
+			lane->vas->last_sync_ns = 0;
+		}
+	}
+}
+
 static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 					     bool force_tlb_inval)
 {
@@ -1153,6 +1176,8 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 	struct gsp_verbatim_unpin_vec unpins = { };
 	u32 n_new_ops = 0;
 	bool need_tlb_inval = force_tlb_inval;
+	bool defer_unmap = (atomic_read(&vas->inflight_lanes) > 0);
+	bool read_incomplete = false;
 	u64 pte_low = (READ_ONCE(gsp_phys_verbatim_pte_mode) == 2u) ?
 		      0x5ULL : 0xdULL;
 	u32 root_entries, root_ap, i3;
@@ -1208,8 +1233,10 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 			continue;
 		pd2_pa = verbatim_entry_addr(e3, ap2 == (int)GSP_VERBATIM_AP_FB);
 		if (!pd2_pa || gsp_sema_service_guest_read(vas->vgpu, pd2_pa,
-				(u32)ap2, sc->pd2, sizeof(sc->pd2)))
+				(u32)ap2, sc->pd2, sizeof(sc->pd2))) {
+			read_incomplete = true;
 			continue;
+		}
 
 		for (i2 = 0; i2 < 512u; i2++) {
 			u64 e2 = sc->pd2[i2];
@@ -1226,8 +1253,10 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 					ap1 == (int)GSP_VERBATIM_AP_FB);
 			if (!pd1_pa || gsp_sema_service_guest_read(vas->vgpu,
 					pd1_pa, (u32)ap1, sc->pd1,
-					sizeof(sc->pd1)))
+					sizeof(sc->pd1))) {
+				read_incomplete = true;
 				continue;
+			}
 
 			for (i1 = 0; i1 < 512u; i1++) {
 				u64 e1 = sc->pd1[i1];
@@ -1244,8 +1273,10 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 						ap0 == (int)GSP_VERBATIM_AP_FB);
 				if (!pd0_pa || gsp_sema_service_guest_read(
 						vas->vgpu, pd0_pa, (u32)ap0,
-						sc->pd0, sizeof(sc->pd0)))
+						sc->pd0, sizeof(sc->pd0))) {
+					read_incomplete = true;
 					continue;
+				}
 
 				for (i0 = 0; i0 < 256u; i0++) {
 					u32 pde_index = ((u32)i3 << 26) |
@@ -1288,6 +1319,10 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 								if (sc->pt4k[s] & 1ULL) {
 									sc->eff_pte[s] = sc->pt4k[s];
 									any_valid = true;
+								} else if (sc->pt4k[s] & 0x8ULL) {
+									/* Turing GMMU v2 sparse PTE (VALID=0, VOL=1). */
+									sc->eff_pte[s] = 0x8ULL;
+									any_valid = true;
 								}
 							}
 						}
@@ -1299,6 +1334,14 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 							if (!sc->eff_pte[s]) {
 								sc->eff_pte[s] =
 									verbatim_synth_4k_pte(big, s);
+								any_valid = true;
+							}
+						}
+					} else if ((big & 0xfULL) == 0x8ULL) {
+						/* 2 MiB sparse PDE (VALID=0, AP=INVALID, VOL=1). */
+						for (s = 0; s < 512u; s++) {
+							if (!sc->eff_pte[s]) {
+								sc->eff_pte[s] = 0x8ULL;
 								any_valid = true;
 							}
 						}
@@ -1321,14 +1364,23 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 								for (k = 0; k < 32u; k++) {
 									u64 bp = sc->pt64k[k];
 
-									if (!(bp & 1ULL))
-										continue;
-									for (j = 0; j < 16u; j++) {
-										s = k * 16u + j;
-										if (!sc->eff_pte[s]) {
-											sc->eff_pte[s] =
-												verbatim_synth_4k_pte(bp, j);
-											any_valid = true;
+									if (bp & 1ULL) {
+										for (j = 0; j < 16u; j++) {
+											s = k * 16u + j;
+											if (!sc->eff_pte[s]) {
+												sc->eff_pte[s] =
+													verbatim_synth_4k_pte(bp, j);
+												any_valid = true;
+											}
+										}
+									} else if (bp & 0x8ULL) {
+										/* Turing GMMU v2 64 KiB sparse PTE (VALID=0, VOL=1). */
+										for (j = 0; j < 16u; j++) {
+											s = k * 16u + j;
+											if (!sc->eff_pte[s]) {
+												sc->eff_pte[s] = 0x8ULL;
+												any_valid = true;
+											}
 										}
 									}
 								}
@@ -1380,24 +1432,57 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 						if (e == w->guest_pte[s])
 							continue;
 
-						if (w->pinned[s]) {
-							if (w->installed && w->pt.va) {
-								((__le64 *)w->pt.va)[s] = 0;
-								dma_wmb();
-							}
-							verbatim_unpin_push(vas,
-								&unpins,
-								w->pinned[s],
-								w->pinned_pa[s],
-								w->pinned_ap[s]);
-							w->pinned[s] = NULL;
-							w->pinned_pa[s] = 0;
-							w->pinned_ap[s] = 0;
-						}
-
 						if (!e) {
+							/*
+							 * Never shoot down a live host PTE while
+							 * a sibling GR/CE lane on this VAS is
+							 * still executing on the physical GPU:
+							 * keep the old mapping pinned until all
+							 * lanes on this VAS retire.
+							 */
+							if (defer_unmap && w->pinned[s]) {
+								WRITE_ONCE(vas->unmap_deferred, true);
+								continue;
+							}
+							if (w->pinned[s]) {
+								verbatim_unpin_push(vas,
+									&unpins,
+									w->pinned[s],
+									w->pinned_pa[s],
+									w->pinned_ap[s]);
+								w->pinned[s] = NULL;
+								w->pinned_pa[s] = 0;
+								w->pinned_ap[s] = 0;
+							}
 							w->guest_pte[s] = 0;
 							w->host_pte[s] = 0;
+							win_dirty = true;
+							continue;
+						}
+
+						if (!(e & 1ULL) && (e & 0x8ULL)) {
+							/*
+							 * Turing GMMU v2 sparse PTE (VALID=0, VOL=1):
+							 * reads return 0, writes drop silently with
+							 * no MMU fault. Used by Vulkan sparse/null
+							 * descriptors (e.g. DXVK/Half-Life 2).
+							 */
+							if (defer_unmap && w->pinned[s]) {
+								WRITE_ONCE(vas->unmap_deferred, true);
+								continue;
+							}
+							if (w->pinned[s]) {
+								verbatim_unpin_push(vas,
+									&unpins,
+									w->pinned[s],
+									w->pinned_pa[s],
+									w->pinned_ap[s]);
+								w->pinned[s] = NULL;
+								w->pinned_pa[s] = 0;
+								w->pinned_ap[s] = 0;
+							}
+							w->guest_pte[s] = e;
+							w->host_pte[s] = cpu_to_le64(0x8ULL);
 							win_dirty = true;
 							continue;
 						}
@@ -1406,6 +1491,20 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 						if (gap == 1u) {
 							pr_warn_once("vgsp-verbatim: skipping PEER guest PTE at pde=%u slot=%u\n",
 								     pde_index, s);
+							if (defer_unmap && w->pinned[s]) {
+								WRITE_ONCE(vas->unmap_deferred, true);
+								continue;
+							}
+							if (w->pinned[s]) {
+								verbatim_unpin_push(vas,
+									&unpins,
+									w->pinned[s],
+									w->pinned_pa[s],
+									w->pinned_ap[s]);
+								w->pinned[s] = NULL;
+								w->pinned_pa[s] = 0;
+								w->pinned_ap[s] = 0;
+							}
 							w->guest_pte[s] = e;
 							w->host_pte[s] = 0;
 							win_dirty = true;
@@ -1429,10 +1528,46 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 						}
 						if (prc || !pg) {
 							pin_errs++;
+							pr_warn_ratelimited("vgsp-verbatim: pin_err hc=0x%x va=0x%llx gap=%u g_pa=0x%llx e=0x%016llx prc=%d\n",
+									    vas->h_client,
+									    ((u64)pde_index << 21) + ((u64)s << 12),
+									    gap, g_pa, e, prc);
+							if (defer_unmap && w->pinned[s]) {
+								WRITE_ONCE(vas->unmap_deferred, true);
+								continue;
+							}
+							if (w->pinned[s]) {
+								verbatim_unpin_push(vas,
+									&unpins,
+									w->pinned[s],
+									w->pinned_pa[s],
+									w->pinned_ap[s]);
+								w->pinned[s] = NULL;
+								w->pinned_pa[s] = 0;
+								w->pinned_ap[s] = 0;
+							}
 							w->guest_pte[s] = 0;
 							w->host_pte[s] = 0;
 							win_dirty = true;
 							continue;
+						}
+
+						/*
+						 * Pin succeeded: defer-unpin the old page
+						 * strictly after Phase-2 TLB invalidate, and
+						 * publish the replacement host PTE cleanly
+						 * without ever writing a transient 0 into
+						 * the live hardware PT.
+						 */
+						if (w->pinned[s]) {
+							verbatim_unpin_push(vas,
+								&unpins,
+								w->pinned[s],
+								w->pinned_pa[s],
+								w->pinned_ap[s]);
+							w->pinned[s] = NULL;
+							w->pinned_pa[s] = 0;
+							w->pinned_ap[s] = 0;
 						}
 
 						kind = verbatim_sanitize_kind(
@@ -1489,11 +1624,19 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 		}
 	}
 
-	/* Handle vanished 2 MiB windows (entire guest subtree unmapped). */
-	{
+	/*
+	 * Handle vanished 2 MiB windows (entire guest subtree unmapped),
+	 * ONLY when no lane on this VAS is in-flight and no guest-table read
+	 * failed transiently during this pass.
+	 */
+	if (defer_unmap || read_incomplete) {
+		if (read_incomplete || win_seen < vas->nwins)
+			WRITE_ONCE(vas->unmap_deferred, true);
+	} else {
 		struct gsp_verbatim_win *w;
 		u32 bkt, s;
 
+		WRITE_ONCE(vas->unmap_deferred, false);
 		hash_for_each(vas->win_ht, bkt, w, node) {
 			bool had_any = false;
 
@@ -1752,7 +1895,7 @@ static void verbatim_lane_teardown_locked(struct gsp_verbatim_lane *lane)
 	if (lane->state == VERBATIM_LANE_FREE)
 		return;
 
-	WRITE_ONCE(lane->inflight, false);
+	verbatim_lane_set_inflight(lane, false);
 	WRITE_ONCE(lane->burst_active, false);
 	lane->ce_cov_pending = false;
 
@@ -3824,7 +3967,7 @@ static int verbatim_lane_ensure_hw_locked(struct gsp_verbatim_lane *lane)
 	lane->host_get_cached = 0;
 	lane->tail_seq = 0;
 	WRITE_ONCE(lane->burst_active, false);
-	WRITE_ONCE(lane->inflight, false);
+	verbatim_lane_set_inflight(lane, false);
 	lane->pb_run_left = 0;
 	lane->pb_run_unknown = false;
 	WRITE_ONCE(lane->tail_deferred, false);
@@ -4090,7 +4233,7 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 			u64 now_ns = ktime_get_ns();
 
 			lane->guest_get = gget;
-			WRITE_ONCE(lane->inflight, false);
+			verbatim_lane_set_inflight(lane, false);
 			WRITE_ONCE(lane->last_activity_ns, now_ns);
 			if (lane->guest_userd_latched) {
 				gsp_sema_service_guest_write(vgpu,
@@ -4307,7 +4450,7 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 					}
 				}
 				WRITE_ONCE(lane->state, VERBATIM_LANE_FAULTED);
-				WRITE_ONCE(lane->inflight, false);
+				verbatim_lane_set_inflight(lane, false);
 				WRITE_ONCE(lane->burst_active, false);
 				lane->ring_frontier_active = false;
 				lane->ce_cov_pending = false;
@@ -4440,7 +4583,7 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 				       lane->burst_target_put, tmo_ms);
 				WRITE_ONCE(lane->state, VERBATIM_LANE_FAULTED);
 				WRITE_ONCE(lane->burst_active, false);
-				WRITE_ONCE(lane->inflight, false);
+				verbatim_lane_set_inflight(lane, false);
 				WRITE_ONCE(lane->tail_deferred, false);
 				lane->ring_frontier_active = false;
 				lane->ce_cov_pending = false;
@@ -4832,7 +4975,7 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 		WRITE_ONCE(lane->last_activity_ns, perf_last_ns);
 		if (append_tail) {
 			WRITE_ONCE(lane->burst_active, false);
-			WRITE_ONCE(lane->inflight, true);
+			verbatim_lane_set_inflight(lane, true);
 			lane->inflight_seq = seq;
 			lane->inflight_guest_end = chunk_end;
 			lane->inflight_since = jiffies;

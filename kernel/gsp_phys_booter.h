@@ -894,7 +894,7 @@ struct gsp_phys_hw_vas {
 #define GSP_PHYS_HW_CHILD_COMPUTE	BIT(4)	/* 0xc5c0 */
 
 struct gsp_phys_hw_lane_cfg {
-	u32 lane_slot;		/* 0..7 -> [0x100000000 + slot*48MiB, +48MiB) */
+	u32 lane_slot;		/* 0..15 -> [0x100000000 + slot*16MiB, +16MiB) */
 	u32 h_vas;		/* parent host FERMI_VASPACE_A handle */
 	u32 child_mask;		/* GSP_PHYS_HW_CHILD_* bitmask */
 	u32 ce_engine_type;	/* 0xc5b5 engineType (9=COPY0/GRCE0, fallback 10) */

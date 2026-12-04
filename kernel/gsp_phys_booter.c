@@ -62085,8 +62085,17 @@ static_assert(offsetof(struct gsp_phys_packed_registry_table, num_entries) == 4,
 #define GSP_PHYS_HW_VAS_SIZE_128T		0x800000000000ULL
 #define GSP_PHYS_HW_VA_RESERVED_BASE		0x100000000ULL
 #define GSP_PHYS_HW_VA_RESERVED_END		0x120000000ULL
-#define GSP_PHYS_HW_VA_SLOT_STRIDE		0x03000000ULL	/* 48 MiB */
-#define GSP_PHYS_HW_LANE_SLOT_MAX		8u
+/*
+ * Compact per-GR0-lane VA layout: ctlpt occupies [va_base, +2 MiB) and the
+ * GR context buffers (which span 11.2 MiB from VA_GR_CTX to RTV_CB_GLOBAL)
+ * are shifted down by 32 MiB to start at va_base + 2 MiB, fitting the whole
+ * lane inside a 16 MiB stride. That doubles concurrent GR0 lanes from 8 to 16
+ * within [4 GiB, 4.25 GiB) without colliding with CE [4.375 GiB, 4.5 GiB) or
+ * guest RM/CUDA VAs at >= 4.5 GiB (needed by multi-queue DXVK/Vulkan games).
+ */
+#define GSP_PHYS_HW_VA_CTX_SHIFT		(GSP_PHYS_RMCALL_VA_GR_CTX - 0x00200000ULL)
+#define GSP_PHYS_HW_VA_SLOT_STRIDE		0x01000000ULL	/* 16 MiB */
+#define GSP_PHYS_HW_LANE_SLOT_MAX		16u
 #define GSP_PHYS_HW_CE_SLOT_MAX			16u
 #define GSP_PHYS_HW_VA_CE_BASE			0x118000000ULL
 #define GSP_PHYS_HW_VA_CE_SLOT_STRIDE		0x00400000ULL	/* 4 MiB */
@@ -62146,7 +62155,8 @@ static_assert(GSP_PHYS_HW_HANDLE_VAS_BASE +
 	      GSP_PHYS_HW_VAS_SLOT_MAX * GSP_PHYS_HW_HANDLE_VAS_STRIDE <
 	      0xcaf80000u,
 	      "verbatim host RM handles must stay below 0xcaf80000");
-static_assert(GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL +
+static_assert((GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL -
+	       GSP_PHYS_HW_VA_CTX_SHIFT) +
 	      GSP_PHYS_RMCALL_GR_RTV_CB_GLOBAL_MAX <=
 	      GSP_PHYS_HW_VA_SLOT_STRIDE,
 	      "verbatim host GR0 ctx layout must fit inside one lane VA slice");
@@ -62521,6 +62531,12 @@ static void gsp_phys_hw_lane_ctx_map(struct gsp_phys_hw_lane *hw,
 	}
 }
 
+static inline u64 gsp_phys_hw_lane_ctx_va(const struct gsp_phys_hw_lane *hw,
+					  u64 ctx_off)
+{
+	return hw->va_base + (ctx_off - GSP_PHYS_HW_VA_CTX_SHIFT);
+}
+
 static void gsp_phys_hw_lane_fill_ptes(struct gsp_phys_hw_lane *hw)
 {
 	u8 *ctl = hw->c[GSP_PHYS_HW_C_CTLPT].va;
@@ -62539,32 +62555,32 @@ static void gsp_phys_hw_lane_fill_ptes(struct gsp_phys_hw_lane *hw)
 			   ctl + ((hw->va_sem >> 12) & 0x1ffu) * 8);
 
 	if (hw->ctxpt_pages) {
-		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GR_CTX,
+		gsp_phys_hw_lane_ctx_map(hw, gsp_phys_hw_lane_ctx_va(hw, GSP_PHYS_RMCALL_VA_GR_CTX),
 					 hw->main_pa, hw->main_size);
-		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GOLDEN9_PM,
+		gsp_phys_hw_lane_ctx_map(hw, gsp_phys_hw_lane_ctx_va(hw, GSP_PHYS_RMCALL_VA_GOLDEN9_PM),
 					 hw->pm_pa, hw->pm_size);
-		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GR_PATCH,
+		gsp_phys_hw_lane_ctx_map(hw, gsp_phys_hw_lane_ctx_va(hw, GSP_PHYS_RMCALL_VA_GR_PATCH),
 					 hw->patch_pa, hw->patch_size);
-		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GOLDEN9_FECS,
+		gsp_phys_hw_lane_ctx_map(hw, gsp_phys_hw_lane_ctx_va(hw, GSP_PHYS_RMCALL_VA_GOLDEN9_FECS),
 					 boot_stage.rmcall_fecs_pa,
 					 boot_stage.rmcall_fecs_size);
 		/* PRIV written after PM so final VA layout matches V7/S0. */
-		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GOLDEN9_PRIV,
+		gsp_phys_hw_lane_ctx_map(hw, gsp_phys_hw_lane_ctx_va(hw, GSP_PHYS_RMCALL_VA_GOLDEN9_PRIV),
 					 boot_stage.rmcall_priv_pa,
 					 boot_stage.rmcall_priv_size);
-		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GOLDEN9_UNR,
+		gsp_phys_hw_lane_ctx_map(hw, gsp_phys_hw_lane_ctx_va(hw, GSP_PHYS_RMCALL_VA_GOLDEN9_UNR),
 					 boot_stage.rmcall_unrestricted_pa,
 					 boot_stage.rmcall_unr_size);
-		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GOLDEN9_BUNDLE_CB,
+		gsp_phys_hw_lane_ctx_map(hw, gsp_phys_hw_lane_ctx_va(hw, GSP_PHYS_RMCALL_VA_GOLDEN9_BUNDLE_CB),
 					 boot_stage.rmcall_bundle_pa,
 					 boot_stage.rmcall_bundle_size);
-		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GOLDEN9_PAGEPOOL,
+		gsp_phys_hw_lane_ctx_map(hw, gsp_phys_hw_lane_ctx_va(hw, GSP_PHYS_RMCALL_VA_GOLDEN9_PAGEPOOL),
 					 boot_stage.rmcall_pagepool_pa,
 					 boot_stage.rmcall_pagepool_size);
-		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GOLDEN9_ATTRIBUTE_CB,
+		gsp_phys_hw_lane_ctx_map(hw, gsp_phys_hw_lane_ctx_va(hw, GSP_PHYS_RMCALL_VA_GOLDEN9_ATTRIBUTE_CB),
 					 boot_stage.rmcall_attr_pa,
 					 boot_stage.rmcall_attr_size);
-		gsp_phys_hw_lane_ctx_map(hw, hw->va_base + GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL,
+		gsp_phys_hw_lane_ctx_map(hw, gsp_phys_hw_lane_ctx_va(hw, GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL),
 					 boot_stage.rmcall_rtv_pa,
 					 boot_stage.rmcall_rtv_size);
 	}
@@ -62774,8 +62790,8 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	out->va_pb_tail = out->va_base + 0x8000ULL;
 	out->va_sem = out->va_base + 0x10000ULL;
 
-	first_va = out->va_base + GSP_PHYS_RMCALL_VA_GR_CTX;
-	last_va = out->va_base + GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL +
+	first_va = gsp_phys_hw_lane_ctx_va(out, GSP_PHYS_RMCALL_VA_GR_CTX);
+	last_va = gsp_phys_hw_lane_ctx_va(out, GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL) +
 		  boot_stage.rmcall_rtv_size - 1;
 	out->ctx_first_win = (u32)(first_va >> 21);
 	out->ctxpt_pages = (u32)(last_va >> 21) - out->ctx_first_win + 1;
@@ -63049,7 +63065,7 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 
 			for (k = 0; k < ARRAY_SIZE(e); k++)
 				gsp_phys_rmcall_promote_entry_fill(p, k, e[k].id,
-					0, out->va_base + e[k].va, 0, 0, 0, 0);
+					0, gsp_phys_hw_lane_ctx_va(out, e[k].va), 0, 0, 0, 0);
 			ret = gsp_phys_hw_lane_promote_locked(bar0, out, p,
 					ARRAY_SIZE(e),
 					"verbatim PROMOTE_CTX R1");
@@ -63057,7 +63073,7 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 			gsp_phys_rmcall_promote_entry_fill(p, 0,
 				GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_MAIN,
 				out->main_pa,
-				out->va_base + GSP_PHYS_RMCALL_VA_GR_CTX,
+				gsp_phys_hw_lane_ctx_va(out, GSP_PHYS_RMCALL_VA_GR_CTX),
 				out->main_size,
 				GSP_PHYS_RMCALL_GR_CTX_PHYS_ATTR_FB, 1, 0);
 			ret = gsp_phys_hw_lane_promote_locked(bar0, out, p, 1,
