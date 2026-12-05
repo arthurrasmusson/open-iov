@@ -23195,6 +23195,14 @@ static void svc_gr_init_sem_author(struct nv_vgpu_device *vgpu)
 
 		if (!c->valid || c->vgpu != vgpu || c->engine_type)
 			continue;
+		/*
+		 * Never spoof init semaphores (0x20400fff0..ff80) on channels
+		 * owned by verbatim hardware replay: authoring 1 before the
+		 * channel's real init push completes lets libcuda kick slot k
+		 * into an unmapped pushbuffer VA (FAULT_PDE on 0x200c00000).
+		 */
+		if (gsp_phys_verbatim_chan_exempt(vgpu, c->h_client, c->h_object))
+			continue;
 		if (c->gpfifo_va < SVC_CEPOOL_VA_LO ||
 		    c->gpfifo_va >= SVC_CEPOOL_VA_HI)
 			continue;
