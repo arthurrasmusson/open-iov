@@ -40,7 +40,7 @@ for f in "$HERE"/run.sh "$HERE"/lib.sh "$HERE"/expectations.env \
          "$REPO"/tools/guest-diag/final-video-record.sh \
          "$REPO"/scripts/vgpu_vm.py; do
     [ -f "$f" ] || continue
-    case "$f" in *.py) python3 -m py_compile "$f" 2>/dev/null || bad=$((bad + 1)) ;;
+    case "$f" in *.py) python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$f" 2>/dev/null || bad=$((bad + 1)) ;;
                   *) bash -n "$f" 2>/dev/null || bad=$((bad + 1)) ;; esac
 done
 [ "$bad" -eq 0 ] && t_ok "suite and live-harness scripts parse" || \
@@ -51,7 +51,7 @@ bad=0
 for f in "$REPO"/scripts/vgpu_vm.py "$REPO"/tools/guest-diag/qga_fetch.py \
          "$REPO"/tools/guest-diag/scrub_pin_qmp.py; do
     [ -f "$f" ] || continue
-    python3 -m py_compile "$f" 2>/dev/null || bad=$((bad + 1))
+    python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$f" 2>/dev/null || bad=$((bad + 1))
 done
 [ "$bad" -eq 0 ] && t_ok "host python harness compiles" || \
     t_not_ok "host python harness compiles" "$bad file(s) failed"
@@ -71,6 +71,28 @@ for k in PERF_GSP_ARM_MS_MAX PERF_CUDA_MAIL_MS_MAX PERF_GL_FRAME_MS_MAX; do
     case "$v" in ''|*[!0-9]*) t_not_ok "perf threshold $k is numeric" "got '$v'" ;;
                   *) t_ok "perf threshold $k is numeric ($v)" ;; esac
 done
+
+# Kernel GDDR6 / GR0 slot / UVM / NV902D invariants (regression guards).
+grep -q 'GSP_PHYS_HW_LANE_SLOT_MAX.*28u' "$REPO/kernel/gsp_phys_booter.c" && \
+    grep -q 'GSP_VERBATIM_HW_GR_MAX.*28u' "$REPO/kernel/gsp_phys_verbatim.c" && \
+    t_ok "GR0 HW slot limit synchronized at 28 across booter and verbatim" || \
+    t_not_ok "GR0 HW slot limit synchronized at 28 across booter and verbatim" "mismatch"
+
+grep -q 'out_params\[3\] = 1;' "$REPO/kernel/gsp_rm_emulation.c" && \
+    t_ok "MEMSYS_GET_STATIC_CONFIG advertises bDisableCompbitBacking=1" || \
+    t_not_ok "MEMSYS_GET_STATIC_CONFIG advertises bDisableCompbitBacking=1" "missing"
+
+grep -q 'if (!is_pool && gsp_phys_verbatim_page_owned(' "$REPO/kernel/gsp_sema_service.c" && \
+    t_ok "UVM pool semaphores exempt from verbatim page-ownership suppression" || \
+    t_not_ok "UVM pool semaphores exempt from verbatim page-ownership suppression" "missing"
+
+grep -q 'NV902D-ZETA-GUARD' "$REPO/kernel/gsp_phys_verbatim.c" && \
+    t_ok "NV902D Z-surface clear guard present in verbatim submit path" || \
+    t_not_ok "NV902D Z-surface clear guard present in verbatim submit path" "missing"
+
+grep -q 'GSPRM_STAT_REPLY_RESERVE_CRIT' "$REPO/kernel/gsp_rm_emulation.c" && \
+    t_ok "Status ring reserves reply headroom against POST_EVENT floods" || \
+    t_not_ok "Status ring reserves reply headroom against POST_EVENT floods" "missing"
 
 rm -rf "$REPO/scripts/__pycache__" "$REPO/tools/guest-diag/__pycache__" 2>/dev/null || true
 t_finish

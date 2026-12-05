@@ -465,6 +465,14 @@ static u32 gsp_rm_build_record(struct gsp_rm_emu *rm, u8 *buf, u32 buf_size,
  */
 #define GSPRM_EVENT_BURST_CRIT_MAX	48
 #define GSPRM_EVENT_BURST_WINDOW	(HZ)
+/*
+ * Always reserve tail slots in the 63-slot status queue strictly for
+ * synchronous RPC replies so sustained 100+ FPS / multi-client POST_EVENT
+ * bursts can never exhaust free space (free=0) and force a reply overwrite
+ * that desynchronizes the guest's msgq sequence stream.
+ */
+#define GSPRM_STAT_REPLY_RESERVE	24u
+#define GSPRM_STAT_REPLY_RESERVE_CRIT	12u
 /* Strictly shorter than the service's 0.5 s hint cadence: an equal window
  * races the boundary and every later hint skips forever (observed r181:
  * 'completion hint rc=-2' forever after one success and the stream client
@@ -572,20 +580,20 @@ static int gsp_rm_send_flags(struct gsp_emu_context *ctx, u32 function,
 		u32 peer_read = 0;
 		bool have_peer = false;
 		int w;
-		int wait_iters = 50;
+		int wait_iters = 500;
+		u32 need_space = elem_count;
 
-		/*
-		 * r1615: critical event wake-ups (channel completions, and in
-		 * particular the display/mode-set completion the X server's
-		 * 2D sync waits for) must not be dropped just because the
-		 * guest is briefly behind. Pump the consumption cursor for up
-		 * to 200 ms so the guest's RM thread can drain; only drop if
-		 * the ring is still full after that (the 0.5 s hint re-post
-		 * retries). Non-critical event wake-ups keep the old
-		 * drop-immediately policy; replies keep their 50 ms wait.
-		 */
-		if (function == GSPRM_RPC_EVENT_POST_EVENT)
-			wait_iters = critical ? 200 : 0;
+		if (function == GSPRM_RPC_EVENT_POST_EVENT) {
+			u32 reserve = critical ? GSPRM_STAT_REPLY_RESERVE_CRIT
+					       : GSPRM_STAT_REPLY_RESERVE;
+
+			if (rm->stat_msgcount > elem_count + 1u) {
+				u32 max_rsv = rm->stat_msgcount - elem_count - 1u;
+
+				need_space = elem_count + min(reserve, max_rsv);
+			}
+			wait_iters = critical ? 20 : 0;
+		}
 
 		for (w = 0; w <= wait_iters; w++) {
 			u32 used, space, rxoff = 0;
@@ -628,7 +636,7 @@ static int gsp_rm_send_flags(struct gsp_emu_context *ctx, u32 function,
 			used = (rm->stat_write + rm->stat_msgcount -
 				peer_read) % rm->stat_msgcount;
 			space = rm->stat_msgcount - used - 1u;
-			if (elem_count <= space)
+			if (need_space <= space)
 				break;
 			/*
 			 * Only event wake-ups drop freely; a reply waits
@@ -659,14 +667,14 @@ static int gsp_rm_send_flags(struct gsp_emu_context *ctx, u32 function,
 				    peer_read) % rm->stat_msgcount;
 			u32 space = rm->stat_msgcount - used - 1u;
 
-			if (elem_count > space &&
+			if (need_space > space &&
 			    function == GSPRM_RPC_EVENT_POST_EVENT) {
 				rm->events_dropped++;
 				if (rm->events_dropped <= 8 ||
 				    (rm->events_dropped % 1000) == 0)
 					nv_vgpu_info(ctx->vgpu,
 						     "vgsp-rm: status ring full (free=%u need=%u peer=%u write=%u mc=%u); event dropped, total=%llu",
-						     space, elem_count,
+						     space, need_space,
 						     peer_read, rm->stat_write,
 						     rm->stat_msgcount,
 						     rm->events_dropped);
@@ -2860,7 +2868,16 @@ static void gsp_rm_handle_memsys_get_static_config(struct gsp_emu_context *ctx,
 		return;
 
 	memset(out_params, 0, 40);
-	/* bools 0..6 stay 0; l2CacheSize at 8; bFbpaPresent at 16. */
+	/*
+	 * Declare compbit backing disabled (offset 3 = bDisableCompbitBacking
+	 * in NV2080_CTRL_INTERNAL_MEMSYS_GET_STATIC_CONFIG_PARAMS): without it,
+	 * guest OpenGL/Vulkan VID_HEAP ALLOC_SIZE requests with
+	 * LOCATION=VIDMEM + COMPR=ANY enter kmemsysAllocComprResources_KERNEL()
+	 * and fail NV_ERR_INVALID_STATE (0x40), forcing every 3D color/depth
+	 * buffer and texture to fall back to PCIe SYSMEM (7.3 GB/s) instead of
+	 * uncompressed GDDR6 VIDMEM (313 GB/s).
+	 */
+	out_params[3] = 1; /* bDisableCompbitBacking */
 	memcpy(out_params + 8, &l2, 8);
 	memcpy(out_params + 20, &compr, 4);
 	memcpy(out_params + 24, &shift, 4);
@@ -2872,7 +2889,7 @@ static void gsp_rm_handle_memsys_get_static_config(struct gsp_emu_context *ctx,
 	*out_status = 0;
 
 	nv_vgpu_info(ctx->vgpu,
-		     "vgsp-rm: MEMSYS_GET_STATIC_CONFIG -> comprPageSize=0x%x shift=%u l2=0x%llx ltc=%u lts/ltc=%u",
+		     "vgsp-rm: MEMSYS_GET_STATIC_CONFIG -> disableCbc=1 comprPageSize=0x%x shift=%u l2=0x%llx ltc=%u lts/ltc=%u",
 		     compr, shift, (unsigned long long)l2, ltc, lts);
 }
 

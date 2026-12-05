@@ -96,11 +96,11 @@ module_param_named(gsp_phys_gddr6_vram, gsp_phys_gddr6_vram_param, bool, 0644);
 MODULE_PARM_DESC(gsp_phys_gddr6_vram,
 		 "Back eligible guest VIDMEM blocks (>= gsp_phys_gddr6_min_off) in real physical host GDDR6 FBMEM with L2-cacheable VIDMEM PTEs and coherent CE migration (default 1; 0 = legacy host DRAM SYSMEM)");
 
-static unsigned long long gsp_phys_gddr6_min_off_param = 0x1000000ULL;
+static unsigned long long gsp_phys_gddr6_min_off_param = 0x2000000ULL;
 module_param_named(gsp_phys_gddr6_min_off, gsp_phys_gddr6_min_off_param,
 		   ullong, 0644);
 MODULE_PARM_DESC(gsp_phys_gddr6_min_off,
-		 "Minimum guest FB offset eligible for physical host GDDR6 backing (default 0x1000000 = 16 MiB, keeping RM bootstrap tables and 1080p virtual-display scanout in host SYSMEM)");
+		 "Minimum guest FB offset eligible for physical host GDDR6 backing (default 0x2000000 = 32 MiB, keeping RM bootstrap tables, 1080p virtual-display scanout, UVM page directories, and GL/Vulkan USERD pools in host SYSMEM)");
 
 /*
  * phys_gr_dump_push: development-only raw-push capture. Hexdump the captured
@@ -62357,20 +62357,21 @@ static_assert(offsetof(struct gsp_phys_packed_registry_table, num_entries) == 4,
  * Compact per-GR0-lane VA layout: ctlpt occupies [va_base, +2 MiB) and the
  * GR context buffers (which span 11.2 MiB from VA_GR_CTX to RTV_CB_GLOBAL)
  * are shifted down by 32 MiB to start at va_base + 2 MiB, fitting the whole
- * lane inside a 16 MiB stride. That doubles concurrent GR0 lanes from 8 to 16
- * within [4 GiB, 4.25 GiB) without colliding with CE [4.375 GiB, 4.5 GiB) or
- * guest RM/CUDA VAs at >= 4.5 GiB (needed by multi-queue DXVK/Vulkan games).
+ * lane inside a 16 MiB stride. Placing the 32 x 2 MiB CE slices at
+ * [0x11c000000, 0x120000000) frees [4 GiB, 4.4375 GiB) for 28 concurrent GR0
+ * HW lanes (enough for Xorg + GL/Vulkan + 2-3 concurrent CUDA clients) without
+ * colliding with guest RM/CUDA VAs at >= 4.5 GiB.
  */
 #define GSP_PHYS_HW_VA_CTX_SHIFT		(GSP_PHYS_RMCALL_VA_GR_CTX - 0x00200000ULL)
 #define GSP_PHYS_HW_VA_SLOT_STRIDE		0x01000000ULL	/* 16 MiB */
-#define GSP_PHYS_HW_LANE_SLOT_MAX		16u
+#define GSP_PHYS_HW_LANE_SLOT_MAX		28u
 #define GSP_PHYS_HW_CE_SLOT_MAX			32u
-#define GSP_PHYS_HW_VA_CE_BASE			0x118000000ULL
+#define GSP_PHYS_HW_VA_CE_BASE			0x11c000000ULL
 #define GSP_PHYS_HW_VA_CE_SLOT_STRIDE		0x00200000ULL	/* 2 MiB */
 #define GSP_PHYS_HW_VAS_SLOT_MAX		32u
 #define GSP_PHYS_HW_HANDLE_LANE_BASE		0xcaf10000u
 #define GSP_PHYS_HW_HANDLE_LANE_STRIDE		0x100u
-#define GSP_PHYS_HW_HANDLE_CE_BASE		0xcaf11000u
+#define GSP_PHYS_HW_HANDLE_CE_BASE		0xcaf12000u
 #define GSP_PHYS_HW_HANDLE_VAS_BASE		0xcaf14000u
 #define GSP_PHYS_HW_HANDLE_VAS_STRIDE		0x10u
 #define GSP_PHYS_HW_CH_FLAG_DENY_PHYS_CE	BIT(7)

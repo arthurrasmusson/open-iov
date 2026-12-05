@@ -22,9 +22,16 @@ build_one userspace userspace
 build_one tests tests
 
 for f in kernel/vgsp.ko kernel/tests/gsp_emulation_test.ko \
-         userspace/tests/test_vgpu_userspace; do
+         userspace/tests/test_vgpu_userspace \
+         userspace/tests/test_vgsp_regressions; do
     [ -f "$REPO/$f" ] && t_ok "build artifact: $f" || t_not_ok "build artifact: $f" "missing"
 done
+
+if "$REPO/userspace/tests/test_vgsp_regressions" >/dev/null 2>&1; then
+    t_ok "host unit regressions (test_vgsp_regressions) PASS"
+else
+    t_not_ok "host unit regressions (test_vgsp_regressions) PASS" "unit test failed"
+fi
 
 # The shipped module may embed the public repo path (Kbuild does), but it
 # must not carry a private study tree or private notes reference.

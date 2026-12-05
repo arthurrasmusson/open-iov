@@ -198,7 +198,7 @@ MODULE_PARM_DESC(gsp_phys_verb_mirror_debounce_ms,
 #define GSP_VERBATIM_PDB_MAX_ENTRIES	256u	/* bounded guest PDB walk */
 #define GSP_VERBATIM_MAX_VAS		31u	/* slots 0..30 (slot 31 = GDDR6 mig) */
 #define GSP_VERBATIM_MAX_VAS_ALIASES	64u	/* DUP_OBJECT VAS alias pairs */
-#define GSP_VERBATIM_HW_GR_MAX		16u	/* physical GR0 HW slots 0..15 */
+#define GSP_VERBATIM_HW_GR_MAX		28u	/* physical GR0 HW slots 0..27 */
 #define GSP_VERBATIM_HW_CE_MAX		31u	/* slots 0..30 (slot 31 = GDDR6 mig) */
 #define GSP_VERBATIM_HW_SLOT_NONE	(~0u)
 #define GSP_VERBATIM_MAX_GR_LANES	32u	/* logical GR0 lanes (lazy HW) */
@@ -307,6 +307,7 @@ struct gsp_verbatim_vas {
 	struct gsp_verbatim_sync_scratch *scratch;
 	DECLARE_HASHTABLE(win_ht, GSP_VERBATIM_WIN_HASH_BITS);
 	u32 nwins;
+	bool has_z_kind;
 	u32 sync_gen;
 	u64 sync_count;
 	u64 last_sync_ns;
@@ -440,6 +441,7 @@ struct gsp_verbatim_lane {
 	u32 ce_sync_log;
 	u32 grwd_drop_log;		/* GRWD bit0: bounded drop receipts */
 	u32 grwd_heals;			/* GRWD bit1: acquire authors */
+	u32 zeta_2d_patch_log;		/* bounded NV902D Z-clear splice logs */
 	u32 pb_run_left;		/* tail guard: open-run data words owed */
 	bool pb_run_unknown;		/* tail guard: scan budget exceeded */
 	bool tail_deferred;		/* tail withheld for an open run */
@@ -1694,6 +1696,7 @@ static void verbatim_vas_mirror_teardown_locked(struct gsp_verbatim_vas *vas)
 		wins++;
 	}
 	vas->nwins = 0;
+	vas->has_z_kind = false;
 	kvfree(vas->scratch);
 	vas->scratch = NULL;
 
@@ -1704,14 +1707,36 @@ static void verbatim_vas_mirror_teardown_locked(struct gsp_verbatim_vas *vas)
 
 static u32 verbatim_sanitize_kind(u32 kind)
 {
-	/* Preserve uncompressed kinds proven on Turing sysmem under USER auth. */
+	/*
+	 * Preserve all uncompressed Turing GMMU v2 PTE kinds (dev_mmu.h) and
+	 * map compressed kinds 0x08..0x0e to their exact uncompressed hardware
+	 * equivalents (host PMA GDDR6 does not attach a CBC backing store, so
+	 * host PTEs always emit comptagline=0 with the matching uncompressed
+	 * surface kind so Turing 3D-Z/PROP kind checks succeed).
+	 */
 	switch (kind) {
 	case 0x00u: /* PITCH */
 	case 0x01u: /* Z16 */
+	case 0x02u: /* S8 */
 	case 0x03u: /* S8Z24 */
+	case 0x04u: /* ZF32_X24S8 */
 	case 0x05u: /* Z24S8 */
 	case 0x06u: /* GENERIC_MEMORY */
+	case 0x0fu: /* SMSKED_MESSAGE */
 		return kind;
+	case 0x08u: /* GENERIC_MEMORY_COMPRESSIBLE */
+	case 0x09u: /* GENERIC_MEMORY_COMPRESSIBLE_DISABLE_PLC */
+		return 0x06u;
+	case 0x0au: /* S8_COMPRESSIBLE_DISABLE_PLC */
+		return 0x02u;
+	case 0x0bu: /* Z16_COMPRESSIBLE_DISABLE_PLC */
+		return 0x01u;
+	case 0x0cu: /* S8Z24_COMPRESSIBLE_DISABLE_PLC */
+		return 0x03u;
+	case 0x0du: /* ZF32_X24S8_COMPRESSIBLE_DISABLE_PLC */
+		return 0x04u;
+	case 0x0eu: /* Z24S8_COMPRESSIBLE_DISABLE_PLC */
+		return 0x05u;
 	default:
 		pr_warn_once("vgsp-verbatim: clamping unexpected guest PTE kind=0x%02x to 0x06 (GENERIC_MEMORY)\n",
 			     kind);
@@ -2206,6 +2231,8 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 								}
 								kind = verbatim_sanitize_kind(
 									(u32)((e >> 56) & 0xffu));
+								if (kind >= 0x01u && kind <= 0x05u)
+									vas->has_z_kind = true;
 								/*
 								 * Turing GMMU v2 VIDMEM leaf PTE:
 								 * VALID=1, AP=0 (VIDMEM), preserve
@@ -2299,6 +2326,8 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 
 						kind = verbatim_sanitize_kind(
 							(u32)((e >> 56) & 0xffu));
+						if (kind >= 0x01u && kind <= 0x05u)
+							vas->has_z_kind = true;
 						w->host_pte[s] = cpu_to_le64(
 							pte_low |
 							(e & 0x60ULL) |
@@ -3797,6 +3826,356 @@ static bool verbatim_entry_is_memop_d_inval(struct gsp_verbatim_lane *lane,
 	if (out1)
 		*out1 = w[1];
 	return true;
+}
+
+/*
+ * NV902D (subch 3) Z-surface zero-clear guard:
+ *
+ * When guest RM runs with scrub-on-free disabled (VIDMEM_ALLOCS_ARE_CLEARED=0),
+ * Vulkan userspace zero-clears fresh 32-bit VIDMEM depth pools (S8Z24/Z24S8)
+ * via devImageFill_GF100() with format=__GLfmt_None, which omits
+ * NV902D_SET_DST_COLOR_RENDER_TO_ZETA_SURFACE(V=TRUE) (method 0x02b8).
+ * On Turing, PROP rejects that 2D write to a Z-kind PTE (0x01..0x05) with a
+ * hardware 2D KIND Violation, whereas 3D ZETA requires keeping the Z-kind PTE.
+ *
+ * Scan MAIN GR pushbuffer entries on VASes that hold any Z-kind PTE. Whenever
+ * subch 3 writes SET_DST_OFFSET_UPPER/LOWER (0x0220/0x0224) targeting a Z-kind
+ * PTE while method 0x02b8 is FALSE, splice two 2-dword host snippets from
+ * hw.va_pb_tail + 0x400/+0x408 to assert 0x02b8=TRUE right before the 2D draw
+ * and restore 0x02b8=FALSE right after the trigger (0x060c/0x08ec) or entry end.
+ */
+#define GSP_VERBATIM_PB_ZETA_TRUE_OFF	0x400u
+#define GSP_VERBATIM_PB_ZETA_FALSE_OFF	0x408u
+#define GSP_VERBATIM_NV902D_ZETA_HDR	0x200160aeu /* INC(1) subch=3 mthd=0x02b8 */
+
+static bool verbatim_va_is_z_kind(struct gsp_verbatim_vas *vas, u64 va,
+				  u32 *kind_out)
+{
+	struct gsp_verbatim_win *pw;
+	u64 pte;
+	u32 kind;
+
+	mutex_lock(&vas->mirror_lock);
+	pw = verbatim_vas_find_win(vas, (u32)(va >> 21));
+	pte = (pw && pw->installed) ?
+		le64_to_cpu(pw->host_pte[(va >> 12) & 0x1ffu]) : 0;
+	mutex_unlock(&vas->mirror_lock);
+
+	if (!(pte & 1ULL))
+		return false;
+	kind = (u32)((pte >> 56) & 0xffu);
+	if (kind_out)
+		*kind_out = kind;
+	return kind >= 0x01u && kind <= 0x05u;
+}
+
+static inline struct gsp_phys_gp_entry verbatim_make_gp_ent(u64 va, u32 len_dw,
+							    u32 flags)
+{
+	struct gsp_phys_gp_entry g;
+
+	g.e0 = (u32)(va & 0xfffffffcULL);
+	g.e1 = (u32)((va >> 32) & 0xffu) | ((len_dw & 0x1fffffu) << 10) |
+	       (flags & (BIT(9) | BIT(31)));
+	return g;
+}
+
+static bool verbatim_patch_emit(struct gsp_phys_gp_entry **out_p,
+				u32 *out_n, u32 *out_cap,
+				u32 max_cap,
+				const struct gsp_phys_gp_entry *orig,
+				u32 copy_prefix,
+				struct gsp_phys_gp_entry ent)
+{
+	if (!*out_p) {
+		u32 cap = min_t(u32, max_cap, copy_prefix + 64u);
+		struct gsp_phys_gp_entry *buf;
+
+		if (copy_prefix + 1u > max_cap)
+			return false;
+		buf = kvcalloc(cap, sizeof(*buf), GFP_KERNEL);
+		if (!buf)
+			return false;
+		if (copy_prefix)
+			memcpy(buf, orig, copy_prefix * sizeof(*buf));
+		*out_p = buf;
+		*out_n = copy_prefix;
+		*out_cap = cap;
+	} else if (*out_n >= *out_cap) {
+		u32 new_cap = min_t(u32, max_cap, *out_cap * 2u);
+		struct gsp_phys_gp_entry *nbuf;
+
+		if (*out_n >= max_cap || new_cap <= *out_cap)
+			return false;
+		nbuf = kvcalloc(new_cap, sizeof(*nbuf), GFP_KERNEL);
+		if (!nbuf)
+			return false;
+		memcpy(nbuf, *out_p, (*out_n) * sizeof(*nbuf));
+		kvfree(*out_p);
+		*out_p = nbuf;
+		*out_cap = new_cap;
+	}
+	(*out_p)[(*out_n)++] = ent;
+	return true;
+}
+
+static struct gsp_phys_gp_entry *
+verbatim_patch_2d_zeta_clear(struct gsp_verbatim_lane *lane,
+			     const struct gsp_phys_gp_entry *in_ents,
+			     u32 in_n, u32 max_out, u32 *out_n_p)
+{
+	struct verbatim_pb_cache cache = { };
+	struct gsp_phys_gp_entry *out = NULL;
+	u32 out_n = 0, out_cap = 0;
+	u32 i;
+	bool dst_c_to_z = false;
+	bool have_hi = false, have_lo = false, pending_z = false;
+	u32 dst_hi = 0, dst_lo = 0;
+	u64 va_true, va_false;
+	bool snippets_ready = false;
+
+	*out_n_p = in_n;
+	if (lane->is_ce || !lane->vas || !lane->vas->has_z_kind ||
+	    lane->pb_run_left || !lane->hw.ready ||
+	    !lane->hw.c[GSP_PHYS_HW_C_PB_TAIL].va)
+		return NULL;
+
+	va_true = lane->hw.va_pb_tail + GSP_VERBATIM_PB_ZETA_TRUE_OFF;
+	va_false = lane->hw.va_pb_tail + GSP_VERBATIM_PB_ZETA_FALSE_OFF;
+
+	for (i = 0; i < in_n; i++) {
+		const struct gsp_phys_gp_entry *e = &in_ents[i];
+		u32 len_dw = (e->e1 >> 10) & 0x1fffffu;
+		u64 pb_va;
+		u32 done = 0, emit_from = 0;
+		u32 cur_left = 0, cur_op = 0, cur_subch = 0, cur_mthd = 0;
+		u32 pkt_start_dw = 0;
+		bool first_sub = true;
+		bool saw_trigger = false, saw_02b8 = false;
+		bool entry_patched = false;
+		u32 buf[128];
+
+		if (!len_dw || (e->e1 & BIT(9)) ||
+		    len_dw > GSP_VERBATIM_PB_SCAN_DW_MAX) {
+			if (out && !verbatim_patch_emit(&out, &out_n, &out_cap,
+							max_out, in_ents, i, *e))
+				goto fail;
+			continue;
+		}
+
+		pb_va = ((u64)(e->e1 & 0xffu) << 32) | (u64)(e->e0 & ~3u);
+		if (pb_va < 0x10000ULL || pb_va >= (1ULL << 40)) {
+			if (out && !verbatim_patch_emit(&out, &out_n, &out_cap,
+							max_out, in_ents, i, *e))
+				goto fail;
+			continue;
+		}
+
+		while (done < len_dw) {
+			u32 chunk = min_t(u32, len_dw - done, ARRAY_SIZE(buf));
+			u32 k;
+
+			if (verbatim_read_guest_va_pb(lane,
+						      pb_va + (u64)done * 4u,
+						      buf, chunk * 4u, &cache))
+				goto abort_entry;
+
+			for (k = 0; k < chunk; k++) {
+				u32 dw_idx = done + k;
+				u32 d = buf[k];
+				bool pkt_done = false;
+
+				if (cur_left == 0) {
+					u32 op = (d >> 29) & 7u;
+					u32 subch = (d >> 13) & 7u;
+					u32 mthd = (d & 0xfffu) << 2;
+
+					pkt_start_dw = dw_idx;
+					cur_op = op;
+					cur_subch = subch;
+					cur_mthd = mthd;
+					saw_trigger = false;
+					saw_02b8 = false;
+
+					if (op == 1u || op == 3u || op == 5u) {
+						cur_left = (d >> 16) & 0x1fffu;
+						if (cur_left == 0)
+							pkt_done = true;
+					} else if (op == 4u) {
+						/* IMMD_DATA_METHOD */
+						if (subch == 3u && mthd == 0x02b8u) {
+							dst_c_to_z = !!((d >> 16) & 1u);
+							saw_02b8 = true;
+						}
+						pkt_done = true;
+					} else {
+						pkt_done = true;
+					}
+				} else {
+					if (cur_subch == 3u) {
+						if (cur_mthd == 0x0220u) {
+							dst_hi = d;
+							have_hi = true;
+						} else if (cur_mthd == 0x0224u) {
+							dst_lo = d;
+							have_lo = true;
+						} else if (cur_mthd == 0x02b8u) {
+							dst_c_to_z = !!(d & 1u);
+							saw_02b8 = true;
+						} else if (cur_mthd == 0x060cu ||
+							   cur_mthd == 0x08ecu) {
+							saw_trigger = true;
+						}
+					}
+					if (cur_op == 1u) {
+						cur_mthd += 4u;
+					} else if (cur_op == 5u) {
+						cur_mthd += 4u;
+						cur_op = 3u;
+					}
+					cur_left--;
+					if (cur_left == 0)
+						pkt_done = true;
+				}
+
+				if (!pkt_done)
+					continue;
+
+				if (have_hi && have_lo) {
+					u64 dst_va = ((u64)(dst_hi & 0xffu) << 32) |
+						     (u64)dst_lo;
+					u32 zkind = 0;
+					bool is_z = verbatim_va_is_z_kind(
+							lane->vas, dst_va, &zkind);
+
+					have_lo = false;
+					if (is_z && !dst_c_to_z && !pending_z) {
+						u32 next_dw = dw_idx + 1u;
+						u32 slice_len = next_dw - emit_from;
+						u32 fl = first_sub ? (e->e1 & BIT(31)) : 0u;
+
+						if (!snippets_ready) {
+							u32 *sp = (u32 *)((u8 *)lane->hw.c[GSP_PHYS_HW_C_PB_TAIL].va +
+									  GSP_VERBATIM_PB_ZETA_TRUE_OFF);
+
+							sp[0] = GSP_VERBATIM_NV902D_ZETA_HDR;
+							sp[1] = 1u;
+							sp[2] = GSP_VERBATIM_NV902D_ZETA_HDR;
+							sp[3] = 0u;
+							wmb();
+							snippets_ready = true;
+						}
+						if (slice_len) {
+							if (!verbatim_patch_emit(&out, &out_n, &out_cap,
+									max_out, in_ents, i,
+									verbatim_make_gp_ent(
+										pb_va + (u64)emit_from * 4u,
+										slice_len, fl)))
+								goto fail;
+							first_sub = false;
+						}
+						if (!verbatim_patch_emit(&out, &out_n, &out_cap,
+								max_out, in_ents, i,
+								verbatim_make_gp_ent(va_true, 2u, 0u)))
+							goto fail;
+						emit_from = next_dw;
+						pending_z = true;
+						entry_patched = true;
+						if (lane->zeta_2d_patch_log < GSP_VERBATIM_DBG1_CAP) {
+							lane->zeta_2d_patch_log++;
+							pr_info("vgsp-verbatim: NV902D-ZETA-GUARD slot=%u hc=0x%x hChan=0x%x dst_va=0x%llx kind=0x%02x pb=0x%llx+%u/%u (splicing 0x02b8=TRUE)\n",
+								lane->slot, lane->h_client,
+								lane->h_channel, dst_va, zkind,
+								pb_va, next_dw, len_dw);
+						}
+					} else if (!is_z && pending_z) {
+						u32 slice_len = pkt_start_dw - emit_from;
+						u32 fl = first_sub ? (e->e1 & BIT(31)) : 0u;
+
+						if (slice_len) {
+							if (!verbatim_patch_emit(&out, &out_n, &out_cap,
+									max_out, in_ents, i,
+									verbatim_make_gp_ent(
+										pb_va + (u64)emit_from * 4u,
+										slice_len, fl)))
+								goto fail;
+							first_sub = false;
+						}
+						if (!verbatim_patch_emit(&out, &out_n, &out_cap,
+								max_out, in_ents, i,
+								verbatim_make_gp_ent(va_false, 2u, 0u)))
+							goto fail;
+						emit_from = pkt_start_dw;
+						pending_z = false;
+						entry_patched = true;
+					}
+				}
+
+				if (pending_z && saw_02b8) {
+					/* Guest explicitly updated 0x02b8; drop our guard. */
+					pending_z = false;
+				} else if (pending_z && saw_trigger) {
+					u32 next_dw = dw_idx + 1u;
+					u32 slice_len = next_dw - emit_from;
+					u32 fl = first_sub ? (e->e1 & BIT(31)) : 0u;
+
+					if (slice_len) {
+						if (!verbatim_patch_emit(&out, &out_n, &out_cap,
+								max_out, in_ents, i,
+								verbatim_make_gp_ent(
+									pb_va + (u64)emit_from * 4u,
+									slice_len, fl)))
+							goto fail;
+						first_sub = false;
+					}
+					if (!verbatim_patch_emit(&out, &out_n, &out_cap,
+							max_out, in_ents, i,
+							verbatim_make_gp_ent(va_false, 2u, 0u)))
+						goto fail;
+					emit_from = next_dw;
+					pending_z = false;
+					entry_patched = true;
+				}
+			}
+			done += chunk;
+		}
+
+abort_entry:
+		if (entry_patched) {
+			if (emit_from < len_dw) {
+				u32 fl = first_sub ? (e->e1 & BIT(31)) : 0u;
+
+				if (!verbatim_patch_emit(&out, &out_n, &out_cap,
+						max_out, in_ents, i,
+						verbatim_make_gp_ent(
+							pb_va + (u64)emit_from * 4u,
+							len_dw - emit_from, fl)))
+					goto fail;
+			}
+		} else if (out) {
+			if (!verbatim_patch_emit(&out, &out_n, &out_cap,
+						 max_out, in_ents, i, *e))
+				goto fail;
+		}
+	}
+
+	if (pending_z && out) {
+		if (!verbatim_patch_emit(&out, &out_n, &out_cap,
+					 max_out, in_ents, in_n,
+					 verbatim_make_gp_ent(va_false, 2u, 0u)))
+			goto fail;
+	}
+
+	if (out) {
+		*out_n_p = out_n;
+		return out;
+	}
+	return NULL;
+
+fail:
+	kvfree(out);
+	*out_n_p = in_n;
+	return NULL;
 }
 
 /*
@@ -6007,11 +6386,28 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 							    cov_dma);
 		}
 
-		perf_first_ns = ktime_get_ns();
-		ret = gsp_phys_hw_ring_submit(&lane->hw, lane->batch_buf, n,
-					      &lane->host_put, seq,
-					      append_tail);
-		perf_last_ns = ktime_get_ns();
+		{
+			struct gsp_phys_gp_entry *patched = NULL;
+			const struct gsp_phys_gp_entry *submit_ents = lane->batch_buf;
+			u32 submit_n = n;
+			u32 max_out = (lane->hw.gp_fifo_entries > 4u) ?
+				      (lane->hw.gp_fifo_entries -
+				       (append_tail ? 2u : 1u)) : n;
+
+			patched = verbatim_patch_2d_zeta_clear(lane,
+							       lane->batch_buf,
+							       n, max_out,
+							       &submit_n);
+			if (patched)
+				submit_ents = patched;
+
+			perf_first_ns = ktime_get_ns();
+			ret = gsp_phys_hw_ring_submit(&lane->hw, submit_ents,
+						      submit_n, &lane->host_put,
+						      seq, append_tail);
+			perf_last_ns = ktime_get_ns();
+			kvfree(patched);
+		}
 		if (ret) {
 			lane->ce_cov_pending = false;
 			pr_warn_ratelimited("vgsp-verbatim: ring_submit failed slot=%u ret=%d\n",

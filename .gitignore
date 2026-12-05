@@ -38,6 +38,7 @@ userspace/lib/libiov.so*
 userspace/lib/libvgpu.so*
 userspace/examples/example_vgpu
 userspace/tests/*_test
+userspace/tests/test_vgsp_regressions
 
 # ----------------------------------------------------------------------------
 # NVIDIA open-gpu-kernel-modules (public upstream)

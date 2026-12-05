@@ -8716,7 +8716,15 @@ static int svc_sem_write(struct nv_vgpu_device *vgpu, u32 h, u64 va, u32 val)
 	 * to turn into FB here and the release landed in the vidmem shadow.
 	 */
 	wap = svc_ap_of(ap);
-	if (gsp_phys_verbatim_page_owned(vgpu, addr, wap))
+	/*
+	 * Never suppress UVM's internal tracking-semaphore pool (0x121000000..):
+	 * CUDA maps the exact same guest physical page into the user CUDA VAS
+	 * (for GPU SEMAPHORE_ACQUIRE on UVM CE completions), which adds that
+	 * page to verbatim_page_ht, while ONLY UVM's non-verbatim kernel CE
+	 * channels ever write/release it. Dropping is_pool writes here
+	 * deadlocks nvidia-uvm in uvm_tracker_wait once sync_vas pins the VAS.
+	 */
+	if (!is_pool && gsp_phys_verbatim_page_owned(vgpu, addr, wap))
 		return 0;
 	if (wap == SVC_APERTURE_FB)
 		svc.vidmem_writes++;
@@ -8739,11 +8747,6 @@ static int svc_sem_write(struct nv_vgpu_device *vgpu, u32 h, u64 va, u32 val)
 			return 0;
 		}
 		cur = cur0;
-		if (val > cur0 + 1u ||
-		    (va >= 0x121000004ULL && va < 0x121000040ULL && val >= 2u))
-			pr_info_ratelimited("vgsp-sema: pool-jump caller=%pS h=0x%x va=0x%llx pa=0x%llx cur=%u -> val=%u src=%s\n",
-					    __builtin_return_address(0),
-					    h, va, addr, cur0, val, src);
 	}
 	rc = svc_write_ap(vgpu, addr, wap, &val, sizeof(val));
 	rb_ok = !rc && !svc_read_ap(vgpu, addr, wap, &back, sizeof(back));
@@ -42513,15 +42516,26 @@ static void svc_pin_ring_pushes(struct nv_vgpu_device *vgpu,
 {
 	u8 e[8];
 	int i, pinned = 0, pushes = 0;
+	u32 base = 0, ent = ch->gpfifo_entries;
 	static unsigned long last_log;
 
 	if (!gsp_sema_pin_pushes)
 		return;
-	for (i = 0; i < 32 && pinned < 64; i++) {
+	/*
+	 * Pin the LIVE window starting at ch->last_get (not hardcoded 0..31):
+	 * once a UVM CE ring advances past entry 31 (e.g. pushes #54..#58
+	 * during PyTorch/vLLM or the 15-test CUDA battery), newly allocated
+	 * pushbuffer pages above 0x120030000 must still be walked and pinned
+	 * from the live VAS instead of re-pinning stale slots 0..31.
+	 */
+	if (ent && ch->last_get < ent)
+		base = (u32)ch->last_get;
+	for (i = 0; i < 64 && pinned < 128; i++) {
+		u32 slot = ent ? ((base + (u32)i) % ent) : (u32)i;
 		u32 e0, e1, len, off;
 		u64 va;
 
-		if (svc_read_va(vgpu, ch->gpfifo_va + (u64)i * 8,
+		if (svc_read_va(vgpu, ch->gpfifo_va + (u64)slot * 8,
 				e, sizeof(e)))
 			break;
 		memcpy(&e0, e, 4);
@@ -42530,13 +42544,26 @@ static void svc_pin_ring_pushes(struct nv_vgpu_device *vgpu,
 		len = ((e1 >> 10) & 0x1fffff) << 2;
 		if (!va || len < 4 || len > 0x40000)
 			break;
-		for (off = 0; off < len && pinned < 64; off += SEMA_PAGE_SIZE) {
+		for (off = 0; off < len && pinned < 128; off += SEMA_PAGE_SIZE) {
 			u64 page = (va + off) & ~(u64)(SEMA_PAGE_SIZE - 1);
 			u64 wpa = 0;
 			int wap = SVC_APERTURE_SYS;
 
-			if (svc_walk_vaspaces(vgpu, page, &wpa, &wap))
+			/*
+			 * For UVM CE ring-space channels (0x120000000..), walk
+			 * ONLY this channel's own VAS (pdb / fb_sys_pdb) or the
+			 * content-verified UVM discovered PDB (never foreign
+			 * VASes via svc_walk_vaspaces, which can pin a prior
+			 * client's page and hide fresh pushes).
+			 */
+			if (svc_ce_uvm_pool_channel(ch)) {
+				if (svc_vas_lookup_h(vgpu, ch->h_vaspace, page,
+						     &wpa, &wap) &&
+				    svc_walk_discovered(vgpu, page, &wpa, &wap))
+					break;
+			} else if (svc_walk_vaspaces(vgpu, page, &wpa, &wap)) {
 				break;
+			}
 			if (!off) {
 				u8 pre[64];
 				u32 plen = min_t(u32, len, sizeof(pre));
@@ -42553,8 +42580,8 @@ static void svc_pin_ring_pushes(struct nv_vgpu_device *vgpu,
 	}
 	if (pinned && time_after(jiffies, last_log)) {
 		last_log = jiffies + HZ;
-		pr_info("sema-chan: ring-latch push pins h=0x%x ring_pa=0x%llx entries=%d pinned_pages=%d (VAS alive at latch)\n",
-			ch->h_object, ring_pa, pushes, pinned);
+		pr_info("sema-chan: ring-latch push pins h=0x%x ring_pa=0x%llx base=%u entries=%d pinned_pages=%d (VAS alive at latch)\n",
+			ch->h_object, ring_pa, base, pushes, pinned);
 	}
 }
 
@@ -47108,10 +47135,6 @@ static bool svc_fake_release(struct nv_vgpu_device *vgpu, struct svc_channel *ch
 				ch->expected_sem_payload = nv + 1;
 			}
 			deliver = nv;
-			if (svc_pool_sem_va(pool_va) && nv > scur + 1u)
-				pr_info_ratelimited("vgsp-sema: pool-jump(fake) h=0x%x rank=%u va=0x%llx pa=0x%llx cur=%u -> val=%u\n",
-						    ch->h_object, ch->ce_index,
-						    pool_va, spa, scur, nv);
 			if (!svc_write_ap(vgpu, spa, svc_ap_of(sap), &nv,
 					  sizeof(nv)) &&
 			    !svc_read_ap(vgpu, spa, svc_ap_of(sap), &back,
@@ -65693,27 +65716,26 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 		    time_before(jiffies, svc_ce_initrel_until[ch->ce_index]) &&
 		    time_after_eq(jiffies,
 				  svc_ce_initrel_next[ch->ce_index])) {
-			u32 nv = svc_ce_initrel_val[ch->ce_index] + 1;
+			u32 target = (ch->userd_ok && put > 0) ?
+				     min_t(u32, put, 4u) : 1u;
+			int wrc2;
 
 			svc_ce_initrel_next[ch->ce_index] =
 				jiffies + msecs_to_jiffies(250);
-			if (svc_ce_initrel_val[ch->ce_index] < 4) {
-				/*
-				 * r34 (CONT.603): own-VAS + forward-only,
-				 * exactly like the one-shot above. The old
-				 * all-VAS fan-out also wrote foreign
-				 * clients' pages for the same VA; the
-				 * own-VAS walk reaches the page this
-				 * client polls and the helper never moves
-				 * it backwards.
-				 */
-				int wrc2 = svc_ce_pool_slot_write(
-					vgpu, ch->h_object, ch->h_vaspace,
-					ch->ce_index, nv, "re-fan");
-
-				if (wrc2 == 0 || wrc2 == 1)
-					svc_ce_initrel_val[ch->ce_index] = nv;
-			}
+			/*
+			 * Re-fan up to min(put, 4) for 10 s after first
+			 * submission: never exceeds the guest's live GP_PUT
+			 * (preventing nvidia-uvm uvm_channel.c:204 asserts on
+			 * idle channels with queued_value == 1), yet still
+			 * backfills the newly discovered pool page when a
+			 * fresh client's VAS directory appears after initial
+			 * pushes already decoded onto a stale page.
+			 */
+			wrc2 = svc_ce_pool_slot_write(
+				vgpu, ch->h_object, ch->h_vaspace,
+				ch->ce_index, target, "re-fan");
+			if (wrc2 == 0 || wrc2 == 1)
+				svc_ce_initrel_val[ch->ce_index] = target;
 		}
 
 		/*
@@ -66856,9 +66878,14 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 									 * unrelated zero pages.
 									 */
 									if (svc_ce_uvm_pool_channel(ch)) {
-										wr = svc_walk_discovered(vgpu,
+										wr = svc_vas_lookup_h(vgpu,
+											ch->h_vaspace,
 											va & ~0xfffULL,
 											&wpa, &wap);
+										if (wr)
+											wr = svc_walk_discovered(vgpu,
+												va & ~0xfffULL,
+												&wpa, &wap);
 										if (wr || !wpa ||
 										    svc_ap_of(wap) != SVC_APERTURE_SYS) {
 											wr = -ENOENT;
@@ -68224,14 +68251,83 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 								{
 									u32 want_before =
 										ch->expected_sem_payload;
+									bool rescue_ops =
+										svc_ce_uvm_pool_channel(ch) &&
+										idx < SVC_GPFIFO_MAX_BITS &&
+										ch->slot_ops_done[idx] == 0;
+									u64 rescue_done = 0;
 
-									if (!svc_rescue_push_page(vgpu, ch, va, len) &&
-									    !svc_read_va_push(vgpu, ch, va, pb, len))
-									svc_decode_stream(vgpu, pb,
-											  len, 0, false,
-											  ch, idx, va, true,
-											  true,
-											  NULL);
+									/*
+									 * Fast discovered-UVM-PDB pin refresh: if the
+									 * initial read hit a stale pin from an earlier
+									 * CUDA client (causing norel on a freshly
+									 * mapped pushbuffer page like 0x120033000),
+									 * walk ONLY the content-verified UVM discovered
+									 * PDB (never foreign VASes) to refresh the pin
+									 * before falling back to full-RAM rescue.
+									 */
+									if (svc_ce_uvm_pool_channel(ch)) {
+										u32 poff;
+										bool refreshed = false;
+
+										for (poff = 0; poff < len;
+										     poff += SEMA_PAGE_SIZE) {
+											u64 pva = (va + poff) &
+												  ~(u64)(SEMA_PAGE_SIZE - 1);
+											u64 wpa = 0;
+											int wap = SVC_APERTURE_SYS;
+
+											if (!svc_vas_lookup_h(
+												vgpu, ch->h_vaspace,
+												pva, &wpa, &wap) ||
+											    !svc_walk_discovered(
+												vgpu, pva, &wpa, &wap)) {
+												svc_pin_store(pva, wpa, wap);
+												svc_lat_store(pva, wpa, wap);
+												refreshed = true;
+											}
+										}
+										if (refreshed &&
+										    !svc_read_va_push(vgpu, ch, va, pb, len)) {
+											svc_decode_stream(vgpu, pb,
+													  len, 0, rescue_ops,
+													  ch, idx, va, true,
+													  !rescue_ops,
+													  rescue_ops ? &rescue_done : NULL);
+											if (rescue_ops && rescue_done)
+												ch->slot_ops_done[idx] |= rescue_done;
+										}
+									}
+									rel_seen =
+										(svc_rel_count != rel_n2) &&
+										(!ch->engine_type ||
+										 svc_pool_sem_va(svc_rel_va_seen));
+									/*
+									 * When the initial read hit a stale page
+									 * (norel, 0 ops done) and rescue pins the
+									 * live UVM CE pushbuffer page, execute its
+									 * CE page-table copy/fill ops BEFORE
+									 * applying the tracking semaphore release;
+									 * otherwise UVM returns from allocation
+									 * with missing PDEs/PTEs and user GPU
+									 * channels hit FAULT_PDE.
+									 */
+									if (!rel_seen &&
+									    !svc_rescue_push_page(vgpu, ch, va, len) &&
+									    !svc_read_va_push(vgpu, ch, va, pb, len)) {
+										rescue_ops =
+											svc_ce_uvm_pool_channel(ch) &&
+											idx < SVC_GPFIFO_MAX_BITS &&
+											ch->slot_ops_done[idx] == 0;
+										rescue_done = 0;
+										svc_decode_stream(vgpu, pb,
+												  len, 0, rescue_ops,
+												  ch, idx, va, true,
+												  !rescue_ops,
+												  rescue_ops ? &rescue_done : NULL);
+										if (rescue_ops && rescue_done)
+											ch->slot_ops_done[idx] |= rescue_done;
+									}
 									/*
 									 * r577: for a CE channel only a
 									 * pool-shaped release target is
@@ -68264,14 +68360,22 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 									if (!rel_seen &&
 									    ch->expected_sem_payload !=
 									    want_before) {
+										rescue_ops =
+											svc_ce_uvm_pool_channel(ch) &&
+											idx < SVC_GPFIFO_MAX_BITS &&
+											ch->slot_ops_done[idx] == 0;
+										rescue_done = 0;
 										ch->rescue_last = 0;
 										if (!svc_rescue_push_page(vgpu, ch, va, len) &&
-										    !svc_read_va_push(vgpu, ch, va, pb, len))
+										    !svc_read_va_push(vgpu, ch, va, pb, len)) {
 											svc_decode_stream(vgpu, pb,
-													  len, 0, false,
+													  len, 0, rescue_ops,
 													  ch, idx, va, true,
-													  true,
-													  NULL);
+													  !rescue_ops,
+													  rescue_ops ? &rescue_done : NULL);
+											if (rescue_ops && rescue_done)
+												ch->slot_ops_done[idx] |= rescue_done;
+										}
 										rel_seen =
 											(svc_rel_count != rel_n2) &&
 											(!ch->engine_type ||
