@@ -15,7 +15,7 @@
 #include <linux/overflow.h>
 #include <linux/string.h>
 #include <linux/slab.h>
-#include <asm/unaligned.h>
+#include "vgsp_compat.h"
 
 #include "gsp_phys_vbios.h"
 

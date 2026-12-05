@@ -2,6 +2,7 @@ obj-m += vgsp.o
 
 vgsp-y := \
 	main.o \
+	mdev_compat.o \
 	bar_init.o \
 	bar_emulation.o \
 	bar1_mmu.o \
@@ -33,8 +34,11 @@ ccflags-y := -I$(src)/include -I$(src)/architecture -I$(src)/version -Wall -Wext
 # mdev dependencies
 KBUILD_MODPOST_WARN := 1
 
-# Use symbols from host nvidia.ko (path resolved relative to this repo)
-KBUILD_EXTRA_SYMBOLS := $(abspath $(src)/../nvidia-open-gpu-kernel-modules/kernel-open/Module.symvers)
+# Use symbols from host nvidia.ko when the optional OpenRM submodule is built
+_NV_SYMVERS := $(abspath $(src)/../nvidia-open-gpu-kernel-modules/kernel-open/Module.symvers)
+ifneq ($(wildcard $(_NV_SYMVERS)),)
+KBUILD_EXTRA_SYMBOLS := $(_NV_SYMVERS)
+endif
 
 # Use $(CURDIR), NOT $(PWD): when invoked via the top-level Makefile
 # (make -C kernel), $(PWD) still points at the caller's directory and kbuild

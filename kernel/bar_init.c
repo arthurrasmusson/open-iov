@@ -48,7 +48,12 @@ int nv_vgpu_bar_init(struct nv_vgpu_device *vgpu)
 	if (bar_addr && bar_size) {
 		vgpu->bars[0].gpa = bar_addr;
 		vgpu->bars[0].size = bar_size;
+#ifdef CONFIG_ARM64
+		/* ARM64 forbids mismatched cache attributes on MMIO (Device-nGnRE). */
+		vgpu->bars[0].vaddr = ioremap(bar_addr, bar_size);
+#else
 		vgpu->bars[0].vaddr = ioremap_wc(bar_addr, bar_size);
+#endif
 		if (!vgpu->bars[0].vaddr) {
 			nv_vgpu_err(vgpu, "Failed to map BAR0");
 			return -ENOMEM;

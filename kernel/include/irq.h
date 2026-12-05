@@ -1,6 +1,7 @@
 #ifndef _NV_VGPU_IRQ_H_
 #define _NV_VGPU_IRQ_H_
 
+#include <linux/msi.h>
 #include "nvidia-vgpu-vfio.h"
 
 #define NV_VGPU_MAX_MSI_VECTORS 32

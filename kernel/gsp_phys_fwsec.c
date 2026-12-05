@@ -28,7 +28,7 @@
 #include <linux/string.h>
 #include <linux/jiffies.h>
 #include <linux/crc32.h>
-#include <asm/unaligned.h>
+#include "vgsp_compat.h"
 
 #include "gsp_phys_fwsec.h"
 #include "gsp_phys_falcon.h"

@@ -37,7 +37,7 @@
 #include <linux/string.h>
 #include <linux/vmalloc.h>
 #include <asm/barrier.h>
-#include <asm/unaligned.h>
+#include "vgsp_compat.h"
 
 #include "include/nvidia-vgpu-vfio.h"
 #include "gsp_phys_booter.h"

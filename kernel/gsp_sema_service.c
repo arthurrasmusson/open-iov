@@ -48,7 +48,7 @@
 #include <linux/seq_file.h>
 #include <linux/io.h>
 #include <linux/preempt.h>
-#include <asm/unaligned.h>
+#include "vgsp_compat.h"
 
 #include "nvidia-vgpu-vfio.h"
 #include "bar_emulation.h"

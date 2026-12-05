@@ -7,7 +7,10 @@
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/slab.h>
+#include <linux/vmalloc.h>
 #include <linux/mm.h>
+#include <linux/mm_types.h>
+#include <asm/page.h>
 #include <linux/dma-mapping.h>
 #include <linux/mutex.h>
 #include <linux/spinlock.h>
@@ -654,7 +657,7 @@ int gsp_rpc_alloc_emul(struct gsp_client *client,
         if (contig_page) {
             /* Contiguous allocation succeeded - use it */
             for (int i = 0; i < alloc->mapping->page_count; i++) {
-                struct page *p = nth_page(contig_page, i);
+                struct page *p = pfn_to_page(page_to_pfn(contig_page) + i);
                 alloc->mapping->pages[i] = p;
             }
         } else {

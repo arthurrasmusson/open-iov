@@ -49,7 +49,7 @@
 #include <linux/vmalloc.h>
 #include <linux/spinlock.h>
 #include <asm/barrier.h>
-#include <asm/unaligned.h>
+#include "vgsp_compat.h"
 
 #include "gsp_phys_booter.h"
 #include "gsp_phys_falcon.h"

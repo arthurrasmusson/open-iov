@@ -20,6 +20,7 @@
 #include <linux/completion.h>
 
 #include "nvidia-vgpu-vfio.h"
+#include "include/mdev_compat.h"
 #include "bar_emulation.h"
 #include "gsp_comm.h"
 #include "gsp_emulation.h"
@@ -418,20 +419,42 @@ struct nv_vgpu_type_info *nv_vgpu_find_type_info(const char *name)
 }
 EXPORT_SYMBOL(nv_vgpu_find_type_info);
 
+static struct pci_dev *nv_vgpu_find_parent_gpu(void)
+{
+    struct pci_dev *pdev = NULL;
+
+    /* Prefer known validated GPUs first (TU104BM, GB10B), then any NVIDIA VGA/3D GPU */
+    pdev = pci_get_device(0x10de, 0x1ed3, NULL);
+    if (pdev)
+        return pdev;
+    pdev = pci_get_device(0x10de, 0x2e12, NULL);
+    if (pdev)
+        return pdev;
+    while ((pdev = pci_get_device(0x10de, PCI_ANY_ID, pdev)) != NULL) {
+        u8 base_class = (pdev->class >> 16) & 0xff;
+        if (base_class == PCI_BASE_CLASS_DISPLAY)
+            return pdev;
+    }
+    return NULL;
+}
+
 static void nv_vgpu_create_static_types(void)
 {
     int i;
-    static struct nv_vgpu_type_info static_types[7] = {
+    static struct nv_vgpu_type_info static_types[] = {
         { .name = "nvidia-vgpu-ampere", .description = "NVIDIA Ampere vGPU", .vdev_id = 0x10de2235, .pdev_id = 0x10de2235, .max_instances = 1, .vram_mb = 512 },
         { .name = "nvidia-vgpu-hopper", .description = "NVIDIA Hopper vGPU", .vdev_id = 0x10de2331, .pdev_id = 0x10de2331, .max_instances = 1, .vram_mb = 512 },
         { .name = "nvidia-vgpu-turing", .description = "NVIDIA Turing vGPU", .vdev_id = 0x10de1ed3, .pdev_id = 0x10de1ed3, .max_instances = 2, .vram_mb = 512 },
         { .name = "nvidia-vgpu-turing-1g", .description = "NVIDIA Turing vGPU (1 GiB)", .vdev_id = 0x10de1ed3, .pdev_id = 0x10de1ed3, .max_instances = 2, .vram_mb = 1024 },
         { .name = "nvidia-vgpu-turing-2g", .description = "NVIDIA Turing vGPU (2 GiB)", .vdev_id = 0x10de1ed3, .pdev_id = 0x10de1ed3, .max_instances = 2, .vram_mb = 2048 },
         { .name = "nvidia-vgpu-turing-4g", .description = "NVIDIA Turing vGPU (4 GiB)", .vdev_id = 0x10de1ed3, .pdev_id = 0x10de1ed3, .max_instances = 1, .vram_mb = 4096 },
+        { .name = "nvidia-vgpu-gb10-4g", .description = "NVIDIA GB10 Blackwell vGPU (4 GiB)", .vdev_id = 0x10de2e12, .pdev_id = 0x10de2e12, .max_instances = 4, .vram_mb = 4096 },
+        { .name = "nvidia-vgpu-gb10-8g", .description = "NVIDIA GB10 Blackwell vGPU (8 GiB)", .vdev_id = 0x10de2e12, .pdev_id = 0x10de2e12, .max_instances = 4, .vram_mb = 8192 },
+        { .name = "nvidia-vgpu-gb10-16g", .description = "NVIDIA GB10 Blackwell vGPU (16 GiB)", .vdev_id = 0x10de2e12, .pdev_id = 0x10de2e12, .max_instances = 2, .vram_mb = 16384 },
         { .name = "nvidia-vgpu-pascal", .description = "NVIDIA Pascal vGPU", .vdev_id = 0x10de1db1, .pdev_id = 0x10de1db1, .max_instances = 1, .vram_mb = 512 },
     };
-    
-    for (i = 0; i < 7; i++) {
+
+    for (i = 0; i < (int)ARRAY_SIZE(static_types); i++) {
         nv_vgpu_register_type_info(&static_types[i]);
     }
 }
@@ -1539,10 +1562,17 @@ static int __init nv_vgpu_init(void)
 
 	pr_info("vgsp: init started\n");
 
+	ret = vgsp_mdev_compat_init();
+	if (ret) {
+		pr_err("vgsp: Failed to initialize mdev compat layer: %d\n", ret);
+		return ret;
+	}
+
 	nv_vgpu_driver.class = class_create("nvidia-vgpu");
 	if (IS_ERR(nv_vgpu_driver.class)) {
 		ret = PTR_ERR(nv_vgpu_driver.class);
 		pr_err("vgsp: Failed to create nvidia-vgpu class: %d\n", ret);
+		vgsp_mdev_compat_exit();
 		return ret;
 	}
 	pr_info("vgsp: class created\n");
@@ -1560,13 +1590,13 @@ static int __init nv_vgpu_init(void)
 	pr_info("vgsp: mdev types created\n");
 
 	/* Find the parent PCI device to register mdev parent */
-	pdev = pci_get_device(0x10de, 0x1ed3, NULL);
+	pdev = nv_vgpu_find_parent_gpu();
 	if (!pdev) {
-		pr_err("vgsp: Failed to find NVIDIA GPU (10de:1ed3) for mdev parent registration\n");
+		pr_err("vgsp: Failed to find supported NVIDIA GPU for mdev parent registration\n");
 		ret = -ENODEV;
 		goto err_types;
 	}
-	pr_info("vgsp: found GPU %s\n", pci_name(pdev));
+	pr_info("vgsp: found GPU %s (%04x:%04x)\n", pci_name(pdev), pdev->vendor, pdev->device);
 
 	/* Register mdev parent via nvidia.ko */
 	ret = nv_vgpu_mdev_register_parent(pdev);
@@ -1646,6 +1676,7 @@ err_put_pdev:
 		pci_dev_put(pdev);
 err_class:
 	class_destroy(nv_vgpu_driver.class);
+	vgsp_mdev_compat_exit();
 	return ret;
 }
 
@@ -1705,7 +1736,7 @@ static void __exit nv_vgpu_exit(void)
 	}
 
 	if (!pdev) {
-		pdev = pci_get_device(0x10de, 0x1ed3, NULL);
+		pdev = nv_vgpu_find_parent_gpu();
 	}
 
 	pr_info("vgsp: nv_vgpu_exit: stopping sema service\n");
@@ -1740,6 +1771,8 @@ static void __exit nv_vgpu_exit(void)
 	pr_info("vgsp: nv_vgpu_exit: freeing type info\n");
 	nv_vgpu_free_type_info();
 	pr_info("vgsp: nv_vgpu_exit: type info freed\n");
+
+	vgsp_mdev_compat_exit();
 
 	pr_info("vgsp: NVIDIA vGPU VFIO driver unloaded\n");
 }
