@@ -38,6 +38,7 @@
 
 #include "nvidia-vgpu-vfio.h"
 #include "gsp_phys_gpu.h"
+#include "gsp_phys_verbatim.h"
 
 static bool nv_vgpu_bar1_mmu = true;
 module_param_named(bar1_mmu, nv_vgpu_bar1_mmu, bool, 0644);
@@ -1008,6 +1009,8 @@ static vm_fault_t nv_vgpu_bar1_vma_fault(struct vm_fault *vmf)
 	unsigned long pfn;
 	struct bar1_translation tr;
 	vm_fault_t ret;
+	u64 bar1_epoch;
+	int gddr6_retries = 0;
 
 	if (!vgpu || !vgpu->bars[1].vaddr || !vgpu->bar1_sparse_page)
 		return VM_FAULT_SIGBUS;
@@ -1019,19 +1022,46 @@ static vm_fault_t nv_vgpu_bar1_vma_fault(struct vm_fault *vmf)
 	fb_size = nv_vgpu_fb_emul_size(vgpu);
 	atomic64_inc(&vgpu->bar1_faults);
 
+retry_fault:
 	down_read(&vgpu->bar1_mmu_sem);
+	bar1_epoch = (u64)atomic64_read(&vgpu->bar1_invals);
 
 	if (!READ_ONCE(nv_vgpu_bar1_mmu) || !vgpu->bar1_pd2_valid) {
-		if (bar1_off + PAGE_SIZE <= fb_size)
+		if (bar1_off + PAGE_SIZE <= fb_size) {
+			if (gddr6_retries < 8 &&
+			    gsp_phys_verbatim_fb_needs_sysmem_epoch(
+					vgpu, bar1_off, PAGE_SIZE, true,
+					bar1_epoch)) {
+				up_read(&vgpu->bar1_mmu_sem);
+				gsp_phys_verbatim_fb_require_sysmem_epoch(
+					vgpu, bar1_off, PAGE_SIZE, true,
+					bar1_epoch);
+				gddr6_retries++;
+				goto retry_fault;
+			}
 			pfn = vmalloc_to_pfn((u8 *)vgpu->bars[1].vaddr +
 					     bar1_off);
-		else
+		} else {
 			pfn = page_to_pfn(vgpu->bar1_sparse_page);
+		}
 	} else {
 		nv_vgpu_bar1_translate_locked(vgpu, bar1_off, &tr);
 		if (tr.kind == BAR1_TGT_VIDMEM &&
 		    tr.pa + PAGE_SIZE >= tr.pa &&
 		    tr.pa + PAGE_SIZE <= fb_size) {
+			if (gddr6_retries < 8 &&
+			    gsp_phys_verbatim_fb_needs_sysmem_epoch(
+					vgpu, tr.pa, PAGE_SIZE, true,
+					bar1_epoch)) {
+				u64 demote_pa = tr.pa;
+
+				up_read(&vgpu->bar1_mmu_sem);
+				gsp_phys_verbatim_fb_require_sysmem_epoch(
+					vgpu, demote_pa, PAGE_SIZE, true,
+					bar1_epoch);
+				gddr6_retries++;
+				goto retry_fault;
+			}
 			pfn = vmalloc_to_pfn((u8 *)vgpu->bars[1].vaddr + tr.pa);
 		} else if (tr.kind == BAR1_TGT_SYSMEM &&
 			   gsp_phys_guest_ram_active_vgpu(vgpu)) {
@@ -1141,8 +1171,11 @@ int nv_vgpu_bar1_read(struct nv_vgpu_device *vgpu, u64 bar1_off,
 	memset(dst, 0, count);
 
 	if (!nv_vgpu_bar1_mmu_active(vgpu)) {
-		if (bar1_off + count <= fb_size)
+		if (bar1_off + count <= fb_size) {
+			gsp_phys_verbatim_fb_require_sysmem(vgpu, bar1_off,
+							    count, false);
 			memcpy(dst, (u8 *)vgpu->bars[1].vaddr + bar1_off, count);
+		}
 		return 0;
 	}
 
@@ -1154,9 +1187,12 @@ int nv_vgpu_bar1_read(struct nv_vgpu_device *vgpu, u64 bar1_off,
 
 		nv_vgpu_bar1_translate(vgpu, cur, true, &tr);
 		if (tr.kind == BAR1_TGT_VIDMEM) {
-			if (tr.pa + chunk >= tr.pa && tr.pa + chunk <= fb_size)
+			if (tr.pa + chunk >= tr.pa && tr.pa + chunk <= fb_size) {
+				gsp_phys_verbatim_fb_require_sysmem(vgpu, tr.pa,
+								    chunk, false);
 				memcpy((u8 *)dst + done,
 				       (u8 *)vgpu->bars[1].vaddr + tr.pa, chunk);
+			}
 		} else if (tr.kind == BAR1_TGT_SYSMEM) {
 			if (gsp_phys_guest_ram_active_vgpu(vgpu))
 				(void)gsp_phys_gpa_read_vgpu_direct(vgpu, tr.pa,
@@ -1182,8 +1218,11 @@ int nv_vgpu_bar1_write(struct nv_vgpu_device *vgpu, u64 bar1_off,
 		return -EINVAL;
 
 	if (!nv_vgpu_bar1_mmu_active(vgpu)) {
-		if (bar1_off + count <= fb_size)
+		if (bar1_off + count <= fb_size) {
+			gsp_phys_verbatim_fb_require_sysmem(vgpu, bar1_off,
+							    count, true);
 			memcpy((u8 *)vgpu->bars[1].vaddr + bar1_off, src, count);
+		}
 		return 0;
 	}
 
@@ -1195,9 +1234,12 @@ int nv_vgpu_bar1_write(struct nv_vgpu_device *vgpu, u64 bar1_off,
 
 		nv_vgpu_bar1_translate(vgpu, cur, true, &tr);
 		if (tr.kind == BAR1_TGT_VIDMEM) {
-			if (tr.pa + chunk >= tr.pa && tr.pa + chunk <= fb_size)
+			if (tr.pa + chunk >= tr.pa && tr.pa + chunk <= fb_size) {
+				gsp_phys_verbatim_fb_require_sysmem(vgpu, tr.pa,
+								    chunk, true);
 				memcpy((u8 *)vgpu->bars[1].vaddr + tr.pa,
 				       (const u8 *)src + done, chunk);
+			}
 		} else if (tr.kind == BAR1_TGT_SYSMEM) {
 			if (gsp_phys_guest_ram_active_vgpu(vgpu))
 				(void)gsp_phys_gpa_write_vgpu_direct(vgpu, tr.pa,
@@ -1223,6 +1265,7 @@ void nv_vgpu_bar1_on_mmu_invalidate(struct nv_vgpu_device *vgpu, u64 pdb_gpa,
 	u32 snap_pd2_ap = 0;
 	struct page **old_pins = NULL;
 	u32 old_pin_count = 0;
+	u64 new_epoch;
 
 	(void)val;
 
@@ -1233,8 +1276,6 @@ void nv_vgpu_bar1_on_mmu_invalidate(struct nv_vgpu_device *vgpu, u64 pdb_gpa,
 	is_bar1 = all_pdb || (!pdb_sys && bar1_base && pdb_gpa == bar1_base);
 	if (!is_bar1)
 		return;
-
-	atomic64_inc(&vgpu->bar1_invals);
 
 	if (!READ_ONCE(vgpu->bar1_pd2_valid)) {
 		if (!nv_vgpu_bar1_latch_root(vgpu, pdb_gpa))
@@ -1263,13 +1304,16 @@ void nv_vgpu_bar1_on_mmu_invalidate(struct nv_vgpu_device *vgpu, u64 pdb_gpa,
 
 	/*
 	 * Fault barrier: wait for any in-flight .fault to finish installing
-	 * its PTE (and recording any sysmem pin), swap in the fresh snapshot
-	 * if built, and steal the previous pin vector BEFORE zapping VMAs.
-	 * Dropping bar1_mmu_sem before unmap_mapping_range() preserves the
-	 * acyclic lock order; stealing pins before zapping ensures pins taken
-	 * by faults AFTER the zap are never prematurely released.
+	 * its PTE (and recording any sysmem pin), advance bar1_invals epoch,
+	 * swap in the fresh snapshot if built, and steal the previous pin
+	 * vector BEFORE zapping VMAs. Dropping bar1_mmu_sem before
+	 * unmap_mapping_range() preserves the acyclic lock order; bumping
+	 * bar1_invals inside bar1_mmu_sem guarantees any fault that runs
+	 * after bar1_zap_vmas() stamps >= new_epoch and cannot be unpinned
+	 * by fb_unpin_bar1_before(new_epoch).
 	 */
 	down_write(&vgpu->bar1_mmu_sem);
+	new_epoch = (u64)atomic64_inc_return(&vgpu->bar1_invals);
 	if (new_snap) {
 		if (vgpu->bar1_pd2_valid &&
 		    vgpu->bar1_pd2_pa == snap_pd2_pa &&
@@ -1287,6 +1331,7 @@ void nv_vgpu_bar1_on_mmu_invalidate(struct nv_vgpu_device *vgpu, u64 pdb_gpa,
 	kvfree(old_snap);
 
 	bar1_zap_vmas(vgpu);
+	gsp_phys_verbatim_fb_unpin_bar1_before(vgpu, new_epoch);
 	bar1_sys_pins_release(old_pins, old_pin_count);
 }
 

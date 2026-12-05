@@ -971,4 +971,23 @@ void gsp_phys_hw_lane_fault_diag(struct gsp_phys_hw_lane *hw,
 void gsp_phys_hw_fe_sem_read(u32 *addr_hi, u32 *addr_lo, u32 *payload,
 			     u32 *opword);
 
+/*
+ * Physical host GDDR6 FBMEM backing pool + host CE migration engine
+ * (gsp_phys_gddr6_vram=1). Backs eligible guest VIDMEM pages (>= min_off)
+ * directly in real host GDDR6 allocated via NV01_MEMORY_LOCAL_USER (0x40),
+ * unlocking native GDDR6 bandwidth and L2 caching for both graphics and
+ * compute workloads.
+ */
+#define GSP_PHYS_GDDR6_MIG_VAS_SLOT	31u
+#define GSP_PHYS_GDDR6_MIG_CE_SLOT	31u
+
+bool gsp_phys_gddr6_enabled(void);
+u64 gsp_phys_gddr6_min_off(void);
+int gsp_phys_gddr6_pool_ensure(u64 bytes);
+int gsp_phys_gddr6_fb_pa(u64 guest_fb_off, u64 *out_host_fb_pa);
+int gsp_phys_gddr6_copy_to_fb(u64 guest_fb_off, const void *src_sys, u32 bytes);
+int gsp_phys_gddr6_copy_from_fb(u64 guest_fb_off, void *dst_sys, u32 bytes);
+int gsp_phys_gddr6_zero_fb(u64 guest_fb_off, u32 bytes);
+void gsp_phys_gddr6_pool_teardown(void);
+
 #endif /* GSP_PHYS_BOOTER_H */

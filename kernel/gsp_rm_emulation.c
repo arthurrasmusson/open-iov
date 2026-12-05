@@ -4268,26 +4268,9 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 	{
 		u32 sd = 0;
 		u64 uo = 0;
+		u32 h_userd = 0;
 		u32 flags = 0;
-		/*
-		 * When the guest already resolved userdMem to a non-4K-aligned
-		 * 512-byte slot (e.g. 0x16fe00/0x16fc00/0x16fa00), adding
-		 * userdOffset[sd] and idx*0x200 double-offsets it past the
-		 * descriptor and corrupts the low-12-bit slot offset.
-		 * CUDA channel-pool allocations (gpfifo_va in [0x200000000,
-		 * 0x300000000)) also pass their exact 4K-aligned USERD PA
-		 * (ring + 0x2000) in userdMem, so double-adding userdOffset[sd]
-		 * and pg*0x1000 + idx*0x200 lands on a dead offset.
-		 * Keep other 4K-aligned bases (e.g. Xorg 0x10000/0xc0000 with
-		 * size==0x200, GL, RC watchdog, UVM CE) taking the CONT.404
-		 * offset.
-		 */
-		bool userd_already_slotted =
-			(READ_ONCE(gsp_phys_verbatim_gl) &&
-			 (userd_wire_base & 0xfffULL) != 0) ||
-			(userd_wire_base != 0 &&
-			 desc.gpfifo_va >= 0x200000000ULL &&
-			 desc.gpfifo_va < 0x300000000ULL);
+		bool userd_already_slotted;
 
 		if (params_size >= 140)
 			memcpy(&sd, params + 136, 4);
@@ -4299,11 +4282,39 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 		sd = sd ? (u32)__builtin_ctz(sd) : 0;
 		if (sd >= 8)
 			sd = 0;
-		if (params_size >= 64 + (sd + 1) * 8) {
+		if (params_size >= 32 + (sd + 1) * 4)
+			memcpy(&h_userd, params + 32 + (u64)sd * 4, 4);
+		if (params_size >= 64 + (sd + 1) * 8)
 			memcpy(&uo, params + 64 + (u64)sd * 8, 8);
-			if (!userd_already_slotted)
-				desc.userd_pa += uo;
-		}
+
+		/*
+		 * When the guest driver builds NV_CHANNEL_ALLOC_PARAMS for
+		 * user-allocated USERD (hUserdMemory[sd] != 0 or a non-zero
+		 * userdOffset[sd], or a non-4K-aligned 512-byte slot such as
+		 * 0x16fe00), userdMem.base is ALREADY resolved to the exact
+		 * sub-memory physical address of this channel's 512-byte USERD
+		 * slot (even when that slot happens to be 4K-aligned, e.g.
+		 * multi-queue Vulkan/DXVK 0x1bf000 with userdOffset=0x7f000).
+		 * Adding userdOffset[sd] and pg*0x1000 + idx*0x200 again
+		 * double-offsets it to a dead address (e.g. 0x23f600) and
+		 * stalls device creation.
+		 * CUDA channel-pool allocations (gpfifo_va in [0x200000000,
+		 * 0x300000000)) also pass their exact 4K-aligned USERD PA
+		 * (ring + 0x2000) in userdMem.
+		 * Keep RM-allocated 4K-aligned bases (hUserdMemory==0 and
+		 * userdOffset==0, e.g. Xorg/RC watchdog) taking CONT.404.
+		 */
+		userd_already_slotted =
+			(READ_ONCE(gsp_phys_verbatim_gl) &&
+			 ((userd_wire_base & 0xfffULL) != 0 ||
+			  (userd_wire_base != 0 && uo != 0))) ||
+			(userd_wire_base != 0 &&
+			 desc.gpfifo_va >= 0x200000000ULL &&
+			 desc.gpfifo_va < 0x300000000ULL);
+		(void)h_userd;
+
+		if (uo && !userd_already_slotted)
+			desc.userd_pa += uo;
 		/*
 		 * CONT.402: NVOS04_FLAGS_CHANNEL_USERD_INDEX_VALUE (bits 10:8)
 		 * and USERD_INDEX_PAGE_VALUE (bits 20:12) select the 0x200
@@ -4570,6 +4581,7 @@ static void gsp_rm_handle_rm_alloc(struct gsp_emu_context *ctx,
 	u32 hc = 0, hp = 0, ho = 0, class_id = 0;
 	u32 params_size = 0, flags = 0;
 	u32 echo_len, reply_len;
+	u32 rpc_res = 0;
 	u8 *reply;
 
 	memcpy(&hc, p + 0, 4);
@@ -4830,6 +4842,24 @@ static void gsp_rm_handle_rm_alloc(struct gsp_emu_context *ctx,
 	memset(reply + 16, 0, 4);	/* status = NV_OK */
 
 	/*
+	 * GF100_DISP_SW (0x9072) is a software-engine (ENG_SW) VBlank notifier
+	 * object that causes OpenGL and Vulkan/WSI swapchain channels to emit
+	 * subchannel-6 SW methods (SET_OBJECT=0x1 + SET_NOTIFY_A/B). Physical
+	 * USER verbatim lanes have no host DISP_SW object bound and would raise
+	 * NV_PPBDMA_INTR_0_DEVICE (intr 0x00800000, except=0x20). Returning
+	 * NV_ERR_NOT_SUPPORTED (0x56) matches a displayless vGPU so GL/Vulkan
+	 * clients cleanly skip SW VBlank methods while keeping virtual display
+	 * scanout intact.
+	 */
+	if (class_id == 0x9072u && READ_ONCE(gsp_phys_verbatim_gl)) {
+		rpc_res = 0x56u; /* NV_ERR_NOT_SUPPORTED */
+
+		memcpy(reply + 16, &rpc_res, 4);
+		pr_info_ratelimited("vgsp-rm: alloc GF100_DISP_SW (0x9072) h=0x%x parent=0x%x -> NV_ERR_NOT_SUPPORTED (verbatim lane has no SW vblank)\n",
+				    ho, hp);
+	}
+
+	/*
 	 * CONT.406: the direct-GL client allocates a TURING_A (0xc597) 3D
 	 * object on its channel immediately before it would submit its first
 	 * kick, and then frees it again. Record the exact reply the client
@@ -4876,7 +4906,7 @@ static void gsp_rm_handle_rm_alloc(struct gsp_emu_context *ctx,
 		}
 	}
 
-	if (gsp_rm_send(ctx, GSPRM_RPC_FUNC_GSP_RM_ALLOC, sequence, 0,
+	if (gsp_rm_send(ctx, GSPRM_RPC_FUNC_GSP_RM_ALLOC, sequence, rpc_res,
 			reply, reply_len))
 		nv_vgpu_err(ctx->vgpu, "vgsp-rm: GSP_RM_ALLOC reply send failed");
 
@@ -5068,10 +5098,10 @@ MODULE_PARM_DESC(gsp_rm_binapi07_fwd,
  * 0x0101 sets both bytes; 0x0100 sets byte[1] only. Default 0 = the
  * historical {0,0} reply.
  */
-static uint gsp_rm_binapi07_rep;
+static uint gsp_rm_binapi07_rep = 0x0101;
 module_param_named(binapi07_rep, gsp_rm_binapi07_rep, uint, 0644);
 MODULE_PARM_DESC(binapi07_rep,
-	"reply word (LE u16) for BINAPI cmd 0x20810107; the GL client reads byte[1] as a feature flag (default 0)");
+	"reply word (LE u16) for BINAPI cmd 0x20810107; the GL client reads byte[1] as a feature flag (default 0x0101; 0 = legacy disabled)");
 
 /*
  * session 75: reply words for the client-pending control 0x2080a097 (the

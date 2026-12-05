@@ -86,6 +86,22 @@ module_param_named(gsp_phys_nocat, gsp_phys_nocat_param, bool, 0644);
 MODULE_PARM_DESC(gsp_phys_nocat,
 		 "Log every GSP-RM NOCAT journal record (status-queue function 0x1020) individually during the stage-3e RM-init poll (default 0; the unique-record summary is always accumulated and dumped when the poll ends)");
 
+static bool gsp_phys_perf_boost_param = true;
+module_param_named(gsp_phys_perf_boost, gsp_phys_perf_boost_param, bool, 0644);
+MODULE_PARM_DESC(gsp_phys_perf_boost,
+		 "Request P0 boost clocks (AC power + PERF_BOOST_SET_2X/3X CMD_BOOST_TO_MAX) on the physical GPU after stage-4 bringup and clear before unload (default 1; 0 = leave idle P8 clocks)");
+
+static bool gsp_phys_gddr6_vram_param = true;
+module_param_named(gsp_phys_gddr6_vram, gsp_phys_gddr6_vram_param, bool, 0644);
+MODULE_PARM_DESC(gsp_phys_gddr6_vram,
+		 "Back eligible guest VIDMEM blocks (>= gsp_phys_gddr6_min_off) in real physical host GDDR6 FBMEM with L2-cacheable VIDMEM PTEs and coherent CE migration (default 1; 0 = legacy host DRAM SYSMEM)");
+
+static unsigned long long gsp_phys_gddr6_min_off_param = 0x1000000ULL;
+module_param_named(gsp_phys_gddr6_min_off, gsp_phys_gddr6_min_off_param,
+		   ullong, 0644);
+MODULE_PARM_DESC(gsp_phys_gddr6_min_off,
+		 "Minimum guest FB offset eligible for physical host GDDR6 backing (default 0x1000000 = 16 MiB, keeping RM bootstrap tables and 1080p virtual-display scanout in host SYSMEM)");
+
 /*
  * phys_gr_dump_push: development-only raw-push capture. Hexdump the captured
  * guest GR push (req->raw, the raw method stream the launch request carries)
@@ -851,6 +867,14 @@ bool gsp_phys_boot_requested(void)
 #define GSP_PHYS_RMCALL_CTRL_SET_TIMESLICE	0xa06c0103u
 #define GSP_PHYS_RMCALL_CTRL_TSG_PREEMPT	0xa06c0105u
 #define GSP_PHYS_RMCALL_CTRL_PERF_BOOST_SET_2X	0x20800a9au
+#define GSP_PHYS_RMCALL_CTRL_PERF_BOOST_SET_3X	0x20800aa0u
+#define GSP_PHYS_RMCALL_CTRL_PERF_BOOST_CLEAR_3X 0x20800aa1u
+#define GSP_PHYS_RMCALL_CTRL_PERF_SET_POWERSTATE 0x2080205bu
+#define GSP_PHYS_RMCALL_CTRL_PERF_GET_CURRENT_PSTATE 0x20802068u
+#define GSP_PHYS_RMCALL_CTRL_PERF_SET_AUX_POWER_STATE 0x20802092u
+#define GSP_PHYS_RMCALL_PERF_BOOST_CMD_CLEAR	0x00u
+#define GSP_PHYS_RMCALL_PERF_BOOST_CMD_MAX	0x02u
+#define GSP_PHYS_RMCALL_PERF_BOOST_INF		0xffffffffu
 #define GSP_PHYS_RMCALL_CTRL_GR_SET_CTXSW_PREEMPTION_MODE	0x20801210u
 #define GSP_PHYS_RMCALL_CTRL_DEVICE_SCHED	0x00802009u
 /*
@@ -2808,6 +2832,8 @@ static struct gsp_phys_boot_stage {
 	bool primed;
 	bool kicked;		/* a Booter Load STARTCPU was issued (may have run) */
 	bool ran;		/* stage 3d reached the device sequence */
+	u64 fb_size;		/* physical GPU usable GDDR6 size (stage 3b) */
+	u64 gsp_fw_rsvd_start;	/* start of GSP-RM reserved heap/WPR2 at top of FB */
 	bool riscv_active;
 	bool dryrun;
 	bool rm_init_done;		/* stage 3e saw 0x1001 with rpc_result 0 */
@@ -2987,6 +3013,12 @@ static struct gsp_phys_boot_stage {
 	u32 rmcall_ce_channel;		/* TURING_CHANNEL_GPFIFO_A handle */
 	u32 rmcall_ce_token;		/* its GET_WORK_SUBMIT_TOKEN result */
 	bool rmcall_ce_lane_valid;	/* alloc + BIND/schedules + token done */
+	bool rmcall_perf_boosted;	/* P0 boost active on physical subdevice */
+	u32 rmcall_perf_boost_api;	/* 2 = BOOST_SET_2X, 3 = BOOST_SET_3X */
+	u32 rmcall_pstate_before;	/* PERF_GET_CURRENT_PSTATE before boost */
+	u32 rmcall_pstate_after;	/* PERF_GET_CURRENT_PSTATE after boost */
+	u16 rmcall_lnksta_before;	/* PCI_EXP_LNKSTA before boost */
+	u16 rmcall_lnksta_after;	/* PCI_EXP_LNKSTA after boost */
 	u32 rmcall_notifier_mem;	/* FBMEM error-notifier object handle */
 	u64 rmcall_notifier_base;	/* its returned frame-buffer address */
 	bool rmcall_notifier_valid;	/* the FBMEM notifier alloc succeeded */
@@ -3829,6 +3861,12 @@ static void gsp_phys_rmcall_reset(void)
 	boot_stage.rmcall_ce_channel = 0;
 	boot_stage.rmcall_ce_token = 0;
 	boot_stage.rmcall_ce_lane_valid = false;
+	boot_stage.rmcall_perf_boosted = false;
+	boot_stage.rmcall_perf_boost_api = 0;
+	boot_stage.rmcall_pstate_before = 0;
+	boot_stage.rmcall_pstate_after = 0;
+	boot_stage.rmcall_lnksta_before = 0;
+	boot_stage.rmcall_lnksta_after = 0;
 	boot_stage.rmcall_notifier_mem = 0;
 	boot_stage.rmcall_notifier_base = 0;
 	boot_stage.rmcall_notifier_valid = false;
@@ -3927,6 +3965,8 @@ int gsp_phys_boot_prime(struct gsp_phys_boot *boot, struct pci_dev *pdev,
 	 * stale handles, tokens or registration flags from a previous session.
 	 */
 	boot_stage.pdev = pdev;
+	boot_stage.fb_size = boot->fb_size;
+	boot_stage.gsp_fw_rsvd_start = boot->gsp_fw_rsvd_start;
 	gsp_phys_rmcall_reset();
 	pr_info("vgsp-boot: stage 3d %s on %s: staging 0x%llx (.fwimage) + FMC 0x%x + signature 0x%x + queue 0x%x + LOGINIT 0x%x + LOGRM 0x%x (total 0x%llx; host memory only, %s)\n",
 		dryrun ? "prime" : "staging", pci_name(pdev),
@@ -6932,7 +6972,7 @@ static void gsp_phys_gr_pb_dec_dump_line(void __iomem *bar0, u32 chid);
  * decoder's data words and the channel's host-side bound class object and
  * engine. Bounded per boot so a fault storm cannot flood dmesg.
  */
-#define GSP_PHYS_HW_LANE_REG_MAX	16u
+#define GSP_PHYS_HW_LANE_REG_MAX	64u
 #define GSP_PHYS_CE_METHOD_DUMP_MAX	24u
 #define GSP_PHYS_PBDMA_WIN_MAX		12u
 #define GSP_PHYS_PBDMA_WIN_STRIDE	0x2000u
@@ -8548,6 +8588,8 @@ static int gsp_phys_preinit_rpcs(void __iomem *bar0, struct pci_dev *pdev)
 }
 
 static DEFINE_MUTEX(gsp_phys_rm_lock);
+static void gsp_phys_rmcall_perf_clear_locked(void __iomem *bar0);
+static void gsp_phys_gddr6_state_show(struct seq_file *m);
 
 int gsp_phys_boot_rm_unload(void __iomem *bar0)
 {
@@ -8560,6 +8602,9 @@ int gsp_phys_boot_rm_unload(void __iomem *bar0)
 
 	if (!bar0)
 		return -EINVAL;
+
+	/* Free any host GDDR6 pool + migration CE/VAS while GSP-RM is live. */
+	gsp_phys_gddr6_pool_teardown();
 
 	mutex_lock(&gsp_phys_rm_lock);
 	/*
@@ -8591,6 +8636,9 @@ int gsp_phys_boot_rm_unload(void __iomem *bar0)
 		ret = -EALREADY;
 		goto out;
 	}
+
+	if (boot_stage.rmcall_perf_boosted)
+		gsp_phys_rmcall_perf_clear_locked(bar0);
 
 	/* Normal unload: bInPMTransition=0, bGc6Entering=0, newLevel=0. */
 	memset(&params, 0, sizeof(params));
@@ -10706,6 +10754,203 @@ static int gsp_phys_rmcall_control(void __iomem *bar0, u32 h_object, u32 cmd,
 		return -EIO;
 	}
 	return 0;
+}
+
+static u16 gsp_phys_read_lnksta(void)
+{
+	u16 lnksta = 0;
+
+	if (boot_stage.pdev)
+		pcie_capability_read_word(boot_stage.pdev, PCI_EXP_LNKSTA,
+					  &lnksta);
+	return lnksta;
+}
+
+static const char *gsp_phys_lnk_speed_str(u16 lnksta)
+{
+	switch (lnksta & PCI_EXP_LNKSTA_CLS) {
+	case PCI_EXP_LNKSTA_CLS_2_5GB:
+		return "2.5GT/s";
+	case PCI_EXP_LNKSTA_CLS_5_0GB:
+		return "5.0GT/s";
+	case PCI_EXP_LNKSTA_CLS_8_0GB:
+		return "8.0GT/s";
+	case 4:
+		return "16.0GT/s";
+	default:
+		return "?GT/s";
+	}
+}
+
+static u32 gsp_phys_rmcall_query_pstate_locked(void __iomem *bar0)
+{
+	__le32 pstate_le = 0;
+	u32 rpc_result = 0, status = 0;
+	int ret;
+
+	if (!bar0 || !boot_stage.rmcall_subdevice)
+		return 0;
+	ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
+				      GSP_PHYS_RMCALL_CTRL_PERF_GET_CURRENT_PSTATE,
+				      &pstate_le, sizeof(pstate_le), 16,
+				      &pstate_le, sizeof(pstate_le),
+				      &rpc_result, &status,
+				      "PERF_GET_CURRENT_PSTATE");
+	if (ret || status)
+		return 0;
+	return le32_to_cpu(pstate_le);
+}
+
+/*
+ * Request P0 boost clocks on the claimed physical GPU so graphics (OpenGL /
+ * Vulkan / DXVK) and compute (CUDA / cuBLAS / vLLM) run at full boost SM +
+ * GDDR6 + PCIe Gen3 clocks instead of idle P8 (300 MHz / 405 MHz / Gen1).
+ * Best-effort: never fails stage 4, and cleanly clears before unload.
+ */
+static void gsp_phys_rmcall_perf_boost_locked(void __iomem *bar0)
+{
+	u32 rpc_result = 0, status = 0;
+	__le32 ac_pwr = cpu_to_le32(0);
+	__le32 aux_p0 = cpu_to_le32(0);
+	u32 pb2[2];
+	int ret;
+
+	if (!bar0 || !boot_stage.rmcall_subdevice)
+		return;
+
+	boot_stage.rmcall_pstate_before =
+		gsp_phys_rmcall_query_pstate_locked(bar0);
+	boot_stage.rmcall_lnksta_before = gsp_phys_read_lnksta();
+
+	if (!READ_ONCE(gsp_phys_perf_boost_param)) {
+		boot_stage.rmcall_pstate_after = boot_stage.rmcall_pstate_before;
+		boot_stage.rmcall_lnksta_after = boot_stage.rmcall_lnksta_before;
+		pr_info("vgsp-boot: perf-boost disabled (gsp_phys_perf_boost=0): pstate=0x%x lnk=%s x%u\n",
+			boot_stage.rmcall_pstate_before,
+			gsp_phys_lnk_speed_str(boot_stage.rmcall_lnksta_before),
+			(boot_stage.rmcall_lnksta_before & PCI_EXP_LNKSTA_NLW) >>
+				PCI_EXP_LNKSTA_NLW_SHIFT);
+		return;
+	}
+
+	/* Declare AC power source + P0 auxiliary power state (laptop/Max-Q). */
+	gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
+				GSP_PHYS_RMCALL_CTRL_PERF_SET_POWERSTATE,
+				&ac_pwr, sizeof(ac_pwr), 16, NULL, 0,
+				&rpc_result, &status, "PERF_SET_POWERSTATE AC");
+	gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
+				GSP_PHYS_RMCALL_CTRL_PERF_SET_AUX_POWER_STATE,
+				&aux_p0, sizeof(aux_p0), 16, NULL, 0,
+				&rpc_result, &status,
+				"PERF_SET_AUX_POWER_STATE P0");
+
+	/*
+	 * Boost to highest P-state (P0) without the CUDA_YES cap bit so GDDR6
+	 * runs at full P0 clock (5501 MHz on TU104BM) instead of P2.
+	 * Try PERF_BOOST_SET_2X (0x20800a9a) with INFINITE, then finite 3600s,
+	 * then PERF_BOOST_SET_3X (0x20800aa0).
+	 */
+	pb2[0] = GSP_PHYS_RMCALL_PERF_BOOST_CMD_MAX;
+	pb2[1] = GSP_PHYS_RMCALL_PERF_BOOST_INF;
+	rpc_result = 0;
+	status = 0;
+	ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
+				      GSP_PHYS_RMCALL_CTRL_PERF_BOOST_SET_2X,
+				      pb2, sizeof(pb2), 16, NULL, 0,
+				      &rpc_result, &status,
+				      "PERF_BOOST_SET_2X MAX/INF");
+	if (!ret && !status) {
+		boot_stage.rmcall_perf_boosted = true;
+		boot_stage.rmcall_perf_boost_api = 2u;
+	} else {
+		pb2[0] = GSP_PHYS_RMCALL_PERF_BOOST_CMD_MAX;
+		pb2[1] = 3600u;
+		rpc_result = 0;
+		status = 0;
+		ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
+					      GSP_PHYS_RMCALL_CTRL_PERF_BOOST_SET_2X,
+					      pb2, sizeof(pb2), 16, NULL, 0,
+					      &rpc_result, &status,
+					      "PERF_BOOST_SET_2X MAX/3600");
+		if (!ret && !status) {
+			boot_stage.rmcall_perf_boosted = true;
+			boot_stage.rmcall_perf_boost_api = 2u;
+		} else {
+			struct {
+				__le32 flags;
+				__le32 duration;
+				__le32 gf_id;
+				u8 b_override_inf;
+				u8 pad[3];
+			} pb3;
+
+			memset(&pb3, 0, sizeof(pb3));
+			pb3.flags = cpu_to_le32(GSP_PHYS_RMCALL_PERF_BOOST_CMD_MAX);
+			pb3.duration = cpu_to_le32(3600u);
+			pb3.gf_id = cpu_to_le32(0);
+			rpc_result = 0;
+			status = 0;
+			ret = gsp_phys_rmcall_control(
+					bar0, boot_stage.rmcall_subdevice,
+					GSP_PHYS_RMCALL_CTRL_PERF_BOOST_SET_3X,
+					&pb3, sizeof(pb3), 16, NULL, 0,
+					&rpc_result, &status,
+					"PERF_BOOST_SET_3X MAX/3600");
+			if (!ret && !status) {
+				boot_stage.rmcall_perf_boosted = true;
+				boot_stage.rmcall_perf_boost_api = 3u;
+			}
+		}
+	}
+
+	msleep(100);
+	boot_stage.rmcall_pstate_after =
+		gsp_phys_rmcall_query_pstate_locked(bar0);
+	boot_stage.rmcall_lnksta_after = gsp_phys_read_lnksta();
+	pr_info("vgsp-boot: perf-boost: boosted=%u api=%uX pstate 0x%x -> 0x%x lnk %s x%u -> %s x%u\n",
+		boot_stage.rmcall_perf_boosted,
+		boot_stage.rmcall_perf_boost_api,
+		boot_stage.rmcall_pstate_before,
+		boot_stage.rmcall_pstate_after,
+		gsp_phys_lnk_speed_str(boot_stage.rmcall_lnksta_before),
+		(boot_stage.rmcall_lnksta_before & PCI_EXP_LNKSTA_NLW) >>
+			PCI_EXP_LNKSTA_NLW_SHIFT,
+		gsp_phys_lnk_speed_str(boot_stage.rmcall_lnksta_after),
+		(boot_stage.rmcall_lnksta_after & PCI_EXP_LNKSTA_NLW) >>
+			PCI_EXP_LNKSTA_NLW_SHIFT);
+}
+
+static void gsp_phys_rmcall_perf_clear_locked(void __iomem *bar0)
+{
+	u32 rpc_result = 0, status = 0;
+
+	if (!bar0 || !boot_stage.rmcall_subdevice ||
+	    !boot_stage.rmcall_perf_boosted)
+		return;
+
+	if (boot_stage.rmcall_perf_boost_api == 3u) {
+		struct {
+			u8 b_is_cuda;
+			u8 pad[3];
+			__le32 gf_id;
+		} clr3;
+
+		memset(&clr3, 0, sizeof(clr3));
+		gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
+					GSP_PHYS_RMCALL_CTRL_PERF_BOOST_CLEAR_3X,
+					&clr3, sizeof(clr3), 16, NULL, 0,
+					&rpc_result, &status,
+					"PERF_BOOST_CLEAR_3X (pre-unload)");
+	} else {
+		u32 pb2[2] = { GSP_PHYS_RMCALL_PERF_BOOST_CMD_CLEAR, 0u };
+
+		gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
+					GSP_PHYS_RMCALL_CTRL_PERF_BOOST_SET_2X,
+					pb2, sizeof(pb2), 16, NULL, 0,
+					&rpc_result, &status,
+					"PERF_BOOST_SET_2X CLEAR (pre-unload)");
+	}
+	boot_stage.rmcall_perf_boosted = false;
 }
 
 /*
@@ -16897,7 +17142,12 @@ static int gsp_phys_rmcall_user_lane_lane_enable(void __iomem *bar0)
 	if (ret)
 		return ret;
 	{
-		u32 pb[2] = { 0x10u, 0u };
+		u32 pb[2] = {
+			READ_ONCE(gsp_phys_perf_boost_param) ?
+				GSP_PHYS_RMCALL_PERF_BOOST_CMD_MAX : 0x10u,
+			READ_ONCE(gsp_phys_perf_boost_param) ?
+				GSP_PHYS_RMCALL_PERF_BOOST_INF : 0u
+		};
 
 		rpc_result = 0;
 		status = 0;
@@ -16905,10 +17155,12 @@ static int gsp_phys_rmcall_user_lane_lane_enable(void __iomem *bar0)
 				GSP_PHYS_RMCALL_CTRL_PERF_BOOST_SET_2X,
 				pb, sizeof(pb), sizeof(pb), NULL, 0,
 				&rpc_result, &status,
-				"PERF_BOOST_SET_2X 0x10 (mode 35 lane tail, R2 #1077)");
-		pr_info("vgsp-boot: rm-call: mode 35 lane tail #1077 PERF_BOOST_SET_2X: v=0x%x hSubdevice=0x%x status=0x%x rpc_result=0x%x ret=%d\n",
-			pb[0], boot_stage.rmcall_subdevice, status,
+				"PERF_BOOST_SET_2X (mode 35 lane tail, R2 #1077)");
+		pr_info("vgsp-boot: rm-call: mode 35 lane tail #1077 PERF_BOOST_SET_2X: v=0x%x dur=0x%x hSubdevice=0x%x status=0x%x rpc_result=0x%x ret=%d\n",
+			pb[0], pb[1], boot_stage.rmcall_subdevice, status,
 			rpc_result, ret);
+		if (READ_ONCE(gsp_phys_perf_boost_param))
+			ret = 0;
 	}
 	return ret;
 }
@@ -55612,6 +55864,8 @@ static int gsp_phys_rmcall_stage4(void __iomem *bar0)
 		if (ret)
 			pr_err("vgsp-boot: rm-call: stage 4 GR path failed (%d); no retry\n",
 			       ret);
+		else
+			gsp_phys_rmcall_perf_boost_locked(bar0);
 		/*
 		 * The CE image read-back runs before the extra 3D-class
 		 * release so a 3D timeout cannot leave a pending GPFIFO
@@ -58750,6 +59004,20 @@ static int gsp_phys_state_show(struct seq_file *m, void *v)
 			   GSP_PHYS_RMCALL_VA_CE_GPFIFO,
 			   GSP_PHYS_RMCALL_VA_CE_PB,
 			   gsp_phys_rmcall_ce_lane_value() ? 1u : 0u);
+	seq_printf(m,
+		   "rm_call_perf: boost_param=%u boosted=%u api=%uX pstate_before=0x%x pstate_after=0x%x lnk_before=%s_x%u lnk_after=%s_x%u\n",
+		   READ_ONCE(gsp_phys_perf_boost_param) ? 1u : 0u,
+		   boot_stage.rmcall_perf_boosted ? 1u : 0u,
+		   boot_stage.rmcall_perf_boost_api,
+		   boot_stage.rmcall_pstate_before,
+		   boot_stage.rmcall_pstate_after,
+		   gsp_phys_lnk_speed_str(boot_stage.rmcall_lnksta_before),
+		   (boot_stage.rmcall_lnksta_before & PCI_EXP_LNKSTA_NLW) >>
+			PCI_EXP_LNKSTA_NLW_SHIFT,
+		   gsp_phys_lnk_speed_str(boot_stage.rmcall_lnksta_after),
+		   (boot_stage.rmcall_lnksta_after & PCI_EXP_LNKSTA_NLW) >>
+			PCI_EXP_LNKSTA_NLW_SHIFT);
+	gsp_phys_gddr6_state_show(m);
 	seq_printf(m,
 		   "rm_call_guest: gpa=0x%llx hpa=0x%llx g2h_ok=%u w2g_ok=%u selftest_ok=%u gpa_valid=%u phys_domain_identity=%d\n",
 		   boot_stage.rmcall_guest_gpa, boot_stage.rmcall_guest_hpa,
@@ -62096,14 +62364,14 @@ static_assert(offsetof(struct gsp_phys_packed_registry_table, num_entries) == 4,
 #define GSP_PHYS_HW_VA_CTX_SHIFT		(GSP_PHYS_RMCALL_VA_GR_CTX - 0x00200000ULL)
 #define GSP_PHYS_HW_VA_SLOT_STRIDE		0x01000000ULL	/* 16 MiB */
 #define GSP_PHYS_HW_LANE_SLOT_MAX		16u
-#define GSP_PHYS_HW_CE_SLOT_MAX			16u
+#define GSP_PHYS_HW_CE_SLOT_MAX			32u
 #define GSP_PHYS_HW_VA_CE_BASE			0x118000000ULL
-#define GSP_PHYS_HW_VA_CE_SLOT_STRIDE		0x00400000ULL	/* 4 MiB */
+#define GSP_PHYS_HW_VA_CE_SLOT_STRIDE		0x00200000ULL	/* 2 MiB */
 #define GSP_PHYS_HW_VAS_SLOT_MAX		32u
 #define GSP_PHYS_HW_HANDLE_LANE_BASE		0xcaf10000u
 #define GSP_PHYS_HW_HANDLE_LANE_STRIDE		0x100u
 #define GSP_PHYS_HW_HANDLE_CE_BASE		0xcaf11000u
-#define GSP_PHYS_HW_HANDLE_VAS_BASE		0xcaf12000u
+#define GSP_PHYS_HW_HANDLE_VAS_BASE		0xcaf14000u
 #define GSP_PHYS_HW_HANDLE_VAS_STRIDE		0x10u
 #define GSP_PHYS_HW_CH_FLAG_DENY_PHYS_CE	BIT(7)
 #define GSP_PHYS_HW_CTRL_DMA_INVALIDATE_TLB	0x0080180cu
@@ -63948,4 +64216,502 @@ err_chunks:
 void gsp_phys_hw_ce_lane_destroy(struct gsp_phys_hw_lane *hw)
 {
 	gsp_phys_hw_lane_destroy(hw);
+}
+
+/* ============================================================
+ * Physical Host GDDR6 FBMEM Backing Pool + Host CE Migration
+ *
+ * On GSP-RM GPUs, GSP-RM's internal heap (NV01_MEMORY_LOCAL_USER) only spans
+ * a small reserved slice at the top of FB (~56 MiB below WPR2), while the
+ * host kernel driver owns the entire lower PMA region [0, gsp_fw_rsvd_start)
+ * (~7.75 GiB on an 8 GiB TU104). We carve a contiguous 1:1 linear host PMA
+ * arena inside [64 MiB, gsp_fw_rsvd_start - 64 MiB) (zero RM heap pressure),
+ * verify round-trip physical GDDR6 DMA integrity with a 4 KiB self-test via
+ * the migration CE lane before marking the pool ready, and map eligible guest
+ * VIDMEM pages directly with L2-cacheable Turing GMMU v2 VIDMEM PTEs.
+ * ============================================================ */
+
+#define GSP_PHYS_GDDR6_PMA_LOW_GUARD	0x04000000ULL		/* 64 MiB bottom guard */
+#define GSP_PHYS_GDDR6_PMA_TOP_GUARD	0x04000000ULL		/* 64 MiB guard below GSP heap */
+#define GSP_PHYS_GDDR6_MAX_BYTES	(4ULL << 30)		/* up to 4 GiB per vGPU */
+#define GSP_PHYS_GDDR6_BOUNCE_PAGES	64u			/* 256 KiB */
+#define GSP_PHYS_GDDR6_BOUNCE_BYTES	(GSP_PHYS_GDDR6_BOUNCE_PAGES * GSP_PHYS_PAGE_SIZE)
+#define GSP_PHYS_GDDR6_VA_BOUNCE	0x00000000ULL		/* pde 0, slots 0..63 */
+#define GSP_PHYS_GDDR6_VA_PB		0x00100000ULL		/* pde 0, slot 256 */
+#define GSP_PHYS_GDDR6_VA_FB_WIN	0x00200000ULL		/* pde 1, 2 MiB sliding window */
+
+static DEFINE_MUTEX(gsp_phys_gddr6_lock);
+
+static struct {
+	bool ready;
+	bool failed;		/* one-shot fail-closed latch (never retry) */
+	bool mig_ready;
+	bool bounce_zeroed;
+	u64 pma_base;		/* physical host GDDR6 base for guest_fb_off=0 */
+	u64 total_bytes;	/* active mapped guest VRAM span */
+	struct gsp_phys_hw_vas mig_vas;
+	struct gsp_phys_hw_lane mig_ce;
+	struct gsp_phys_hw_pt mig_bounce;
+	struct gsp_phys_hw_pt mig_pb;
+	struct gsp_phys_hw_pt mig_sys_pt;
+	struct gsp_phys_hw_pt mig_fb_pt;
+	u64 mig_fb_win_base;
+	u32 mig_host_put;
+	u32 mig_seq;
+	u64 stat_to_fb_ops;
+	u64 stat_to_fb_bytes;
+	u64 stat_from_fb_ops;
+	u64 stat_from_fb_bytes;
+	u64 stat_zero_ops;
+	u64 stat_zero_bytes;
+	u64 stat_tlb_invals;
+} gddr6_pool = {
+	.mig_fb_win_base = ~0ULL,
+};
+
+bool gsp_phys_gddr6_enabled(void)
+{
+	return READ_ONCE(gsp_phys_gddr6_vram_param) &&
+	       !READ_ONCE(gddr6_pool.failed) &&
+	       gsp_phys_hw_verbatim_ready();
+}
+
+u64 gsp_phys_gddr6_min_off(void)
+{
+	u64 v = READ_ONCE(gsp_phys_gddr6_min_off_param);
+
+	/* Keep at least low 2 MiB aligned to 64 KiB boundary. */
+	return ALIGN(max_t(u64, v, 0x200000ULL), 0x10000ULL);
+}
+
+static void gsp_phys_gddr6_state_show(struct seq_file *m)
+{
+	seq_printf(m,
+		   "gddr6_vram: param=%u ready=%u failed=%u mig=%u pma_base=0x%llx total_mb=%llu min_off=0x%llx to_fb=%llu/%lluB from_fb=%llu/%lluB zero=%llu/%lluB tlb_inval=%llu\n",
+		   READ_ONCE(gsp_phys_gddr6_vram_param) ? 1u : 0u,
+		   READ_ONCE(gddr6_pool.ready) ? 1u : 0u,
+		   READ_ONCE(gddr6_pool.failed) ? 1u : 0u,
+		   READ_ONCE(gddr6_pool.mig_ready) ? 1u : 0u,
+		   READ_ONCE(gddr6_pool.pma_base),
+		   READ_ONCE(gddr6_pool.total_bytes) >> 20,
+		   gsp_phys_gddr6_min_off(),
+		   READ_ONCE(gddr6_pool.stat_to_fb_ops),
+		   READ_ONCE(gddr6_pool.stat_to_fb_bytes),
+		   READ_ONCE(gddr6_pool.stat_from_fb_ops),
+		   READ_ONCE(gddr6_pool.stat_from_fb_bytes),
+		   READ_ONCE(gddr6_pool.stat_zero_ops),
+		   READ_ONCE(gddr6_pool.stat_zero_bytes),
+		   READ_ONCE(gddr6_pool.stat_tlb_invals));
+}
+
+int gsp_phys_gddr6_fb_pa(u64 guest_fb_off, u64 *out_host_fb_pa)
+{
+	if (!out_host_fb_pa || !READ_ONCE(gddr6_pool.ready))
+		return -ENOENT;
+	if (guest_fb_off >= READ_ONCE(gddr6_pool.total_bytes))
+		return -ENOENT;
+	*out_host_fb_pa = gddr6_pool.pma_base + guest_fb_off;
+	return 0;
+}
+
+static int gsp_phys_gddr6_mig_init_locked(void)
+{
+	struct gsp_phys_hw_lane_cfg cfg;
+	struct gsp_phys_hw_pde2_op ops[2];
+	__le64 *sys_ptes = NULL;
+	__le64 *fb_ptes = NULL;
+	u32 s;
+	int ret;
+
+	if (gddr6_pool.mig_ready)
+		return 0;
+
+	ret = gsp_phys_hw_vas_create(GSP_PHYS_GDDR6_MIG_VAS_SLOT,
+				     &gddr6_pool.mig_vas);
+	if (ret)
+		return ret;
+
+	ret = gsp_phys_hw_pages_alloc(&gddr6_pool.mig_bounce,
+				      GSP_PHYS_GDDR6_BOUNCE_PAGES);
+	if (ret)
+		goto err_vas;
+	ret = gsp_phys_hw_pt_alloc(&gddr6_pool.mig_pb);
+	if (ret)
+		goto err_bounce;
+	ret = gsp_phys_hw_pt_alloc(&gddr6_pool.mig_sys_pt);
+	if (ret)
+		goto err_pb;
+	ret = gsp_phys_hw_pt_alloc(&gddr6_pool.mig_fb_pt);
+	if (ret)
+		goto err_syspt;
+
+	sys_ptes = kvzalloc(512u * sizeof(*sys_ptes), GFP_KERNEL);
+	fb_ptes = kvzalloc(512u * sizeof(*fb_ptes), GFP_KERNEL);
+	if (!sys_ptes || !fb_ptes) {
+		ret = -ENOMEM;
+		goto err_ptes;
+	}
+
+	/* Map 256 KiB coherent bounce at VA 0x0 and 4 KiB pushbuf at 0x100000. */
+	for (s = 0; s < GSP_PHYS_GDDR6_BOUNCE_PAGES; s++) {
+		u64 dma = (u64)gddr6_pool.mig_bounce.dma +
+			  (u64)s * GSP_PHYS_PAGE_SIZE;
+
+		sys_ptes[s] = cpu_to_le64(0xdULL | ((dma >> 12) << 8));
+	}
+	sys_ptes[256] = cpu_to_le64(0xdULL |
+				    (((u64)gddr6_pool.mig_pb.dma >> 12) << 8));
+
+	memset(ops, 0, sizeof(ops));
+	ops[0].pde_index = 0u;
+	ops[0].pt_dma = gddr6_pool.mig_sys_pt.dma;
+	ops[0].pt_va = gddr6_pool.mig_sys_pt.va;
+	ops[0].leaf_ptes = (const u64 *)sys_ptes;
+
+	ops[1].pde_index = 1u;
+	ops[1].pt_dma = gddr6_pool.mig_fb_pt.dma;
+	ops[1].pt_va = gddr6_pool.mig_fb_pt.va;
+	ops[1].leaf_ptes = (const u64 *)fb_ptes;
+
+	ret = gsp_phys_hw_vas_commit_ptes(gddr6_pool.mig_vas.h_vas, ops, 2u,
+					  true);
+	kvfree(sys_ptes);
+	kvfree(fb_ptes);
+	sys_ptes = NULL;
+	fb_ptes = NULL;
+	if (ret)
+		goto err_fbpt;
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.lane_slot = GSP_PHYS_GDDR6_MIG_CE_SLOT;
+	cfg.h_vas = gddr6_pool.mig_vas.h_vas;
+	cfg.child_mask = GSP_PHYS_HW_CHILD_CE;
+	cfg.ce_engine_type = 11u; /* COPY2 (dedicated async DMA engine) */
+	cfg.gp_fifo_entries = 512u;
+	cfg.user_auth = true;
+
+	ret = gsp_phys_hw_ce_lane_build(&cfg, &gddr6_pool.mig_ce);
+	if (ret) {
+		cfg.ce_engine_type = GSP_PHYS_RMCALL_ENGINE_COPY0;
+		ret = gsp_phys_hw_ce_lane_build(&cfg, &gddr6_pool.mig_ce);
+	}
+	if (ret)
+		goto err_fbpt;
+
+	gddr6_pool.mig_fb_win_base = ~0ULL;
+	gddr6_pool.mig_host_put = 0u;
+	gddr6_pool.mig_seq = 0u;
+	gddr6_pool.bounce_zeroed = true; /* dma_alloc_coherent zeroed it */
+	gddr6_pool.mig_ready = true;
+	return 0;
+
+err_ptes:
+	kvfree(sys_ptes);
+	kvfree(fb_ptes);
+err_fbpt:
+	gsp_phys_hw_pt_free(&gddr6_pool.mig_fb_pt);
+err_syspt:
+	gsp_phys_hw_pt_free(&gddr6_pool.mig_sys_pt);
+err_pb:
+	gsp_phys_hw_pt_free(&gddr6_pool.mig_pb);
+err_bounce:
+	gsp_phys_hw_pages_free(&gddr6_pool.mig_bounce,
+			       GSP_PHYS_GDDR6_BOUNCE_PAGES);
+err_vas:
+	gsp_phys_hw_vas_destroy(&gddr6_pool.mig_vas);
+	return ret;
+}
+
+static int gsp_phys_gddr6_xfer_locked(u64 guest_fb_off, void *sys_buf,
+				      u32 bytes, bool to_fb, bool zero_src);
+
+int gsp_phys_gddr6_pool_ensure(u64 bytes)
+{
+	u64 pma_base = GSP_PHYS_GDDR6_PMA_LOW_GUARD;
+	u64 rsvd_start, pma_limit, span;
+	u32 *pat = NULL, *rb = NULL;
+	u32 i;
+	int ret = 0;
+
+	if (!gsp_phys_gddr6_enabled())
+		return -EOPNOTSUPP;
+	if (!bytes)
+		return -EINVAL;
+
+	span = ALIGN(min_t(u64, bytes, GSP_PHYS_GDDR6_MAX_BYTES), 0x200000ULL);
+
+	mutex_lock(&gsp_phys_gddr6_lock);
+	if (gddr6_pool.failed) {
+		mutex_unlock(&gsp_phys_gddr6_lock);
+		return -EIO;
+	}
+	if (gddr6_pool.ready && gddr6_pool.total_bytes >= span) {
+		mutex_unlock(&gsp_phys_gddr6_lock);
+		return 0;
+	}
+
+	rsvd_start = boot_stage.gsp_fw_rsvd_start;
+	if (!rsvd_start ||
+	    rsvd_start <= pma_base + GSP_PHYS_GDDR6_PMA_TOP_GUARD + span) {
+		pr_err("vgsp-gddr6: insufficient host PMA GDDR6 below gsp_fw_rsvd_start=0x%llx for %llu MiB (falling back to host DRAM)\n",
+		       rsvd_start, span >> 20);
+		WRITE_ONCE(gddr6_pool.failed, true);
+		mutex_unlock(&gsp_phys_gddr6_lock);
+		return -ENOSPC;
+	}
+	pma_limit = rsvd_start - GSP_PHYS_GDDR6_PMA_TOP_GUARD;
+	if (pma_base + span > pma_limit) {
+		WRITE_ONCE(gddr6_pool.failed, true);
+		mutex_unlock(&gsp_phys_gddr6_lock);
+		return -ENOSPC;
+	}
+
+	ret = gsp_phys_gddr6_mig_init_locked();
+	if (ret) {
+		pr_err("vgsp-gddr6: migration CE/VAS init failed: %d (falling back to host DRAM)\n",
+		       ret);
+		WRITE_ONCE(gddr6_pool.failed, true);
+		mutex_unlock(&gsp_phys_gddr6_lock);
+		return ret;
+	}
+
+	gddr6_pool.pma_base = pma_base;
+	gddr6_pool.total_bytes = span;
+	gddr6_pool.ready = true;
+
+	/*
+	 * Fail-closed 4 KiB round-trip physical GDDR6 CE DMA self-test:
+	 * prove writes/reads to [pma_base + min_off, +4K) survive L2 + GDDR6
+	 * bit-exact before exposing a single GDDR6 PTE to any guest VAS.
+	 */
+	pat = kmalloc(GSP_PHYS_PAGE_SIZE, GFP_KERNEL);
+	rb = kzalloc(GSP_PHYS_PAGE_SIZE, GFP_KERNEL);
+	if (!pat || !rb) {
+		ret = -ENOMEM;
+	} else {
+		u64 test_off = gsp_phys_gddr6_min_off();
+
+		for (i = 0; i < GSP_PHYS_PAGE_SIZE / 4u; i++)
+			pat[i] = 0x5a3c9600u ^ (i * 0x01010101u);
+		ret = gsp_phys_gddr6_xfer_locked(test_off, pat,
+						 GSP_PHYS_PAGE_SIZE, true,
+						 false);
+		if (!ret)
+			ret = gsp_phys_gddr6_xfer_locked(test_off, rb,
+							 GSP_PHYS_PAGE_SIZE,
+							 false, false);
+		if (!ret && memcmp(pat, rb, GSP_PHYS_PAGE_SIZE) != 0) {
+			pr_err("vgsp-gddr6: SELF-TEST MISMATCH at host_fb=0x%llx want=%08x,%08x got=%08x,%08x (disabling GDDR6 backing)\n",
+			       pma_base + test_off, pat[0], pat[1], rb[0],
+			       rb[1]);
+			ret = -EIO;
+		}
+		if (!ret)
+			(void)gsp_phys_gddr6_xfer_locked(test_off, NULL,
+							 GSP_PHYS_PAGE_SIZE,
+							 true, true);
+	}
+	kfree(pat);
+	kfree(rb);
+
+	if (ret) {
+		WRITE_ONCE(gddr6_pool.ready, false);
+		WRITE_ONCE(gddr6_pool.failed, true);
+		gddr6_pool.total_bytes = 0;
+		pr_err("vgsp-gddr6: self-test failed (%d); staying on host DRAM SYSMEM\n",
+		       ret);
+		mutex_unlock(&gsp_phys_gddr6_lock);
+		return ret;
+	}
+
+	smp_wmb();
+	pr_info("vgsp-gddr6: physical GDDR6 PMA arena READY & SELF-TEST PASSED: [0x%llx..0x%llx) (%llu MiB below gspRsvd=0x%llx) mig_ce_token=0x%x\n",
+		gddr6_pool.pma_base, gddr6_pool.pma_base + gddr6_pool.total_bytes,
+		gddr6_pool.total_bytes >> 20, rsvd_start,
+		gddr6_pool.mig_ce.token);
+	mutex_unlock(&gsp_phys_gddr6_lock);
+	return 0;
+}
+
+static int gsp_phys_gddr6_xfer_locked(u64 guest_fb_off, void *sys_buf,
+				      u32 bytes, bool to_fb, bool zero_src)
+{
+	u32 done = 0;
+
+	if (!gddr6_pool.ready || !gddr6_pool.mig_ready || !bytes)
+		return -EINVAL;
+	if (guest_fb_off + bytes < guest_fb_off ||
+	    guest_fb_off + bytes > gddr6_pool.total_bytes)
+		return -ERANGE;
+
+	while (done < bytes) {
+		u64 cur = guest_fb_off + done;
+		u64 win_base = cur & ~0x1fffffULL;
+		u32 off_in_win = (u32)(cur & 0x1fffffULL);
+		u32 slice = min_t(u32, bytes - done,
+				  min_t(u32, GSP_PHYS_GDDR6_BOUNCE_BYTES,
+					0x200000u - off_in_win));
+		u64 src_va, dst_va, sem_scratch;
+		struct gsp_phys_gp_entry ent;
+		u32 words, seq, got;
+		ktime_t deadline;
+		int ret;
+
+		if (win_base != gddr6_pool.mig_fb_win_base) {
+			u64 host_win_pa = gddr6_pool.pma_base + win_base;
+			__le64 *pt = (__le64 *)gddr6_pool.mig_fb_pt.va;
+			u32 s;
+
+			for (s = 0; s < 512u; s++) {
+				u64 pa = host_win_pa + ((u64)s << 12);
+
+				pt[s] = cpu_to_le64(0x1ULL | ((pa >> 12) << 8));
+			}
+			dma_wmb();
+			ret = gsp_phys_hw_tlb_invalidate(
+				gddr6_pool.mig_vas.h_vas);
+			if (ret)
+				return ret;
+			gddr6_pool.mig_fb_win_base = win_base;
+			gddr6_pool.stat_tlb_invals++;
+		}
+
+		if (to_fb) {
+			if (zero_src) {
+				if (!gddr6_pool.bounce_zeroed) {
+					memset(gddr6_pool.mig_bounce.va, 0,
+					       GSP_PHYS_GDDR6_BOUNCE_BYTES);
+					gddr6_pool.bounce_zeroed = true;
+				}
+			} else {
+				memcpy(gddr6_pool.mig_bounce.va,
+				       (const u8 *)sys_buf + done, slice);
+				gddr6_pool.bounce_zeroed = false;
+			}
+			dma_wmb();
+			src_va = GSP_PHYS_GDDR6_VA_BOUNCE;
+			dst_va = GSP_PHYS_GDDR6_VA_FB_WIN + off_in_win;
+		} else {
+			src_va = GSP_PHYS_GDDR6_VA_FB_WIN + off_in_win;
+			dst_va = GSP_PHYS_GDDR6_VA_BOUNCE;
+		}
+
+		seq = ++gddr6_pool.mig_seq;
+		if (!seq)
+			seq = ++gddr6_pool.mig_seq;
+		sem_scratch = gddr6_pool.mig_ce.va_sem + 0x100ULL;
+		words = gsp_phys_rmcall_build_methods(
+				(u32 *)gddr6_pool.mig_pb.va,
+				sem_scratch, src_va, dst_va, slice, seq);
+		dma_wmb();
+
+		ent.e0 = (u32)(GSP_PHYS_GDDR6_VA_PB & ~3ULL);
+		ent.e1 = (u32)((GSP_PHYS_GDDR6_VA_PB >> 32) & 0xffULL) |
+			 (words << 10);
+		ret = gsp_phys_hw_ring_submit(&gddr6_pool.mig_ce, &ent, 1u,
+					      &gddr6_pool.mig_host_put,
+					      seq, true);
+		if (ret)
+			return ret;
+
+		/* Spin briefly (typical ~30-60 us) then yield if longer. */
+		deadline = ktime_add_ms(ktime_get(), 2000);
+		for (;;) {
+			got = READ_ONCE(*(u32 *)gddr6_pool.mig_ce.c[GSP_PHYS_HW_C_SEM].va);
+			if (got == seq)
+				break;
+			if (ktime_after(ktime_get(), deadline)) {
+				pr_err("vgsp-gddr6: mig CE timeout off=0x%llx len=%u to_fb=%u seq=%u got=%u\n",
+				       cur, slice, to_fb, seq, got);
+				return -ETIMEDOUT;
+			}
+			cpu_relax();
+		}
+
+		if (!to_fb) {
+			dma_rmb();
+			memcpy((u8 *)sys_buf + done, gddr6_pool.mig_bounce.va,
+			       slice);
+			gddr6_pool.bounce_zeroed = false;
+		}
+		done += slice;
+	}
+
+	if (zero_src) {
+		gddr6_pool.stat_zero_ops++;
+		gddr6_pool.stat_zero_bytes += bytes;
+	} else if (to_fb) {
+		gddr6_pool.stat_to_fb_ops++;
+		gddr6_pool.stat_to_fb_bytes += bytes;
+	} else {
+		gddr6_pool.stat_from_fb_ops++;
+		gddr6_pool.stat_from_fb_bytes += bytes;
+	}
+	return 0;
+}
+
+int gsp_phys_gddr6_copy_to_fb(u64 guest_fb_off, const void *src_sys, u32 bytes)
+{
+	int ret;
+
+	if (!src_sys)
+		return -EINVAL;
+	mutex_lock(&gsp_phys_gddr6_lock);
+	ret = gsp_phys_gddr6_xfer_locked(guest_fb_off, (void *)src_sys, bytes,
+					 true, false);
+	mutex_unlock(&gsp_phys_gddr6_lock);
+	return ret;
+}
+
+int gsp_phys_gddr6_copy_from_fb(u64 guest_fb_off, void *dst_sys, u32 bytes)
+{
+	int ret;
+
+	if (!dst_sys)
+		return -EINVAL;
+	mutex_lock(&gsp_phys_gddr6_lock);
+	ret = gsp_phys_gddr6_xfer_locked(guest_fb_off, dst_sys, bytes,
+					 false, false);
+	mutex_unlock(&gsp_phys_gddr6_lock);
+	return ret;
+}
+
+int gsp_phys_gddr6_zero_fb(u64 guest_fb_off, u32 bytes)
+{
+	int ret;
+
+	mutex_lock(&gsp_phys_gddr6_lock);
+	ret = gsp_phys_gddr6_xfer_locked(guest_fb_off, NULL, bytes, true, true);
+	mutex_unlock(&gsp_phys_gddr6_lock);
+	return ret;
+}
+
+void gsp_phys_gddr6_pool_teardown(void)
+{
+	mutex_lock(&gsp_phys_gddr6_lock);
+	WRITE_ONCE(gddr6_pool.ready, false);
+	WRITE_ONCE(gddr6_pool.failed, false);
+
+	if (gddr6_pool.mig_ready) {
+		gsp_phys_hw_ce_lane_destroy(&gddr6_pool.mig_ce);
+		gsp_phys_hw_vas_destroy(&gddr6_pool.mig_vas);
+		gsp_phys_hw_pt_free(&gddr6_pool.mig_fb_pt);
+		gsp_phys_hw_pt_free(&gddr6_pool.mig_sys_pt);
+		gsp_phys_hw_pt_free(&gddr6_pool.mig_pb);
+		gsp_phys_hw_pages_free(&gddr6_pool.mig_bounce,
+				       GSP_PHYS_GDDR6_BOUNCE_PAGES);
+		gddr6_pool.mig_ready = false;
+		gddr6_pool.mig_fb_win_base = ~0ULL;
+		pr_info("vgsp-gddr6: PMA arena torn down (to_fb=%llu/%lluB from_fb=%llu/%lluB zero=%llu/%lluB tlb_inval=%llu)\n",
+			gddr6_pool.stat_to_fb_ops,
+			gddr6_pool.stat_to_fb_bytes,
+			gddr6_pool.stat_from_fb_ops,
+			gddr6_pool.stat_from_fb_bytes,
+			gddr6_pool.stat_zero_ops,
+			gddr6_pool.stat_zero_bytes,
+			gddr6_pool.stat_tlb_invals);
+	}
+	gddr6_pool.pma_base = 0;
+	gddr6_pool.total_bytes = 0;
+	mutex_unlock(&gsp_phys_gddr6_lock);
 }

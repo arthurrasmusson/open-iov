@@ -87,4 +87,29 @@ void gsp_phys_verbatim_doorbell_note(struct nv_vgpu_device *vgpu, u32 token);
 void gsp_phys_verbatim_vgpu_cleanup(struct nv_vgpu_device *vgpu);
 void gsp_phys_verbatim_quiesce_all(void);
 
+/*
+ * Physical host GDDR6 VRAM coherence hooks (for gsp_phys_gddr6_vram=1):
+ * - fb_needs_sysmem*: fast lockless check if any 64 KiB block in [fb_off, +len)
+ *   is currently resident in GDDR6 (or needs a BAR1 pin / epoch refresh).
+ * - fb_require_sysmem*: quiesce GPU, demote GDDR6 blocks back to bars[1].vaddr,
+ *   flip host VAS PTEs to SYSMEM, and optionally pin against re-promotion.
+ * - fb_zero_if_gddr6: fast CE fill=0 directly in GDDR6 without demoting.
+ * - fb_unpin_bar1_before: clear BAR1 pins stamped before @epoch after bar1_mmu
+ *   zaps all BAR1 VMAs (MMU_INVALIDATE).
+ */
+bool gsp_phys_verbatim_fb_needs_sysmem(struct nv_vgpu_device *vgpu, u64 fb_off,
+				       size_t len, bool pin_bar1);
+bool gsp_phys_verbatim_fb_needs_sysmem_epoch(struct nv_vgpu_device *vgpu,
+					     u64 fb_off, size_t len,
+					     bool pin_bar1, u64 bar1_epoch);
+void gsp_phys_verbatim_fb_require_sysmem(struct nv_vgpu_device *vgpu,
+					 u64 fb_off, size_t len, bool pin_bar1);
+void gsp_phys_verbatim_fb_require_sysmem_epoch(struct nv_vgpu_device *vgpu,
+					       u64 fb_off, size_t len,
+					       bool pin_bar1, u64 bar1_epoch);
+bool gsp_phys_verbatim_fb_zero_if_gddr6(struct nv_vgpu_device *vgpu,
+					u64 fb_off, size_t len);
+void gsp_phys_verbatim_fb_unpin_bar1_before(struct nv_vgpu_device *vgpu,
+					    u64 epoch);
+
 #endif /* _GSP_PHYS_VERBATIM_H_ */

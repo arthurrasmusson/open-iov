@@ -2412,8 +2412,8 @@ static void *svc_bar0_shadow(struct nv_vgpu_device *vgpu, size_t *size)
  * address-space tag, and "frame buffer" addresses are offsets into the
  * emulated vidmem (BAR1 backing), not guest RAM.
  */
-static int svc_read_ap(struct nv_vgpu_device *vgpu, u64 addr, u32 aperture,
-		       void *buf, size_t len)
+static int svc_read_ap_raw(struct nv_vgpu_device *vgpu, u64 addr, u32 aperture,
+			   void *buf, size_t len)
 {
 	if (aperture == SVC_APERTURE_FB) {
 		u8 *base = vgpu->bars[1].vaddr;
@@ -2437,8 +2437,21 @@ static int svc_read_ap(struct nv_vgpu_device *vgpu, u64 addr, u32 aperture,
 	return svc_read(vgpu, addr, buf, len);
 }
 
-static int svc_write_ap(struct nv_vgpu_device *vgpu, u64 addr, u32 aperture,
-			void *buf, size_t len)
+static int svc_read_ap(struct nv_vgpu_device *vgpu, u64 addr, u32 aperture,
+		       void *buf, size_t len)
+{
+	/*
+	 * Do NOT demote host GDDR6 blocks on generic svc_read_ap(): speculative
+	 * scanners (svc_rebuild / pushbuf discovery / USERD scans) probe across
+	 * bars[1]. Real data/BAR1/PT consumers (svc_copy, svc_fill,
+	 * svc_write_ap, bar1_mmu, and verbatim guest-PT reads) enforce GDDR6
+	 * coherence explicitly.
+	 */
+	return svc_read_ap_raw(vgpu, addr, aperture, buf, len);
+}
+
+static int svc_write_ap_raw(struct nv_vgpu_device *vgpu, u64 addr, u32 aperture,
+			    void *buf, size_t len)
 {
 	if (aperture == SVC_APERTURE_FB) {
 		u8 *base = vgpu->bars[1].vaddr;
@@ -2460,6 +2473,14 @@ static int svc_write_ap(struct nv_vgpu_device *vgpu, u64 addr, u32 aperture,
 		return 0;
 	}
 	return svc_write(vgpu, addr, buf, len);
+}
+
+static int svc_write_ap(struct nv_vgpu_device *vgpu, u64 addr, u32 aperture,
+			void *buf, size_t len)
+{
+	if (aperture == SVC_APERTURE_FB)
+		gsp_phys_verbatim_fb_require_sysmem(vgpu, addr, len, false);
+	return svc_write_ap_raw(vgpu, addr, aperture, buf, len);
 }
 
 /*
@@ -3608,7 +3629,15 @@ void gsp_sema_service_channel_add(const struct sema_channel_desc *desc)
 		 */
 		if (!ch->engine_type && ch->gr_index < 32)
 			svc_gr_heal_at[ch->gr_index] = 0;
-		svc.last_chan_reg = jiffies;
+		/*
+		 * Only UVM CE channels (gpfifo in [0x120000000, 0x122000000))
+		 * participate in the UVM semaphore pool; standalone user
+		 * CUDA/GL/Vulkan channels must not re-arm the pool hold timer.
+		 */
+		if (ch->engine_type &&
+		    ch->gpfifo_va >= 0x120000000ULL &&
+		    ch->gpfifo_va < 0x122000000ULL)
+			svc.last_chan_reg = jiffies;
 		/*
 		 * CeUtils scrubber channel: NUM_COPY_BLOCKS = 4096 GPFIFO
 		 * entries (client channels use 1024). Stash its USERD and ring
@@ -3958,7 +3987,8 @@ int gsp_sema_service_guest_read(struct nv_vgpu_device *vgpu, u64 pa, u32 ap,
 {
 	if (!vgpu || !buf || !len)
 		return -EINVAL;
-	return svc_read_ap(vgpu, pa, ap, buf, len);
+	/* Called from gsp_phys_verbatim.c with verbatim_lock/mirror_lock held. */
+	return svc_read_ap_raw(vgpu, pa, ap, buf, len);
 }
 
 int gsp_sema_service_guest_write(struct nv_vgpu_device *vgpu, u64 pa, u32 ap,
@@ -3966,7 +3996,8 @@ int gsp_sema_service_guest_write(struct nv_vgpu_device *vgpu, u64 pa, u32 ap,
 {
 	if (!vgpu || !buf || !len)
 		return -EINVAL;
-	return svc_write_ap(vgpu, pa, ap, (void *)buf, len);
+	/* Called from gsp_phys_verbatim.c with verbatim_lock/mirror_lock held. */
+	return svc_write_ap_raw(vgpu, pa, ap, (void *)buf, len);
 }
 
 bool gsp_sema_service_fb_userd_foreign(struct nv_vgpu_device *vgpu,
@@ -7130,10 +7161,20 @@ static inline bool svc_pool_sem_va(u64 va)
 	return va >= SVC_POOL_SEM_VA_LO && va < SVC_POOL_SEM_VA_HI;
 }
 
+static u32 gsp_sema_pool_hold_ms = 500;
+module_param_named(sema_pool_hold_ms, gsp_sema_pool_hold_ms, uint, 0644);
+MODULE_PARM_DESC(sema_pool_hold_ms,
+	"Post-registration hold (ms) on UVM pool semaphore releases (default 500 ms; only armed by UVM CE channels, never user CUDA/GL/Vulkan channels; 5000 = legacy)");
+
 static inline bool svc_pool_hold_active(void)
 {
+	u32 hold_ms = READ_ONCE(gsp_sema_pool_hold_ms);
+
+	if (!hold_ms)
+		return false;
 	return svc.last_chan_reg &&
-	       time_before(jiffies, svc.last_chan_reg + 5 * HZ);
+	       time_before(jiffies,
+			   svc.last_chan_reg + msecs_to_jiffies(hold_ms));
 }
 
 /*
@@ -8698,6 +8739,11 @@ static int svc_sem_write(struct nv_vgpu_device *vgpu, u32 h, u64 va, u32 val)
 			return 0;
 		}
 		cur = cur0;
+		if (val > cur0 + 1u ||
+		    (va >= 0x121000004ULL && va < 0x121000040ULL && val >= 2u))
+			pr_info_ratelimited("vgsp-sema: pool-jump caller=%pS h=0x%x va=0x%llx pa=0x%llx cur=%u -> val=%u src=%s\n",
+					    __builtin_return_address(0),
+					    h, va, addr, cur0, val, src);
 	}
 	rc = svc_write_ap(vgpu, addr, wap, &val, sizeof(val));
 	rb_ok = !rc && !svc_read_ap(vgpu, addr, wap, &back, sizeof(back));
@@ -10694,7 +10740,16 @@ static int svc_fill_1d(struct nv_vgpu_device *vgpu, u64 addr, u64 value, u32 ele
 					*done_out = (u64)o;
 				return -EINVAL;
 			}
-			memcpy(base + wpa, bounce, chunk);
+			if (value == 0 &&
+			    gsp_phys_verbatim_fb_zero_if_gddr6(vgpu, wpa,
+							       chunk)) {
+				/* Zeroed directly in physical host GDDR6. */
+			} else {
+				gsp_phys_verbatim_fb_require_sysmem(vgpu, wpa,
+								    chunk,
+								    false);
+				memcpy(base + wpa, bounce, chunk);
+			}
 		} else if (svc_write(vgpu, wpa, bounce, chunk)) {
 			if (done_out)
 				*done_out = (u64)o;
@@ -20608,6 +20663,9 @@ static int svc_copy_1d(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t tot
 
 				if (!base || pa + chunk > svc_fb_shadow_size(vgpu))
 					SVC_COPY_TRUNC_RET(-EINVAL);
+				gsp_phys_verbatim_fb_require_sysmem(vgpu, pa,
+								    chunk,
+								    false);
 				memcpy(bounce, base + pa, chunk);
 			} else if (svc_read(vgpu, pa, bounce, chunk)) {
 				SVC_COPY_TRUNC_RET(-EIO);
@@ -20618,6 +20676,8 @@ static int svc_copy_1d(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t tot
 
 			if (!base || src + o + chunk > size)
 				SVC_COPY_TRUNC_RET(-EINVAL);
+			gsp_phys_verbatim_fb_require_sysmem(vgpu, src + o,
+							    chunk, false);
 			memcpy(bounce, base + src + o, chunk);
 		} else {
 			if (svc_read(vgpu, src + o, bounce, chunk))
@@ -20740,6 +20800,9 @@ src_page_done:
 
 				if (!base || pa + chunk > svc_fb_shadow_size(vgpu))
 					SVC_COPY_TRUNC_RET(-EINVAL);
+				gsp_phys_verbatim_fb_require_sysmem(vgpu, pa,
+								    chunk,
+								    false);
 				memcpy(base + pa, bounce, chunk);
 			} else if (svc_write(vgpu, pa, bounce, chunk)) {
 				SVC_COPY_TRUNC_RET(-EIO);
@@ -20768,6 +20831,8 @@ src_page_done:
 
 			if (!base || dst + o + chunk > size)
 				SVC_COPY_TRUNC_RET(-EINVAL);
+			gsp_phys_verbatim_fb_require_sysmem(vgpu, dst + o,
+							    chunk, false);
 			memcpy(base + dst + o, bounce, chunk);
 			gsp_phys_verbatim_note_pte_dirty();
 			if (audit && (!o || o + chunk == total))
@@ -47043,6 +47108,10 @@ static bool svc_fake_release(struct nv_vgpu_device *vgpu, struct svc_channel *ch
 				ch->expected_sem_payload = nv + 1;
 			}
 			deliver = nv;
+			if (svc_pool_sem_va(pool_va) && nv > scur + 1u)
+				pr_info_ratelimited("vgsp-sema: pool-jump(fake) h=0x%x rank=%u va=0x%llx pa=0x%llx cur=%u -> val=%u\n",
+						    ch->h_object, ch->ce_index,
+						    pool_va, spa, scur, nv);
 			if (!svc_write_ap(vgpu, spa, svc_ap_of(sap), &nv,
 					  sizeof(nv)) &&
 			    !svc_read_ap(vgpu, spa, svc_ap_of(sap), &back,
@@ -71441,7 +71510,9 @@ static int svc_thread(void *arg)
 			hold_ddx = svc_ddx_lane_active(sess);
 			hold_verb = sess && sess->last_build &&
 				    READ_ONCE(gsp_sema_verbatim_fast_poll) &&
-				    gsp_phys_verbatim_busy_ms(vgpu, 2000u);
+				    (gsp_phys_verbatim_busy_ms(vgpu, 2000u) ||
+				     time_before(jiffies,
+						 (unsigned long)svc.post_hint_until));
 			hold_rebuild = hold_ddx || hold_verb;
 			if (svc_sess_flush || !svc.direct_base ||
 			    !sess ||
