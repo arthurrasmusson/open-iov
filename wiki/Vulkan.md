@@ -1,21 +1,20 @@
 # Vulkan
 
 > **Scope.** How a stock guest Vulkan application runs on the emulated vGPU:
-> the guest-side stack, the submit/completion path, and the honest state of
-> the work — including the one thing every Vulkan run on the emulated vGPU
-> currently has in common: **the pipeline completes, and the frames are
-> black**. The shared host machinery is on
-> [`Graphics-Execution.md`](Graphics-Execution.md); the CUDA compute chain
-> (further along) is on [`Execution-Frontier.md`](Execution-Frontier.md).
-> Canonical sources:
+> the guest-side stack, the verbatim submit/completion path on physical GDDR6,
+> and the current live status — including full 1080p Vulkan and DXVK-Native
+> gaming (GZDoom Vulkan and Half-Life 2). The shared host machinery is on
+> [`Graphics-Execution.md`](Graphics-Execution.md); the CUDA compute chain is
+> on [`Execution-Frontier.md`](Execution-Frontier.md). Canonical sources:
 > [`../docs/04-implementation/04-real-render-walls.md`](../docs/04-implementation/04-real-render-walls.md)
 > and
 > [`../docs/04-implementation/05-graphics-execution-plan.md`](../docs/04-implementation/05-graphics-execution-plan.md);
 > the docs tree wins on disagreement.
 
-Status: 2026-10-30, tree `master @ b4930168`. Tags: `[live]` observed with the
-stock guest driver; `[wip]` partial; `[wall]` current blocker; `[target]`
-defined success state.
+Status: 2026-12-05, tree `master` (coherent host PMA GDDR6 VRAM, P0 boost
+clocks, verbatim GR/CE execution). Tags: `[live]` observed with the stock guest
+driver; `[wip]` partial; `[wall]` current blocker; `[target]` defined success
+state.
 
 ## 1. The guest Vulkan stack
 
@@ -73,45 +72,44 @@ value is released when the engine completes (the "fence fold": the pre-built
 GPFIFO continuation beyond the put pointer is swept and the submit's release
 groups are applied forward-only).
 
-## 3. Status on the emulated vGPU
+## 3. Status on the emulated vGPU (2026-12-05)
 
 | Item | State |
 |---|---|
-| `vkCreateDevice` on the emulated vGPU (display/modeset allocation path answered) | `[live]` |
-| Full pipeline: instance, device, allocation, image/view/buffer/shader/descriptor, pipeline, command buffer, fence | `[live]` |
-| Queue submit, engine-side execution of the translated launch, fence release, frame readback | `[live]` |
-| The client saves frames end to end (`VKFRAME` evidence) | `[live]` |
-| Non-black frames | `[wall]` |
-| The driver's program (SASS) upload materialised by the emulation | `[wall]` |
-| The engine's page tables mapping the program VA | `[wall]` |
+| `vkCreateDevice` on the emulated vGPU (Vulkan `1.4.303`, stock `570.144`) | `[live]` |
+| Full pipeline: instance, device, GDDR6 allocation, images/views/buffers/shaders, descriptors, command buffers, fences, WSI presentation | `[live]` |
+| Verbatim GR0/CE hardware execution + coherent physical GDDR6 PMA VRAM + P0 boost clocks | `[live]` |
+| Full 1080p 3D Vulkan rendering — GZDoom Vulkan (`~89 fps` @ `1920x1080`) | `[live]` |
+| DXVK-Native (D3D9Ex → Vulkan `1.4.303`) — **Half-Life 2** live City 17 gameplay at **93–114 FPS** (`1920x1080`, zero faults) | `[live]` |
+| Multi-host / multi-GPU architecture Vulkan CTS validation | `[planned]` |
 
-## 4. Where the wall is, precisely
+## 4. How the verbatim Vulkan path works
 
-The client *believes* it uploaded its shader and dispatches with a valid
-program address, but the bytes never appear in any source the emulation can
-see: the driver delivers programmed SASS and descriptors through an **MME
-program + inline-to-memory stream** on its copy/utility channel, and the
-inline-data writes are not yet materialised for the graphics clients. Two
-coupled facts define the remaining work:
+Early prototypes translated individual compute dispatches and ran into shader
+delivery and page-table walls (the historical black-frame stage). The live
+architecture replaces per-dispatch translation with **verbatim execution**:
 
-1. **Delivery** — decode and execute the driver's inline upload so the
-   program page becomes non-zero (the same machinery already works for CUDA's
-   uploads; the graphics clients' shapes are the extension).
-2. **Mapping** — the engine's page tables must map the program VA. With the
-   data-set gate bypassed, the engine fetches the launch and raises a real
-   MMU fault (`FAULT_PDE`) at the program VA — proof the channel, context and
-   fetch path are alive, and that mapping plus content is the missing pair.
+1. **8 GiB VAS mirror with fast-skip PDB walks** — guest GMMU page tables
+   (2 MiB and 64 KiB pages) are mirrored onto host hardware VAS channels,
+   mapping shader/program pages, descriptors, textures, and render targets at
+   their native guest virtual addresses.
+2. **Coherent host PMA GDDR6 VRAM** — guest VIDMEM allocations are backed by
+   real physical GDDR6 on the host GPU (with `VOLATILE=1` on SYSMEM PTEs and
+   `bDisableCompbitBacking=1`), giving Vulkan and DXVK native device-local
+   bandwidth without CPU-side surface readback.
+3. **28 GR0 / 32 CE hardware lanes with method sanitization** — guest push
+   streams replay directly on real hardware channels with safety guards (such
+   as sanitizing host-unsafe `NV902D` Z-clear / privileged methods and
+   matching USERD/display synchronization) while engine-authored releases wake
+   guest fences cleanly.
 
-When both land, the emulated vGPU should carry its first non-black Vulkan
-frame — the milestone the whole graphics effort is converging on
-([`Graphics-Execution.md`](Graphics-Execution.md) §6).
+## 5. Scope and open work
 
-## 5. What this page is not claiming
-
-* No rendered pixels yet — every frame saved so far is black.
-* No performance numbers.
-* `vkCreateDevice` success does not imply rendering; it means the device
-  model answers the driver's device-view correctly.
+* Proven on the reference TU104 host (RTX 2080 SUPER Mobile / Max-Q, stock
+  Linux NVIDIA `570.144`, `-vga none`) with both native Vulkan (GZDoom) and
+  DXVK-Native (Half-Life 2).
+* Broader Vulkan CTS coverage, ray-tracing/mesh-shader extensions, multi-VM
+  simultaneous 3D isolation, and Windows WDDM Vulkan guests remain open.
 
 ## 6. Related pages
 

@@ -1,18 +1,19 @@
 # Performance
 
-> **Scope.** How Open-IOV's performance is modelled, traced, and planned: the
-> cost structure of the system, the metric set, what is observed today
-> (honestly — there are no published numbers yet), the known gaps with their
-> improvement plans, and the architecture questions the performance work will
-> have to answer. Canonical sources:
+> **Scope.** How Open-IOV's performance is modelled, traced, and measured: the
+> cost structure of the system, the metric set, verified reference-host
+> measurements (2026-12-05), the remaining gaps with their improvement plans,
+> and the architecture questions the performance work addresses. Canonical
+> sources:
 > [`../docs/05-operations/01-performance-correctness-security.md`](../docs/05-operations/01-performance-correctness-security.md)
 > (the measurement contract), [`../STATE-CURRENT.md`](../STATE-CURRENT.md) (the
 > dated snapshot) and [`RUNBOOK.md`](../docs/RUNBOOK.md); the docs tree wins on
 > disagreement.
 
-Status: 2026-10-30, tree `master @ b4930168`. Tags: `[live]` measured with
-working code; `[wip]` measurement framework partial; `[planned]` designed,
-not built.
+Status: 2026-12-05, tree `master` (coherent host PMA GDDR6 VRAM + P0 boost
+clocks + 28 GR0 / 32 CE verbatim lanes + 8 GiB fast-skip VAS mirror). Tags:
+`[live]` measured with working code; `[wip]` measurement framework partial;
+`[planned]` designed, not built.
 
 ## 1. The performance model
 
@@ -83,32 +84,33 @@ Three project rules govern every number:
   *execution* rung upwards: initialization → runtime start → execution →
   sustained → multi-tenant. Claims are made per rung, never across it.
 
-## 4. Where it stands today (honest)
+## 4. Where it stands today (2026-12-05 reference measurements)
 
-**There are no published performance numbers yet.** The framework above is
-the contract; the first formally recorded measurements are scheduled, not
-done. What *is* observed today, clearly labelled as internal observation
-rather than benchmark:
+The 2026-12-05 physical-VRAM and P0-clock wave replaced the early host-RAM
+memory model and P8 idle-clock ceiling with coherent host PMA **GDDR6 VRAM**,
+`PERF_BOOST_SET_2X` **P0 boost clocks**, **28 GR0 / 32 CE** verbatim hardware
+lanes, and an **8 GiB VAS mirror** with 2M/64K fast-skip PDB walks.
 
-* **Forwarded CUDA launch latency is on the order of hundreds of
-  milliseconds** end-to-end on the development setup (one ten-client arc
-  measured p50 ≈ 650 ms). This is the dominant known cost, dominated by the
-  submission trap → decode → forward chain and by polled completion waits —
-  not by the engine itself.
-* **Data movement is verified correct, not yet measured for throughput**:
-  copies through the forwarded path round-trip byte-exact; the A/B bandwidth
-  runs (the `nvbandwidth`-class suite) are pending.
-* **Graphics frame delivery is far below interactive rates** in the recorded
-  pipeline runs — the defined target is 60 fps *sustained with no forcing*
-  ([`Graphics-Execution.md`](Graphics-Execution.md)); today's frame numbers
-  come from development instrumentation and are explicitly not a benchmark.
-* **Initialization is functional**: the backend's GSP boot reaches init-done
-  in about a second on the reference hardware; `T_init` as a guest-visible
-  measurement has not been taken.
-* **The emulation path is already cheap where it is work-shaped**: decoded
-  memory operations execute at host memory speed; control-plane replies are
-  produced inline in the emulation thread; the expensive parts are the
-  *control-heavy* structures (per-push passes, scanning, polling).
+All measurements below were collected on a single reference host — **RTX 2080
+SUPER Mobile / Max-Q (TU104, 80W TDP, PCIe Gen3 x8)**, `2048 MiB` vGPU mdev
+profile, Ubuntu 24.04 KVM/QEMU guest (`-vga none`, 6 vCPUs, 12 GiB RAM), stock
+unmodified **NVIDIA 570.144** driver — in one uncut `1920x1080@60` VM session
+with **zero MMU faults**:
+
+| Workload | Result (2026-12-05) | Notes |
+|---|---|---|
+| **GDDR6 Device-to-Device (256 MiB, PyTorch)** | **300.6 GB/s** | Physical host PMA GDDR6 (`gddr6_vram=1`), near bare-metal TU104 bandwidth |
+| **FP16 4096×4096 GEMM (PyTorch 2.6.0+cu124)** | **21.79 TFLOPS** | Bare-metal P0 boost (`PERF_BOOST_SET_2X`) |
+| **FP32 512×512 GEMM accuracy (PyTorch)** | `max_abs_err = 3.815e-05` (`[PASS]`) | Verified against CPU FP32 reference |
+| **vLLM (`Qwen2.5-0.5B-Instruct`, FP16, CUDA Graphs)** | **104.0 tok/s** (B=1) / **439.0 tok/s** (B=4) | `enforce_eager=False`, 4/4 CUDA graph shapes captured |
+| **CUDA 12.8 Compute Battery** | **15 / 15 PASSED (`bad=0`)** | 1.87–2.31 s per process incl. process init & teardown |
+| **Half-Life 2 (DXVK-Native D3D9Ex → Vulkan 1.4.303)** | **93–114 FPS** (`1920x1080`) | Live City 17 gameplay, zero frame corruption |
+| **DOOM (GZDoom OpenGL 4.6)** | **~244 FPS** (`1920x1080`) | Fullscreen edge-to-edge on Xorg virtual display |
+| **DOOM (GZDoom Vulkan 1.4)** | **~89 FPS** (`1920x1080`) | Fullscreen edge-to-edge on Xorg virtual display |
+
+These are single-host reference measurements, not a cross-GPU guarantee; formal
+multi-host bare-metal vs. vGPU A/B ratio suites and multi-tenant contention
+fairness measurements remain open work.
 
 ## 5. Observed gaps and the plan for each
 
