@@ -21,6 +21,7 @@
 
 #include <linux/atomic.h>
 #include <linux/bitmap.h>
+#include <linux/delay.h>
 #include <linux/hashtable.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
@@ -6217,7 +6218,7 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 					lane->pb_wait_since = jiffies;
 				if (time_before(jiffies,
 						lane->pb_wait_since +
-						msecs_to_jiffies(2000))) {
+						msecs_to_jiffies(10000))) {
 					pr_info_ratelimited("vgsp-verbatim: deferring submit slot=%u hc=0x%x hChan=0x%x: PB VA 0x%llx not mapped in VAS yet\n",
 							    lane->slot,
 							    lane->h_client,
@@ -6225,11 +6226,11 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 							    miss_va);
 					WRITE_ONCE(lane->burst_active, false);
 					lane->vas->last_sync_ns = 0;
-					active_work = true;
 					mutex_unlock(&verbatim_lock);
+					usleep_range(500, 1000);
 					goto post_unlock;
 				}
-				pr_warn_ratelimited("vgsp-verbatim: PB VA 0x%llx still unmapped on slot=%u after 2000 ms; submitting anyway\n",
+				pr_warn_ratelimited("vgsp-verbatim: PB VA 0x%llx still unmapped on slot=%u after 10000 ms; submitting anyway\n",
 						    miss_va, lane->slot);
 			}
 			lane->pb_wait_since = 0;

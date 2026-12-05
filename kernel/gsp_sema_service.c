@@ -33620,7 +33620,8 @@ static u32 __maybe_unused __svc_apply_page_data_disabled(struct nv_vgpu_device *
 		cur32 = 0;
 		if (svc_sem_read(vgpu, va, &cur32)) {
 			svc.releases_missed++;
-			svc_pending_add(va, payload, 0);
+			if (!svc_pool_sem_va(va) || payload == 1)
+				svc_pending_add(va, payload, 0);
 			if (svc.releases_missed_log < 16 &&
 			    va != svc.last_miss_va) {
 				svc.last_miss_va = va;
@@ -33674,6 +33675,17 @@ static u32 __maybe_unused __svc_apply_page_data_disabled(struct nv_vgpu_device *
 		if (off == 0x10 && hi == 1 && payload == 1 &&
 		    (lo & 0xfff) < 0x20 && svc_pb_first_push(buf))
 			svc_pb_add(pa_page, lo & 0xfff);
+
+		/*
+		 * Never let the blind guest-RAM sweep write payload > 1 to a
+		 * UVM tracking-semaphore pool word (0x121000000..): real UVM
+		 * CE pushes carry MEM_MEM page-table writes / DMA ops that
+		 * only svc_pump_channel() executes. Applying payload > 1 here
+		 * skips those ops (e.g. cur=12 -> val=34) and lets libcuda
+		 * kick channels into unmapped PB VAs (FAULT_PDE).
+		 */
+		if (svc_pool_sem_va(va) && payload > 1)
+			continue;
 
 		/*
 		 * F1-a: tag software authorship of the forwarded launch's
