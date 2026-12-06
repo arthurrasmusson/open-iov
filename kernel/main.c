@@ -1606,7 +1606,9 @@ static int nv_vgpu_vfio_dev_mmap(struct vfio_device *vdev, struct vm_area_struct
 
 static void nv_vgpu_vfio_dev_dma_unmap(struct vfio_device *vdev, u64 iova, u64 length)
 {
-	pr_info("vgsp: VFIO device dma_unmap iova=0x%llx len=0x%llx\n", iova, length);
+	struct nv_vgpu_device *vgpu = container_of(vdev, struct nv_vgpu_device, vfio_dev);
+
+	gsp_phys_verbatim_dma_unmap(vgpu, iova, length);
 }
 
 static int nv_vgpu_vfio_dev_match(struct vfio_device *vdev, char *buf)

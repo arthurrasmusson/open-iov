@@ -1479,6 +1479,22 @@ static inline u64 verbatim_dual_pde_big_addr(u64 e, bool vidmem)
 	return verbatim_dual_pde_big_addr_ex(e, vidmem, false);
 }
 
+static inline bool verbatim_pte_is_sparse(u64 pte, bool is_gb10b)
+{
+	if (pte & 1ULL)
+		return false;
+	if (is_gb10b)
+		/*
+		 * Blackwell/Hopper GMMU v3 (gh100/dev_mmu.h):
+		 *   PCF=1 (0x08) = SPARSE
+		 *   PCF=3 (0x18) = NO_VALID_4KB_PAGE (must fall through to 64K/2M!)
+		 * Testing bit 3 alone mistakes 0x18 for SPARSE and black-holes
+		 * every 64 KiB big page in mixed 4K+64K windows.
+		 */
+		return ((pte >> 3) & 0x1fu) == 1u;
+	return !!(pte & 0x8ULL);
+}
+
 static inline u64 verbatim_synth_4k_pte_ex(u64 big_pte, u32 sub_page_idx,
 					   bool is_gb10b)
 {
@@ -1498,6 +1514,8 @@ static inline u64 verbatim_synth_4k_pte(u64 big_pte, u32 sub_page_idx)
 {
 	return verbatim_synth_4k_pte_ex(big_pte, sub_page_idx, false);
 }
+
+static atomic_t verbatim_gb10b_pinned_pages = ATOMIC_INIT(0);
 
 static int verbatim_gb10b_pin_and_map(struct nv_vgpu_device *vgpu,
 				      u64 guest_iova, dma_addr_t *dma_out,
@@ -1520,6 +1538,7 @@ static int verbatim_gb10b_pin_and_map(struct nv_vgpu_device *vgpu,
 		vfio_unpin_pages(&vgpu->vfio_dev, (dma_addr_t)iova, 1);
 		return -ENOMEM;
 	}
+	atomic_inc(&verbatim_gb10b_pinned_pages);
 	*dma_out = dma;
 	*pg_out = pg;
 	return 0;
@@ -1532,9 +1551,11 @@ static void verbatim_gb10b_unmap_and_unpin(struct nv_vgpu_device *vgpu,
 
 	if (dma_dev && dma)
 		dma_unmap_page(dma_dev, dma, PAGE_SIZE, DMA_BIDIRECTIONAL);
-	if (vgpu && guest_iova)
+	if (vgpu && guest_iova) {
 		vfio_unpin_pages(&vgpu->vfio_dev,
 				 (dma_addr_t)(guest_iova & PAGE_MASK), 1);
+		atomic_dec(&verbatim_gb10b_pinned_pages);
+	}
 }
 
 static u64 verbatim_hash_ptes(const u64 ptes[512])
@@ -2155,7 +2176,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 								if (sc->pt4k[s] & 1ULL) {
 									sc->eff_pte[s] = sc->pt4k[s];
 									any_valid = true;
-								} else if (sc->pt4k[s] & 0x8ULL) {
+								} else if (verbatim_pte_is_sparse(sc->pt4k[s], is_gb10b)) {
 									/* Sparse PTE (VALID=0, VOL/PCF_SPARSE=1). */
 									sc->eff_pte[s] = 0x8ULL;
 									any_valid = true;
@@ -2211,7 +2232,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 												any_valid = true;
 											}
 										}
-									} else if (bp & 0x8ULL) {
+									} else if (verbatim_pte_is_sparse(bp, is_gb10b)) {
 										/* Sparse 64 KiB PTE (VALID=0, VOL/PCF_SPARSE=1). */
 										for (j = 0; j < 16u; j++) {
 											s = k * 16u + j;
@@ -2405,6 +2426,31 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 								prc = -ENODEV;
 							} else {
 								g_pa = verbatim_entry_addr_ex(e, false, true);
+								if (!g_pa) {
+									/*
+									 * Guest dummy/zero-PA sentinel PTE (e.g.
+									 * e=0x0f on arm64 where RAM starts at 1 GiB):
+									 * map as Blackwell sparse PTE (PCF_SPARSE=1)
+									 * so reads return 0 without faulting or
+									 * retrying pin_err on every submit.
+									 */
+									if (w->pinned[s]) {
+										verbatim_unpin_push(vas,
+											&unpins,
+											w->pinned[s],
+											w->pinned_dma[s],
+											w->pinned_pa[s],
+											w->pinned_ap[s]);
+										w->pinned[s] = NULL;
+										w->pinned_dma[s] = 0;
+										w->pinned_pa[s] = 0;
+										w->pinned_ap[s] = 0;
+									}
+									w->host_pte[s] = cpu_to_le64(0x8ULL);
+									w->guest_pte[s] = e;
+									win_dirty = true;
+									continue;
+								}
 								prc = verbatim_gb10b_pin_and_map(
 									vas->vgpu, g_pa,
 									&dev_dma, &pg);
@@ -5900,6 +5946,59 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 						       last[2], last[3],
 						       last[4], last[5],
 						       last[6], last[7]);
+					if (lane->perf_n && lane->vas) {
+						u64 fva = ((u64)(lane->batch_buf[0].e1 & 0xffu) << 32) |
+							  (u64)(lane->batch_buf[0].e0 & ~3u);
+						u32 fdw = (lane->batch_buf[0].e1 >> 10) & 0x1fffffu;
+						u32 head[24] = { };
+						u32 want_dw = min_t(u32, fdw, 24u);
+
+						if (want_dw && !verbatim_read_guest_va(
+								lane, fva, head,
+								want_dw * 4u)) {
+							u32 uget = 0, uput = 0, csem = 0, gsem = 0;
+
+							if (lane->hw.c[GSP_PHYS_HW_C_USERD].va) {
+								uget = get_unaligned_le32((u8 *)lane->hw.c[GSP_PHYS_HW_C_USERD].va + 0x88);
+								uput = get_unaligned_le32((u8 *)lane->hw.c[GSP_PHYS_HW_C_USERD].va + 0x8c);
+							}
+							verbatim_read_guest_va(lane, 0x201a0ff70ULL, &csem, 4);
+							verbatim_read_guest_va(lane, 0x201a0fff0ULL, &gsem, 4);
+							pr_err("vgsp-verbatim: HEAD-SCAN watchdog seq=%u va=0x%llx dw=%u userd=%u/%u csem=0x%x gsem=0x%x [0..7]=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x [8..15]=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x [16..23]=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x\n",
+							       lane->inflight_seq, fva, fdw,
+							       uget, uput, csem, gsem,
+							       head[0], head[1], head[2], head[3],
+							       head[4], head[5], head[6], head[7],
+							       head[8], head[9], head[10], head[11],
+							       head[12], head[13], head[14], head[15],
+							       head[16], head[17], head[18], head[19],
+							       head[20], head[21], head[22], head[23]);
+							if (lane->is_ce && fdw >= 12u && head[6] == 0x20028102u) {
+								u64 dva = ((u64)head[7] << 32) | (u64)head[8];
+								struct gsp_verbatim_win *dw = NULL, *tw;
+								u32 pde = (u32)(dva >> 21);
+
+								mutex_lock(&lane->vas->mirror_lock);
+								hash_for_each_possible(lane->vas->win_ht, tw, node, pde) {
+									if (tw->pde_index == pde) {
+										dw = tw;
+										break;
+									}
+								}
+								if (dw)
+									pr_err("vgsp-verbatim: CE-DST va=0x%llx pde=%u inst=%u shape=%u gpte0=0x%016llx hpte0=0x%016llx pt_va0=0x%016llx hpte511=0x%016llx\n",
+									       dva, pde, dw->installed, dw->fast_shape,
+									       dw->guest_pte[0],
+									       le64_to_cpu(dw->host_pte[0]),
+									       dw->pt.va ? get_unaligned_le64(dw->pt.va) : 0ULL,
+									       le64_to_cpu(dw->host_pte[511]));
+								else
+									pr_err("vgsp-verbatim: CE-DST va=0x%llx pde=%u NOT IN win_ht!\n",
+									       dva, pde);
+								mutex_unlock(&lane->vas->mirror_lock);
+							}
+						}
+					}
 				}
 				/*
 				 * GRWD bit 1: the PBDMA dump cannot show the
@@ -6829,6 +6928,86 @@ bool gsp_phys_verbatim_tick_all(struct nv_vgpu_device *vgpu)
 /* ============================================================
  * Teardown & Quiesce (Mdev Close / Physical Release)
  * ============================================================ */
+
+/*
+ * VFIO dma_unmap callback (called by iommufd when QEMU unmaps a guest IOVA
+ * range, e.g. via virtio-iommu on GB10B). Immediately replace any mirrored
+ * host PTEs backing [iova, iova + length) with Blackwell sparse PTEs, flush
+ * the physical GPU TLB, and release our vfio_pin_pages() + SMMU DMA mappings
+ * so iommufd's iopt_unmap_iova_range() completes cleanly without leaking
+ * pinned areas or causing subsequent -EEXIST map failures.
+ */
+void gsp_phys_verbatim_dma_unmap(struct nv_vgpu_device *vgpu, u64 iova,
+				 u64 length)
+{
+	struct gsp_verbatim_vas *vas;
+	u64 end;
+	u32 total_unpinned = 0;
+
+	if (!vgpu || !vgpu->is_gb10b || !length ||
+	    atomic_read(&verbatim_gb10b_pinned_pages) <= 0)
+		return;
+
+	end = (iova + length < iova) ? ~0ULL : (iova + length);
+
+	mutex_lock(&verbatim_lock);
+	list_for_each_entry(vas, &verbatim_vas_list, list) {
+		struct gsp_verbatim_unpin_vec unpins = {};
+		struct gsp_verbatim_win *w;
+		u32 bkt, s;
+		bool vas_dirty = false;
+
+		if (vas->vgpu != vgpu)
+			continue;
+
+		mutex_lock(&vas->mirror_lock);
+		hash_for_each(vas->win_ht, bkt, w, node) {
+			bool win_dirty = false;
+
+			for (s = 0; s < 512u; s++) {
+				if (!w->pinned[s])
+					continue;
+				if (w->pinned_pa[s] < iova ||
+				    w->pinned_pa[s] >= end)
+					continue;
+				verbatim_unpin_push(vas, &unpins,
+						    w->pinned[s],
+						    w->pinned_dma[s],
+						    w->pinned_pa[s],
+						    w->pinned_ap[s]);
+				w->pinned[s] = NULL;
+				w->pinned_dma[s] = 0;
+				w->pinned_pa[s] = 0;
+				w->pinned_ap[s] = 0;
+				w->guest_pte[s] = 0;
+				w->host_pte[s] = cpu_to_le64(0x8ULL);
+				win_dirty = true;
+			}
+			if (win_dirty) {
+				if (w->installed && w->pt.va)
+					memcpy(w->pt.va, w->host_pte,
+					       sizeof(w->host_pte));
+				w->fast_shape = 0u;
+				w->pte_hash = 0;
+				vas_dirty = true;
+			}
+		}
+		if (vas_dirty) {
+			dma_wmb();
+			if (vas->hw_vas.active && vas->hw_vas.h_vas)
+				gsp_phys_hw_tlb_invalidate(vas->hw_vas.h_vas);
+			total_unpinned += unpins.n;
+			verbatim_unpin_flush(vgpu, &unpins);
+		}
+		verbatim_unpin_free(&unpins);
+		mutex_unlock(&vas->mirror_lock);
+	}
+	mutex_unlock(&verbatim_lock);
+
+	if (total_unpinned)
+		pr_info_ratelimited("vgsp-verbatim: dma_unmap iova=0x%llx len=0x%llx unpinned=%u\n",
+				    iova, length, total_unpinned);
+}
 
 void gsp_phys_verbatim_vgpu_cleanup(struct nv_vgpu_device *vgpu)
 {

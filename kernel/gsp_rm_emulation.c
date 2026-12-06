@@ -3567,22 +3567,31 @@ static void gsp_rm_handle_copy_server_pdes(struct gsp_emu_context *ctx,
 			      (u64)ctx->vgpu->bars[1].size;
 
 		if (ctx->vgpu->is_gb10b) {
-			struct sema_vaspace_desc vdesc;
+			/*
+			 * On GB10B 57-bit GMMU v3 (PD4..PD0), COPY_SERVER_PDES
+			 * can be invoked for partial sub-ranges starting at a
+			 * lower level (page_shift < 56, e.g. PD2=38). Only
+			 * register level[0] as the root PDB when it is the
+			 * true 57-bit PD4 root (page_shift == 56).
+			 */
+			if (rm->pt.levels[0].page_shift == 56) {
+				struct sema_vaspace_desc vdesc;
 
-			memset(&vdesc, 0, sizeof(vdesc));
-			vdesc.h_vaspace = h_object;
-			vdesc.pdb = rm->pt.levels[0].phys;
-			vdesc.num_entries = (u32)(rm->pt.levels[0].size / 8);
-			vdesc.b_vidmem = vidmem;
-			vdesc.verified = true;
-			gsp_sema_service_vaspace_add(&vdesc);
-			gsp_phys_verbatim_vas_note(ctx->vgpu, h_client, h_object,
-						   vdesc.pdb, vdesc.num_entries,
-						   vidmem);
-			nv_vgpu_info(ctx->vgpu,
-				     "vgsp-gb10b-rm: VAS 0x%x page directory registered pdb=0x%llx entries=%u (%s)",
-				     h_object, vdesc.pdb, vdesc.num_entries,
-				     vidmem ? "vidmem" : "sysmem");
+				memset(&vdesc, 0, sizeof(vdesc));
+				vdesc.h_vaspace = h_object;
+				vdesc.pdb = rm->pt.levels[0].phys;
+				vdesc.num_entries = (u32)(rm->pt.levels[0].size / 8);
+				vdesc.b_vidmem = vidmem;
+				vdesc.verified = true;
+				gsp_sema_service_vaspace_add(&vdesc);
+				gsp_phys_verbatim_vas_note(ctx->vgpu, h_client, h_object,
+							   vdesc.pdb, vdesc.num_entries,
+							   vidmem);
+				nv_vgpu_info(ctx->vgpu,
+					     "vgsp-gb10b-rm: VAS 0x%x page directory registered pdb=0x%llx entries=%u (%s)",
+					     h_object, vdesc.pdb, vdesc.num_entries,
+					     vidmem ? "vidmem" : "sysmem");
+			}
 		} else {
 			gsp_sema_service_vaspace_candidate_add(
 				h_object, rm->pt.levels[0].phys,
@@ -6069,7 +6078,7 @@ static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
 		avail_params = rpc_hdr->length - sizeof(*rpc_hdr) - hdr_sz;
 	copy_in = min(req.paramsSize, avail_params);
 
-	if (gb10b_ctrl_log < 256) {
+	if (gb10b_ctrl_log < 128) {
 		gb10b_ctrl_log++;
 		nv_vgpu_info(ctx->vgpu,
 			     "vgsp-gb10b-rm: CTRL #%u cmd=0x%08x hc=0x%x ho=0x%x ps=%u avail=%u flags=0x%x",
@@ -6147,7 +6156,7 @@ static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
 						out_status = st;
 						out_params_size = ps;
 						forwarded = true;
-						if (gb10b_ctrl_log <= 256)
+						if (gb10b_ctrl_log < 128)
 							nv_vgpu_info(ctx->vgpu,
 								     "vgsp-gb10b-rm: CTRL FWD cmd=0x%08x -> status=0x%x out=%u",
 								     req.cmd, st, ps);
@@ -6222,6 +6231,22 @@ static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
 			/* Guest work-submit token for emulated Blackwell channels. */
 			u32 tok = 0x40000001u;
 			memcpy(reply + hdr_sz, &tok, 4);
+		} else if (req.cmd == 0x20810107u && out_params_size >= 2) {
+			/*
+			 * NV2081_BINAPI method 7: libnvidia-glcore reads byte[1]
+			 * as a feature gate for 3D rasterization method emission.
+			 */
+			reply[hdr_sz + 0] = gsp_rm_binapi07_rep & 0xffu;
+			reply[hdr_sz + 1] = (gsp_rm_binapi07_rep >> 8) & 0xffu;
+		} else if (req.cmd == 0x90960106u && out_params_size >= 12) {
+			/* GF100_ZBC_CLEAR / table index range (matches Turing). */
+			*(u32 *)(reply + hdr_sz + 0) = gsp_rm_9096_lo;
+			*(u32 *)(reply + hdr_sz + 4) = gsp_rm_9096_hi;
+		} else if (req.cmd == 0x90960107u && out_params_size >= 56) {
+			*(u64 *)(reply + hdr_sz + 0x00) = (u64)gsp_rm_9096_ent_addr;
+			*(u64 *)(reply + hdr_sz + 0x08) = (u64)gsp_rm_9096_ent_size;
+			*(u32 *)(reply + hdr_sz + 0x28) = gsp_rm_9096_ent_type;
+			*(u8 *)(reply + hdr_sz + 0x30) = (u8)gsp_rm_9096_ent_flag;
 		} else if (req.cmd == 0x2080012bu && copy_in >= 48) {
 			u32 eng = 0, ecnt = 0, hobj = 0, k;
 

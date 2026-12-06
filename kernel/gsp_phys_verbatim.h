@@ -84,6 +84,8 @@ bool gsp_phys_verbatim_tick_all(struct nv_vgpu_device *vgpu);
 void gsp_phys_verbatim_doorbell_note(struct nv_vgpu_device *vgpu, u32 token);
 
 /* Teardown hooks (mdev close/remove before BAR cleanup, and physical release). */
+void gsp_phys_verbatim_dma_unmap(struct nv_vgpu_device *vgpu, u64 iova,
+				 u64 length);
 void gsp_phys_verbatim_vgpu_cleanup(struct nv_vgpu_device *vgpu);
 void gsp_phys_verbatim_quiesce_all(void);
 
