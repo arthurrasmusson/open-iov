@@ -475,6 +475,75 @@ err:
 	return ret;
 }
 
+int gsp_phys_boot_layout_init_gb10b(struct gsp_phys_boot *boot,
+				    struct pci_dev *pdev, u64 fw_image_size)
+{
+	struct gsp_phys_wpr_meta *meta;
+
+	memset(boot, 0, sizeof(*boot));
+
+	if (!fw_image_size) {
+		pr_err("vgsp-boot: GB10B layout requires nonzero .fwimage size\n");
+		return -EINVAL;
+	}
+
+	boot->wpr_meta_size = GSP_PHYS_PAGE_SIZE;
+	boot->wpr_meta_va = dma_alloc_coherent(&pdev->dev, boot->wpr_meta_size,
+					       &boot->wpr_meta_dma, GFP_KERNEL);
+	if (!boot->wpr_meta_va)
+		goto err;
+
+	boot->libos_args_size = GSP_PHYS_LIBOS_ARGS_SIZE;
+	boot->libos_args_va = dma_alloc_coherent(&pdev->dev,
+						 boot->libos_args_size,
+						 &boot->libos_args_dma,
+						 GFP_KERNEL);
+	if (!boot->libos_args_va)
+		goto err;
+
+	boot->gsp_args_size = GSP_PHYS_GSP_ARGS_SIZE;
+	boot->gsp_args_va = dma_alloc_coherent(&pdev->dev, boot->gsp_args_size,
+					       &boot->gsp_args_dma, GFP_KERNEL);
+	if (!boot->gsp_args_va)
+		goto err;
+
+	memset(boot->wpr_meta_va, 0, boot->wpr_meta_size);
+	memset(boot->libos_args_va, 0, boot->libos_args_size);
+	memset(boot->gsp_args_va, 0, boot->gsp_args_size);
+
+	/*
+	 * GB10B (0FB coherent SoC, kgspPopulateWprMeta_GB10B):
+	 * SEC2/ACR computes exact WPR2 carveout offsets in sysmem; Client RM
+	 * provides only sizes/addresses and zeroes vgaWorkspaceSize,
+	 * pmuReservedSize, nonWprHeapSize, and frtsSize.
+	 */
+	meta = boot->wpr_meta_va;
+	meta->magic = GSP_PHYS_WPR_META_MAGIC;
+	meta->revision = GSP_PHYS_WPR_META_REVISION;
+	meta->size_of_radix3_elf = fw_image_size;
+	meta->gsp_fw_heap_size = 128ULL * GSP_PHYS_MB;
+	meta->non_wpr_heap_size = 0;
+	meta->vga_workspace_size = 0;
+	meta->pmu_reserved_size = 0;
+	meta->frts_size = 0;
+	meta->flags = 0;
+
+	boot->fb_size = 0;
+	boot->size_of_radix3_elf = fw_image_size;
+	boot->gsp_fw_heap_size = meta->gsp_fw_heap_size;
+	boot->initialized = true;
+
+	pr_info("vgsp-boot: GB10B stage 3b complete: wprMeta=0x%llx libosArgs=0x%llx gspArgs=0x%llx fwImage=0x%llx heap=0x%llx (0FB sysmem)\n",
+		(u64)boot->wpr_meta_dma, (u64)boot->libos_args_dma,
+		(u64)boot->gsp_args_dma, fw_image_size,
+		meta->gsp_fw_heap_size);
+	return 0;
+
+err:
+	gsp_phys_boot_layout_fini(boot, pdev);
+	return -ENOMEM;
+}
+
 void gsp_phys_boot_layout_fini(struct gsp_phys_boot *boot, struct pci_dev *pdev)
 {
 	if (!boot->initialized && !boot->wpr_meta_va && !boot->libos_args_va &&
@@ -500,10 +569,12 @@ void gsp_phys_boot_layout_fini(struct gsp_phys_boot *boot, struct pci_dev *pdev)
 	pr_info("vgsp-boot: boot-argument pages freed\n");
 }
 
-int gsp_phys_boot_meta_set_sysmem(struct gsp_phys_boot *boot,
-				  u64 radix3_dma, u64 radix3_size,
-				  u64 fmc_dma, u64 fmc_size,
-				  u64 sig_dma, u64 sig_size)
+int gsp_phys_boot_meta_set_sysmem_ex(struct gsp_phys_boot *boot,
+				     u64 radix3_dma, u64 radix3_size,
+				     u64 fmc_dma, u64 fmc_size,
+				     u64 code_off, u64 data_off,
+				     u64 manifest_off,
+				     u64 sig_dma, u64 sig_size)
 {
 	struct gsp_phys_wpr_meta *meta;
 
@@ -521,9 +592,9 @@ int gsp_phys_boot_meta_set_sysmem(struct gsp_phys_boot *boot,
 	meta->size_of_radix3_elf = radix3_size;
 	meta->sysmem_addr_of_bootloader = fmc_dma;
 	meta->size_of_bootloader = fmc_size;
-	meta->bootloader_code_offset = 0;
-	meta->bootloader_data_offset = 0;
-	meta->bootloader_manifest_offset = 0;
+	meta->bootloader_code_offset = code_off;
+	meta->bootloader_data_offset = data_off;
+	meta->bootloader_manifest_offset = manifest_off;
 	meta->sysmem_addr_of_signature = sig_dma;
 	meta->size_of_signature = sig_size;
 	meta->sysmem_addr_of_crash_report_queue = 0;
@@ -538,7 +609,18 @@ int gsp_phys_boot_meta_set_sysmem(struct gsp_phys_boot *boot,
 		return -EIO;
 	}
 
-	pr_info("vgsp-boot: WPR meta sysmem addrs: radix3=0x%llx (0x%llx), bootloader=0x%llx (0x%llx), signature=0x%llx (0x%llx), crashReportQueue=0/0, bootloader offsets=0\n",
-		radix3_dma, radix3_size, fmc_dma, fmc_size, sig_dma, sig_size);
+	pr_info("vgsp-boot: WPR meta sysmem addrs: radix3=0x%llx (0x%llx), bootloader=0x%llx (0x%llx, code=0x%llx data=0x%llx man=0x%llx), signature=0x%llx (0x%llx)\n",
+		radix3_dma, radix3_size, fmc_dma, fmc_size,
+		code_off, data_off, manifest_off, sig_dma, sig_size);
 	return 0;
+}
+
+int gsp_phys_boot_meta_set_sysmem(struct gsp_phys_boot *boot,
+				  u64 radix3_dma, u64 radix3_size,
+				  u64 fmc_dma, u64 fmc_size,
+				  u64 sig_dma, u64 sig_size)
+{
+	return gsp_phys_boot_meta_set_sysmem_ex(boot, radix3_dma, radix3_size,
+						fmc_dma, fmc_size, 0, 0, 0,
+						sig_dma, sig_size);
 }

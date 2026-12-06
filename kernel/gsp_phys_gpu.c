@@ -76,25 +76,28 @@
 #include "gsp_phys_fwsec.h"
 #include "gsp_sema_service.h"
 
-#define GSP_PHYS_VENDOR		0x10de
-#define GSP_PHYS_DEVICE		0x1ed3
+#define GSP_PHYS_VENDOR			0x10de
+#define GSP_PHYS_DEVICE			0x1ed3
+#define GSP_PHYS_DEVICE_GB10B		0x2e12
 
 /*
  * GSP firmware to run on the claimed GPU (backend rung 2). Default matches
  * the distribution driver that manages the physical GPU on this host; can be
  * overridden with gsp_phys_fw=<name, without /lib/firmware prefix>.
  */
-#define GSP_PHYS_FW_DEFAULT	"nvidia/570.211.01/gsp_tu10x.bin"
+#define GSP_PHYS_FW_DEFAULT		"nvidia/570.211.01/gsp_tu10x.bin"
+#define GSP_PHYS_FW_DEFAULT_GB10B	"nvidia/580.178.04/gsp_ga10x.bin"
 
 /*
  * Signature section of the GSP-RM ELF the booter verifies against
- * (TU102/TU104 use the tu10x generation name).
+ * (TU102/TU104 use tu10x; GB10B Blackwell SoC uses gb10y).
  */
-#define GSP_PHYS_FW_SIGNATURE_SECTION	".fwsignature_tu10x"
+#define GSP_PHYS_FW_SIGNATURE_SECTION		".fwsignature_tu10x"
+#define GSP_PHYS_FW_SIGNATURE_SECTION_GB10B	".fwsignature_gb20y"
 
-static char *gsp_phys_fw_name = GSP_PHYS_FW_DEFAULT;
+static char *gsp_phys_fw_name;
 module_param_named(gsp_phys_fw, gsp_phys_fw_name, charp, 0644);
-MODULE_PARM_DESC(gsp_phys_fw, "GSP firmware image to load (default " GSP_PHYS_FW_DEFAULT ")");
+MODULE_PARM_DESC(gsp_phys_fw, "GSP firmware image to load (default auto per GPU: tu10x or gb10b)");
 
 /*
  * Second gate for the claim path: gsp_phys_gpu=1 alone is not enough.
@@ -1604,6 +1607,7 @@ struct gsp_phys_gpu {
 	bool regions;
 	bool drv_registered;
 	bool claimed;
+	bool is_gb10b;
 	/*
 	 * Extra runtime-PM usage reference held on the GPU for the duration
 	 * of the claim; see gsp_phys_runtime_ref_hold().
@@ -2634,16 +2638,41 @@ static const char *gsp_phys_fw_section_name(const struct firmware *fw,
  * rung. The image is the ELF the distribution driver would load
  * (nvidia/<version>/gsp_tu10x.bin).
  */
+static struct pci_dev *gsp_phys_find_gpu(void)
+{
+	struct pci_dev *pdev;
+
+	pdev = pci_get_device(GSP_PHYS_VENDOR, GSP_PHYS_DEVICE, NULL);
+	if (pdev)
+		return pdev;
+	return pci_get_device(GSP_PHYS_VENDOR, GSP_PHYS_DEVICE_GB10B, NULL);
+}
+
+static const char *gsp_phys_effective_fw_name(void)
+{
+	if (gsp_phys_fw_name && gsp_phys_fw_name[0])
+		return gsp_phys_fw_name;
+	return phys.is_gb10b ? GSP_PHYS_FW_DEFAULT_GB10B : GSP_PHYS_FW_DEFAULT;
+}
+
+static const char *gsp_phys_effective_sig_section(void)
+{
+	return phys.is_gb10b ? GSP_PHYS_FW_SIGNATURE_SECTION_GB10B :
+			       GSP_PHYS_FW_SIGNATURE_SECTION;
+}
+
 static int gsp_phys_fw_load(void)
 {
+	const char *fw_name = gsp_phys_effective_fw_name();
+	const char *sig_sec = gsp_phys_effective_sig_section();
 	const Elf64_Ehdr *eh;
 	int ret;
 
-	ret = request_firmware(&phys.fw, gsp_phys_fw_name,
+	ret = request_firmware(&phys.fw, fw_name,
 			       phys.pdev ? &phys.pdev->dev : NULL);
 	if (ret) {
 		pr_err("vgsp-fw: request_firmware(%s) failed: %d\n",
-		       gsp_phys_fw_name, ret);
+		       fw_name, ret);
 		return ret;
 	}
 
@@ -2651,7 +2680,7 @@ static int gsp_phys_fw_load(void)
 	if (phys.fw->size < sizeof(*eh) ||
 	    memcmp(eh->e_ident, ELFMAG, SELFMAG)) {
 		pr_err("vgsp-fw: %s is not an ELF image (%zu bytes)\n",
-		       gsp_phys_fw_name, phys.fw->size);
+		       fw_name, phys.fw->size);
 		goto err;
 	}
 	if (eh->e_ident[EI_CLASS] != ELFCLASS64 ||
@@ -2666,7 +2695,7 @@ static int gsp_phys_fw_load(void)
 
 	pr_info("vgsp-fw: loaded %s: %zu bytes, ELF64 RISC-V, "
 		"entry=0x%llx shnum=%u crc32=0x%08x\n",
-		gsp_phys_fw_name, phys.fw->size, (u64)eh->e_entry,
+		fw_name, phys.fw->size, (u64)eh->e_entry,
 		eh->e_shnum, phys.fw_crc32);
 
 	if (eh->e_shoff && eh->e_shnum &&
@@ -2688,7 +2717,7 @@ static int gsp_phys_fw_load(void)
 				phys.fw_image_offset = sh->sh_offset;
 				phys.fw_image_size = sh->sh_size;
 			}
-			if (!strcmp(name, GSP_PHYS_FW_SIGNATURE_SECTION)) {
+			if (!strcmp(name, sig_sec)) {
 				phys.fw_sig_offset = sh->sh_offset;
 				phys.fw_sig_size = sh->sh_size;
 			}
@@ -2705,7 +2734,7 @@ static int gsp_phys_fw_load(void)
 		if (phys.fw_sig_size)
 			pr_info("vgsp-fw: boot signature section %s "
 				"off=0x%llx size=0x%llx (boot input)\n",
-				GSP_PHYS_FW_SIGNATURE_SECTION,
+				sig_sec,
 				phys.fw_sig_offset, phys.fw_sig_size);
 	}
 
@@ -2791,10 +2820,13 @@ static int gsp_phys_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	 * backend staging (FWSEC/boot/ladder buffers) is DMA-coherent on this
 	 * device; a 64-bit dma_addr_t is what the PTE/PFN encoders assume.
 	 */
-	ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(64));
+	phys.is_gb10b = (pdev->device == GSP_PHYS_DEVICE_GB10B);
+	ret = dma_set_mask_and_coherent(&pdev->dev,
+					phys.is_gb10b ? DMA_BIT_MASK(40) :
+							DMA_BIT_MASK(64));
 	if (ret) {
-		pr_err("vgsp: dma_set_mask_and_coherent(DMA_BIT_MASK(64)) failed: %d\n",
-		       ret);
+		pr_err("vgsp: dma_set_mask_and_coherent(%u-bit) failed: %d\n",
+		       phys.is_gb10b ? 40u : 64u, ret);
 		goto err_unmap;
 	}
 
@@ -2830,36 +2862,58 @@ static int gsp_phys_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		ret = -ENOMEM;
 		goto err_unmap;
 	}
-	phys.bar1 = pci_iomap(pdev, 1, 0);
 	phys.bar1_len = pci_resource_len(pdev, 1);
-	if (!phys.bar1) {
-		pr_err("vgsp: BAR1 map failed\n");
-		ret = -ENOMEM;
+	if (phys.bar1_len) {
+		phys.bar1 = pci_iomap(pdev, 1, 0);
+		if (!phys.bar1) {
+			pr_err("vgsp: BAR1 map failed\n");
+			ret = -ENOMEM;
+			goto err_unmap;
+		}
+	} else if (!phys.is_gb10b) {
+		pr_err("vgsp: BAR1 missing on discrete GPU\n");
+		ret = -ENODEV;
 		goto err_unmap;
 	}
-	phys.bar3 = pci_iomap(pdev, 3, 0);
 	phys.bar3_len = pci_resource_len(pdev, 3);
-	if (!phys.bar3) {
-		pr_err("vgsp: BAR3 map failed\n");
-		ret = -ENOMEM;
+	if (phys.bar3_len) {
+		phys.bar3 = pci_iomap(pdev, 3, 0);
+		if (!phys.bar3) {
+			pr_err("vgsp: BAR3 map failed\n");
+			ret = -ENOMEM;
+			goto err_unmap;
+		}
+	} else if (!phys.is_gb10b) {
+		pr_err("vgsp: BAR3 missing on discrete GPU\n");
+		ret = -ENODEV;
 		goto err_unmap;
 	}
 
 	boot0 = readl(phys.bar0 + GSP_PHYS_BOOT_0);
 	boot1 = readl(phys.bar0 + GSP_PHYS_BOOT_1);
-	pr_info("vgsp: BAR0 len=0x%llx BAR1 len=0x%llx BAR3 len=0x%llx\n",
-		(u64)phys.bar0_len, (u64)phys.bar1_len, (u64)phys.bar3_len);
-	pr_info("vgsp: BOOT0=0x%08x BOOT1=0x%08x (chip family in BOOT0[15:4])\n",
-		boot0, boot1);
-	pr_info("vgsp: GSP_CPUCTL=0x%08x MAILBOX0=0x%08x MAILBOX1=0x%08x "
-		"ENGINE=0x%08x FALCON_OS=0x%08x\n",
-		readl(phys.bar0 + GSP_PHYS_GSP_CPUCTL),
-		readl(phys.bar0 + GSP_PHYS_GSP_MAILBOX0),
-		readl(phys.bar0 + GSP_PHYS_GSP_MAILBOX1),
-		readl(phys.bar0 + GSP_PHYS_ENGINE),
-		readl(phys.bar0 + GSP_PHYS_FALCON_OS));
+	pr_info("vgsp: BAR0 len=0x%llx BAR1 len=0x%llx BAR3 len=0x%llx (gb10b=%u)\n",
+		(u64)phys.bar0_len, (u64)phys.bar1_len, (u64)phys.bar3_len,
+		phys.is_gb10b);
+	pr_info("vgsp: BOOT0=0x%08x BOOT1=0x%08x BOOT42=0x%08x\n",
+		boot0, boot1, readl(phys.bar0 + 0xa00));
+	if (phys.is_gb10b) {
+		pr_info("vgsp: GB10B SEC2 M0=0x%08x M1=0x%08x QHEAD=0x%08x QTAIL=0x%08x GSP_HWCFG2=0x%08x\n",
+			readl(phys.bar0 + 0x00840040),
+			readl(phys.bar0 + 0x00840044),
+			readl(phys.bar0 + 0x00840c00),
+			readl(phys.bar0 + 0x00840c04),
+			readl(phys.bar0 + 0x001100f4));
+	} else {
+		pr_info("vgsp: GSP_CPUCTL=0x%08x MAILBOX0=0x%08x MAILBOX1=0x%08x "
+			"ENGINE=0x%08x FALCON_OS=0x%08x\n",
+			readl(phys.bar0 + GSP_PHYS_GSP_CPUCTL),
+			readl(phys.bar0 + GSP_PHYS_GSP_MAILBOX0),
+			readl(phys.bar0 + GSP_PHYS_GSP_MAILBOX1),
+			readl(phys.bar0 + GSP_PHYS_ENGINE),
+			readl(phys.bar0 + GSP_PHYS_FALCON_OS));
 
-	gsp_phys_dump_falcon();
+		gsp_phys_dump_falcon();
+	}
 
 	phys.pdev = pdev;
 	phys.claimed = true;
@@ -2882,6 +2936,7 @@ static void gsp_phys_remove(struct pci_dev *pdev)
 
 static const struct pci_device_id gsp_phys_ids[] = {
 	{ PCI_DEVICE(GSP_PHYS_VENDOR, GSP_PHYS_DEVICE) },
+	{ PCI_DEVICE(GSP_PHYS_VENDOR, GSP_PHYS_DEVICE_GB10B) },
 	{ }
 };
 MODULE_DEVICE_TABLE(pci, gsp_phys_ids);
@@ -3102,10 +3157,9 @@ int gsp_phys_gpu_claim(void)
 		return -EPERM;
 	}
 
-	pdev = pci_get_device(GSP_PHYS_VENDOR, GSP_PHYS_DEVICE, NULL);
+	pdev = gsp_phys_find_gpu();
 	if (!pdev) {
-		pr_err("vgsp: device %04x:%04x not found\n",
-		       GSP_PHYS_VENDOR, GSP_PHYS_DEVICE);
+		pr_err("vgsp: supported physical GPU (10de:1ed3 or 10de:2e12) not found\n");
 		return -ENODEV;
 	}
 
@@ -3229,6 +3283,47 @@ int gsp_phys_gpu_claim(void)
 				       (unsigned int)fwsec_dry);
 			} else if (fwsec && !boot) {
 				pr_err("vgsp-fwsec: REFUSED: FWSEC-only carve is not host-recoverable; use gsp_phys_boot=1 (full boot lifecycle) or gsp_phys_fwsec_dryrun=1 (read-only)\n");
+			} else if (phys.is_gb10b &&
+				   (gsp_phys_layout_enabled() ||
+				    gsp_phys_boot_requested())) {
+				if (gsp_phys_boot_layout_init_gb10b(
+					    &phys.boot, phys.pdev,
+					    phys.fw_image_size)) {
+					pr_warn("vgsp: GB10B boot layout/allocation failed; backend stays at rung 2\n");
+				} else if (boot || boot_dry) {
+					struct gsp_phys_boot_sources src;
+
+					if (!phys.fw_loaded || !phys.fw_image_size ||
+					    !phys.fw_sig_size) {
+						pr_err("vgsp: GB10B gsp_phys_boot=%u but firmware lacks .fwimage/%s\n",
+						       (unsigned int)boot,
+						       gsp_phys_effective_sig_section());
+					} else {
+						gsp_phys_fw_boot_sources(&src);
+						if (gsp_phys_gb10b_boot_prime(
+							    &phys.boot,
+							    phys.pdev,
+							    phys.bar0, &src,
+							    boot_dry)) {
+							pr_warn("vgsp: GB10B stage 3d prime failed\n");
+						} else if (boot) {
+							if (gsp_phys_gb10b_boot_run(
+								    &phys.boot,
+								    phys.pdev,
+								    phys.bar0)) {
+								pr_warn("vgsp: GB10B stage 3d boot failed\n");
+							} else {
+								pr_info("vgsp: GB10B stage 3d boot complete\n");
+								gsp_phys_boot_rmwait(
+									&phys.boot,
+									phys.bar0,
+									phys.bar0_len);
+							}
+						} else {
+							pr_info("vgsp: GB10B stage 3d dry-run prime complete\n");
+						}
+					}
+				}
 			} else if (gsp_phys_layout_enabled() ||
 				   gsp_phys_boot_requested() || fwsec_dry) {
 				if (!gsp_phys_layout_enabled() &&
@@ -3384,10 +3479,15 @@ void gsp_phys_gpu_release(void)
 			 * RPC leaves the existing fail-safe in charge.
 			 */
 			gsp_phys_boot_rm_unload(phys.bar0);
-			gsp_phys_boot_quiesce(phys.bar0);
-			wpr2_ret = gsp_phys_fwsec_release(&phys.boot,
-							  phys.pdev,
-							  phys.bar0);
+			if (phys.is_gb10b) {
+				gsp_phys_gb10b_quiesce(phys.bar0);
+				wpr2_ret = 0;
+			} else {
+				gsp_phys_boot_quiesce(phys.bar0);
+				wpr2_ret = gsp_phys_fwsec_release(&phys.boot,
+								  phys.pdev,
+								  phys.bar0);
+			}
 			gsp_phys_boot_staging_free(phys.pdev);
 		}
 	}
@@ -3397,7 +3497,7 @@ void gsp_phys_gpu_release(void)
 
 	gsp_phys_fw_unload();
 
-	pdev = pci_get_device(GSP_PHYS_VENDOR, GSP_PHYS_DEVICE, NULL);
+	pdev = gsp_phys_find_gpu();
 
 	if (phys.drv_registered) {
 		pci_unregister_driver(&gsp_phys_driver);

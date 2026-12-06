@@ -98,6 +98,15 @@ void gsp_phys_boot_rmwait(struct gsp_phys_boot *boot, void __iomem *bar0,
 void gsp_phys_boot_quiesce(void __iomem *bar0);
 void gsp_phys_boot_staging_free(struct pci_dev *pdev);
 
+/* Blackwell SoC GB10B (10de:2e12) SEC2-EMEM COT boot & quiesce path. */
+int gsp_phys_gb10b_boot_prime(struct gsp_phys_boot *boot, struct pci_dev *pdev,
+			      void __iomem *bar0,
+			      const struct gsp_phys_boot_sources *src,
+			      bool dryrun);
+int gsp_phys_gb10b_boot_run(struct gsp_phys_boot *boot, struct pci_dev *pdev,
+			    void __iomem *bar0);
+void gsp_phys_gb10b_quiesce(void __iomem *bar0);
+
 /*
  * Backend session transport API (P0 skeleton; inert until the guest plane
  * forwards). The session state/refcount/owner live in gsp_phys_gpu.c; these

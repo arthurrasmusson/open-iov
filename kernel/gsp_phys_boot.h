@@ -50,6 +50,8 @@ bool gsp_phys_layout_enabled(void);
 int gsp_phys_boot_layout_init(struct gsp_phys_boot *boot, struct pci_dev *pdev,
 			      void __iomem *bar0, u64 fw_image_size,
 			      resource_size_t bar1_len);
+int gsp_phys_boot_layout_init_gb10b(struct gsp_phys_boot *boot,
+				    struct pci_dev *pdev, u64 fw_image_size);
 void gsp_phys_boot_layout_fini(struct gsp_phys_boot *boot, struct pci_dev *pdev);
 
 /*
@@ -64,5 +66,11 @@ int gsp_phys_boot_meta_set_sysmem(struct gsp_phys_boot *boot,
 				  u64 radix3_dma, u64 radix3_size,
 				  u64 fmc_dma, u64 fmc_size,
 				  u64 sig_dma, u64 sig_size);
+int gsp_phys_boot_meta_set_sysmem_ex(struct gsp_phys_boot *boot,
+				     u64 radix3_dma, u64 radix3_size,
+				     u64 fmc_dma, u64 fmc_size,
+				     u64 code_off, u64 data_off,
+				     u64 manifest_off,
+				     u64 sig_dma, u64 sig_size);
 
 #endif /* GSP_PHYS_BOOT_H */
