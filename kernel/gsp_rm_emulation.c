@@ -4670,6 +4670,48 @@ static void gsp_rm_handle_rm_alloc(struct gsp_emu_context *ctx,
 	memcpy(&params_size, p + 20, 4);
 	memcpy(&flags, p + 24, 4);
 
+	if (ctx->vgpu && ctx->vgpu->is_gb10b &&
+	    (class_id == 0x90f1 || class_id == 0xa06c || class_id == 0x9067 ||
+	     class_id == 0xca6f || class_id == 0xc96f ||
+	     class_id == 0xce97 || class_id == 0xcec0 || class_id == 0x902d)) {
+		static u32 gb10b_alloc_log;
+
+		if (gb10b_alloc_log < 40) {
+			gb10b_alloc_log++;
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-gb10b-alloc #%u: cls=0x%x hc=0x%x hp=0x%x ho=0x%x sz=%u p[0..48]=%*phN",
+				     gb10b_alloc_log, class_id, hc, hp, ho,
+				     params_size,
+				     (int)min_t(u32, params_size, 48u), params);
+			if (class_id == 0xca6f && params_size >= 360 && ho == 0xbaba0045u) {
+				u32 off;
+
+				for (off = 0; off < params_size; off += 64) {
+					u32 n = min_t(u32, params_size - off, 64u);
+
+					nv_vgpu_info(ctx->vgpu,
+						     "vgsp-gb10b-goldch [%3u..%3u]=%*phN",
+						     off, off + n, (int)n, params + off);
+				}
+			}
+			if (class_id == 0xca6f && params_size >= 360) {
+				u32 eng = 0, ifl = 0, hcs = 0, hvas = 0, gpe = 0, cfl = 0;
+				u64 gpo = 0;
+				memcpy(&gpo, params + 8, 8);
+				memcpy(&gpe, params + 16, 4);
+				memcpy(&cfl, params + 20, 4);
+				memcpy(&hcs, params + 24, 4);
+				memcpy(&hvas, params + 28, 4);
+				memcpy(&eng, params + 136, 4);
+				memcpy(&ifl, params + 252, 4);
+				nv_vgpu_info(ctx->vgpu,
+					     "vgsp-gb10b-alloc   0xca6f: gpOff=0x%llx ent=%u flags=0x%x hCtx=0x%x hVas=0x%x eng=%u iflags=0x%x inst=%*phN",
+					     gpo, gpe, cfl, hcs, hvas, eng, ifl,
+					     24, params + 152);
+			}
+		}
+	}
+
 	if (gsp_sema_dbg)
 		nv_vgpu_info(ctx->vgpu,
 			     "vgsp-rm: GSP_RM_ALLOC class=0x%x paramsSize=%u flags=0x%x hClient=0x%x hParent=0x%x hObject=0x%x",
@@ -5641,6 +5683,8 @@ static int gsp_rm_send_rm_control(struct gsp_emu_context *ctx, u32 sequence,
 			    sizeof(struct gsprm_rpc_header))
 			chunk = GSPRM_CRM_CONT_MAXRPC -
 				sizeof(struct gsprm_rpc_header);
+		if (ctx->vgpu && ctx->vgpu->is_gb10b)
+			sequence++;
 		ret = gsp_rm_send(ctx, GSPRM_RPC_FUNC_CONTINUATION_RECORD,
 				  sequence, 0, p + off, chunk);
 		if (ret)
@@ -5982,10 +6026,20 @@ static bool gsp_rm_gb10b_ctrl_should_forward(u32 cmd)
 	case 0x00801809u: /* DMA_FLUSH */
 	case 0x0080180cu: /* DMA_INVALIDATE_TLB */
 	case 0x00802009u: /* DEVICE_SCHED */
+	case 0x2080a613u: /* PERF telemetry poll (times out 4s on 0FB GB10B) */
 		return false;
 	default:
 		break;
 	}
+
+	/*
+	 * Never forward PMGR legacy non-privileged telemetry/sensor polls
+	 * (0x2080a6xx, e.g. 0x2080a613/0x2080a637 from nvidia-smi): on 0FB GB10B
+	 * they flood async status records and time out (4s / 0x65), risking
+	 * status-queue desync or GSP-RM unload wedge.
+	 */
+	if (cls == 0x2080u && ((cmd >> 8) & 0xffu) == 0xa6u)
+		return false;
 
 	/* Forward subdevice (0x2080), device (0x0080), and root (0x0000) queries. */
 	return (cls == 0x2080u || cls == 0x0080u || cls == 0x0000u);
@@ -6055,10 +6109,17 @@ static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
 						   &rsp, &rsp_len, 2000);
 			kvfree(fwd_req);
 			if (!ret && rsp && rsp_len >= hdr_sz) {
-				u32 st = 0, ps = 0;
+				u32 rcmd = 0, st = 0, ps = 0;
 
+				memcpy(&rcmd, (u8 *)rsp + 8, 4);
 				memcpy(&st, (u8 *)rsp + 12, 4);
 				memcpy(&ps, (u8 *)rsp + 16, 4);
+				if (rcmd != req.cmd) {
+					nv_vgpu_warn(ctx->vgpu,
+						     "vgsp-gb10b-rm: CTRL FWD cmd mismatch req=0x%08x rsp=0x%08x; ignoring stale reply",
+						     req.cmd, rcmd);
+					st = 0x33u; /* trigger safe local fallback */
+				}
 				if (ps > rsp_len - hdr_sz)
 					ps = rsp_len - hdr_sz;
 				/*
@@ -6113,10 +6174,25 @@ static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
 			memcpy(reply + hdr_sz, req_data + hdr_sz, copy_in);
 		/* Guest VAS/PDB bookkeeping for Blackwell GMMU v3 walker & verbatim. */
 		if (req.cmd == 0x90f10106u && copy_in >= 16) {
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-gb10b-rm: COPY_SERVER_PDES hVas=0x%x sz=%u [0..64]=%*phN [64..128]=%*phN [128..%u]=%*phN",
+				     req.hObject, copy_in,
+				     (int)min_t(u32, copy_in, 64u), req_data + hdr_sz,
+				     (int)(copy_in > 64u ? min_t(u32, copy_in - 64u, 64u) : 0u),
+				     req_data + hdr_sz + 64u,
+				     copy_in,
+				     (int)(copy_in > 128u ? min_t(u32, copy_in - 128u, 64u) : 0u),
+				     req_data + hdr_sz + 128u);
 			gsp_rm_handle_copy_server_pdes(ctx, req.hClient,
 						       req.hObject,
 						       req_data + hdr_sz,
 						       copy_in);
+		} else if (req.cmd == 0x20800a9fu && copy_in >= 184) {
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-gb10b-rm: SPLIT_GVAS_0a9f sz=%u [0..64]=%*phN [64..128]=%*phN [128..184]=%*phN",
+				     copy_in, 64, req_data + hdr_sz,
+				     64, req_data + hdr_sz + 64u,
+				     56, req_data + hdr_sz + 128u);
 		} else if (req.cmd == 0x00801813u && copy_in >= 20) {
 			struct sema_vaspace_desc vdesc;
 			u64 phys = 0;
@@ -6146,6 +6222,45 @@ static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
 			/* Guest work-submit token for emulated Blackwell channels. */
 			u32 tok = 0x40000001u;
 			memcpy(reply + hdr_sz, &tok, 4);
+		} else if (req.cmd == 0x2080012bu && copy_in >= 48) {
+			u32 eng = 0, ecnt = 0, hobj = 0, k;
+
+			memcpy(&eng, req_data + hdr_sz + 0, 4);
+			memcpy(&hobj, req_data + hdr_sz + 16, 4);
+			memcpy(&ecnt, req_data + hdr_sz + 40, 4);
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-gb10b-rm: PROMOTE_CTX eng=%u hObj=0x%x count=%u",
+				     eng, hobj, ecnt);
+			for (k = 0; k < ecnt && k < 16 &&
+			     48u + (k + 1u) * 32u <= copy_in; k++) {
+				const u8 *e = req_data + hdr_sz + 48u + k * 32u;
+				u64 pa = 0, va = 0, sz = 0;
+				u32 attr = 0;
+				u16 bid = 0;
+
+				memcpy(&pa, e + 0, 8);
+				memcpy(&va, e + 8, 8);
+				memcpy(&sz, e + 16, 8);
+				memcpy(&attr, e + 24, 4);
+				memcpy(&bid, e + 28, 2);
+				nv_vgpu_info(ctx->vgpu,
+					     "vgsp-gb10b-rm:   [%u] id=%u pa=0x%llx va=0x%llx sz=0x%llx attr=0x%x init=%u nonmap=%u",
+					     k, bid, pa, va, sz, attr, e[30], e[31]);
+			}
+		} else if (req.cmd == 0xa06c010au && copy_in >= 84) {
+			u64 b0 = 0, s0 = 0, b1 = 0, s1 = 0;
+			u32 a0 = 0, a1 = 0, n = 0;
+
+			memcpy(&b0, req_data + hdr_sz + 0, 8);
+			memcpy(&s0, req_data + hdr_sz + 8, 8);
+			memcpy(&a0, req_data + hdr_sz + 24, 4);
+			memcpy(&b1, req_data + hdr_sz + 32, 8);
+			memcpy(&s1, req_data + hdr_sz + 40, 8);
+			memcpy(&a1, req_data + hdr_sz + 56, 4);
+			memcpy(&n, req_data + hdr_sz + 80, 4);
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-gb10b-rm: FAULT_MTHD_BUFS n=%u [0]pa=0x%llx/0x%llx/as=%u [1]pa=0x%llx/0x%llx/as=%u",
+				     n, b0, s0, a0, b1, s1, a1);
 		}
 	}
 
@@ -7774,6 +7889,22 @@ static void gsp_rm_handle_element(struct gsp_emu_context *ctx, const u8 *elem)
 
 	rm->rpcs_seen++;
 
+	if (ctx->vgpu && ctx->vgpu->is_gb10b && rm->rpcs_seen <= 140) {
+		u32 extra0 = 0, extra1 = 0, extra2 = 0;
+		const u8 *pl = elem + GSPRM_ELEM_HDR_SIZE +
+			       sizeof(struct gsprm_rpc_header);
+
+		if (hdr->length >= sizeof(struct gsprm_rpc_header) + 16) {
+			memcpy(&extra0, pl + 0, 4);
+			memcpy(&extra1, pl + 8, 4);
+			memcpy(&extra2, pl + 12, 4);
+		}
+		nv_vgpu_info(ctx->vgpu,
+			     "vgsp-gb10b-seq #%3llu: fn=%u(%s) len=%u w0=0x%x w2=0x%x w3=0x%x",
+			     rm->rpcs_seen, function, gsp_rm_rpc_name(function),
+			     hdr->length, extra0, extra1, extra2);
+	}
+
 	switch (function) {
 	case GSPRM_RPC_FUNC_GSP_SET_SYSTEM_INFO:
 	case GSPRM_RPC_FUNC_SET_REGISTRY:
@@ -7782,6 +7913,59 @@ static void gsp_rm_handle_element(struct gsp_emu_context *ctx, const u8 *elem)
 		nv_vgpu_info(ctx->vgpu, "vgsp-rm: async RPC %s(%u) seq=%u len=%u -> NO REPLY (fire-and-forget)",
 			     gsp_rm_rpc_name(function), function, sequence,
 			     hdr->length);
+		if (ctx->vgpu && ctx->vgpu->is_gb10b) {
+			const u8 *pl = elem + GSPRM_ELEM_HDR_SIZE +
+				       sizeof(struct gsprm_rpc_header);
+			u32 plen = hdr->length > sizeof(struct gsprm_rpc_header) ?
+				   hdr->length - sizeof(struct gsprm_rpc_header) : 0;
+			if (function == GSPRM_RPC_FUNC_GSP_SET_SYSTEM_INFO && plen >= 928) {
+				u8 gargs[96];
+
+				if (rm->gsp_args_gpa &&
+				    !gsp_rm_read(ctx, rm->gsp_args_gpa, gargs, sizeof(gargs))) {
+					nv_vgpu_info(ctx->vgpu,
+						     "vgsp-gb10b-bootdump: gsp_args[0..48]=%*phN gsp_args[48..96]=%*phN",
+						     48, gargs, 48, gargs + 48);
+				}
+				nv_vgpu_info(ctx->vgpu,
+					     "vgsp-gb10b-bootdump: SYSINFO len=%u [0..64]=%*phN",
+					     plen, 64, pl);
+				nv_vgpu_info(ctx->vgpu,
+					     "vgsp-gb10b-bootdump: SYSINFO [64..128]=%*phN",
+					     64, pl + 64);
+				nv_vgpu_info(ctx->vgpu,
+					     "vgsp-gb10b-bootdump: SYSINFO [128..160]=%*phN [836..888]=%*phN",
+					     32, pl + 128, 52, pl + 836);
+				nv_vgpu_info(ctx->vgpu,
+					     "vgsp-gb10b-bootdump: SYSINFO [888..%u]=%*phN",
+					     min_t(u32, plen, 936u),
+					     (int)(min_t(u32, plen, 936u) - 888u),
+					     pl + 888);
+			} else if (function == GSPRM_RPC_FUNC_SET_REGISTRY && plen >= 8) {
+				u32 tsz = 0, nent = 0, k;
+
+				memcpy(&tsz, pl, 4);
+				memcpy(&nent, pl + 4, 4);
+				nv_vgpu_info(ctx->vgpu,
+					     "vgsp-gb10b-bootdump: REGISTRY len=%u tsz=%u nent=%u",
+					     plen, tsz, nent);
+				for (k = 0; k < nent && k < 64 &&
+				     8u + (k + 1u) * 16u <= plen; k++) {
+					u32 noff = 0, val = 0;
+					u8 typ = pl[8u + k * 16u + 4u];
+					const char *nm;
+
+					memcpy(&noff, pl + 8u + k * 16u, 4);
+					memcpy(&val, pl + 8u + k * 16u + 8u, 4);
+					nm = (noff < plen) ? (const char *)(pl + noff) : "?";
+					nv_vgpu_info(ctx->vgpu,
+						     "vgsp-gb10b-bootdump:   reg[%2u] typ=%u %.*s = 0x%x (%u)",
+						     k, typ,
+						     (int)strnlen(nm, plen - min_t(u32, noff, plen)),
+						     nm, val, val);
+				}
+			}
+		}
 		rm->rpcs_replied++;
 		return;
 

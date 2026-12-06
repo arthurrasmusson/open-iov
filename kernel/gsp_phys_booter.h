@@ -894,7 +894,8 @@ struct gsp_phys_hw_vas {
 	u32 vas_slot;		/* 0..GSP_PHYS_VERBATIM_MAX_VAS-1 */
 	u32 h_vas;		/* 0xcaf12000 + vas_slot * 0x10 */
 	u32 h_root_mem;		/* 0xcaf12004 + vas_slot * 0x10 */
-	struct gsp_phys_hw_pt root;	/* 1-page PD3 root (4 entries) */
+	struct gsp_phys_hw_pt root;	/* 1-page PD3 (TU104) or PD4 (GB10B) root */
+	struct list_head v3_pages;	/* GB10B host-owned PD3/PD2/PD1/PD0 pages */
 	bool active;
 };
 
@@ -942,6 +943,10 @@ struct gsp_phys_hw_lane {
 	bool reg_mem[GSP_PHYS_HW_LANE_C_COUNT];
 	struct gsp_phys_hw_pt c[GSP_PHYS_HW_LANE_C_COUNT];
 	struct gsp_phys_hw_pt ctxpt[GSP_PHYS_HW_LANE_CTX_PT_MAX];
+	struct gsp_phys_hw_pt gb10b_fault[2];	/* 2 x 12 KiB SYSMEM TSG fault bufs */
+	struct gsp_phys_hw_pt gb10b_main;	/* 0x158000 (344 pages) SYSMEM MAIN */
+	struct gsp_phys_hw_pt gb10b_pm;		/* 0xb000 (11 pages) SYSMEM PM */
+	struct gsp_phys_hw_pt gb10b_patch;	/* 0x4000 (4 pages) SYSMEM PATCH */
 	u32 ring_pages;		/* contiguous coherent pages backing c[RING] */
 	u32 ctxpt_pages, ctx_first_win;
 	u64 main_pa, pm_pa, patch_pa, notif_pa, inst_fb;
@@ -953,6 +958,8 @@ struct gsp_phys_hw_lane {
 };
 
 bool gsp_phys_hw_verbatim_ready(void);
+bool gsp_phys_hw_is_gb10b(void);
+struct device *gsp_phys_hw_dma_dev(void);
 int gsp_phys_hw_pt_alloc(struct gsp_phys_hw_pt *pt);
 void gsp_phys_hw_pt_free(struct gsp_phys_hw_pt *pt);
 int gsp_phys_hw_vas_create(u32 vas_slot, struct gsp_phys_hw_vas *out);

@@ -422,10 +422,37 @@ static void gsp_emu_poll_boot(struct gsp_emu_context *ctx)
 			dret = vfio_dma_rw(&ctx->vgpu->vfio_dev, fmc_gpa,
 					   fmc_buf, sizeof(fmc_buf), false);
 			if (!dret) {
+				u64 wpr_gpa = 0;
+				u8 wbuf[256];
+
+				memcpy(&wpr_gpa, fmc_buf + 0x10, 8);
 				memcpy(&libos_gpa, fmc_buf + 0x30, 8);
 				nv_vgpu_info(ctx->vgpu,
-					     "GB10B-BOOT: read fmc_args@0x%llx -> libos_args_gpa=0x%llx",
-					     fmc_gpa, libos_gpa);
+					     "GB10B-BOOT: fmc_args@0x%llx [0..48]=%*phN [48..96]=%*phN",
+					     fmc_gpa, 48, fmc_buf, 48, fmc_buf + 48);
+				if (wpr_gpa && !vfio_dma_rw(&ctx->vgpu->vfio_dev, wpr_gpa,
+							    wbuf, sizeof(wbuf), false)) {
+					nv_vgpu_info(ctx->vgpu, "GB10B-BOOT: wprMeta[0..64]=%*phN", 64, wbuf);
+					nv_vgpu_info(ctx->vgpu, "GB10B-BOOT: wprMeta[64..128]=%*phN", 64, wbuf + 64);
+					nv_vgpu_info(ctx->vgpu, "GB10B-BOOT: wprMeta[128..192]=%*phN", 64, wbuf + 128);
+					nv_vgpu_info(ctx->vgpu, "GB10B-BOOT: wprMeta[192..256]=%*phN", 64, wbuf + 192);
+				}
+				if (libos_gpa && !vfio_dma_rw(&ctx->vgpu->vfio_dev, libos_gpa,
+							      wbuf, sizeof(wbuf), false)) {
+					u32 li;
+
+					for (li = 0; li < 8; li++) {
+						u64 id8 = 0, pa = 0, sz = 0;
+						memcpy(&id8, wbuf + li * 32, 8);
+						memcpy(&pa, wbuf + li * 32 + 8, 8);
+						memcpy(&sz, wbuf + li * 32 + 16, 8);
+						if (!id8 && !pa)
+							break;
+						nv_vgpu_info(ctx->vgpu,
+							     "GB10B-BOOT: libos[%u] id8=0x%016llx pa=0x%llx sz=0x%llx kind=%u loc=%u",
+							     li, id8, pa, sz, wbuf[li * 32 + 24], wbuf[li * 32 + 25]);
+					}
+				}
 				gsp_rm_emu_reset(ctx);
 				ctx->boot_stage = GSP_BOOT_STAGE_BOOTER_DONE;
 				gsp_rm_emu_on_gb10b_cot_done(ctx, libos_gpa);

@@ -521,7 +521,7 @@ int gsp_phys_boot_layout_init_gb10b(struct gsp_phys_boot *boot,
 	meta->magic = GSP_PHYS_WPR_META_MAGIC;
 	meta->revision = GSP_PHYS_WPR_META_REVISION;
 	meta->size_of_radix3_elf = fw_image_size;
-	meta->gsp_fw_heap_size = 128ULL * GSP_PHYS_MB;
+	meta->gsp_fw_heap_size = 0x08500000ULL; /* 133 MiB (stock 580 GB10B) */
 	meta->non_wpr_heap_size = 0;
 	meta->vga_workspace_size = 0;
 	meta->pmu_reserved_size = 0;

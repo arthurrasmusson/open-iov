@@ -28,6 +28,7 @@
 #include <linux/version.h>
 
 #include "include/mdev_compat.h"
+#include "include/nvidia-vgpu-vfio.h"
 
 struct vgsp_mdev_type_attr {
 	struct attribute attr;
@@ -99,12 +100,19 @@ static ssize_t remove_store(struct device *dev, struct device_attribute *attr,
 			    const char *buf, size_t count)
 {
 	struct mdev_device *mdev = to_mdev_device(dev);
+	struct nv_vgpu_device *vgpu = dev_get_drvdata(dev);
 	unsigned long val;
 
 	if (kstrtoul(buf, 0, &val) < 0)
 		return -EINVAL;
 	if (!val)
 		return count;
+
+	if (vgpu && atomic_read(&vgpu->vfio_dev_open_count) > 0) {
+		pr_warn("vgsp-mdev: refusing remove of %s while VFIO device is open (open_count=%d); stop QEMU first\n",
+			dev_name(dev), atomic_read(&vgpu->vfio_dev_open_count));
+		return -EBUSY;
+	}
 
 	if (device_remove_file_self(dev, attr)) {
 		mutex_lock(&vgsp_mdev_list_lock);
