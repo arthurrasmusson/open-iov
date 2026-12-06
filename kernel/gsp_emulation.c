@@ -403,7 +403,42 @@ static void gsp_emu_poll_boot(struct gsp_emu_context *ctx)
 	}
 
 	/*
-	 * FWSEC kick on the GSP falcon (FRTS setup). Complete it:
+	 * GB10B (GB20B SoC): guest boots GSP via SEC2 EMEM COT v2 (captured in
+	 * bar_emulation.c). Read fmc_args.boot_args_offset (+0x30) from guest
+	 * RAM here on the kthread (safe to sleep for vfio_dma_rw), publish
+	 * libos_args_gpa into MAILBOX0/1, and kick gsp_rm_emu_on_booter_done().
+	 */
+	if (ctx->vgpu && ctx->vgpu->is_gb10b && ctx->vgpu->bar_emul_ctx) {
+		struct nv_vgpu_bar_emul_ctx *bctx = ctx->vgpu->bar_emul_ctx;
+
+		if (READ_ONCE(bctx->gb10b_cot_pending)) {
+			u64 fmc_gpa = bctx->gb10b_fmc_args_gpa;
+			u8 fmc_buf[0x60];
+			u64 libos_gpa = 0;
+			int dret;
+
+			WRITE_ONCE(bctx->gb10b_cot_pending, false);
+			memset(fmc_buf, 0, sizeof(fmc_buf));
+			dret = vfio_dma_rw(&ctx->vgpu->vfio_dev, fmc_gpa,
+					   fmc_buf, sizeof(fmc_buf), false);
+			if (!dret) {
+				memcpy(&libos_gpa, fmc_buf + 0x30, 8);
+				nv_vgpu_info(ctx->vgpu,
+					     "GB10B-BOOT: read fmc_args@0x%llx -> libos_args_gpa=0x%llx",
+					     fmc_gpa, libos_gpa);
+				gsp_rm_emu_reset(ctx);
+				ctx->boot_stage = GSP_BOOT_STAGE_BOOTER_DONE;
+				gsp_rm_emu_on_gb10b_cot_done(ctx, libos_gpa);
+			} else {
+				nv_vgpu_err(ctx->vgpu,
+					    "GB10B-BOOT: vfio_dma_rw(fmc_args=0x%llx) failed: %d",
+					    fmc_gpa, dret);
+			}
+			return;
+		}
+	}
+
+	/* FWSEC kick on the GSP falcon (FRTS setup). Complete it:
 	 * - CPUCTL: clear STARTCPU, set HALTED
 	 * - VBIOS_SCRATCH[0x0E] FRTS_ERR_CODE = NONE (0)
 	 * - WPR2_ADDR_HI != 0, WPR2_ADDR_LO = frtsOffset >> 0xc (in _VAL bits31:4)
@@ -652,9 +687,11 @@ void gsp_emu_inject_completion_interrupt(struct gsp_emu_context *ctx, u32 seq_id
 {
     struct eventfd_ctx *trigger = NULL;
 
-    /* Write to MSI-X PBA (Pending Bit Array) at BAR0+0x3000 */
+    /* Write to MSI-X PBA (BAR0+0x3000 on TU104, BAR0+0xba0000 on GB10B) */
     if (ctx->bar0_vaddr) {
-        u32 *pba = (u32 *)(ctx->bar0_vaddr + GSP_EMU_MSIX_PBA_OFFSET);
+        u32 pba_off = (ctx->vgpu && ctx->vgpu->is_gb10b) ? 0x00ba0000u :
+                      GSP_EMU_MSIX_PBA_OFFSET;
+        u32 *pba = (u32 *)(ctx->bar0_vaddr + pba_off);
         writel(1, pba); /* Set pending bit for vector 0 */
     }
 
@@ -776,8 +813,9 @@ static int gsp_emu_thread_fn(void *data)
         /* Keep the guest-visible GPU timer advancing (RM timed waits) */
         gsp_emu_tick_ptimer(ctx);
 
-        /* Read doorbell */
-        doorbell_val = gsp_emu_read_doorbell(ctx);
+        /* Read doorbell (skip legacy PV doorbell on GB10B; 0x110c00 is GSP-RM cmdq doorbell) */
+        doorbell_val = (ctx->vgpu && ctx->vgpu->is_gb10b) ? 0 :
+                       gsp_emu_read_doorbell(ctx);
 
         /* Watch GSP falcon boot registers (physical GSP boot tracing) */
         gsp_emu_poll_falcon_watch(ctx);

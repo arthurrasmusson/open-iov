@@ -30,6 +30,7 @@ struct vm_area_struct;
 #define NV_VGPU_MAX_IRQS NVIDIA_VGPU_MAX_IRQS
 
 #define NV_VGPU_BAR0_SIZE (16 * 1024 * 1024)
+#define NV_VGPU_BAR0_SIZE_GB10B (64 * 1024 * 1024)
 /*
  * BAR1 (VRAM aperture) and the emulated framebuffer size. These two move
  * together: the guest derives its BAR1 size from fbLength
@@ -138,6 +139,7 @@ struct nv_vgpu_device {
 	void *gsp_comm_ctx;
 	void *bar_emul_ctx;
 	void *mm_ctx;
+	bool is_gb10b;
 	void *irq_ctx;
 	
 	u64 fb_base;

@@ -8943,7 +8943,22 @@ static void gsp_phys_sci_decode(const u8 *p, u32 len)
 	boot_stage.rm_probe_h_internal_device = 0;
 	boot_stage.rm_probe_h_internal_subdevice = 0;
 	boot_stage.rm_probe_internal_valid = false;
-	if (len >= GSP_PHYS_SCI_H_INTERNAL_SUBDEVICE_OFF + 4) {
+	if (boot_stage.is_gb10b && len >= 1740) {
+		u32 hc = gsp_phys_sci_u32(p, len, 1728);
+		u32 hd = gsp_phys_sci_u32(p, len, 1732);
+		u32 hs = gsp_phys_sci_u32(p, len, 1736);
+
+		gsp_phys_sci_string(name, sizeof(name), p, len, 1388);
+		gsp_phys_sci_string(short_name, sizeof(short_name), p, len, 1452);
+		pr_info("vgsp-gb10b: 580 static-info: name='%s' short='%s' internal=0x%08x/0x%08x/0x%08x len=%u\n",
+			name, short_name, hc, hd, hs, len);
+		if (hc && hd && hs) {
+			boot_stage.rm_probe_h_internal_client = hc;
+			boot_stage.rm_probe_h_internal_device = hd;
+			boot_stage.rm_probe_h_internal_subdevice = hs;
+			boot_stage.rm_probe_internal_valid = true;
+		}
+	} else if (len >= GSP_PHYS_SCI_H_INTERNAL_SUBDEVICE_OFF + 4) {
 		u32 hc = gsp_phys_sci_u32(p, len,
 					  GSP_PHYS_SCI_H_INTERNAL_CLIENT_OFF);
 		u32 hd = gsp_phys_sci_u32(p, len,
@@ -9021,6 +9036,10 @@ static void gsp_phys_sci_decode(const u8 *p, u32 len)
 		gsp_phys_sci_u8(p, len, GSP_PHYS_SCI_ATS_SUPPORTED_OFF);
 	gsp_phys_backend_static.b_poison_fuse =
 		gsp_phys_sci_u8(p, len, GSP_PHYS_SCI_POISON_FUSE_OFF);
+	gsp_phys_backend_static.raw_sci_len =
+		min_t(u32, len, (u32)sizeof(gsp_phys_backend_static.raw_sci));
+	memcpy(gsp_phys_backend_static.raw_sci, p,
+	       gsp_phys_backend_static.raw_sci_len);
 	gsp_phys_backend_static.b_gpu_uefi =
 		gsp_phys_sci_u8(p, len, GSP_PHYS_SCI_GPU_UEFI_OFF);
 	gsp_phys_backend_static.b_efi_init =

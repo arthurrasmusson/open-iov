@@ -163,6 +163,8 @@ struct gsp_phys_backend_static_config {
 	u8 b_poison_fuse;
 	u8 b_gpu_uefi;
 	u8 b_efi_init;
+	u32 raw_sci_len;
+	u8 raw_sci[2048];
 };
 
 int gsp_phys_backend_rpc(u32 function, const void *req, u32 req_len,

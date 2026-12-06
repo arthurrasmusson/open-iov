@@ -317,6 +317,8 @@ int  gsp_rm_scan_guest_ram_masked(struct nv_vgpu_device *vgpu, u64 value,
 				  u64 mask, u64 start, u64 end, u32 max_hits);
 void gsp_rm_emu_reset(struct gsp_emu_context *ctx);
 void gsp_rm_emu_on_booter_done(struct gsp_emu_context *ctx);
+void gsp_rm_emu_on_gb10b_cot_done(struct gsp_emu_context *ctx,
+				  u64 libos_args_gpa);
 void gsp_rm_emu_poll(struct gsp_emu_context *ctx);
 
 #endif /* _GSP_RM_EMULATION_H_ */

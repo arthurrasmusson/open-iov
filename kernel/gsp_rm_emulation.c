@@ -1878,6 +1878,38 @@ static void gsp_rm_handle_get_static_info(struct gsp_emu_context *ctx,
 	struct gsp_rm_emu *rm = ctx->rm_emu;
 	u8 *reply;
 
+	if (ctx->vgpu && ctx->vgpu->is_gb10b) {
+		struct gsp_phys_backend_static_config snap;
+		int sret = gsp_phys_backend_static_wait(&snap, 5000);
+
+		if (!sret && snap.raw_sci_len >= 1792) {
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-gb10b-rm: GET_GSP_STATIC_INFO seq=%u -> live %u B (name='%s' short='%s' int=0x%x/0x%x/0x%x)",
+				     sequence, snap.raw_sci_len, snap.gpu_name,
+				     snap.gpu_short_name, snap.h_internal_client,
+				     snap.h_internal_device,
+				     snap.h_internal_subdevice);
+			if (gsp_rm_send(ctx, GSPRM_RPC_FUNC_GET_GSP_STATIC_INFO,
+					sequence, 0, snap.raw_sci,
+					snap.raw_sci_len))
+				nv_vgpu_err(ctx->vgpu, "vgsp-gb10b-rm: GET_GSP_STATIC_INFO reply send failed");
+			else
+				rm->rpcs_replied++;
+			return;
+		}
+		nv_vgpu_warn(ctx->vgpu,
+			     "vgsp-gb10b-rm: live static-info unavailable (ret=%d len=%u); returning zeroed 1792B fallback",
+			     sret, snap.raw_sci_len);
+		reply = kzalloc(1792, GFP_KERNEL);
+		if (!reply)
+			return;
+		if (!gsp_rm_send(ctx, GSPRM_RPC_FUNC_GET_GSP_STATIC_INFO,
+				 sequence, 0, reply, 1792))
+			rm->rpcs_replied++;
+		kfree(reply);
+		return;
+	}
+
 	reply = kzalloc(TU104_GSCI_SIZE, GFP_KERNEL);
 	if (!reply) {
 		nv_vgpu_err(ctx->vgpu, "vgsp-rm: GET_GSP_STATIC_INFO reply alloc failed");
@@ -5875,6 +5907,184 @@ module_param_named(vgpu_ctrl_log, gsp_rm_vgpu_ctrl_log, bool, 0644);
 MODULE_PARM_DESC(vgpu_ctrl_log,
 	"Log every NVA080/NVA081/NVA084 control the guest RM forwards (default 1, read-only)");
 
+static bool gsp_rm_gb10b_ctrl_should_forward(u32 cmd)
+{
+	u32 cls = (cmd >> 16) & 0xffffu;
+
+	/* Never forward host-disruptive or guest-DMA-mutating controls. */
+	switch (cmd) {
+	case 0x00801813u: /* DMA_SET_PAGE_DIRECTORY */
+	case 0x00801814u: /* DMA_UNSET_PAGE_DIRECTORY */
+	case 0x0080180fu: /* DMA_UPDATE_PDE_2 */
+	case 0x20800150u: /* INTERNAL_FBSR_INIT */
+	case 0x20800a9au: /* PERF_BOOST_SET_2X */
+	case 0x20800aa0u: /* PERF_BOOST_SET_3X */
+	case 0x20800aa1u: /* PERF_BOOST_CLEAR_3X */
+	case 0x2080205bu: /* PERF_SET_POWERSTATE */
+	case 0x20802092u: /* PERF_SET_AUX_POWER_STATE */
+	case 0x20800161u: /* GPU_RESET */
+	case 0x20800a4cu: /* INTERNAL_DISPLAY_PRE_UNIX_CONSOLE */
+	case 0x20800afeu: /* INTERNAL_INIT_USER_SHARED_DATA (guest DMA addr) */
+	case 0x20800affu: /* INTERNAL_USER_SHARED_DATA_SET_DATA */
+	case 0x20800301u: /* EVENT_SET_NOTIFICATION (guest event handle) */
+	case 0x20800302u: /* EVENT_SET_TRIGGER (guest event handle) */
+	case 0x20800303u: /* EVENT_SET_MEMORY_NOTIFIES */
+	case 0x20800304u: /* EVENT_SET_SEMAPHORE_MEMORY */
+	case 0x20800a4du: /* INTERNAL_DISPLAY_POST_UNIX_CONSOLE */
+	case 0x20800a65u: /* INTERNAL_GR_INIT_CTXSW_BUFFERS */
+	case 0x20800a66u: /* INTERNAL_MEMDESC_SET */
+	case 0x2080012bu: /* GPU_PROMOTE_CTX (guest channel/ctx handles) */
+	case 0x2080012cu: /* GPU_EVICT_CTX (guest channel/ctx handles) */
+	case 0x20800a9fu: /* INTERNAL_GMMU_COPY_RESERVED_SPLIT_GVASPACE_PDES_TO_SERVER */
+	case 0x20800a9eu: /* INTERNAL_GMMU_* guest VAS */
+	case 0x20800a9bu: /* INTERNAL_MMU_FAULT_BUFFER_SETUP (guest DMA addr) */
+	case 0x20800a9cu: /* INTERNAL_MMU_ACCESS_COUNTER_* */
+	case 0x20800a9du: /* INTERNAL_MMU_* */
+	case 0x20801210u: /* GR_SET_CTXSW_PREEMPTION_MODE */
+	case 0x00801809u: /* DMA_FLUSH */
+	case 0x0080180cu: /* DMA_INVALIDATE_TLB */
+	case 0x00802009u: /* DEVICE_SCHED */
+		return false;
+	default:
+		break;
+	}
+
+	/* Forward subdevice (0x2080), device (0x0080), and root (0x0000) queries. */
+	return (cls == 0x2080u || cls == 0x0080u || cls == 0x0000u);
+}
+
+static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
+					   const u8 *elem, u32 sequence)
+{
+	const u32 hdr_sz = 40u; /* 580 rpc_gsp_rm_control_v03_00 header */
+	struct gsp_rm_emu *rm = ctx->rm_emu;
+	const struct gsprm_rpc_header *rpc_hdr =
+		(const struct gsprm_rpc_header *)(elem + GSPRM_ELEM_HDR_SIZE);
+	const u8 *req_data = elem + GSPRM_ELEM_HDR_SIZE +
+			     sizeof(struct gsprm_rpc_header);
+	struct gsp_rm_control_req req;
+	struct gsp_phys_backend_static_config snap;
+	u32 avail_params = 0;
+	u32 copy_in;
+	u8 *reply = NULL;
+	u32 out_status = 0;
+	u32 out_params_size = 0;
+	bool forwarded = false;
+	static u32 gb10b_ctrl_log;
+
+	memcpy(&req, req_data, sizeof(req));
+	if (rpc_hdr->length > sizeof(*rpc_hdr) + hdr_sz)
+		avail_params = rpc_hdr->length - sizeof(*rpc_hdr) - hdr_sz;
+	copy_in = min(req.paramsSize, avail_params);
+
+	if (gb10b_ctrl_log < 256) {
+		gb10b_ctrl_log++;
+		nv_vgpu_info(ctx->vgpu,
+			     "vgsp-gb10b-rm: CTRL #%u cmd=0x%08x hc=0x%x ho=0x%x ps=%u avail=%u flags=0x%x",
+			     gb10b_ctrl_log, req.cmd, req.hClient, req.hObject,
+			     req.paramsSize, avail_params, req.flags);
+	}
+
+	if (gsp_rm_gb10b_ctrl_should_forward(req.cmd) &&
+	    req.paramsSize <= 65000u &&
+	    !gsp_phys_backend_static_get(&snap) &&
+	    snap.h_internal_client && snap.h_internal_device &&
+	    snap.h_internal_subdevice) {
+		u32 fwd_len = hdr_sz + req.paramsSize;
+		u8 *fwd_req = kvzalloc(fwd_len, GFP_KERNEL);
+		void *rsp = NULL;
+		u32 rsp_len = 0;
+		u32 cls = (req.cmd >> 16) & 0xffffu;
+		u32 host_client = snap.h_internal_client;
+		u32 host_obj = (cls == 0x2080u) ? snap.h_internal_subdevice :
+			       (cls == 0x0080u) ? snap.h_internal_device :
+						  snap.h_internal_client;
+		int ret;
+
+		if (fwd_req) {
+			memcpy(fwd_req + 0, &host_client, 4);
+			memcpy(fwd_req + 4, &host_obj, 4);
+			memcpy(fwd_req + 8, &req.cmd, 4);
+			memcpy(fwd_req + 16, &req.paramsSize, 4);
+			memcpy(fwd_req + 20, &req.flags, 4);
+			if (copy_in)
+				memcpy(fwd_req + hdr_sz, req_data + hdr_sz, copy_in);
+			ret = gsp_phys_backend_rpc(GSPRM_RPC_FUNC_GSP_RM_CONTROL,
+						   fwd_req, fwd_len,
+						   &rsp, &rsp_len, 2000);
+			kvfree(fwd_req);
+			if (!ret && rsp && rsp_len >= hdr_sz) {
+				u32 st = 0, ps = 0;
+
+				memcpy(&st, (u8 *)rsp + 12, 4);
+				memcpy(&ps, (u8 *)rsp + 16, 4);
+				if (ps > rsp_len - hdr_sz)
+					ps = rsp_len - hdr_sz;
+				/*
+				 * If a guest-client control failed with INVALID_OBJECT_HANDLE (0x33)
+				 * or INVALID_CLIENT (0x23), its payload carries a guest-private handle
+				 * unknown to host GSP-RM; fall back to local emulation (status=0).
+				 */
+				if ((st == 0x33u || st == 0x23u) &&
+				    req.hClient != snap.h_internal_client) {
+					nv_vgpu_info(ctx->vgpu,
+						     "vgsp-gb10b-rm: CTRL FWD cmd=0x%08x guest hc=0x%x -> 0x%x; falling back to local OK",
+						     req.cmd, req.hClient, st);
+				} else {
+					reply = kvzalloc(hdr_sz + ps, GFP_KERNEL);
+					if (reply) {
+						memcpy(reply + 0, &req.hClient, 4);
+						memcpy(reply + 4, &req.hObject, 4);
+						memcpy(reply + 8, &req.cmd, 4);
+						memcpy(reply + 12, &st, 4);
+						memcpy(reply + 16, &ps, 4);
+						memcpy(reply + 20, &req.flags, 4);
+						if (ps)
+							memcpy(reply + hdr_sz,
+							       (u8 *)rsp + hdr_sz, ps);
+						out_status = st;
+						out_params_size = ps;
+						forwarded = true;
+						if (gb10b_ctrl_log <= 256)
+							nv_vgpu_info(ctx->vgpu,
+								     "vgsp-gb10b-rm: CTRL FWD cmd=0x%08x -> status=0x%x out=%u",
+								     req.cmd, st, ps);
+					}
+				}
+			}
+			kfree(rsp);
+		}
+	}
+
+	if (!forwarded) {
+		out_params_size = req.paramsSize;
+		reply = kvzalloc(hdr_sz + out_params_size, GFP_KERNEL);
+		if (!reply)
+			return;
+		memcpy(reply + 0, &req.hClient, 4);
+		memcpy(reply + 4, &req.hObject, 4);
+		memcpy(reply + 8, &req.cmd, 4);
+		memcpy(reply + 12, &out_status, 4);
+		memcpy(reply + 16, &out_params_size, 4);
+		memcpy(reply + 20, &req.flags, 4);
+		if (copy_in)
+			memcpy(reply + hdr_sz, req_data + hdr_sz, copy_in);
+		/* Guest work-submit token for emulated Blackwell channels. */
+		if (req.cmd == 0xc36f0108u && out_params_size >= 4) {
+			u32 tok = 0x40000001u;
+			memcpy(reply + hdr_sz, &tok, 4);
+		}
+	}
+
+	if (gsp_rm_send_rm_control(ctx, sequence, reply,
+				   hdr_sz + out_params_size))
+		nv_vgpu_err(ctx->vgpu, "vgsp-gb10b-rm: CTRL reply send failed cmd=0x%08x",
+			    req.cmd);
+	else
+		rm->rpcs_replied++;
+	kvfree(reply);
+}
+
 static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 				     const u8 *elem, u32 sequence)
 {
@@ -5888,6 +6098,11 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 	u32 out_params_size = 0;
 	u64 t0 = ktime_get_ns();
 	bool beef;
+
+	if (ctx->vgpu && ctx->vgpu->is_gb10b) {
+		gsp_rm_gb10b_handle_rm_control(ctx, elem, sequence);
+		return;
+	}
 
 	memcpy(&req, req_data, GSP_RM_CTRL_HDR_SIZE);
 
@@ -7844,23 +8059,17 @@ void gsp_rm_emu_reset(struct gsp_emu_context *ctx)
  * the libos init args GPA; parse the queue chain, link the status queue and
  * emit GSP_INIT_DONE so the driver's kgspWaitForRmInitDone completes.
  */
-void gsp_rm_emu_on_booter_done(struct gsp_emu_context *ctx)
+static void gsp_rm_emu_start_with_gpa(struct gsp_emu_context *ctx,
+				      u64 libos_args_gpa)
 {
 	struct gsp_rm_emu *rm = ctx->rm_emu;
-	u32 mb_lo, mb_hi;
 	u32 b_is_d3hot = 0;
 	int ret;
 
 	if (!rm || rm->parsed)
 		return;
 
-	mb_lo = gsp_emu_shadow_read32(ctx, GSP_EMU_REG_GSP_MAILBOX0);
-	mb_hi = gsp_emu_shadow_read32(ctx, GSP_EMU_REG_GSP_MAILBOX0 + 4);
-	rm->libos_args_gpa = ((u64)mb_hi << 32) | mb_lo;
-
-	nv_vgpu_info(ctx->vgpu, "vgsp-rm: libos args at gpa=0x%llx (mailbox 0x%x:0x%x)",
-		     rm->libos_args_gpa, mb_hi, mb_lo);
-
+	rm->libos_args_gpa = libos_args_gpa;
 	if (!rm->libos_args_gpa) {
 		pr_warn_ratelimited("vgsp-rm: libos args GPA is 0, will retry\n");
 		return;
@@ -7883,13 +8092,6 @@ void gsp_rm_emu_on_booter_done(struct gsp_emu_context *ctx)
 	ret = gsp_rm_send(ctx, GSPRM_RPC_EVENT_GSP_INIT_DONE, 0, 0,
 			  &b_is_d3hot, sizeof(b_is_d3hot));
 	if (ret) {
-		/*
-		 * Re-arm the parse-retry path: parsed/active were set above,
-		 * and the poll loop only re-attempts while !parsed. A failed
-		 * INIT_DONE send with parsed=true would leave the guest's
-		 * kgspWaitForRmInitDone with no retry at all - exactly the
-		 * 4 s GspStatusQueueInit timeout class.
-		 */
 		nv_vgpu_err(ctx->vgpu, "vgsp-rm: GSP_INIT_DONE send failed: %d (will retry)",
 			    ret);
 		rm->parsed = false;
@@ -7899,6 +8101,37 @@ void gsp_rm_emu_on_booter_done(struct gsp_emu_context *ctx)
 	rm->init_done_sent = true;
 
 	nv_vgpu_info(ctx->vgpu, "vgsp-rm: GSP_INIT_DONE emitted, RPC loop active");
+}
+
+void gsp_rm_emu_on_gb10b_cot_done(struct gsp_emu_context *ctx,
+				  u64 libos_args_gpa)
+{
+	nv_vgpu_info(ctx->vgpu, "vgsp-gb10b-rm: libos args at iova=0x%llx (via SEC2 COT)",
+		     libos_args_gpa);
+	gsp_rm_emu_start_with_gpa(ctx, libos_args_gpa);
+}
+
+void gsp_rm_emu_on_booter_done(struct gsp_emu_context *ctx)
+{
+	u32 mb_lo, mb_hi;
+	u64 gpa;
+
+	if (!ctx->rm_emu || ctx->rm_emu->parsed)
+		return;
+
+	if (ctx->vgpu && ctx->vgpu->is_gb10b) {
+		if (ctx->rm_emu->libos_args_gpa)
+			gsp_rm_emu_start_with_gpa(ctx, ctx->rm_emu->libos_args_gpa);
+		return;
+	}
+
+	mb_lo = gsp_emu_shadow_read32(ctx, GSP_EMU_REG_GSP_MAILBOX0);
+	mb_hi = gsp_emu_shadow_read32(ctx, GSP_EMU_REG_GSP_MAILBOX0 + 4);
+	gpa = ((u64)mb_hi << 32) | mb_lo;
+
+	nv_vgpu_info(ctx->vgpu, "vgsp-rm: libos args at gpa=0x%llx (mailbox 0x%x:0x%x)",
+		     gpa, mb_hi, mb_lo);
+	gsp_rm_emu_start_with_gpa(ctx, gpa);
 }
 
 void gsp_rm_emu_poll(struct gsp_emu_context *ctx)

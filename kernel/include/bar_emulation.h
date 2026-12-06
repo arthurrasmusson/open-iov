@@ -34,6 +34,15 @@ struct nv_vgpu_bar_emul_ctx {
 		bool trapped;
 	} trap_regs[256];
 	int trap_count;
+
+	/* GB20B (10de:2e12) guest SEC2 EMEM COT v2 boot emulation */
+	u8 sec2_emem[4096];
+	u32 sec2_ememc;
+	u32 sec2_resp[16];
+	u32 sec2_resp_dwords;
+	bool sec2_resp_active;
+	u64 gb10b_fmc_args_gpa;
+	bool gb10b_cot_pending;
 };
 
 int nv_vgpu_bar_emul_init(struct nv_vgpu_device *vgpu);

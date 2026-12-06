@@ -179,6 +179,12 @@ struct mdev_driver nv_vgpu_mdev_driver = {
 	},
 };
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
+static int nv_vgpu_vfio_get_region_info_caps(struct vfio_device *vdev,
+					     struct vfio_region_info *info,
+					     struct vfio_info_cap *caps);
+#endif
+
 /* VFIO device operations for vGPU */
 static const struct vfio_device_ops nv_vgpu_vfio_dev_ops = {
 	.name		= "nvidia-vgpu-vfio",
@@ -189,6 +195,9 @@ static const struct vfio_device_ops nv_vgpu_vfio_dev_ops = {
 	.read		= nv_vgpu_vfio_dev_read,
 	.write		= nv_vgpu_vfio_dev_write,
 	.ioctl		= nv_vgpu_vfio_dev_ioctl,
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
+	.get_region_info_caps = nv_vgpu_vfio_get_region_info_caps,
+#endif
 	.mmap		= nv_vgpu_vfio_dev_mmap,
 	.dma_unmap	= nv_vgpu_vfio_dev_dma_unmap,
 	.match		= nv_vgpu_vfio_dev_match,
@@ -938,7 +947,8 @@ static ssize_t nv_vgpu_vfio_dev_write(struct vfio_device *vdev, const char __use
 		if (copy_from_user(tmp, buf, count))
 			return -EFAULT;
 
-		if ((u64)pos >= 0x88000 && (u64)pos < 0x89000) {
+		if (((u64)pos >= 0x88000 && (u64)pos < 0x89000) ||
+		    (vgpu->is_gb10b && (u64)pos == 0xbb0090ULL)) {
 			/*
 			 * SESSION 153-CONTINUED-34: ANY write in the PCFG
 			 * window is a submission doorbell, not only the
@@ -1035,6 +1045,57 @@ static ssize_t nv_vgpu_vfio_dev_write(struct vfio_device *vdev, const char __use
 	return 0;
 }
 
+static int nv_vgpu_fill_region_info(struct nv_vgpu_device *vgpu,
+				    struct vfio_region_info *info)
+{
+	info->offset = VFIO_PCI_INDEX_TO_OFFSET(info->index);
+	info->cap_offset = 0;
+
+	switch (info->index) {
+	case VFIO_PCI_CONFIG_REGION_INDEX:
+		info->size = 4096;
+		info->flags = VFIO_REGION_INFO_FLAG_READ | VFIO_REGION_INFO_FLAG_WRITE;
+		return 0;
+	case VFIO_PCI_BAR0_REGION_INDEX:
+		info->size = vgpu->bars[0].size ? vgpu->bars[0].size :
+			     (vgpu->is_gb10b ? NV_VGPU_BAR0_SIZE_GB10B :
+					       (256 * 1024 * 1024));
+		info->flags = VFIO_REGION_INFO_FLAG_READ | VFIO_REGION_INFO_FLAG_WRITE;
+		if (!vgpu->is_gb10b)
+			info->flags |= VFIO_REGION_INFO_FLAG_MMAP;
+		return 0;
+	case VFIO_PCI_BAR1_REGION_INDEX:
+	case VFIO_PCI_BAR2_REGION_INDEX:
+	case VFIO_PCI_BAR3_REGION_INDEX:
+	case VFIO_PCI_BAR4_REGION_INDEX:
+	case VFIO_PCI_BAR5_REGION_INDEX:
+		info->size = vgpu->is_gb10b ? 0 :
+			     (vgpu->bars[info->index].size ? vgpu->bars[info->index].size : 0);
+		info->flags = info->size ?
+			(VFIO_REGION_INFO_FLAG_READ | VFIO_REGION_INFO_FLAG_WRITE |
+			 VFIO_REGION_INFO_FLAG_MMAP) : 0;
+		return 0;
+	case VFIO_PCI_ROM_REGION_INDEX:
+	case VFIO_PCI_VGA_REGION_INDEX:
+		info->size = 0;
+		info->flags = 0;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
+static int nv_vgpu_vfio_get_region_info_caps(struct vfio_device *vdev,
+					     struct vfio_region_info *info,
+					     struct vfio_info_cap *caps)
+{
+	struct nv_vgpu_device *vgpu = container_of(vdev, struct nv_vgpu_device, vfio_dev);
+
+	return nv_vgpu_fill_region_info(vgpu, info);
+}
+#endif
+
 static long nv_vgpu_vfio_dev_ioctl(struct vfio_device *vdev, unsigned int cmd,
 				   unsigned long arg)
 {
@@ -1097,8 +1158,18 @@ static long nv_vgpu_vfio_dev_ioctl(struct vfio_device *vdev, unsigned int cmd,
 		/* BAR0 - GPU registers */
 		if (info.index == VFIO_PCI_BAR0_REGION_INDEX) {
 			info.offset = VFIO_PCI_INDEX_TO_OFFSET(info.index);
-			info.size = vgpu->bars[0].size ? vgpu->bars[0].size : (256 * 1024 * 1024); /* 256MB default */
-			info.flags = VFIO_REGION_INFO_FLAG_READ | VFIO_REGION_INFO_FLAG_WRITE | VFIO_REGION_INFO_FLAG_MMAP;
+			info.size = vgpu->bars[0].size ? vgpu->bars[0].size :
+				    (vgpu->is_gb10b ? NV_VGPU_BAR0_SIZE_GB10B :
+						      (256 * 1024 * 1024));
+			/*
+			 * On GB10B (GB20B SoC), trap BAR0 reads/writes through
+			 * bar_emulation.c so SEC2 EMEM COT v2 (0x840ac0/0x840ac4)
+			 * streaming writes and BAR0 register accesses are captured
+			 * losslessly without missing multi-dword EMEM port writes.
+			 */
+			info.flags = VFIO_REGION_INFO_FLAG_READ | VFIO_REGION_INFO_FLAG_WRITE;
+			if (!vgpu->is_gb10b)
+				info.flags |= VFIO_REGION_INFO_FLAG_MMAP;
 			return copy_to_user((void __user *)arg, &info, minsz) ? -EFAULT : 0;
 		}
 
@@ -1209,7 +1280,7 @@ static long nv_vgpu_vfio_dev_ioctl(struct vfio_device *vdev, unsigned int cmd,
 		/* MSI-X */
 		if (info.index == VFIO_PCI_MSIX_IRQ_INDEX) {
 			info.flags = VFIO_IRQ_INFO_EVENTFD | VFIO_IRQ_INFO_AUTOMASKED;
-			info.count = 32; /* 32 MSI-X vectors */
+			info.count = vgpu->is_gb10b ? 9 : 32;
 			return copy_to_user((void __user *)arg, &info, minsz) ? -EFAULT : 0;
 		}
 
@@ -1968,6 +2039,12 @@ static int nv_vgpu_config_space_init(struct nv_vgpu_device *vgpu, struct pci_dev
 		nv_vgpu_info(vgpu, "vGPU identity override: device=0x%04x subsys=0x%04x:0x%04x",
 			     device_id, subsys_vendor, subsys_device);
 
+	vgpu->is_gb10b = (device_id == 0x2e12);
+	if (vgpu->is_gb10b) {
+		subsys_vendor = 0x10de;
+		subsys_device = 0x0000;
+	}
+
 	/* PCI Header (offset 0x00-0x3F) */
 	cfg[0x00] = vendor_id & 0xff;
 	cfg[0x01] = (vendor_id >> 8) & 0xff;
@@ -2002,43 +2079,51 @@ static int nv_vgpu_config_space_init(struct nv_vgpu_device *vgpu, struct pci_dev
 	/* BIST (0x0F) */
 	cfg[0x0f] = bist;
 
-	/* BAR0 - 16MB Memory space (32-bit, non-prefetchable) - matches TU104 */
-	cfg[0x10] = 0x00;  /* 32-bit, non-prefetchable */
-	cfg[0x11] = 0x00;
-	cfg[0x12] = 0x00;
-	cfg[0x13] = 0x00;
+	/* BAR0 - 16MB 32-bit on TU104; 64MB 64-bit prefetchable on GB10B */
+	if (vgpu->is_gb10b) {
+		/* Matches real DGX Spark GB10 (000f:01:00.0): BAR0 64-bit pref, BAR1..5 absent */
+		cfg[0x10] = 0x0c;
+		cfg[0x14] = 0x00;
+		cfg[0x20] = 0x00;
+	} else {
+		/* BAR0 - 16MB Memory space (32-bit, non-prefetchable) - matches TU104 */
+		cfg[0x10] = 0x00;  /* 32-bit, non-prefetchable */
+		cfg[0x11] = 0x00;
+		cfg[0x12] = 0x00;
+		cfg[0x13] = 0x00;
 
-	/* BAR1 - 256MB Memory space (64-bit, prefetchable) - VRAM */
-	cfg[0x14] = 0x0c;  /* 64-bit, prefetchable */
-	cfg[0x15] = 0x00;
-	cfg[0x16] = 0x00;
-	cfg[0x17] = 0x00;
-	cfg[0x18] = 0x00;  /* Upper 32 bits */
-	cfg[0x19] = 0x00;
-	cfg[0x1a] = 0x00;
-	cfg[0x1b] = 0x00;
+		/* BAR1 - 256MB Memory space (64-bit, prefetchable) - VRAM */
+		cfg[0x14] = 0x0c;  /* 64-bit, prefetchable */
+		cfg[0x15] = 0x00;
+		cfg[0x16] = 0x00;
+		cfg[0x17] = 0x00;
+		cfg[0x18] = 0x00;  /* Upper 32 bits */
+		cfg[0x19] = 0x00;
+		cfg[0x1a] = 0x00;
+		cfg[0x1b] = 0x00;
 
-	/* BAR2 - Not present (consumed by BAR1 upper half) */
-	cfg[0x1c] = 0x00;
-	cfg[0x1d] = 0x00;
-	cfg[0x1e] = 0x00;
-	cfg[0x1f] = 0x00;
+		/* BAR2 - Not present (consumed by BAR1 upper half) */
+		cfg[0x1c] = 0x00;
+		cfg[0x1d] = 0x00;
+		cfg[0x1e] = 0x00;
+		cfg[0x1f] = 0x00;
 
-	/* BAR3 - 32MB Memory space (64-bit, prefetchable) */
-	cfg[0x20] = 0x0c;  /* 64-bit, prefetchable */
-	cfg[0x21] = 0x00;
-	cfg[0x22] = 0x00;
-	cfg[0x23] = 0x00;
-	cfg[0x24] = 0x00;  /* Upper 32 bits */
-	cfg[0x25] = 0x00;
-	cfg[0x26] = 0x00;
-	cfg[0x27] = 0x00;
+		/* BAR3 - 32MB Memory space (64-bit, prefetchable) */
+		cfg[0x20] = 0x0c;  /* 64-bit, prefetchable */
+		cfg[0x21] = 0x00;
+		cfg[0x22] = 0x00;
+		cfg[0x23] = 0x00;
+		cfg[0x24] = 0x00;  /* Upper 32 bits */
+		cfg[0x25] = 0x00;
+		cfg[0x26] = 0x00;
+		cfg[0x27] = 0x00;
 
-	/* BAR4 - Not present (consumed by BAR3 upper half) */
-	cfg[0x28] = 0x00;
-	cfg[0x29] = 0x00;
-	cfg[0x2a] = 0x00;
-	cfg[0x2b] = 0x00;
+		/* BAR4 - Not present (consumed by BAR3 upper half) */
+		cfg[0x28] = 0x00;
+		cfg[0x29] = 0x00;
+		cfg[0x2a] = 0x00;
+		cfg[0x2b] = 0x00;
+	}
 
 	/* CardBus CIS Pointer (0x2C) - Not used */
 	cfg[0x2c] = 0x00;
@@ -2098,6 +2183,34 @@ static int nv_vgpu_config_space_init(struct nv_vgpu_device *vgpu, struct pci_dev
 	cfg[0x3e] = 0x00;
 	/* Max_Lat (0x3F) */
 	cfg[0x3f] = 0x00;
+
+	if (vgpu->is_gb10b) {
+		/*
+		 * GB10B (GB20B, 000f:01:00.0) capability chain matching real silicon:
+		 *   0x40 PM v3 -> 0x48 MSI (64-bit) -> 0x60 PCIe v2 -> 0xb0 MSI-X (9 vecs, BAR0+0xb90000/0xba0000)
+		 */
+		cfg[0x40] = 0x01; cfg[0x41] = 0x48; cfg[0x42] = 0x03; cfg[0x43] = 0x00;
+		cfg[0x44] = 0x08;
+
+		cfg[0x48] = 0x05; cfg[0x49] = 0x60; cfg[0x4a] = 0x80; cfg[0x4b] = 0x00;
+
+		/* PCIe Capability at 0x60 (LinkCap at 0x6c, LinkSta at 0x72) */
+		cfg[0x60] = 0x10; cfg[0x61] = 0xb0; cfg[0x62] = 0x02; cfg[0x63] = 0x00;
+		cfg[0x64] = 0x21; cfg[0x65] = 0x80; cfg[0x66] = 0x00; cfg[0x67] = 0x10;
+		cfg[0x68] = 0x3f; cfg[0x69] = 0x29;
+		cfg[0x6c] = 0x03; cfg[0x6d] = 0x01; /* LinkCap: Gen3 x16 */
+		cfg[0x72] = 0x03; cfg[0x73] = 0x11; /* LinkSta: Gen3 x16 */
+
+		/* MSI-X Capability at 0xb0: 9 vectors (size=8), Table BAR0+0xb90000, PBA BAR0+0xba0000 */
+		cfg[0xb0] = 0x11; cfg[0xb1] = 0x00; cfg[0xb2] = 0x08; cfg[0xb3] = 0x00;
+		cfg[0xb4] = 0x00; cfg[0xb5] = 0x00; cfg[0xb6] = 0xb9; cfg[0xb7] = 0x00;
+		cfg[0xb8] = 0x00; cfg[0xb9] = 0x00; cfg[0xba] = 0xba; cfg[0xbb] = 0x00;
+
+		vgpu->config_space_dirty = false;
+		nv_vgpu_info(vgpu, "GB10B PCI config space initialized (vendor=0x%04x, device=0x%04x, BAR0=64M 64b-pref, MSI-X@0xb0)",
+			     vendor_id, device_id);
+		return 0;
+	}
 
 	/* Power Management Capability (0x40) */
 	cfg[0x40] = 0x01;  /* Capability ID: Power Management */
@@ -2219,12 +2332,13 @@ static int nv_vgpu_config_space_init(struct nv_vgpu_device *vgpu, struct pci_dev
 static ssize_t nv_vgpu_config_read(struct nv_vgpu_device *vgpu, char __user *buf, size_t count, loff_t *ppos)
 {
 	loff_t pos = *ppos;
+	loff_t limit = vgpu->is_gb10b ? 4096 : 256;
 
-	if (pos >= 256)
+	if (pos >= limit)
 		return 0;
 
-	if (pos + count > 256)
-		count = 256 - pos;
+	if (pos + count > limit)
+		count = limit - pos;
 
 	if (copy_to_user(buf, vgpu->pci_config + pos, count))
 		return -EFAULT;
@@ -2269,13 +2383,13 @@ static ssize_t nv_vgpu_config_write(struct nv_vgpu_device *vgpu, const char __us
 		case 0x54: case 0x55: /* MSI Message Data */
 			vgpu->pci_config[pos] = val;
 			break;
-		case 0x6a: case 0x6b: /* MSI-X Message Control */
+		case 0x6a: case 0x6b: /* MSI-X Message Control (TU104) */
+		case 0xb2: case 0xb3: /* MSI-X Message Control (GB10B) */
 			vgpu->pci_config[pos] = val;
 			break;
-		case 0x6c: case 0x6d: case 0x6e: case 0x6f: /* MSI-X Table Offset/BIR */
-			vgpu->pci_config[pos] = val;
-			break;
-		case 0x70: case 0x71: case 0x72: case 0x73: /* MSI-X PBA Offset/BIR */
+		case 0x68: case 0x69: /* PCIe Device Control (GB10B) */
+		case 0x70: case 0x71: /* PCIe Link Control (GB10B) / PBA (TU104) */
+		case 0x72: case 0x73: /* MSI-X PBA Offset/BIR */
 			vgpu->pci_config[pos] = val;
 			break;
 		case 0x80: case 0x81: /* Device Control */

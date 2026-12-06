@@ -1,5 +1,6 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <linux/ktime.h>
 #include <linux/io.h>
 #include <linux/vmalloc.h>
 #include <linux/pci.h>
@@ -345,7 +346,8 @@ int nv_vgpu_bar_emul_init(struct nv_vgpu_device *vgpu)
 		return -ENOMEM;
 
 	ctx->vgpu = vgpu;
-	ctx->bar0_shadow_size = NV_VGPU_BAR0_SIZE;
+	ctx->bar0_shadow_size = vgpu->is_gb10b ? NV_VGPU_BAR0_SIZE_GB10B :
+						 NV_VGPU_BAR0_SIZE;
 	ctx->bar0_shadow = vzalloc(ctx->bar0_shadow_size);
 	if (!ctx->bar0_shadow) {
 		ret = -ENOMEM;
@@ -365,6 +367,50 @@ int nv_vgpu_bar_emul_init(struct nv_vgpu_device *vgpu)
 
 	/* Initialize MSI-X emulation */
 	nv_vgpu_msix_init(ctx);
+
+	if (vgpu->is_gb10b) {
+		/*
+		 * GB20B (DGX Spark GB10, 10de:2e12) physical register seeds
+		 * captured from live spark-0 silicon:
+		 *   NV_PMC_BOOT_0  (0x000)    = 0x1bb000a1 (GB20B rev A1)
+		 *   NV_PMC_BOOT_1  (0x004)    = 0x00000000 (REAL physical path)
+		 *   NV_PMC_BOOT_42 (0xa00)    = 0x1bba1000
+		 *   GSP_HWCFG2     (0x1100f4) = 0x8187a7f7 (RISC-V enabled)
+		 *   PGC6 GFW boot  (0x118128/0x118234) = 0x1 / 0xff
+		 *   PTIMER PLM     (0x009430) = 0x10
+		 *   VF fault/access buffer sizes (0xb83010/0xb83030/0xb83110)
+		 */
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x000000) = 0x1bb000a1;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x000004) = 0x00000000;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x0005e0) = 0x000000ff; /* NV_PMC_ZB_SCRATCH_RESET_PLUS_2: FWSEC/SEC2 boot ready */
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x000a00) = 0x1bba1000;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x1100f4) = 0x8187a7f7;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x118128) = 0x00000001;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x118234) = 0x000000ff;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x009430) = 0x00000010;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0xB83010) = 0x00000800;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0xB83030) = 0x00000080;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0xB83110) = 0x00001000;
+		/* SEC2 boot-ready scratch / idle EMEM queue state */
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x840c00) = 0x00000000;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x840c04) = 0x00000000;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x840c80) = 0x00000000;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x840c84) = 0x00000000;
+		/* PCIe Gen3/x16 link caps mirror (NV_XTL_EP_PCFG_GPU @ 0x92000 + 0x6c/0x70 on GB20B) */
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x09206c) = 0x00000103;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x092070) = 0x01030000;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x08806c) = 0x00000103;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x088070) = 0x01030000;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x00006c) = 0x00000103;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x000070) = 0x01030000;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x088084) = 0x00000103;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x088088) = 0x01030000;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x000084) = 0x00000103;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x000088) = 0x01030000;
+		vgpu->bar_emul_ctx = ctx;
+		nv_vgpu_info(vgpu, "GB10B BAR0 emulation initialized (shadow=64MB, BOOT0=0x1bb000a1)");
+		return 0;
+	}
 
 	/*
 	 * Seed PMC boot registers so the guest driver sees a REAL,
@@ -698,30 +744,113 @@ int nv_vgpu_bar_emul_read(struct nv_vgpu_device *vgpu, int bar_idx,
 {
 	struct nv_vgpu_bar_emul_ctx *ctx = vgpu->bar_emul_ctx;
 	unsigned long flags;
+	u8 *val8 = val;
+	u16 *val16 = val;
 	u32 *val32 = val;
 	u64 *val64 = val;
+	u64 msix_tbl_off, msix_pba_off;
 
-	if (!ctx || bar_idx != 0 || offset >= ctx->bar0_shadow_size)
+	if (!ctx || bar_idx != 0 || offset + size > ctx->bar0_shadow_size)
 		return -EINVAL;
 
-	/* Handle MSI-X Table reads (at BAR0+0x2000) */
-	if (offset >= GSP_EMU_MSIX_TABLE_OFFSET && 
-	    offset < GSP_EMU_MSIX_TABLE_OFFSET + NV_VGPU_MSIX_TABLE_SIZE) {
-		u32 msix_offset = offset - GSP_EMU_MSIX_TABLE_OFFSET;
-		*val64 = nv_vgpu_msix_read_table(ctx, msix_offset, size);
+	msix_tbl_off = vgpu->is_gb10b ? 0x00b90000ULL : GSP_EMU_MSIX_TABLE_OFFSET;
+	msix_pba_off = vgpu->is_gb10b ? 0x00ba0000ULL : GSP_EMU_MSIX_PBA_OFFSET;
+
+	/* Handle MSI-X Table reads */
+	if (offset >= msix_tbl_off &&
+	    offset < msix_tbl_off + NV_VGPU_MSIX_TABLE_SIZE) {
+		u32 msix_offset = offset - msix_tbl_off;
+		u64 v = nv_vgpu_msix_read_table(ctx, msix_offset, size);
+
+		if (size == 4)
+			*val32 = (u32)v;
+		else if (size == 8)
+			*val64 = v;
 		return 0;
 	}
 
-	/* Handle MSI-X PBA reads (at BAR0+0x3000) */
-	if (offset >= GSP_EMU_MSIX_PBA_OFFSET && 
-	    offset < GSP_EMU_MSIX_PBA_OFFSET + NV_VGPU_MSIX_PBA_SIZE) {
-		*val64 = nv_vgpu_msix_read_pba(ctx, size);
+	/* Handle MSI-X PBA reads */
+	if (offset >= msix_pba_off &&
+	    offset < msix_pba_off + NV_VGPU_MSIX_PBA_SIZE) {
+		u64 v = nv_vgpu_msix_read_pba(ctx, size);
+
+		if (size == 4)
+			*val32 = (u32)v;
+		else if (size == 8)
+			*val64 = v;
+		return 0;
+	}
+
+	if (vgpu->is_gb10b && size == 4) {
+		static u32 gb10b_rd_log;
+
+		/* Live monotonic PTIMER (NV_PTIMER_TIME_0/1 @ 0x9400/0x9410 and NV_USERMODE_TIME_0/1 @ 0xbb0080/0xbb0084).
+		 * tmrGetTimeEx_GH100 requires TIME_0 low 5 bits == 0 (NSEC_SHIFT_MASK). */
+		if (offset == 0x9400 || offset == 0x9410 ||
+		    offset == 0xbb0080 || offset == 0xbb0084) {
+			u64 ns = ktime_get_ns();
+
+			*val32 = (offset == 0x9400 || offset == 0xbb0080) ?
+				 ((u32)ns & ~0x1fu) : (u32)(ns >> 32);
+			return 0;
+		}
+		/* SEC2 EMEM data port read (NV_PSEC_EMEMD(0) = 0x840ac4) */
+		if (offset == 0x840ac4) {
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			{
+				u32 emem_off = (ctx->sec2_ememc & 0xfffcu);
+				u32 d = 0;
+
+				if (ctx->sec2_resp_active &&
+				    (emem_off / 4u) < ctx->sec2_resp_dwords)
+					d = ctx->sec2_resp[emem_off / 4u];
+				else if (emem_off + 4u <= sizeof(ctx->sec2_emem))
+					memcpy(&d, ctx->sec2_emem + emem_off, 4);
+				if (ctx->sec2_ememc & BIT(25)) { /* AINCR */
+					u32 next = (emem_off + 4u) & 0xfffcu;
+					ctx->sec2_ememc = (ctx->sec2_ememc & ~0xfffcu) | next;
+				}
+				*val32 = d;
+			}
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			return 0;
+		}
+		/* SEC2 EMEM control port read */
+		if (offset == 0x840ac0) {
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			*val32 = ctx->sec2_ememc;
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			return 0;
+		}
+
+		spin_lock_irqsave(&ctx->shadow_lock, flags);
+		*val32 = *(u32 *)((u8 *)ctx->bar0_shadow + offset);
+		spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+
+		static u64 last_rd_off = ~0ULL;
+
+		if (gb10b_rd_log < 200 && offset != last_rd_off &&
+		    offset != 0x9400 && offset != 0x9410 &&
+		    offset != 0xbb0080 && offset != 0xbb0084 &&
+		    offset != 0x840c80 && offset != 0x840c84 &&
+		    offset != 0x840c00 && offset != 0x840c04) {
+			last_rd_off = offset;
+			gb10b_rd_log++;
+			nv_vgpu_info(vgpu, "GB10B BAR0 RD #%u off=0x%llx -> 0x%08x",
+				     gb10b_rd_log, offset, *val32);
+		}
 		return 0;
 	}
 
 	spin_lock_irqsave(&ctx->shadow_lock, flags);
 
 	switch (size) {
+	case 1:
+		*val8 = *((u8 *)ctx->bar0_shadow + offset);
+		break;
+	case 2:
+		*val16 = *(u16 *)((u8 *)ctx->bar0_shadow + offset);
+		break;
 	case 4:
 		*val32 = *(u32 *)((u8 *)ctx->bar0_shadow + offset);
 		break;
@@ -742,20 +871,119 @@ int nv_vgpu_bar_emul_write(struct nv_vgpu_device *vgpu, int bar_idx,
 {
 	struct nv_vgpu_bar_emul_ctx *ctx = vgpu->bar_emul_ctx;
 	unsigned long flags;
+	u8 *val8 = val;
+	u16 *val16 = val;
 	u32 *val32 = val;
 	u64 *val64 = val;
 	bool trapped = false;
+	u64 msix_tbl_off;
 	int i;
 
-	if (!ctx || bar_idx != 0 || offset >= ctx->bar0_shadow_size)
+	if (!ctx || bar_idx != 0 || offset + size > ctx->bar0_shadow_size)
 		return -EINVAL;
 
-	/* Handle MSI-X Table writes (at BAR0+0x2000) */
-	if (offset >= GSP_EMU_MSIX_TABLE_OFFSET && 
-	    offset < GSP_EMU_MSIX_TABLE_OFFSET + NV_VGPU_MSIX_TABLE_SIZE) {
-		u32 msix_offset = offset - GSP_EMU_MSIX_TABLE_OFFSET;
-		nv_vgpu_msix_write_table(ctx, msix_offset, *val64, size);
+	msix_tbl_off = vgpu->is_gb10b ? 0x00b90000ULL : GSP_EMU_MSIX_TABLE_OFFSET;
+
+	/* Handle MSI-X Table writes */
+	if (offset >= msix_tbl_off &&
+	    offset < msix_tbl_off + NV_VGPU_MSIX_TABLE_SIZE) {
+		u32 msix_offset = offset - msix_tbl_off;
+		u64 wv = (size == 4) ? (u64)*val32 : *val64;
+
+		nv_vgpu_msix_write_table(ctx, msix_offset, wv, size);
 		return 0;
+	}
+
+	if (vgpu->is_gb10b && size == 4) {
+		static u32 gb10b_wr_log;
+		u32 w = *val32;
+
+		/* SEC2 EMEM control port (NV_PSEC_EMEMC(0) = 0x840ac0) */
+		if (offset == 0x840ac0) {
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			ctx->sec2_ememc = w;
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			return 0;
+		}
+		/* SEC2 EMEM data port (NV_PSEC_EMEMD(0) = 0x840ac4) */
+		if (offset == 0x840ac4) {
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			{
+				u32 emem_off = (ctx->sec2_ememc & 0xfffcu);
+
+				if (emem_off + 4u <= sizeof(ctx->sec2_emem))
+					memcpy(ctx->sec2_emem + emem_off, &w, 4);
+				if (ctx->sec2_ememc & BIT(24)) { /* AINCW */
+					u32 next = (emem_off + 4u) & 0xfffcu;
+					ctx->sec2_ememc = (ctx->sec2_ememc & ~0xfffcu) | next;
+				}
+			}
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			return 0;
+		}
+		/* SEC2 EMEM command queue head (NV_PSEC_QUEUE_HEAD(0) = 0x840c00): trigger! */
+		if (offset == 0x840c00) {
+			u32 tail, dw0 = 0, dw1 = 0;
+			u64 fmc_args_gpa = 0;
+			bool got_cot = false;
+
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			tail = *(u32 *)((u8 *)ctx->bar0_shadow + 0x840c04);
+			*(u32 *)((u8 *)ctx->bar0_shadow + 0x840c00) = tail;
+			if (tail >= 16u && tail + 4u <= sizeof(ctx->sec2_emem)) {
+				memcpy(&dw0, ctx->sec2_emem + 0, 4);
+				memcpy(&dw1, ctx->sec2_emem + 4, 4);
+				/*
+				 * COT v2 NVDM packet: dw1 == 0x1410de7e; last 8 bytes
+				 * of the COT payload are gspBootArgsSysmemOffset (fmc_args GPA).
+				 */
+				if (dw1 == 0x1410de7eu && tail + 4u >= 868u) {
+					memcpy(&fmc_args_gpa,
+					       ctx->sec2_emem + 860u, 8);
+					ctx->gb10b_fmc_args_gpa = fmc_args_gpa;
+					ctx->gb10b_cot_pending = true;
+					got_cot = true;
+				}
+			}
+			/* Queue 20-byte SEC2 MSGQ success response (matching live GB20B silicon). */
+			ctx->sec2_resp[0] = 0xc0000000u;
+			ctx->sec2_resp[1] = 0x1510de7eu;
+			ctx->sec2_resp[2] = 0x00000000u;
+			ctx->sec2_resp[3] = 0x00000014u;
+			ctx->sec2_resp[4] = 0x00000000u;
+			ctx->sec2_resp_dwords = 5u;
+			ctx->sec2_resp_active = true;
+			*(u32 *)((u8 *)ctx->bar0_shadow + 0x840c80) = 0x00000000u;
+			*(u32 *)((u8 *)ctx->bar0_shadow + 0x840c84) = 0x00000010u;
+			if (got_cot) {
+				/* Mark GSP RISC-V core active and GSP-FMC boot status = 0 (OK) */
+				*(u32 *)((u8 *)ctx->bar0_shadow + 0x111388) = 0x00000180u;
+				*(u32 *)((u8 *)ctx->bar0_shadow + 0x1100f4) = 0x818787f7u;
+				*(u32 *)((u8 *)ctx->bar0_shadow + 0x110040) = 0x00000000u;
+				*(u32 *)((u8 *)ctx->bar0_shadow + 0x110044) = 0x00000000u;
+			}
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			nv_vgpu_info(vgpu, "GB10B SEC2 COT kick: head=0x%x tail=0x%x dw0=0x%08x dw1=0x%08x cot=%u fmc_args_gpa=0x%llx",
+				     w, tail, dw0, dw1, got_cot, fmc_args_gpa);
+			return 0;
+		}
+		/* SEC2 MSGQ ack */
+		if (offset == 0x840c80 || offset == 0x840c84) {
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			*(u32 *)((u8 *)ctx->bar0_shadow + offset) = w;
+			if (*(u32 *)((u8 *)ctx->bar0_shadow + 0x840c80) ==
+			    *(u32 *)((u8 *)ctx->bar0_shadow + 0x840c84))
+				ctx->sec2_resp_active = false;
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			return 0;
+		}
+
+		if (gb10b_wr_log < 120 &&
+		    offset != 0x110c00 && offset != 0x840c04) {
+			gb10b_wr_log++;
+			nv_vgpu_info(vgpu, "GB10B BAR0 WR #%u off=0x%llx <- 0x%08x",
+				     gb10b_wr_log, offset, w);
+		}
 	}
 
 	spin_lock_irqsave(&ctx->shadow_lock, flags);
@@ -770,6 +998,12 @@ int nv_vgpu_bar_emul_write(struct nv_vgpu_device *vgpu, int bar_idx,
 	}
 
 	switch (size) {
+	case 1:
+		*((u8 *)ctx->bar0_shadow + offset) = *val8;
+		break;
+	case 2:
+		*(u16 *)((u8 *)ctx->bar0_shadow + offset) = *val16;
+		break;
 	case 4:
 		*(u32 *)((u8 *)ctx->bar0_shadow + offset) = *val32;
 		break;
