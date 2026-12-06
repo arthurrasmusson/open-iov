@@ -3273,6 +3273,7 @@ static_assert(GSP_PHYS_RMCALL_GR_DATA_BOUNCE_VA0 >=
 	 */
 	struct gsp_phys_boot_chunk rmcall_ctx;
 	struct gsp_phys_boot_chunk rmcall_ctx_pt[GSP_PHYS_RMCALL_GR_CTX_PT_MAX];
+	struct gsp_phys_boot_chunk rmcall_pd3;	/* GB20B GMMU v3 5th level (PD3) */
 	struct gsp_phys_boot_chunk fmc;
 	struct gsp_phys_radix3 radix3;
 	struct gsp_phys_boot_chunk signature;
@@ -8651,6 +8652,8 @@ static int gsp_phys_preinit_rpcs(void __iomem *bar0, struct pci_dev *pdev)
 
 static DEFINE_MUTEX(gsp_phys_rm_lock);
 static void gsp_phys_rmcall_perf_clear_locked(void __iomem *bar0);
+static int gsp_phys_rmcall_free_locked(void __iomem *bar0, u32 h_parent,
+				       u32 h_object, const char *what);
 static void gsp_phys_gddr6_state_show(struct seq_file *m);
 
 int gsp_phys_boot_rm_unload(void __iomem *bar0)
@@ -8701,6 +8704,18 @@ int gsp_phys_boot_rm_unload(void __iomem *bar0)
 
 	if (boot_stage.rmcall_perf_boosted)
 		gsp_phys_rmcall_perf_clear_locked(bar0);
+
+	/*
+	 * On GB20B (580.178.04), destroy our host RM client (and all child
+	 * channels/TSGs/VASes) BEFORE UNLOADING_GUEST_DRIVER so GSP-RM has no
+	 * live host channels left open when it suspends the RISC-V processor.
+	 */
+	if (boot_stage.is_gb10b && boot_stage.rmcall_client) {
+		gsp_phys_rmcall_free_locked(bar0, boot_stage.rmcall_client,
+					    boot_stage.rmcall_client,
+					    "GB10B host rm-call client pre-unload");
+		boot_stage.rmcall_client = 0;
+	}
 
 	/* Normal unload: bInPMTransition=0, bGc6Entering=0, newLevel=0. */
 	memset(&params, 0, sizeof(params));
@@ -8851,6 +8866,26 @@ static void gsp_phys_sci_decode(const u8 *p, u32 len)
 {
 	char name[GSP_PHYS_SCI_GPU_NAME_LEN + 1];
 	char short_name[GSP_PHYS_SCI_GPU_NAME_LEN + 1];
+
+	if (boot_stage.is_gb10b) {
+		u32 off;
+
+		for (off = 0; off + 4 <= len; off += 4) {
+			u32 w = get_unaligned_le32(p + off);
+
+			if ((w & 0xff000000u) == 0xc1000000u ||
+			    (w & 0xff000000u) == 0xc2000000u ||
+			    (w & 0xff000000u) == 0xca000000u)
+				pr_info("vgsp-gb10b: sci[+%u]=0x%08x\n", off, w);
+		}
+		for (off = 0; off + 4 <= len; off++) {
+			if (!memcmp(p + off, "NVID", 4) ||
+			    !memcmp(p + off, "GB10", 4) ||
+			    !memcmp(p + off, "GB20", 4))
+				pr_info("vgsp-gb10b: sci_str[+%u]='%.32s'\n",
+					off, (const char *)(p + off));
+		}
+	}
 
 	gsp_phys_sci_string(name, sizeof(name), p, len,
 			    GSP_PHYS_SCI_GPU_NAME_OFF);
@@ -10794,29 +10829,35 @@ static int gsp_phys_rmcall_control(void __iomem *bar0, u32 h_object, u32 cmd,
 				   u32 *out_rpc_result, u32 *out_status,
 				   const char *what)
 {
+	u32 hdr_sz = boot_stage.is_gb10b ? 40u : sizeof(struct gsp_phys_rmcall_rm_control_req);
+	u8 *req_buf;
 	struct gsp_phys_rmcall_rm_control_req *req;
 	struct gsp_phys_rx_record rec;
-	u32 req_len = sizeof(*req) + params_len;
+	u32 req_len = hdr_sz + params_len;
+	u32 eff_reply_min = reply_min;
 	u32 status;
 	int ret;
 
+	if (boot_stage.is_gb10b && eff_reply_min > 16u)
+		eff_reply_min += 16u;
 	if (out_status)
 		*out_status = 0;
-	req = kvzalloc(req_len, GFP_KERNEL);
-	if (!req)
+	req_buf = kvzalloc(req_len, GFP_KERNEL);
+	if (!req_buf)
 		return -ENOMEM;
+	req = (struct gsp_phys_rmcall_rm_control_req *)req_buf;
 	req->h_client = cpu_to_le32(boot_stage.rmcall_client);
 	req->h_object = cpu_to_le32(h_object);
 	req->cmd = cpu_to_le32(cmd);
 	req->params_size = cpu_to_le32(params_len);
 	req->flags = cpu_to_le32(0);
 	if (params_len)
-		memcpy(req->params, params, params_len);
+		memcpy(req_buf + hdr_sz, params, params_len);
 
 	ret = gsp_phys_rmcall_rpc(bar0, GSP_PHYS_RMCALL_FUNC_GSP_RM_CONTROL,
-				  req, req_len, reply_min, &rec, true,
+				  req_buf, req_len, eff_reply_min, &rec, true,
 				  out_rpc_result);
-	kvfree(req);
+	kvfree(req_buf);
 	if (ret) {
 		pr_err("vgsp-boot: rm-call: %s ctrl 0x%x (hObject=0x%x) RPC failed: %d\n",
 		       what, cmd, h_object, ret);
@@ -10834,10 +10875,10 @@ static int gsp_phys_rmcall_control(void __iomem *bar0, u32 h_object, u32 cmd,
 	status = gsp_phys_rmcall_reply_u32(&rec, 12);
 	if (out_status)
 		*out_status = status;
-	if (out && out_len && rec.payload_len > 24) {
-		u32 n = min_t(u32, out_len, rec.payload_len - 24);
+	if (out && out_len && rec.payload_len > hdr_sz) {
+		u32 n = min_t(u32, out_len, rec.payload_len - hdr_sz);
 
-		memcpy(out, rec.buf + GSP_PHYS_MSG_ELEMENT_PAYLOAD_OFF + 24, n);
+		memcpy(out, rec.buf + GSP_PHYS_MSG_ELEMENT_PAYLOAD_OFF + hdr_sz, n);
 	}
 	gsp_phys_rx_record_free(&rec);
 
@@ -11063,11 +11104,36 @@ static int gsp_phys_rmcall_stage1(void __iomem *bar0)
 	int ret;
 
 	memset(params, 0, sizeof(params));
-	ret = gsp_phys_rmcall_alloc(bar0, 0, 0, 0,
-				    GSP_PHYS_RMCALL_CLASS_ROOT,
-				    params, sizeof(params), true,
-				    &boot_stage.rmcall_client, "NV01_ROOT",
-				    true, NULL, NULL);
+	if (boot_stage.is_gb10b) {
+		/*
+		 * 580 GSP-RM expects the CPU-RM-assigned client handle in the
+		 * RPC header (hClient/hParent/hObject) as well as params.hClient.
+		 */
+		u32 want_client = 0xc1d00001u;
+
+		put_unaligned_le32(want_client, params + 0);
+		ret = gsp_phys_rmcall_alloc(bar0, want_client, 0, want_client,
+					    GSP_PHYS_RMCALL_CLASS_ROOT,
+					    params, sizeof(params), true,
+					    &boot_stage.rmcall_client, "NV01_ROOT(gb10b)",
+					    true, NULL, NULL);
+		if (ret) {
+			memset(params, 0, sizeof(params));
+			put_unaligned_le32(want_client, params + 0);
+			ret = gsp_phys_rmcall_alloc(bar0, want_client, want_client,
+						    want_client, 0x0041u,
+						    params, sizeof(params), true,
+						    &boot_stage.rmcall_client,
+						    "NV01_ROOT_CLIENT(gb10b)",
+						    true, NULL, NULL);
+		}
+	} else {
+		ret = gsp_phys_rmcall_alloc(bar0, 0, 0, 0,
+					    GSP_PHYS_RMCALL_CLASS_ROOT,
+					    params, sizeof(params), true,
+					    &boot_stage.rmcall_client, "NV01_ROOT",
+					    true, NULL, NULL);
+	}
 	if (ret)
 		return ret;
 
@@ -11108,6 +11174,38 @@ static int gsp_phys_rmcall_stage1(void __iomem *bar0)
  * GSP_PHYS_RMCALL_GUEST_PT_PAGES separate single-page chunks (one per PD0
  * slot), which is the only shape the server accepts for client memdescs.
  */
+static inline u32 gsp_phys_rmcall_class_channel(void)
+{
+	return boot_stage.is_gb10b ? 0xca6fu : GSP_PHYS_RMCALL_CLASS_CHANNEL;
+}
+
+static inline u32 gsp_phys_rmcall_class_ce(void)
+{
+	return boot_stage.is_gb10b ? 0xcab5u : GSP_PHYS_RMCALL_CLASS_CE;
+}
+
+static inline u32 gsp_phys_rmcall_class_gr_3d(void)
+{
+	return boot_stage.is_gb10b ? 0xce97u : GSP_PHYS_RMCALL_CLASS_GR_3D;
+}
+
+static inline u32 gsp_phys_rmcall_class_compute(void)
+{
+	return boot_stage.is_gb10b ? 0xcec0u : GSP_PHYS_RMCALL_CLASS_COMPUTE;
+}
+
+static inline u32 gsp_phys_rmcall_pdb_num_entries(void)
+{
+	return boot_stage.is_gb10b ? 1u : GSP_PHYS_RMCALL_PDB_NUM_ENTRIES;
+}
+
+static inline u32 gsp_phys_rmcall_pdb_aperture_flag(void)
+{
+	/* GB20B is 0FB coherent unified sysmem (NV0080_CTRL_DMA_SET_PAGE_DIRECTORY_FLAGS_APERTURE_SYSMEM_COH = BIT(0)). */
+	return boot_stage.is_gb10b ? BIT(0) :
+		GSP_PHYS_RMCALL_PDB_FLAG_APERTURE_SYSMEM_NONCOH;
+}
+
 static int gsp_phys_rmcall_alloc_chunks(void)
 {
 	u32 i;
@@ -11127,6 +11225,13 @@ static int gsp_phys_rmcall_alloc_chunks(void)
 			       i);
 			return -ENOMEM;
 		}
+	}
+	if (boot_stage.is_gb10b && !boot_stage.rmcall_pd3.pages) {
+		if (!boot_stage.pdev)
+			return -EINVAL;
+		if (gsp_phys_chunk_alloc(boot_stage.pdev, &boot_stage.rmcall_pd3, 1u))
+			return -ENOMEM;
+		gsp_phys_chunk_zero(&boot_stage.rmcall_pd3);
 	}
 	return 0;
 }
@@ -11177,7 +11282,8 @@ gsp_phys_rmcall_mem_desc(u32 index)
 			&boot_stage.rmcall_chunks[index], 0));
 	d.size = cpu_to_le64(GSP_PHYS_RMCALL_COPY_SIZE);
 	d.address_space = cpu_to_le32(GSP_PHYS_RMCALL_ADDR_SYSMEM);
-	d.cache_attrib = cpu_to_le32(GSP_PHYS_RMCALL_CACHE_UNCACHED);
+	d.cache_attrib = cpu_to_le32(boot_stage.is_gb10b ? 0u :
+				     GSP_PHYS_RMCALL_CACHE_UNCACHED);
 	return d;
 }
 
@@ -11457,7 +11563,20 @@ gsp_phys_rmcall_channel_params_init(struct gsp_phys_rmcall_channel_params *ch,
 				      GSP_PHYS_RMCALL_ENGINE_COPY0);
 	ch->cid = cpu_to_le32(1);	/* client hint; server assigns its own */
 	ch->sub_device_id = cpu_to_le32(0);
-	ch->internal_flags = cpu_to_le32(v->internal_flags);
+	if (boot_stage.is_gb10b) {
+		/*
+		 * 580 GSP-RM requires explicit ERROR_NOTIFIER_TYPE_NONE (1<<2)
+		 * and ECC_ERROR_NOTIFIER_TYPE_NONE (1<<4) plus PRIVILEGED (0x20)
+		 * and USERD_INDEX_PAGE_FIXED (1<<21) in channel alloc params.
+		 */
+		ch->flags = cpu_to_le32(v->flags |
+					GSP_PHYS_RMCALL_CHANNEL_FLAG_PRIVILEGED |
+					(1u << 21));
+		ch->internal_flags = cpu_to_le32(v->internal_flags |
+						 (1u << 2) | (1u << 4));
+	} else {
+		ch->internal_flags = cpu_to_le32(v->internal_flags);
+	}
 	/*
 	 * Mode 18: attach the channel to the client-allocated context share
 	 * (its construct allocated the GraphicsSubcontext the promote needs)
@@ -11642,7 +11761,7 @@ static int gsp_phys_rmcall_alloc_channel(void __iomem *bar0)
 		ret = gsp_phys_rmcall_alloc(bar0,
 				boot_stage.rmcall_client, parent,
 				v->handle,
-				GSP_PHYS_RMCALL_CLASS_CHANNEL,
+				gsp_phys_rmcall_class_channel(),
 				&ch, sizeof(ch), false, NULL, v->name,
 				false, &v_rpc[i], &v_status[i]);
 		pr_info("vgsp-boot: rm-call: stage 3 channel variant V%u (%u/%zu, %s): hParent=0x%x hObject=0x%x flags=0x%x internalFlags=0x%x ret=%d rpc_result=0x%x status=0x%x\n",
@@ -11734,10 +11853,11 @@ static int gsp_phys_rmcall_alloc_gr_object(void __iomem *bar0)
 {
 	int ret;
 	ret = gsp_phys_rmcall_alloc_gr_object_class(bar0,
-			GSP_PHYS_RMCALL_CLASS_COMPUTE,
+			gsp_phys_rmcall_class_compute(),
 			GSP_PHYS_RMCALL_HANDLE_GR_OBJ,
 			boot_stage.rmcall_channel,
-			"TURING_COMPUTE_A", NULL, NULL);
+			boot_stage.is_gb10b ? "BLACKWELL_COMPUTE_B" : "TURING_COMPUTE_A",
+			NULL, NULL);
 	if (ret)
 		return ret;
 
@@ -12570,6 +12690,17 @@ static u64 gsp_phys_rmcall_sysmem_base_low(void)
 
 static u64 gsp_phys_rmcall_pte(u64 pa)
 {
+	if (boot_stage.is_gb10b) {
+		/*
+		 * Blackwell GMMU v3 leaf PTE (gh100/dev_mmu.h NV_MMU_VER3_PTE):
+		 *   bit 0     VALID = 1
+		 *   bits 2:1  APERTURE = 2 (SYSTEM_COHERENT_MEMORY)
+		 *   bits 7:3  PCF = 0 (REGULAR_RW_ATOMIC_CACHED_ACE)
+		 *   bits 11:8 KIND = 0 (PITCH)
+		 *   bits 51:12 ADDRESS = pa >> 12 (i.e. pa & ~0xfff)
+		 */
+		return (pa & 0x000ffffffffff000ULL) | 0x5ULL;
+	}
 	/*
 	 * Low nibble: VALID (1) | APERTURE<<1 | VOL (8). Aperture 2 =
 	 * SYSTEM_COHERENT_MEMORY -> 1|4|8 = 0xd; aperture 3 = NON_COHERENT
@@ -12587,6 +12718,16 @@ static u64 gsp_phys_rmcall_pte(u64 pa)
  */
 static u64 gsp_phys_rmcall_pde(u64 pa)
 {
+	if (boot_stage.is_gb10b) {
+		/*
+		 * Blackwell GMMU v3 PDE / DUAL_PDE small half (gh100/dev_mmu.h):
+		 *   bit 0     IS_PTE = 0
+		 *   bits 2:1  APERTURE = 2 (SYSTEM_COHERENT_MEMORY)
+		 *   bits 5:3  PCF = 2 (VALID_CACHED_ATS_NOT_ALLOWED)
+		 *   bits 51:12 ADDRESS = pa >> 12 (i.e. pa & ~0xfff)
+		 */
+		return (pa & 0x000ffffffffff000ULL) | 0x14ULL;
+	}
 	u64 base = gsp_phys_rmcall_sysmem_base_low() & ~1ull;
 
 	return base | ((pa >> 12) << 8);
@@ -12771,8 +12912,20 @@ static void gsp_phys_rmcall_pdb_build(void)
 	u64 root_ent, pd2_ent, pd1_ent, pd0_small;
 	u64 pt_gpfifo, pt_pb, pt_src, pt_dst, pt_sem;
 
-	root_ent = gsp_phys_rmcall_pde(
-		(u64)gsp_phys_chunk_page_dma(pd2, 0));
+	if (boot_stage.is_gb10b && boot_stage.rmcall_pd3.pages) {
+		u64 pd3_ent = gsp_phys_rmcall_pde(
+			(u64)gsp_phys_chunk_page_dma(&boot_stage.rmcall_pd3, 0));
+
+		root_ent = gsp_phys_rmcall_pde(
+			(u64)gsp_phys_chunk_page_dma(pd2, 0));
+		put_unaligned_le64(pd3_ent, gsp_phys_chunk_page_va(root, 0));
+		put_unaligned_le64(root_ent,
+				   gsp_phys_chunk_page_va(&boot_stage.rmcall_pd3, 0));
+	} else {
+		root_ent = gsp_phys_rmcall_pde(
+			(u64)gsp_phys_chunk_page_dma(pd2, 0));
+		put_unaligned_le64(root_ent, gsp_phys_chunk_page_va(root, 0));
+	}
 	pd2_ent = gsp_phys_rmcall_pde(
 		(u64)gsp_phys_chunk_page_dma(pd1, 0));
 	pd1_ent = gsp_phys_rmcall_pde(
@@ -12793,7 +12946,6 @@ static void gsp_phys_rmcall_pdb_build(void)
 	pt_sem = gsp_phys_rmcall_pte(
 		(u64)gsp_phys_chunk_page_dma(sem, 0));
 
-	put_unaligned_le64(root_ent, gsp_phys_chunk_page_va(root, 0));
 	put_unaligned_le64(pd2_ent, gsp_phys_chunk_page_va(pd2, 0));
 	put_unaligned_le64(pd1_ent, gsp_phys_chunk_page_va(pd1, 0));
 	/* 16 B dual PDE: big (64K/2M) half unused, small half -> 4 KB PT. */
@@ -17287,7 +17439,11 @@ static u64 gsp_phys_rmcall_vas_size_shared(void)
 
 static int gsp_phys_rmcall_stage3(void __iomem *bar0)
 {
-	struct gsp_phys_rmcall_vas_params vas;
+	struct {
+		struct gsp_phys_rmcall_vas_params base;
+		__le32 pasid;
+		__le32 pad;
+	} vas_buf;
 	struct gsp_phys_rmcall_pdb_params pdb;
 	struct gsp_phys_rmcall_tsg_params tsg;
 	char promote_suffix[80];
@@ -17323,18 +17479,18 @@ static int gsp_phys_rmcall_stage3(void __iomem *bar0)
 	 * gsp_phys_rmcall_vas_shared=1 selects that variant; the default 0
 	 * keeps the byte-identical external path.
 	 */
-	memset(&vas, 0, sizeof(vas));
-	vas.index = cpu_to_le32(GSP_PHYS_RMCALL_VAS_INDEX_GPU_NEW);
-	vas.flags = cpu_to_le32(gsp_phys_rmcall_vas_shared_value() ?
+	memset(&vas_buf, 0, sizeof(vas_buf));
+	vas_buf.base.index = cpu_to_le32(GSP_PHYS_RMCALL_VAS_INDEX_GPU_NEW);
+	vas_buf.base.flags = cpu_to_le32(gsp_phys_rmcall_vas_shared_value() ?
 				(GSP_PHYS_RMCALL_VAS_FLAG_SHARED_MANAGEMENT |
 				 GSP_PHYS_RMCALL_VAS_FLAG_ALLOW_ZERO_ADDRESS) :
 				(GSP_PHYS_RMCALL_VAS_FLAG_IS_EXTERNALLY_OWNED |
 				 GSP_PHYS_RMCALL_VAS_FLAG_ALLOW_ZERO_ADDRESS));
-	vas.va_size = cpu_to_le64(gsp_phys_rmcall_vas_shared_value() ?
+	vas_buf.base.va_size = cpu_to_le64(gsp_phys_rmcall_vas_shared_value() ?
 				  gsp_phys_rmcall_vas_size_shared() :
 				  GSP_PHYS_RMCALL_VAS_SIZE);
 	pr_info("vgsp-boot: rm-call: FERMI_VASPACE_A flags=0x%x va_size=0x%llx (%s)\n",
-		le32_to_cpu(vas.flags), le64_to_cpu(vas.va_size),
+		le32_to_cpu(vas_buf.base.flags), le64_to_cpu(vas_buf.base.va_size),
 		gsp_phys_rmcall_vas_shared_value() ?
 			"shared management (RM owns page tables/commit)" :
 			"externally owned (client owns page tables/commit)");
@@ -17342,7 +17498,10 @@ static int gsp_phys_rmcall_stage3(void __iomem *bar0)
 				    boot_stage.rmcall_device,
 				    GSP_PHYS_RMCALL_HANDLE_VAS,
 				    GSP_PHYS_RMCALL_CLASS_VASPACE,
-				    &vas, sizeof(vas), false, NULL,
+				    &vas_buf,
+				    boot_stage.is_gb10b ? sizeof(vas_buf) :
+							  sizeof(vas_buf.base),
+				    false, NULL,
 				    "FERMI_VASPACE_A", true,
 				    &vas_rpc, &vas_status);
 	if (ret) {
@@ -17358,11 +17517,11 @@ static int gsp_phys_rmcall_stage3(void __iomem *bar0)
 	pr_info("vgsp-boot: rm-call: PDB root dma=0x%llx num_entries=%u flags=0x%x\n",
 		(u64)gsp_phys_chunk_page_dma(
 			&boot_stage.rmcall_chunks[GSP_PHYS_RMCALL_BUF_VASPDB], 0),
-		GSP_PHYS_RMCALL_PDB_NUM_ENTRIES,
-		GSP_PHYS_RMCALL_PDB_FLAG_APERTURE_SYSMEM_NONCOH |
-			GSP_PHYS_RMCALL_PDB_FLAG_ALL_CHANNELS);
-	pdb.num_entries = cpu_to_le32(GSP_PHYS_RMCALL_PDB_NUM_ENTRIES);
-	pdb.flags = cpu_to_le32(GSP_PHYS_RMCALL_PDB_FLAG_APERTURE_SYSMEM_NONCOH |
+		gsp_phys_rmcall_pdb_num_entries(),
+		(unsigned int)(gsp_phys_rmcall_pdb_aperture_flag() |
+			       GSP_PHYS_RMCALL_PDB_FLAG_ALL_CHANNELS));
+	pdb.num_entries = cpu_to_le32(gsp_phys_rmcall_pdb_num_entries());
+	pdb.flags = cpu_to_le32(gsp_phys_rmcall_pdb_aperture_flag() |
 				GSP_PHYS_RMCALL_PDB_FLAG_ALL_CHANNELS);
 	pdb.h_va_space = cpu_to_le32(boot_stage.rmcall_vas);
 	pdb.ch_id = 0;
@@ -17583,10 +17742,12 @@ static int gsp_phys_rmcall_stage3(void __iomem *bar0)
 	 * ADDR_UNKNOWN/SYSMEM) notifier and stage 4's token recovery covers the
 	 * notify rejection.
 	 */
-	ret = gsp_phys_rmcall_alloc_notifier_mem(bar0);
-	if (ret)
-		pr_warn("vgsp-boot: rm-call: FBMEM error-notifier allocation failed (%d); channel allocs carry a zeroed notifier memdesc and only the stage-4 token recovery can save the token\n",
-			ret);
+	if (!boot_stage.is_gb10b) {
+		ret = gsp_phys_rmcall_alloc_notifier_mem(bar0);
+		if (ret)
+			pr_warn("vgsp-boot: rm-call: FBMEM error-notifier allocation failed (%d); channel allocs carry a zeroed notifier memdesc and only the stage-4 token recovery can save the token\n",
+				ret);
+	}
 
 	ret = gsp_phys_rmcall_alloc_channel(bar0);
 	if (ret)
@@ -18022,7 +18183,7 @@ static u32 gsp_phys_rmcall_build_methods(u32 *pb, u64 sem_va, u64 src_va,
 	u32 *p = pb;
 
 	p = gsp_phys_rmcall_push(p, GSP_PHYS_RMCALL_CE_SET_OBJECT,
-				 GSP_PHYS_RMCALL_CLASS_CE);
+				 gsp_phys_rmcall_class_ce());
 	p = gsp_phys_rmcall_push(p, GSP_PHYS_RMCALL_CE_SET_SEMAPHORE_A,
 				 (u32)(sem_va >> 32));
 	p = gsp_phys_rmcall_push(p, GSP_PHYS_RMCALL_CE_SET_SEMAPHORE_B,
@@ -18087,8 +18248,8 @@ static u32 gsp_phys_rmcall_build_gr_methods(u32 *pb, u64 sem_va,
 {
 	u32 *p = pb;
 	u32 subch = gr3d ? 0u : GSP_PHYS_RMCALL_GR_SUBCHANNEL;
-	u32 cls = gr3d ? GSP_PHYS_RMCALL_CLASS_GR_3D :
-			 GSP_PHYS_RMCALL_CLASS_COMPUTE;
+	u32 cls = gr3d ? gsp_phys_rmcall_class_gr_3d() :
+			 gsp_phys_rmcall_class_compute();
 	u32 i;
 
 	p = gsp_phys_rmcall_push_gr_sub(p, subch,
@@ -19369,10 +19530,19 @@ static int gsp_phys_rmcall_publish_lane_locked(void __iomem *bar0,
 	 */
 	runlist_id = (lane->token >> 16) & 0x7fu;
 	ch_id = lane->token & 0xfffu;
-	doorbell = ((runlist_id << 16) & 0x7f00000u) | (ch_id & 0xfffu);
-	if (doorbell != lane->token)
-		pr_warn("vgsp-boot: rm-call: %s token 0x%x carries bits outside runlistId[22:16]|chId[11:0]; writing the recomposed doorbell 0x%x\n",
-			lane->tag, lane->token, doorbell);
+	if (boot_stage.is_gb10b) {
+		/*
+		 * Blackwell GB20X/GB20B (gb202/dev_vm.h): bit 30 is
+		 * NV_VIRTUAL_FUNCTION_DOORBELL_RUNLIST_DOORBELL_ENABLE (0x40000000).
+		 * Write the GSP-RM workSubmitToken verbatim.
+		 */
+		doorbell = lane->token;
+	} else {
+		doorbell = ((runlist_id << 16) & 0x7f00000u) | (ch_id & 0xfffu);
+		if (doorbell != lane->token)
+			pr_warn("vgsp-boot: rm-call: %s token 0x%x carries bits outside runlistId[22:16]|chId[11:0]; writing the recomposed doorbell 0x%x\n",
+				lane->tag, lane->token, doorbell);
+	}
 	/*
 	 * C3: snapshot the fault epoch immediately before the doorbell, so a
 	 * 0x1006 consumed by this submission's timeout drain is accepted only
@@ -37210,7 +37380,8 @@ static int gsp_phys_rmcall_gr_resched_locked(void __iomem *bar0)
 		return ret;
 	runlist_id = (boot_stage.rmcall_token >> 16) & 0x7fu;
 	ch_id = boot_stage.rmcall_token & 0xfffu;
-	doorbell = ((runlist_id << 16) & 0x7f00000u) | (ch_id & 0xfffu);
+	doorbell = boot_stage.is_gb10b ? boot_stage.rmcall_token :
+		(((runlist_id << 16) & 0x7f00000u) | (ch_id & 0xfffu));
 	wmb();
 	writel(doorbell, bar0 + GSP_PHYS_RMCALL_DOORBELL_OFF);
 	return 0;
@@ -55763,7 +55934,8 @@ static int gsp_phys_rmcall_stage4(void __iomem *bar0)
 		GSP_PHYS_RMCALL_ENGINE_GR0 :	/* NVA06F engineType */
 		GSP_PHYS_RMCALL_ENGINE_COPY0;
 	u32 notif_index = GSP_PHYS_RMCALL_NOTIF_INDEX;	/* NVC36F index */
-	u8 sched_params[2] = { 1, 0 };	/* NVA06F bEnable=1, bSkipSubmit=0 */
+	u8 sched_params[3] = { 1, 0, 0 };	/* NVA06F bEnable=1, bSkipSubmit=0, bSkipEnable=0 */
+	u32 sched_len = boot_stage.is_gb10b ? 3u : 2u;
 	resource_size_t bar0_len;
 	u32 *userd;
 	u32 gpput, gpget, poll;
@@ -55817,7 +55989,7 @@ static int gsp_phys_rmcall_stage4(void __iomem *bar0)
 	status = 0;
 	ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_channel,
 				      GSP_PHYS_RMCALL_CTRL_GPFIFO_SCHEDULE,
-				      sched_params, sizeof(sched_params), 16,
+				      sched_params, sched_len, 16,
 				      NULL, 0, &rpc_result, &status,
 				      "GPFIFO_SCHEDULE");
 	if (ret) {
@@ -55840,7 +56012,7 @@ static int gsp_phys_rmcall_stage4(void __iomem *bar0)
 	status = 0;
 	ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_tsg,
 				      GSP_PHYS_RMCALL_CTRL_TSG_GPFIFO_SCHEDULE,
-				      sched_params, sizeof(sched_params), 16,
+				      sched_params, sched_len, 16,
 				      NULL, 0, &rpc_result, &status,
 				      "TSG_GPFIFO_SCHEDULE");
 	if (ret)
@@ -58861,6 +59033,7 @@ static void gsp_phys_rmcall_fini(struct pci_dev *pdev)
 	for (i = 0; i < GSP_PHYS_RMCALL_BUF_COUNT; i++)
 		gsp_phys_chunk_free(pdev, &boot_stage.rmcall_chunks[i]);
 	gsp_phys_chunk_free(pdev, &boot_stage.rmcall_ctx);
+	gsp_phys_chunk_free(pdev, &boot_stage.rmcall_pd3);
 	for (i = 0; i < GSP_PHYS_RMCALL_GR_CTX_PT_MAX; i++)
 		gsp_phys_chunk_free(pdev, &boot_stage.rmcall_ctx_pt[i]);
 	for (i = 0; i < GSP_PHYS_RMCALL_GR_PT_PAGES; i++)
@@ -59961,6 +60134,51 @@ static const struct file_operations gsp_phys_rm_call_fops = {
 };
 
 /*
+ * Secure-Boot / lockdown=integrity mirror of debugfs gsp-phys-rm-call:
+ * /sys/module/vgsp/parameters/gsp_phys_rmcall_trigger (mode 0600).
+ * Accepts "1".."4" (runs stages 1..N) or "5" (adopt).
+ */
+static int gsp_phys_rmcall_trigger_set(const char *val,
+				       const struct kernel_param *kp)
+{
+	unsigned long v;
+	void __iomem *bar0;
+	int ret;
+
+	if (kstrtoul(val, 10, &v) || v < 1 || v > 5)
+		return -EINVAL;
+	if (!gsp_phys_boot_param || !gsp_phys_gpu_claimed() ||
+	    !boot_stage.primed || !boot_stage.ran ||
+	    !boot_stage.rm_init_done || boot_stage.rm_unload_submitted ||
+	    !boot_stage.pdev)
+		return -ENODEV;
+	bar0 = gsp_phys_gpu_bar0();
+	if (!bar0)
+		return -ENODEV;
+	ret = gsp_phys_rmcall_run(bar0, (u32)v);
+	pr_info("vgsp-boot: sysfs rmcall_trigger=%lu returned %d (stage=%u last_stage=%u %u RPCs)\n",
+		v, ret, boot_stage.rmcall_stage, boot_stage.rmcall_last_stage,
+		boot_stage.rmcall_rpcs);
+	return ret;
+}
+
+static int gsp_phys_rmcall_trigger_get(char *buf,
+				       const struct kernel_param *kp)
+{
+	return scnprintf(buf, PAGE_SIZE, "%u\n", boot_stage.rmcall_stage);
+}
+
+static const struct kernel_param_ops gsp_phys_rmcall_trigger_ops = {
+	.set = gsp_phys_rmcall_trigger_set,
+	.get = gsp_phys_rmcall_trigger_get,
+};
+
+module_param_cb(gsp_phys_rmcall_trigger, &gsp_phys_rmcall_trigger_ops,
+		NULL, 0600);
+MODULE_PARM_DESC(gsp_phys_rmcall_trigger,
+	"Secure-Boot safe mirror of debugfs gsp-phys-rm-call (write 1..5 to advance host RM ladder)");
+
+/*
  * r76o on-demand context-image probe (debugfs gsp-phys-ctx-image, 0200):
  * writing any non-empty value runs the m84 CE read-back once. The read-back
  * only copies FBMEM through the ladder channel's CE (no method submission,
@@ -60607,27 +60825,18 @@ static char *gsp_phys_guest_ram_token(char **cursor)
 	return tok;
 }
 
-static ssize_t gsp_phys_guest_ram_write(struct file *file,
-					const char __user *ubuf, size_t len,
-					loff_t *ppos)
+static int gsp_phys_guest_ram_apply_str(char *buf)
 {
-	char buf[448];
 	char *t[5];
 	char *path;
 	u64 gpa_base, file_offset, size;
 	int nt = 0, off;
 	int ret;
 
-	if (len == 0 || len >= sizeof(buf))
-		return -EINVAL;
-	if (copy_from_user(buf, ubuf, len))
-		return -EFAULT;
-	buf[len] = '\0';
-
 	if (!strcmp(strim(buf), "-")) {
 		gsp_phys_guest_ram_clear();
 		pr_info("vgsp-boot: gsp-phys-guest-ram: cleared the guest RAM file configuration\n");
-		return len;
+		return 0;
 	}
 
 	{
@@ -60656,11 +60865,6 @@ static ssize_t gsp_phys_guest_ram_write(struct file *file,
 	}
 
 	if (off) {
-		/*
-		 * Per-mdev form: the selector must name an OPEN mdev (the mdev
-		 * UUID is its device name). Refusing an unknown selector keeps
-		 * a typo from silently configuring the legacy record.
-		 */
 		struct nv_vgpu_device *mdev =
 			gsp_phys_open_mdev_by_name(t[0]);
 
@@ -60678,7 +60882,7 @@ static ssize_t gsp_phys_guest_ram_write(struct file *file,
 		}
 		pr_info("vgsp-boot: gsp-phys-guest-ram: configured mdev=%s path=%s gpa=0x%llx off=0x%llx size=0x%llx\n",
 			t[0], path, gpa_base, file_offset, size);
-		return len;
+		return 0;
 	}
 
 	ret = gsp_phys_guest_ram_configure(path, gpa_base, file_offset, size);
@@ -60689,7 +60893,24 @@ static ssize_t gsp_phys_guest_ram_write(struct file *file,
 	}
 	pr_info("vgsp-boot: gsp-phys-guest-ram: configured path=%s gpa=0x%llx off=0x%llx size=0x%llx\n",
 		path, gpa_base, file_offset, size);
-	return len;
+	return 0;
+}
+
+static ssize_t gsp_phys_guest_ram_write(struct file *file,
+					const char __user *ubuf, size_t len,
+					loff_t *ppos)
+{
+	char buf[448];
+	int ret;
+
+	if (len == 0 || len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = '\0';
+
+	ret = gsp_phys_guest_ram_apply_str(buf);
+	return ret ? ret : (ssize_t)len;
 }
 
 static const struct file_operations gsp_phys_guest_ram_fops = {
@@ -60698,6 +60919,30 @@ static const struct file_operations gsp_phys_guest_ram_fops = {
 	.write = gsp_phys_guest_ram_write,
 	.llseek = no_llseek,
 };
+
+/* Secure-Boot safe sysfs mirror of debugfs gsp-phys-guest-ram. */
+static int gsp_phys_guest_ram_cfg_set(const char *val,
+				      const struct kernel_param *kp)
+{
+	char buf[448];
+	size_t n;
+
+	if (!val)
+		return -EINVAL;
+	n = strscpy(buf, val, sizeof(buf));
+	if ((ssize_t)n < 0 || !n)
+		return -EINVAL;
+	return gsp_phys_guest_ram_apply_str(buf);
+}
+
+static const struct kernel_param_ops gsp_phys_guest_ram_cfg_ops = {
+	.set = gsp_phys_guest_ram_cfg_set,
+};
+
+module_param_cb(gsp_phys_guest_ram_cfg, &gsp_phys_guest_ram_cfg_ops,
+		NULL, 0200);
+MODULE_PARM_DESC(gsp_phys_guest_ram_cfg,
+	"Secure-Boot safe mirror of debugfs gsp-phys-guest-ram");
 
 /* ============================================================
  * Read-only register-liveness probe (debugfs): gsp-phys-reg-probe
@@ -63295,6 +63540,8 @@ static u32 gsp_phys_hw_doorbell_val(u32 token)
 {
 	u32 runlist_id = (token >> 16) & 0x7fu;
 
+	if (boot_stage.is_gb10b)
+		return token;
 	return ((runlist_id << 16) & 0x007f0000u) | (token & 0xfffu);
 }
 
