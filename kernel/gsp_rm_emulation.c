@@ -1826,50 +1826,56 @@ static void gsp_rm_build_static_info(u8 *buf, u64 fb_size)
 static void gsp_rm_apply_static_overlay(struct gsp_emu_context *ctx, u8 *buf)
 {
 	struct gsp_rm_emu *rm = ctx->rm_emu;
-	struct gsp_phys_backend_static_config snap;
+	struct gsp_phys_backend_static_config *snap;
 	u16 val16;
 	int ret;
 
 	if (!gsp_phys_static_live_enabled())
 		return;
 
-	ret = gsp_phys_backend_static_wait(&snap, GSPRM_STATIC_LIVE_WAIT_MS);
+	snap = kmalloc(sizeof(*snap), GFP_KERNEL);
+	if (!snap)
+		return;
+
+	ret = gsp_phys_backend_static_wait(snap, GSPRM_STATIC_LIVE_WAIT_MS);
 	if (ret) {
 		rm->static_fallback++;
 		if (ret == -ENODATA)
 			rm->static_timeout++;
+		kfree(snap);
 		return;
 	}
 
 	/* Wire slots: name 64 B at 1260, short name 64 B at 1324. An empty
 	 * live string never clears the emulated one. */
-	if (snap.gpu_name[0])
+	if (snap->gpu_name[0])
 		strscpy((char *)(buf + TU104_GSCI_OFF_gpuNameString),
-			snap.gpu_name,
+			snap->gpu_name,
 			TU104_GSCI_OFF_gpuShortNameString -
 				TU104_GSCI_OFF_gpuNameString);
-	if (snap.gpu_short_name[0])
+	if (snap->gpu_short_name[0])
 		strscpy((char *)(buf + TU104_GSCI_OFF_gpuShortNameString),
-			snap.gpu_short_name,
+			snap->gpu_short_name,
 			TU104_GSCI_OFF_gpuNameString_Unicode -
 				TU104_GSCI_OFF_gpuShortNameString);
 
 	/* Only overlay the VBIOS identity when the live decode carries a valid
 	 * VBIOS; never clear an emulated valid flag. */
-	if (snap.b_vbios_valid) {
+	if (snap->b_vbios_valid) {
 		buf[TU104_GSCI_OFF_bVbiosValid] = 1;
-		val16 = (u16)snap.vbios_sub_vendor;
+		val16 = (u16)snap->vbios_sub_vendor;
 		memcpy(buf + TU104_GSCI_OFF_vbiosSubVendor, &val16, sizeof(val16));
-		val16 = (u16)snap.vbios_sub_device;
+		val16 = (u16)snap->vbios_sub_device;
 		memcpy(buf + TU104_GSCI_OFF_vbiosSubDevice, &val16, sizeof(val16));
 	}
 
 	rm->static_live++;
 	nv_vgpu_info(ctx->vgpu,
 		     "vgsp-rm: static-info overlay applied (generation=%u): name='%s' short='%s' vbiosValid=%u subVendor=0x%04x subDevice=0x%04x",
-		     snap.generation, snap.gpu_name, snap.gpu_short_name,
-		     snap.b_vbios_valid, (u16)snap.vbios_sub_vendor,
-		     (u16)snap.vbios_sub_device);
+		     snap->generation, snap->gpu_name, snap->gpu_short_name,
+		     snap->b_vbios_valid, (u16)snap->vbios_sub_vendor,
+		     (u16)snap->vbios_sub_device);
+	kfree(snap);
 }
 
 static void gsp_rm_handle_get_static_info(struct gsp_emu_context *ctx,
@@ -1879,27 +1885,30 @@ static void gsp_rm_handle_get_static_info(struct gsp_emu_context *ctx,
 	u8 *reply;
 
 	if (ctx->vgpu && ctx->vgpu->is_gb10b) {
-		struct gsp_phys_backend_static_config snap;
-		int sret = gsp_phys_backend_static_wait(&snap, 5000);
+		struct gsp_phys_backend_static_config *snap =
+			kmalloc(sizeof(*snap), GFP_KERNEL);
+		int sret = snap ? gsp_phys_backend_static_wait(snap, 5000) : -ENOMEM;
 
-		if (!sret && snap.raw_sci_len >= 1792) {
+		if (!sret && snap && snap->raw_sci_len >= 1792) {
 			nv_vgpu_info(ctx->vgpu,
 				     "vgsp-gb10b-rm: GET_GSP_STATIC_INFO seq=%u -> live %u B (name='%s' short='%s' int=0x%x/0x%x/0x%x)",
-				     sequence, snap.raw_sci_len, snap.gpu_name,
-				     snap.gpu_short_name, snap.h_internal_client,
-				     snap.h_internal_device,
-				     snap.h_internal_subdevice);
+				     sequence, snap->raw_sci_len, snap->gpu_name,
+				     snap->gpu_short_name, snap->h_internal_client,
+				     snap->h_internal_device,
+				     snap->h_internal_subdevice);
 			if (gsp_rm_send(ctx, GSPRM_RPC_FUNC_GET_GSP_STATIC_INFO,
-					sequence, 0, snap.raw_sci,
-					snap.raw_sci_len))
+					sequence, 0, snap->raw_sci,
+					snap->raw_sci_len))
 				nv_vgpu_err(ctx->vgpu, "vgsp-gb10b-rm: GET_GSP_STATIC_INFO reply send failed");
 			else
 				rm->rpcs_replied++;
+			kfree(snap);
 			return;
 		}
 		nv_vgpu_warn(ctx->vgpu,
 			     "vgsp-gb10b-rm: live static-info unavailable (ret=%d len=%u); returning zeroed 1792B fallback",
-			     sret, snap.raw_sci_len);
+			     sret, snap ? snap->raw_sci_len : 0u);
+		kfree(snap);
 		reply = kzalloc(1792, GFP_KERNEL);
 		if (!reply)
 			return;
@@ -3544,7 +3553,7 @@ static void gsp_rm_handle_copy_server_pdes(struct gsp_emu_context *ctx,
 	 * scan).
 	 */
 	if (num_levels >= 1 && rm->pt.levels[0].phys &&
-	    rm->pt.levels[0].size >= 16 &&
+	    rm->pt.levels[0].size >= 8 &&
 	    rm->pt.levels[0].size <= 4096 * 8) {
 		/*
 		 * The level phys values are guest PAs on this platform
@@ -3557,18 +3566,37 @@ static void gsp_rm_handle_copy_server_pdes(struct gsp_emu_context *ctx,
 		bool vidmem = rm->pt.levels[0].phys <
 			      (u64)ctx->vgpu->bars[1].size;
 
-		gsp_sema_service_vaspace_candidate_add(
-			h_object, rm->pt.levels[0].phys,
-			(u32)(rm->pt.levels[0].size / 8), vidmem);
-		gsp_phys_verbatim_vas_note(ctx->vgpu, h_client, h_object,
-					   rm->pt.levels[0].phys,
-					   (u32)(rm->pt.levels[0].size / 8),
-					   vidmem);
-		nv_vgpu_info(ctx->vgpu,
-			     "vgsp-rm: VAS 0x%x page directory offered as candidate pdb=0x%llx entries=%u (%s; registered only after a content-verified ring walk)",
-			     h_object, (u64)rm->pt.levels[0].phys,
-			     (u32)(rm->pt.levels[0].size / 8),
-			     vidmem ? "vidmem" : "sysmem");
+		if (ctx->vgpu->is_gb10b) {
+			struct sema_vaspace_desc vdesc;
+
+			memset(&vdesc, 0, sizeof(vdesc));
+			vdesc.h_vaspace = h_object;
+			vdesc.pdb = rm->pt.levels[0].phys;
+			vdesc.num_entries = (u32)(rm->pt.levels[0].size / 8);
+			vdesc.b_vidmem = vidmem;
+			vdesc.verified = true;
+			gsp_sema_service_vaspace_add(&vdesc);
+			gsp_phys_verbatim_vas_note(ctx->vgpu, h_client, h_object,
+						   vdesc.pdb, vdesc.num_entries,
+						   vidmem);
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-gb10b-rm: VAS 0x%x page directory registered pdb=0x%llx entries=%u (%s)",
+				     h_object, vdesc.pdb, vdesc.num_entries,
+				     vidmem ? "vidmem" : "sysmem");
+		} else {
+			gsp_sema_service_vaspace_candidate_add(
+				h_object, rm->pt.levels[0].phys,
+				(u32)(rm->pt.levels[0].size / 8), vidmem);
+			gsp_phys_verbatim_vas_note(ctx->vgpu, h_client, h_object,
+						   rm->pt.levels[0].phys,
+						   (u32)(rm->pt.levels[0].size / 8),
+						   vidmem);
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: VAS 0x%x page directory offered as candidate pdb=0x%llx entries=%u (%s; registered only after a content-verified ring walk)",
+				     h_object, (u64)rm->pt.levels[0].phys,
+				     (u32)(rm->pt.levels[0].size / 8),
+				     vidmem ? "vidmem" : "sysmem");
+		}
 	}
 }
 
@@ -3601,6 +3629,7 @@ static bool gsp_rm_is_channel_class(u32 class_id)
 	case 0xc56f:	/* AMPERE_CHANNEL_GPFIFO_A */
 	case 0xc86f:	/* HOPPER_CHANNEL_GPFIFO_A */
 	case 0xc96f:	/* BLACKWELL_CHANNEL_GPFIFO_A */
+	case 0xca6f:	/* BLACKWELL_CHANNEL_GPFIFO_B */
 		return true;
 	default:
 		return false;
@@ -4354,6 +4383,7 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 		 * userdOffset==0, e.g. Xorg/RC watchdog) taking CONT.404.
 		 */
 		userd_already_slotted =
+			(ctx->vgpu->is_gb10b && userd_wire_base != 0) ||
 			(READ_ONCE(gsp_phys_verbatim_gl) &&
 			 ((userd_wire_base & 0xfffULL) != 0 ||
 			  (userd_wire_base != 0 && uo != 0))) ||
@@ -4923,13 +4953,15 @@ static void gsp_rm_handle_rm_alloc(struct gsp_emu_context *ctx,
 		bool verbatim_promoted = false;
 
 		if (class_id == 0x902du || class_id == 0xc5b5u ||
-		    class_id == 0xa140u || class_id == 0xc597u ||
-		    class_id == 0xc5c0u)
+		    class_id == 0xc9b5u || class_id == 0xcab5u ||
+		    class_id == 0xa140u || class_id == 0xcd40u ||
+		    class_id == 0xc597u || class_id == 0xce97u ||
+		    class_id == 0xc5c0u || class_id == 0xcec0u)
 			verbatim_promoted = gsp_phys_verbatim_on_child_alloc(
 				ctx->vgpu, hc, hp, ho, class_id,
 				params, params_size);
 
-		if (class_id == 0xc597u) {
+		if (class_id == 0xc597u || class_id == 0xce97u) {
 			u32 rp[4] = { 0, 0, 0, 0 };
 
 			if (echo_len >= 4)
@@ -5379,7 +5411,7 @@ static bool gsp_rm_ctrl_forward(struct gsp_emu_context *ctx,
 				u32 reply_data_len, u32 sequence)
 {
 	struct gsp_rm_emu *rm = ctx->rm_emu;
-	struct gsp_phys_backend_static_config snap;
+	struct gsp_phys_backend_static_config *snap = NULL;
 	struct gsp_rm_control_req fwd_hdr;
 	u8 *fwd_req;
 	void *rsp = NULL;
@@ -5434,20 +5466,24 @@ static bool gsp_rm_ctrl_forward(struct gsp_emu_context *ctx,
 	if (guest_handles && req->paramsSize != 2)
 		goto fallback;
 
+	snap = kmalloc(sizeof(*snap), GFP_KERNEL);
+	if (!snap)
+		goto fallback;
+
 	/* A valid snapshot implies a READY session and the adopted handles. */
-	if (gsp_phys_backend_static_get(&snap))
+	if (gsp_phys_backend_static_get(snap))
 		goto fallback;
 
 	if (guest_handles && !gsp_rm_binapi07_be_object) {
 		u32 obj = 0;
 
-		if (gsp_rm_binapi07_backend_setup(ctx, &snap, &obj))
+		if (gsp_rm_binapi07_backend_setup(ctx, snap, &obj))
 			goto fallback;
 		/*
 		 * The object lives in the internal client's namespace; the
-		 * control is sent as that client (snap.h_internal_client).
+		 * control is sent as that client (snap->h_internal_client).
 		 */
-		gsp_rm_binapi07_be_client = snap.h_internal_client;
+		gsp_rm_binapi07_be_client = snap->h_internal_client;
 		gsp_rm_binapi07_be_object = obj;
 	}
 
@@ -5464,10 +5500,10 @@ static bool gsp_rm_ctrl_forward(struct gsp_emu_context *ctx,
 		goto fallback;
 	memset(&fwd_hdr, 0, sizeof(fwd_hdr));
 	fwd_hdr.hClient = guest_handles ? gsp_rm_binapi07_be_client :
-			  snap.h_internal_client;
+			  snap->h_internal_client;
 	fwd_hdr.hObject = guest_handles ? gsp_rm_binapi07_be_object :
 			  (req->hObject == TU104_H_INTERNAL_DEVICE ?
-			   snap.h_internal_device : snap.h_internal_subdevice);
+			   snap->h_internal_device : snap->h_internal_subdevice);
 	fwd_hdr.cmd = req->cmd;
 	fwd_hdr.paramsSize = req->paramsSize;
 	fwd_hdr.flags = req->flags;
@@ -5534,6 +5570,7 @@ static bool gsp_rm_ctrl_forward(struct gsp_emu_context *ctx,
 		memcpy(reply + GSP_RM_CTRL_HDR_SIZE,
 		       (u8 *)rsp + GSP_RM_CTRL_HDR_SIZE, out_params_size);
 	kfree(rsp);
+	kfree(snap);
 
 	if (gsp_rm_send(ctx, GSPRM_RPC_FUNC_GSP_RM_CONTROL, sequence, 0,
 			reply, GSP_RM_CTRL_HDR_SIZE + out_params_size)) {
@@ -5548,6 +5585,7 @@ static bool gsp_rm_ctrl_forward(struct gsp_emu_context *ctx,
 
 fallback:
 	kfree(rsp);
+	kfree(snap);
 	rm->ctrl_fwd_fallback++;
 	gsp_rm_ctrl_forward_note(ctx);
 	return false;
@@ -5963,7 +6001,7 @@ static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
 	const u8 *req_data = elem + GSPRM_ELEM_HDR_SIZE +
 			     sizeof(struct gsprm_rpc_header);
 	struct gsp_rm_control_req req;
-	struct gsp_phys_backend_static_config snap;
+	struct gsp_phys_backend_static_config *snap = NULL;
 	u32 avail_params = 0;
 	u32 copy_in;
 	u8 *reply = NULL;
@@ -5986,19 +6024,22 @@ static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
 	}
 
 	if (gsp_rm_gb10b_ctrl_should_forward(req.cmd) &&
-	    req.paramsSize <= 65000u &&
-	    !gsp_phys_backend_static_get(&snap) &&
-	    snap.h_internal_client && snap.h_internal_device &&
-	    snap.h_internal_subdevice) {
+	    req.paramsSize <= 65000u)
+		snap = kmalloc(sizeof(*snap), GFP_KERNEL);
+
+	if (snap &&
+	    !gsp_phys_backend_static_get(snap) &&
+	    snap->h_internal_client && snap->h_internal_device &&
+	    snap->h_internal_subdevice) {
 		u32 fwd_len = hdr_sz + req.paramsSize;
 		u8 *fwd_req = kvzalloc(fwd_len, GFP_KERNEL);
 		void *rsp = NULL;
 		u32 rsp_len = 0;
 		u32 cls = (req.cmd >> 16) & 0xffffu;
-		u32 host_client = snap.h_internal_client;
-		u32 host_obj = (cls == 0x2080u) ? snap.h_internal_subdevice :
-			       (cls == 0x0080u) ? snap.h_internal_device :
-						  snap.h_internal_client;
+		u32 host_client = snap->h_internal_client;
+		u32 host_obj = (cls == 0x2080u) ? snap->h_internal_subdevice :
+			       (cls == 0x0080u) ? snap->h_internal_device :
+						  snap->h_internal_client;
 		int ret;
 
 		if (fwd_req) {
@@ -6026,7 +6067,7 @@ static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
 				 * unknown to host GSP-RM; fall back to local emulation (status=0).
 				 */
 				if ((st == 0x33u || st == 0x23u) &&
-				    req.hClient != snap.h_internal_client) {
+				    req.hClient != snap->h_internal_client) {
 					nv_vgpu_info(ctx->vgpu,
 						     "vgsp-gb10b-rm: CTRL FWD cmd=0x%08x guest hc=0x%x -> 0x%x; falling back to local OK",
 						     req.cmd, req.hClient, st);
@@ -6055,6 +6096,7 @@ static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
 			kfree(rsp);
 		}
 	}
+	kfree(snap);
 
 	if (!forwarded) {
 		out_params_size = req.paramsSize;
@@ -6069,8 +6111,39 @@ static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
 		memcpy(reply + 20, &req.flags, 4);
 		if (copy_in)
 			memcpy(reply + hdr_sz, req_data + hdr_sz, copy_in);
-		/* Guest work-submit token for emulated Blackwell channels. */
-		if (req.cmd == 0xc36f0108u && out_params_size >= 4) {
+		/* Guest VAS/PDB bookkeeping for Blackwell GMMU v3 walker & verbatim. */
+		if (req.cmd == 0x90f10106u && copy_in >= 16) {
+			gsp_rm_handle_copy_server_pdes(ctx, req.hClient,
+						       req.hObject,
+						       req_data + hdr_sz,
+						       copy_in);
+		} else if (req.cmd == 0x00801813u && copy_in >= 20) {
+			struct sema_vaspace_desc vdesc;
+			u64 phys = 0;
+			u32 nent = 0, fl = 0, hvas = 0;
+
+			memcpy(&phys, req_data + hdr_sz + 0, 8);
+			memcpy(&nent, req_data + hdr_sz + 8, 4);
+			memcpy(&fl, req_data + hdr_sz + 12, 4);
+			memcpy(&hvas, req_data + hdr_sz + 16, 4);
+			if (phys && nent) {
+				memset(&vdesc, 0, sizeof(vdesc));
+				vdesc.h_vaspace = hvas;
+				vdesc.pdb = phys;
+				vdesc.num_entries = nent;
+				vdesc.b_vidmem = (fl & 0x3u) == 0;
+				vdesc.verified = true;
+				gsp_sema_service_vaspace_add(&vdesc);
+				gsp_phys_verbatim_vas_note(ctx->vgpu, req.hClient,
+							   hvas, phys, nent,
+							   vdesc.b_vidmem);
+				nv_vgpu_info(ctx->vgpu,
+					     "vgsp-gb10b-rm: DMA_SET_PAGE_DIRECTORY pdb=0x%llx entries=%u flags=0x%x hVas=0x%x",
+					     phys, nent, fl, hvas);
+			}
+		} else if ((req.cmd == 0xc36f0108u || req.cmd == 0xc36f0301u) &&
+			   out_params_size >= 4) {
+			/* Guest work-submit token for emulated Blackwell channels. */
 			u32 tok = 0x40000001u;
 			memcpy(reply + hdr_sz, &tok, 4);
 		}

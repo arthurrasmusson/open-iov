@@ -344,6 +344,11 @@ static inline u64 svc_pa_max(void)
 	return top;
 }
 
+static inline u64 svc_sys_pa_max(const struct nv_vgpu_device *vgpu)
+{
+	return (vgpu && vgpu->is_gb10b) ? (1ULL << 48) : svc_pa_max();
+}
+
 /*
  * Ring-scan slice budget: two full sweeps at the configured top, with the
  * original 24-slice floor and a u8-safe cap (gr_ram_passes).
@@ -4854,6 +4859,8 @@ static bool svc_ap_ok(struct nv_vgpu_device *vgpu, u64 addr, int ap)
 {
 	if (ap == SVC_APERTURE_FB)
 		return vgpu->bars[1].vaddr && addr + 8 <= svc_fb_shadow_size(vgpu);
+	if (vgpu->is_gb10b)
+		return addr != 0 && addr < (1ULL << 48);
 	return addr + 8 <= svc_pa_max();
 }
 
@@ -4899,6 +4906,139 @@ static int svc_pte_leaf(struct nv_vgpu_device *vgpu, u64 table, int tap,
  * hold single 8-byte entries (PD3 root -> PD2 -> PD1) except PD0, whose entry
  * is the 16-byte dual entry (big half first, small half second).
  */
+/*
+ * Blackwell / Hopper GMMU v3 5-level walker (57-bit VA):
+ *   PD4 [56] -> PD3 [55:47] -> PD2 [46:38] -> PD1 [37:29] -> PD0 [28:21]
+ *   -> PT_SMALL [20:12] (4 KB) / PT_BIG [20:16] (64 KB) / 2 MB / 512 MB.
+ * All PDE/PTE addresses sit directly at bits 51:12 (mask 0x000ffffffffff000ULL),
+ * except DUAL_PDE big-PT pointer at bits 51:8 (mask 0x000fffffffffff00ULL).
+ */
+static int svc_gmmu_walk_v3(struct nv_vgpu_device *vgpu, u64 pdb, u32 entries,
+			    u64 va, int tap, u64 *addr, int *ap, bool trace)
+{
+	static const u8 shifts[4] = { 56, 47, 38, 29 };
+	u64 table = pdb;
+	u64 big, small, e;
+	u32 idx, level;
+	int eap, sap, bap;
+
+	if (!table || !entries)
+		return -ENOENT;
+
+	for (level = 0; level < 4; level++) {
+		if (level == 0) {
+			idx = (u32)((va >> 56) & 1u);
+			if (idx >= entries)
+				return -ENOENT;
+		} else {
+			idx = (u32)((va >> shifts[level]) & 0x1ffu);
+		}
+		if (svc_read_ent(vgpu, table, 8ULL * idx, tap, &e))
+			return -ENOENT;
+		if (trace)
+			pr_info("sema-walk-v3: L%u table=0x%llx idx=%u e=0x%016llx\n",
+				level, table, idx, e);
+		if (e & 1ULL) {
+			/* Large leaf at PD1 (512 MB) or PD2 (256 GB). */
+			if (level == 3) {
+				eap = svc_pte_aperture((e >> 1) & 0x3u);
+				if (eap >= 0) {
+					u64 a = (e & 0x000ffffffffff000ULL) +
+						(va & ((1ULL << 29) - 1ULL));
+					if (svc_ap_ok(vgpu, a, eap)) {
+						*addr = a;
+						*ap = eap;
+						return 0;
+					}
+				}
+			}
+			return -ENOENT;
+		}
+		eap = svc_pde_aperture((e >> 1) & 0x3u);
+		if (eap < 0)
+			return -ENOENT;
+		tap = eap;
+		table = e & 0x000ffffffffff000ULL;
+		if (!svc_ap_ok(vgpu, table, eap))
+			return -ENOENT;
+	}
+
+	/* PD0: 8-bit index [28:21], 16-byte dual entry (big, small). */
+	idx = (u32)((va >> 21) & 0xffu);
+	if (svc_read_ap(vgpu, table + 16ULL * idx,
+			tap == SVC_APERTURE_FB ? SVC_APERTURE_FB
+					       : SVC_APERTURE_SYS,
+			&big, sizeof(big)) ||
+	    svc_read_ap(vgpu, table + 16ULL * idx + 8ULL,
+			tap == SVC_APERTURE_FB ? SVC_APERTURE_FB
+					       : SVC_APERTURE_SYS,
+			&small, sizeof(small)))
+		return -ENOENT;
+	if (trace)
+		pr_info("sema-walk-v3: PD0 table=0x%llx idx=%u big=0x%016llx small=0x%016llx\n",
+			table, idx, big, small);
+
+	/* Small half -> 4 KB PT */
+	sap = svc_pde_aperture((small >> 1) & 0x3u);
+	if (sap >= 0 && !(small & 1ULL)) {
+		u64 pt = small & 0x000ffffffffff000ULL;
+		u32 pti = (u32)((va >> 12) & 0x1ffu);
+
+		if (svc_ap_ok(vgpu, pt, sap) &&
+		    !svc_read_ent(vgpu, pt, 8ULL * pti, sap, &e) &&
+		    (e & 1ULL)) {
+			eap = svc_pte_aperture((e >> 1) & 0x3u);
+			if (eap >= 0) {
+				u64 a = (e & 0x000ffffffffff000ULL) +
+					(va & 0xfffULL);
+				if (svc_ap_ok(vgpu, a, eap)) {
+					*addr = a;
+					*ap = eap;
+					return 0;
+				}
+			}
+		}
+	}
+
+	/* Big half -> 2 MB leaf */
+	if (big & 1ULL) {
+		bap = svc_pte_aperture((big >> 1) & 0x3u);
+		if (bap >= 0) {
+			u64 a = (big & 0x000ffffffffff000ULL) +
+				(va & ((1ULL << 21) - 1ULL));
+			if (svc_ap_ok(vgpu, a, bap)) {
+				*addr = a;
+				*ap = bap;
+				return 0;
+			}
+		}
+	}
+
+	/* Big half -> 64 KB PT (bits 51:8, 256 B aligned) */
+	bap = svc_pde_aperture((big >> 1) & 0x3u);
+	if (bap >= 0 && !(big & 1ULL)) {
+		u64 pt = big & 0x000fffffffffff00ULL;
+		u32 pti = (u32)((va >> 16) & 0x1fu);
+
+		if (svc_ap_ok(vgpu, pt, bap) &&
+		    !svc_read_ent(vgpu, pt, 8ULL * pti, bap, &e) &&
+		    (e & 1ULL)) {
+			eap = svc_pte_aperture((e >> 1) & 0x3u);
+			if (eap >= 0) {
+				u64 a = (e & 0x000ffffffffff000ULL) +
+					(va & 0xffffULL);
+				if (svc_ap_ok(vgpu, a, eap)) {
+					*addr = a;
+					*ap = eap;
+					return 0;
+				}
+			}
+		}
+	}
+
+	return -ENOENT;
+}
+
 static int svc_gmmu_walk(struct nv_vgpu_device *vgpu, u64 pdb, u32 entries,
 			 u64 va, int tap, u64 *addr, int *ap, bool trace)
 {
@@ -4906,6 +5046,10 @@ static int svc_gmmu_walk(struct nv_vgpu_device *vgpu, u64 pdb, u32 entries,
 	u32 root_bits, idx, level;
 	u64 big, small;
 	int sap, bap;
+
+	if (vgpu && vgpu->is_gb10b)
+		return svc_gmmu_walk_v3(vgpu, pdb, entries, va, tap, addr, ap,
+					trace);
 
 	root_bits = ilog2(entries ? entries : 1);
 	if (root_bits < 1 || root_bits > 12)
@@ -8597,6 +8741,8 @@ static void svc_pool_tracker_apply(struct nv_vgpu_device *vgpu, u32 h,
 	u32 cur = 0, back = 0;
 	int i;
 
+	if (vgpu && vgpu->is_gb10b)
+		return;
 	if (va < SVC_UVM_POOL_MAP_BASE ||
 	    va >= SVC_UVM_POOL_MAP_BASE + SEMA_PAGE_SIZE)
 		return;
@@ -9401,6 +9547,17 @@ static void svc_rebuild(struct nv_vgpu_device *vgpu)
 	 */
 	if (READ_ONCE(svc_sess_flush))
 		return;
+
+	/*
+	 * GB10B uses virtio-iommu-pci (sparse guest IOVAs) and authoritative
+	 * GMMU v3 PDBs from DMA_SET_PAGE_DIRECTORY / COPY_SERVER_PDES. Scanning
+	 * linear physical RAM 0..8 GiB hits unmapped IOVAs and stalls the pump.
+	 */
+	if (vgpu && vgpu->is_gb10b) {
+		memset(svc.lat, 0, sizeof(svc.lat));
+		svc.last_build = jiffies;
+		return;
+	}
 
 	if (!buf) {
 		/* r534: sized for svc_scan_pass's 64 KB chunked guest reads. */
@@ -28969,8 +29126,8 @@ static bool svc_serve_denied_copy(struct nv_vgpu_device *vgpu,
 
 	if (!total || total > SVC_SERVE_MAX_BYTES)
 		return false;
-	if (st->offset_in + total > svc_pa_max() ||
-	    st->offset_out + total > svc_pa_max()) {
+	if (st->offset_in + total > svc_sys_pa_max(vgpu) ||
+	    st->offset_out + total > svc_sys_pa_max(vgpu)) {
 		if (gsp_sema_dbg && svc_serve_ref_log < 16) {
 			svc_serve_ref_log++;
 			pr_info("sema-serve: refused h=0x%x push=0x%llx in=0x%llx out=0x%llx line=%u dma=0x%08x (operand outside guest RAM)\n",
@@ -29982,7 +30139,7 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 			u32 cls;
 
 			memcpy(&cls, buf + off + 4, 4);
-			if (cls == 0xc597) {
+			if (cls == 0xc597 || cls == 0xce97) {
 				/*
 				 * SESSION 149 R15 (M1.1a): carry the last
 				 * valid release across the section reset.
@@ -31285,7 +31442,7 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 					st.have_dst_mode &&
 					st.dst_phys_mode == CE_APERTURE_SYS &&
 					st.offset_out + (u64)st.line_length <=
-						svc_pa_max();
+						svc_sys_pa_max(vgpu);
 				/* r365: vidmem-window fill (see gsp_sema_winfill). */
 				bool winfill = gsp_sema_winfill &&
 					st.offset_out >= SVC_VIDMEM_VA_LO &&
@@ -35769,9 +35926,10 @@ static int svc_ring_class_of(struct nv_vgpu_device *vgpu,
 	    ((hdr & 0x1fff) << 2) != 0)
 		return SVC_RING_CLASS_NONE;
 	cls &= 0xffff;
-	if (cls == SVC_GR_INIT_CLASS_A || cls == SVC_GR_INIT_CLASS_B)
+	if (cls == SVC_GR_INIT_CLASS_A || cls == SVC_GR_INIT_CLASS_B ||
+	    cls == 0xcec0u || cls == 0xce97u)
 		return SVC_RING_CLASS_GR;
-	if (cls == SVC_CE_INIT_CLASS)
+	if (cls == SVC_CE_INIT_CLASS || cls == 0xc9b5u || cls == 0xcab5u)
 		return SVC_RING_CLASS_CE;
 	return SVC_RING_CLASS_NONE;
 }
@@ -38706,6 +38864,28 @@ static int svc_chan_userd(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 	}
 
 	/*
+	 * GB10B (0FB coherent sysmem + virtio-iommu): NV_CHANNEL_ALLOC_PARAMS
+	 * userdMem.base is already the exact per-channel sysmem USERD page
+	 * (disjoint from ring_pa, never at ring_pa + 0x10000). Accept it directly.
+	 */
+	if (vgpu && vgpu->is_gb10b && ch->userd_pa &&
+	    ch->userd_as == SVC_APERTURE_SYS) {
+		u32 p = 0, g = 0;
+
+		if (!svc_read_ap(vgpu, ch->userd_pa + SVC_USERD_GP_PUT,
+				 SVC_APERTURE_SYS, &p, sizeof(p)) &&
+		    p <= ch->gpfifo_entries) {
+			(void)svc_read_ap(vgpu, ch->userd_pa + SVC_USERD_GP_GET,
+					  SVC_APERTURE_SYS, &g, sizeof(g));
+			ch->userd_ok = true;
+			ch->last_get = 0;
+			*put = p;
+			*get = g;
+			return 0;
+		}
+	}
+
+	/*
 	 * ISSUE-0002 (r40): prefer the layout-derived CE USERD and accept it
 	 * while it is still idle. In a second session the registered userdMem
 	 * offset (pool-relative, see below) aliases a DIFFERENT rank's real
@@ -40323,6 +40503,8 @@ static void svc_ce_init_rel_author(struct nv_vgpu_device *vgpu,
 				upa, uas, put, get, why,
 				submitted ? "" : ", no submission edge");
 	}
+	if (vgpu && vgpu->is_gb10b)
+		return;
 	if (!submitted)
 		return;
 	if (test_and_set_bit(ch->ce_index, &svc_ce_initrel_done))
@@ -46283,7 +46465,7 @@ static int svc_rescue_run_try(struct nv_vgpu_device *vgpu,
 			break;
 		}
 		pa = (u64)((s64)anchor_pa + delta);
-		if (pa + SEMA_PAGE_SIZE > svc_pa_max()) {
+		if (pa + SEMA_PAGE_SIZE > svc_sys_pa_max(vgpu)) {
 			rc = -EINVAL;
 			break;
 		}
@@ -64099,7 +64281,9 @@ static bool svc_ce_pool_page_maybe(struct nv_vgpu_device *vgpu,
 		memcpy(&cls, head + 4, 4);
 		if (((hdr >> 29) & 7) != 1 || ((hdr >> 16) & 0xfff) != 1 ||
 		    ((hdr & 0x1fff) << 2) != 0 ||
-		    (cls & 0xffff) != SVC_CE_INIT_CLASS)
+		    ((cls & 0xffff) != SVC_CE_INIT_CLASS &&
+		     (cls & 0xffff) != 0xc9b5u &&
+		     (cls & 0xffff) != 0xcab5u))
 			return false;
 	}
 	*push_va = va;
@@ -71638,7 +71822,8 @@ static int svc_thread(void *arg)
 				     time_before(jiffies,
 						 (unsigned long)svc.post_hint_until));
 			hold_rebuild = hold_ddx || hold_verb;
-			if (svc_sess_flush || !svc.direct_base ||
+			if (svc_sess_flush ||
+			    (!vgpu->is_gb10b && !svc.direct_base) ||
 			    !sess ||
 			    (time_after(jiffies,
 					(unsigned long)(sess->last_build +
