@@ -65041,7 +65041,8 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 		if (ch->verbatim_gl ||
 		    gsp_phys_verbatim_chan_exempt(vgpu, ch->h_client,
 						  ch->h_object)) {
-			if (gsp_phys_verbatim_tick(vgpu, ch->h_client,
+			if (!gsp_phys_verbatim_thread_running() &&
+			    gsp_phys_verbatim_tick(vgpu, ch->h_client,
 						   ch->h_object))
 				svc.gpfifo_entries_done++;
 			continue;
@@ -72058,7 +72059,18 @@ static int svc_thread(void *arg)
 					any_busy = true;
 			}
 
-			if (any_inflight) {
+			if (gsp_phys_verbatim_thread_running()) {
+				/*
+				 * Dedicated gsp-verbatim kthread owns tight
+				 * completion polling; still skip heavy idle
+				 * guest-RAM discovery scans while verbatim is
+				 * busy so we don't contend on memory/RM.
+				 */
+				if (any_inflight || any_busy) {
+					msleep(pumped ? 1 : 2);
+					continue;
+				}
+			} else if (any_inflight) {
 				u64 now_ns = ktime_get_ns();
 				u64 spin_until = now_ns + 150000ULL;
 				u64 deadline = now_ns + 5000000ULL;

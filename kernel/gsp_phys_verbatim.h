@@ -19,6 +19,7 @@ extern bool gsp_sema_verbatim_fast_poll;
 
 /* Fast lockless/leaf-locked queries (safe from any context). */
 bool gsp_phys_verbatim_active(void);
+bool gsp_phys_verbatim_thread_running(void);
 bool gsp_phys_verbatim_has_inflight(struct nv_vgpu_device *vgpu);
 bool gsp_phys_verbatim_busy_ms(struct nv_vgpu_device *vgpu, u32 window_ms);
 bool gsp_phys_verbatim_busy(struct nv_vgpu_device *vgpu);

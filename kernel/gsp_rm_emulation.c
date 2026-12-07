@@ -592,7 +592,14 @@ static int gsp_rm_send_flags(struct gsp_emu_context *ctx, u32 function,
 
 				need_space = elem_count + min(reserve, max_rsv);
 			}
-			wait_iters = critical ? 20 : 0;
+			/*
+			 * Never sleep inside event posting: if the guest status
+			 * ring is already full of unread events, sleeping 20 ms
+			 * per event on the verbatim completion thread stalls
+			 * GPU submission by 180-350 ms while accomplishing
+			 * nothing (an unread wake-up is already queued).
+			 */
+			wait_iters = 0;
 		}
 
 		for (w = 0; w <= wait_iters; w++) {
@@ -1097,6 +1104,8 @@ int gsp_rm_post_channel_event_client_force_alt(struct nv_vgpu_device *vgpu,
 				       gsp_rm_ev_sequence(rm), 0,
 				       payload, sizeof(payload), true);
 		gsp_rm_evlog_post(vgpu, rm, i, "vchan", rc);
+		if (rc == -EAGAIN)
+			break;
 		if (rc)
 			continue;
 		rm->events[i].last_post = jiffies;
@@ -1125,6 +1134,8 @@ int gsp_rm_post_channel_event_client_force_alt(struct nv_vgpu_device *vgpu,
 					       gsp_rm_ev_sequence(rm), 0,
 					       payload, sizeof(payload), true);
 			gsp_rm_evlog_post(vgpu, rm, i, "vchan3d", rc);
+			if (rc == -EAGAIN)
+				break;
 			if (rc)
 				continue;
 			rm->events[i].last_post = jiffies;
@@ -1157,6 +1168,8 @@ int gsp_rm_post_channel_event_client_force_alt(struct nv_vgpu_device *vgpu,
 					       gsp_rm_ev_sequence(rm), 0,
 					       payload, sizeof(payload), true);
 			gsp_rm_evlog_post(vgpu, rm, i, "vchanfb", rc);
+			if (rc == -EAGAIN)
+				break;
 			if (rc)
 				continue;
 			rm->events[i].last_post = jiffies;

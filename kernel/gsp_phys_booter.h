@@ -887,6 +887,7 @@ struct gsp_phys_hw_pde2_op {
 	dma_addr_t pt_dma;	/* zeroed leaf PT DMA addr for DMA_UPDATE_PDE_2 */
 	void *pt_va;		/* leaf PT CPU VA; populated AFTER PDE_2 */
 	const u64 *leaf_ptes;	/* 512 little-endian 4 KiB PTEs written post-PDE_2 */
+	u64 huge_pte;		/* GB10B direct 2 MiB leaf PTE in PD0.big (0 = 4K PT) */
 	bool done;		/* set true when DMA_UPDATE_PDE_2 succeeds */
 };
 

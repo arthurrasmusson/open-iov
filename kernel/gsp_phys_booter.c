@@ -64722,7 +64722,7 @@ static void gsp_phys_hw_v3_free_all(struct gsp_phys_hw_vas *vas)
 }
 
 static int gsp_phys_hw_v3_install_pt(struct gsp_phys_hw_vas *vas,
-				     u64 pde_index, u64 pt_pa)
+				     u64 pde_index, u64 pt_pa, u64 huge_pte)
 {
 	u64 va = pde_index << 21;
 	u32 idx[4] = {
@@ -64749,7 +64749,7 @@ static int gsp_phys_hw_v3_install_pt(struct gsp_phys_hw_vas *vas,
 		} else {
 			struct gsp_phys_hw_v3_page *np;
 
-			if (!pt_pa)
+			if (!pt_pa && !huge_pte)
 				return 0; /* unmapping already-absent branch */
 			np = kzalloc(sizeof(*np), GFP_KERNEL);
 			if (!np)
@@ -64767,15 +64767,29 @@ static int gsp_phys_hw_v3_install_pt(struct gsp_phys_hw_vas *vas,
 		tbl = child_va;
 	}
 
-	/* PD0 dual PDE: big @ +0 (invalid=0), small 4 KB PT @ +8 (PCF=3 UNCACHED L2-bypass). */
-	put_unaligned_le64(pt_pa ? ((pt_pa & 0x000ffffffffff000ULL) | 0x1cULL) : 0ULL,
-			   tbl + (size_t)i0 * 16 + 8);
+	/*
+	 * PD0 dual PDE:
+	 * - huge_pte != 0: install 2 MiB huge leaf directly in big @ +0 (small = 0)
+	 * - pt_pa != 0:    install 4 KiB small PT in small @ +8 (big = 0, PCF=3)
+	 * - both 0:        unmap both big and small halves
+	 */
+	if (huge_pte) {
+		put_unaligned_le64(0ULL, tbl + (size_t)i0 * 16 + 8);
+		dma_wmb();
+		put_unaligned_le64(huge_pte, tbl + (size_t)i0 * 16);
+	} else {
+		put_unaligned_le64(0ULL, tbl + (size_t)i0 * 16);
+		dma_wmb();
+		put_unaligned_le64(pt_pa ? ((pt_pa & 0x000ffffffffff000ULL) | 0x1cULL) : 0ULL,
+				   tbl + (size_t)i0 * 16 + 8);
+	}
 	dma_wmb();
 	return 0;
 }
 
 static int gsp_phys_hw_pde2_locked(void __iomem *bar0, u32 h_vas,
-				   u32 pde_index, u64 pt_pa, const char *what)
+				   u32 pde_index, u64 pt_pa, u64 huge_pte,
+				   const char *what)
 {
 	struct gsp_phys_rmcall_update_pde2_params p;
 	u32 rpc = 0, status = 0;
@@ -64788,7 +64802,8 @@ static int gsp_phys_hw_pde2_locked(void __iomem *bar0, u32 h_vas,
 			       h_vas, what);
 			return -ENOENT;
 		}
-		return gsp_phys_hw_v3_install_pt(vas, (u64)pde_index, pt_pa);
+		return gsp_phys_hw_v3_install_pt(vas, (u64)pde_index, pt_pa,
+						 huge_pte);
 	}
 
 	memset(&p, 0, sizeof(p));
@@ -65314,7 +65329,7 @@ static int gsp_phys_hw_lane_install_windows_locked(void __iomem *bar0,
 		  hw->lane_slot, pass);
 	ret = gsp_phys_hw_pde2_locked(bar0, hw->h_vas,
 				      (u32)(hw->va_ring >> 21),
-				      (u64)hw->c[GSP_PHYS_HW_C_CTLPT].dma,
+				      (u64)hw->c[GSP_PHYS_HW_C_CTLPT].dma, 0ULL,
 				      what);
 	if (ret)
 		return ret;
@@ -65323,7 +65338,8 @@ static int gsp_phys_hw_lane_install_windows_locked(void __iomem *bar0,
 			  hw->lane_slot, i, pass);
 		ret = gsp_phys_hw_pde2_locked(bar0, hw->h_vas,
 					      hw->ctx_first_win + i,
-					      (u64)hw->ctxpt[i].dma, what);
+					      (u64)hw->ctxpt[i].dma, 0ULL,
+					      what);
 		if (ret)
 			return ret;
 	}
@@ -66211,7 +66227,8 @@ int gsp_phys_hw_vas_commit_ptes(u32 h_vas, struct gsp_phys_hw_pde2_op *ops,
 		char what[48];
 
 		ops[i].done = false;
-		if (boot_stage.is_gb10b && ops[i].pt_va && ops[i].leaf_ptes) {
+		if (boot_stage.is_gb10b && !ops[i].huge_pte &&
+		    ops[i].pt_va && ops[i].leaf_ptes) {
 			memcpy(ops[i].pt_va, ops[i].leaf_ptes,
 			       GSP_PHYS_PAGE_SIZE);
 			dma_wmb();
@@ -66219,7 +66236,8 @@ int gsp_phys_hw_vas_commit_ptes(u32 h_vas, struct gsp_phys_hw_pde2_op *ops,
 		scnprintf(what, sizeof(what), "verbatim PDE_2 win=%u",
 			  ops[i].pde_index);
 		ret = gsp_phys_hw_pde2_locked(bar0, h_vas, ops[i].pde_index,
-					      (u64)ops[i].pt_dma, what);
+					      (u64)ops[i].pt_dma,
+					      ops[i].huge_pte, what);
 		if (ret) {
 			pr_err("vgsp-verbatim: DMA_UPDATE_PDE_2 failed hVas=0x%x pdeIndex=%u ret=%d\n",
 			       h_vas, ops[i].pde_index, ret);
