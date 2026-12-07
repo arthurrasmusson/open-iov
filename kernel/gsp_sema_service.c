@@ -34008,6 +34008,11 @@ static void svc_apply_pushes(struct nv_vgpu_device *vgpu)
 	u64 end = start + SVC_SCAN_WINDOW;
 	u64 gpa;
 
+	if (vgpu && vgpu->is_gb10b) {
+		svc_apply_hot(vgpu);
+		return;
+	}
+
 	if (!buf) {
 		buf = kmalloc(SVC_SCAN_CHUNK, GFP_KERNEL);
 		if (!buf)
@@ -34058,6 +34063,14 @@ static void svc_apply_sweep_slice(struct nv_vgpu_device *vgpu)
 	u64 gpa;
 	u32 pages = 0;
 	bool complete;
+
+	/*
+	 * GB10B uses sparse virtio-iommu-pci guest IOVAs and live 5-level VAS
+	 * channel pumping; linear 256 MiB RAM scans fault every unmapped IOVA
+	 * and stall UVM CE progress for 20+ seconds on 112 GiB VMs.
+	 */
+	if (vgpu && vgpu->is_gb10b)
+		return;
 
 	if (end > svc_pa_max())
 		end = svc_pa_max();
@@ -34194,6 +34207,9 @@ static void svc_pb_discover(struct nv_vgpu_device *vgpu)
 	u64 gpa;
 	bool ce = false, need = false;
 	int i;
+
+	if (vgpu && vgpu->is_gb10b)
+		return;
 
 	spin_lock_irqsave(&svc.chan_lock, flags);
 	for (i = 0; i < SVC_MAX_CHANNELS; i++) {
@@ -72139,7 +72155,10 @@ static int svc_thread(void *arg)
 		}
 
 		if (pumped) {
-			msleep(1);
+			if (n_vgpus && vgpus[0]->is_gb10b)
+				cond_resched();
+			else
+				msleep(1);
 			continue;
 		}
 
@@ -72192,7 +72211,10 @@ static int svc_thread(void *arg)
 			svc_retry_poll(vgpu);
 		}
 
-		msleep(10);
+		if (n_vgpus && vgpus[0]->is_gb10b)
+			usleep_range(200, 500);
+		else
+			msleep(10);
 	}
 
 	/*

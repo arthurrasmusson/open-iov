@@ -3121,7 +3121,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 	if (defer_unmap || read_incomplete) {
 		if (read_incomplete || win_seen < vas->nwins)
 			WRITE_ONCE(vas->unmap_deferred, true);
-	} else {
+	} else if (win_seen < vas->nwins) {
 		struct gsp_verbatim_win *w;
 		u32 bkt, s;
 
@@ -3173,6 +3173,8 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 				vanished++;
 			}
 		}
+	} else {
+		WRITE_ONCE(vas->unmap_deferred, false);
 	}
 
 	/* ---- Phase 2: Commit new windows & invalidate host TLB ---- */
