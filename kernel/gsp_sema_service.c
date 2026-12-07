@@ -8332,6 +8332,30 @@ static int svc_pool_pa_resolve(struct nv_vgpu_device *vgpu, u32 h, u64 va,
 	u64 wpa = 0;
 	int wap = SVC_APERTURE_SYS;
 
+	/*
+	 * GB10B 0FB: the guest publishes its live 5-level Blackwell GMMU v3
+	 * page directory for every UVM/kernel VAS via COPY_SERVER_PDES /
+	 * DMA_SET_PAGE_DIRECTORY. Walking it directly avoids stale bootcache
+	 * entries from earlier CUDA runs whose freed sysmem pages may have
+	 * been reused by graphics clients.
+	 */
+	if (vgpu && vgpu->is_gb10b &&
+	    !svc_walk_vaspaces_sys(vgpu, page, &wpa, &wap) &&
+	    svc_ap_of(wap) == SVC_APERTURE_SYS) {
+		u64 exact = (wpa & ~(u64)(SEMA_PAGE_SIZE - 1)) |
+			    (va & (SEMA_PAGE_SIZE - 1));
+
+		if (!svc_pool_pa_identity(va, exact) &&
+		    !svc_read_ap(vgpu, exact, SVC_APERTURE_SYS, &probe,
+				 sizeof(probe))) {
+			if (src)
+				*src = "gb10b-vas";
+			*addr = exact;
+			*ap = SVC_APERTURE_SYS;
+			return 0;
+		}
+	}
+
 	if (!svc_ipin_lookup(va, &pa, &a) &&
 	    svc_ap_of(a) == SVC_APERTURE_SYS) {
 		/*
