@@ -9,7 +9,7 @@
 > When this page and the docs tree disagree, the docs tree wins. Front door:
 > [`../docs/README.md`](../docs/README.md).
 
-Status: 2026-10-30, tree `master @ b4930168`. Tags: `[reference]` continuously tested, bugs block releases; `[supported]` tested per release; `[experimental]` partial or bring-up; `[target]` designed for, bring-up in progress; `[design]` design direction, not the current build.
+Status: 2026-12-07, tree `master`. Tags: `[reference]` continuously tested, bugs block releases; `[supported]` tested per release; `[experimental]` partial or bring-up; `[target]` designed for, bring-up in progress; `[design]` design direction, not the current build.
 
 ## 1. Support ladder
 
@@ -27,12 +27,12 @@ Support means **tested and documented**, not "should probably work".
 
 | Platform | Status | Notes |
 |---|---|---|
-| x86_64 + NVIDIA Turing (TU104) | **Reference** | the development hardware (RTX 2080-class); the only Reference platform today |
+| x86_64 + NVIDIA Turing (TU104) | **Reference** | RTX 2080 SUPER Mobile / Max-Q (`570.144`, GDDR6 PMA VRAM, P0 boost, OpenGL/Vulkan/DXVK/CUDA/PyTorch/vLLM) |
+| aarch64 + NVIDIA Blackwell GB10 (DGX Spark) | **Supported** | `10de:2e12` (GB20B / SM 12.1, Linux `7.0.0-1019-nvidia` via `mdev_compat`, SEC2 COT v2, 5-level GMMU v3, 0FB unified memory, ARM SMMUv3, stock guest `580.196.07`: OpenGL 4.6 + Vulkan 1.4 + PyTorch CUDA + triple coexistence, clean hand-back) |
 | x86_64 + Ampere / Ada consumer | **Target** | profile work; expected to be configuration + measurement |
 | x86_64 + Hopper / datacenter | **Target** | requires MIG-aware policy for multi-tenancy |
 | aarch64 + Grace-Hopper (GH200) | **Target** | host-architecture work in the memory model |
-| aarch64 + Grace-Blackwell | **Target** | as above, newer firmware/driver family |
-| GB10 (DGX Spark, Surface-class RTX laptops) | **Target** | same architecture; firmware/ROM quirks to be measured |
+| aarch64 + Grace-Blackwell (GB200/GB300) | **Target** | builds directly on the verified GB10 aarch64/GMMU v3 port |
 | Other NVIDIA generations | **Experimental** | bring-up path in the canonical document §5 |
 
 The design direction is that **each new host platform should require
@@ -43,8 +43,8 @@ selection is compile-time today and the module is built for the TU104 profile.
 
 | Guest | Status |
 |---|---|
-| Linux x86_64 (stock `nvidia.ko`, CUDA) | **Experimental** — probe, `nvidia-smi`, the driver-API smoke and CUDA kernel execution on the physical engine pass (verified clients green on fresh boots); the staged-transfer class and per-guest isolation are in progress; graphics partially: the X server and GLX run, the engine executes GL method streams, rendered pixels are the frontier (see [`Graphics-Execution.md`](Graphics-Execution.md)); no continuous guest testing yet |
-| Linux aarch64 | **Target** |
+| Linux x86_64 (stock `nvidia.ko`, OpenGL/Vulkan/CUDA) | **Reference** — stock `570.144` passes 15/15 CUDA 12.8, PyTorch, vLLM CUDA Graphs, OpenGL 4.6 (`~244 fps` DOOM), Vulkan 1.4 + DXVK-Native Half-Life 2 (`93–114 fps`) on 1080p60 virtual display |
+| Linux aarch64 (stock `nvidia.ko`, OpenGL/Vulkan/CUDA) | **Supported** — stock `580.196.07` on DGX Spark GB10 KVM (`virtio-iommu-pci`) passes OpenGL 4.6 (`glmark2` 1,556 / 3,139 FPS peak), Vulkan 1.4 (`vkmark` 1,204 / 1,276 FPS peak), PyTorch CUDA + CUDA Graphs, and simultaneous triple coexistence with zero host faults |
 | Windows x86_64 (WDDM driver, CUDA, 3D) | **Target** — see [`DirectX.md`](DirectX.md) |
 | Other Unix (FreeBSD, ...) | Out of scope until demand |
 

@@ -10,7 +10,8 @@
 > dated snapshot) and [`RUNBOOK.md`](../docs/RUNBOOK.md); the docs tree wins on
 > disagreement.
 
-Status: 2026-12-05, tree `master` (coherent host PMA GDDR6 VRAM + P0 boost
+Status: 2026-12-07, tree `master` (x86_64 TU104 coherent host PMA GDDR6 VRAM +
+aarch64 Blackwell GB10 / DGX Spark 0FB unified memory + 5-level GMMU v3; P0 boost
 clocks + 28 GR0 / 32 CE verbatim lanes + 8 GiB fast-skip VAS mirror). Tags:
 `[live]` measured with working code; `[wip]` measurement framework partial;
 `[planned]` designed, not built.
@@ -107,6 +108,22 @@ with **zero MMU faults**:
 | **Half-Life 2 (DXVK-Native D3D9Ex → Vulkan 1.4.303)** | **93–114 FPS** (`1920x1080`) | Live City 17 gameplay, zero frame corruption |
 | **DOOM (GZDoom OpenGL 4.6)** | **~244 FPS** (`1920x1080`) | Fullscreen edge-to-edge on Xorg virtual display |
 | **DOOM (GZDoom Vulkan 1.4)** | **~89 FPS** (`1920x1080`) | Fullscreen edge-to-edge on Xorg virtual display |
+
+### 4.1 DGX Spark (NVIDIA GB10 / Blackwell SM 12.1, aarch64) reference measurements (2026-12-07)
+
+Collected on **NVIDIA DGX Spark** (`aarch64`, 20-core Grace, 121 GiB LPDDR5X,
+Linux `7.0.0-1019-nvidia`, ARM SMMUv3, **NVIDIA GB10 / GB20B** `10de:2e12`,
+48 SMs, 0FB coherent unified memory, host firmware `580.178.04/gsp_ga10x.bin`),
+Ubuntu 24.04 `aarch64` KVM/QEMU guest (`virtio-iommu-pci`, 8 vCPUs, 16 GiB RAM,
+stock unmodified **NVIDIA 580.196.07** driver, P0 `2418 MHz`, **zero host faults**):
+
+| Workload | Result (2026-12-07) | Notes |
+|---|---|---|
+| **OpenGL 4.6 (`glmark2 1280×720`, windowed)** | **Score 1,556** (`shading:phong` **3,139 FPS**, `build` **2,579 FPS**, `bump` **2,544 FPS**, `jellyfish` **587 FPS**, `refract` **371 FPS**, `terrain` **124 FPS**) | Headless NVIDIA Xorg `:1`, `verbatim_gl=2`, ELPG enabled |
+| **Vulkan 1.4 (`vkmark 1280×720`, immediate)** | **Score 1,204** (`effect2d` **1,276 FPS**, `shading` **1,258 FPS**, `texture` **1,236 FPS**, `cube` **1,135 FPS**, `vertex` **1,117 FPS**) | `VK_ICD_FILENAMES=nvidia_icd.json`, zero DeviceLost/faults |
+| **OpenGL 4.6 Geometry & Mesh Shaders** | **PASS** (`vs_cnt=3 gs_cnt=1 fs_cnt=4096`; `GL_NV_mesh_shader ms_cnt=1 fs_cnt=4096`) | Verified exact output pixels on physical GB10 |
+| **PyTorch 2.11.0+cu128 (CUDA + CUDA Graphs)** | FP32 4096² **1.93 TFLOPS** (`71.05 ms`), FP16 4096² **4.44 TFLOPS** (`30.95 ms`), BF16 4096² **2.99–4.41 TFLOPS**, CUDA Graph ×20 **`max_err=0.000000`** | Coexisting with active NVIDIA Xorg `:1`; guest cu128 vs native cu130 + 4K SMMU page splitting account for remaining headroom |
+| **Triple Coexistence (OpenGL + Vulkan + PyTorch)** | **PASS** (`glmark2 jellyfish` **385 FPS** + `vkcube` FIFO + PyTorch FP32/FP16/BF16/CUDA Graph simultaneously) | Recorded uncut `1920×1080@60` (`faults: seen=0`), clean 11 ms hand-back to host stock `nvidia` |
 
 These are single-host reference measurements, not a cross-GPU guarantee; formal
 multi-host bare-metal vs. vGPU A/B ratio suites and multi-tenant contention
