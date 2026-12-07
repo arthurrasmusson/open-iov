@@ -260,6 +260,7 @@ struct gsp_rm_emu {
 	u32		mem_objects_next;	/* eviction cursor when full */
 	u32		mem_object_logs;	/* bounded mem-object witness budget */
 	u32		mem_object_evictions;	/* bounded diagnostic counter */
+	u32		gb10b_carveout_queries;	/* FB_GET_CARVEOUT_REGION_INFO count */
 };
 
 /*

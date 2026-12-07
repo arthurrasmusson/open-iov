@@ -308,6 +308,8 @@ struct gsp_verbatim_win {
 	dma_addr_t pinned_dma[512];	/* GB10B SMMUv3 dev IOVA */
 	u64 pinned_pa[512];		/* 4K aligned SYS GPA/IOVA or FB off */
 	u8 pinned_ap[512];		/* 0=none, 1=SYS, 2=FB */
+	u64 pinned_pa_min;		/* inclusive min pinned_pa in window */
+	u64 pinned_pa_max;		/* exclusive max pinned_pa + PAGE_SIZE */
 };
 
 /* Per-VAS walk workspace (kvzalloc'd when hw_vas activates, under mirror_lock). */
@@ -1410,6 +1412,36 @@ bool gsp_phys_verbatim_page_owned(struct nv_vgpu_device *vgpu, u64 pa, u32 ap)
 bool gsp_phys_verbatim_gpa_owned(struct nv_vgpu_device *vgpu, u64 gpa)
 {
 	return gsp_phys_verbatim_page_owned(vgpu, gpa, GSP_VERBATIM_AP_SYS);
+}
+
+static bool verbatim_page_own_range_any(struct nv_vgpu_device *vgpu,
+					u64 iova, u64 end)
+{
+	unsigned long flags;
+	u64 p;
+	bool hit = false;
+
+	if (!vgpu || end <= iova)
+		return false;
+
+	spin_lock_irqsave(&verbatim_gpa_lock, flags);
+	for (p = iova & PAGE_MASK; p < end; p += PAGE_SIZE) {
+		struct gsp_verbatim_page_node *cur;
+		u32 bkt = verbatim_page_hash_key(vgpu, p, GSP_VERBATIM_AP_SYS);
+
+		hlist_for_each_entry(cur, &verbatim_page_ht[bkt], node) {
+			if (cur->vgpu == vgpu && cur->page_base == p &&
+			    cur->ap == GSP_VERBATIM_AP_SYS) {
+				hit = true;
+				goto out_unlock;
+			}
+		}
+		if (p + PAGE_SIZE < p)
+			break;
+	}
+out_unlock:
+	spin_unlock_irqrestore(&verbatim_gpa_lock, flags);
+	return hit;
 }
 
 void gsp_phys_verbatim_doorbell_note(struct nv_vgpu_device *vgpu, u32 token)
@@ -2613,6 +2645,19 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 						w->pinned_ap[s] = (gap == 0u) ?
 							(u8)GSP_VERBATIM_AP_FB :
 							(u8)GSP_VERBATIM_AP_SYS;
+						if (w->pinned_ap[s] == GSP_VERBATIM_AP_SYS) {
+							u64 pbase = g_pa & PAGE_MASK;
+
+							if (!w->pinned_pa_max) {
+								w->pinned_pa_min = pbase;
+								w->pinned_pa_max = pbase + PAGE_SIZE;
+							} else {
+								if (pbase < w->pinned_pa_min)
+									w->pinned_pa_min = pbase;
+								if (pbase + PAGE_SIZE > w->pinned_pa_max)
+									w->pinned_pa_max = pbase + PAGE_SIZE;
+							}
+						}
 						verbatim_page_own_add(vas->vgpu,
 							g_pa, w->pinned_ap[s]);
 						pinned_now++;
@@ -4686,7 +4731,13 @@ static bool verbatim_entry_plausible_for_vas(struct gsp_verbatim_lane *lane,
 	if (len_dw == 0) {
 		u32 op = e->e1 & 0xffu;
 
-		return op == 0u || op == 2u || op == 3u;
+		/*
+		 * Allow Turing/Hopper/Blackwell zero-length GPFIFO opcodes:
+		 * NOP(0), GP_CRC(2), PB_CRC(3), and on Blackwell (CA6F)
+		 * SET_PB_SEGMENT_EXTENDED_BASE(4) emitted by nvidia-push/Xorg.
+		 */
+		return op == 0u || op == 2u || op == 3u ||
+		       (lane->vgpu && lane->vgpu->is_gb10b && op == 4u);
 	}
 	if (len_dw > 0x40000u)
 		return false;
@@ -5856,13 +5907,16 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 		u32 hmask = lane->hw.gp_fifo_entries - 1u;
 
 		dma_rmb();
-		lane->host_get_cached = READ_ONCE(*(u32 *)((u8 *)lane->hw.c[GSP_PHYS_HW_C_USERD].va +
-							   GSP_VERBATIM_USERD_GPGET_OFF)) & hmask;
+		if (!vgpu->is_gb10b)
+			lane->host_get_cached = READ_ONCE(*(u32 *)((u8 *)lane->hw.c[GSP_PHYS_HW_C_USERD].va +
+								   GSP_VERBATIM_USERD_GPGET_OFF)) & hmask;
 
 		if ((s32)(sem_val - lane->inflight_seq) >= 0) {
 			u32 gget = lane->inflight_guest_end;
 			u64 now_ns = ktime_get_ns();
 
+			if (vgpu->is_gb10b)
+				lane->host_get_cached = lane->host_put & hmask;
 			lane->guest_get = gget;
 			verbatim_lane_set_inflight(lane, false);
 			WRITE_ONCE(lane->last_activity_ns, now_ns);
@@ -6169,8 +6223,15 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 	    (lane->burst_active || guest_put != lane->guest_get)) {
 		u32 entries = lane->guest_gpfifo_entries;
 		u32 hmask = lane->hw.gp_fifo_entries - 1u;
-		u32 hget = READ_ONCE(*(u32 *)((u8 *)lane->hw.c[GSP_PHYS_HW_C_USERD].va +
-					      GSP_VERBATIM_USERD_GPGET_OFF)) & hmask;
+		/*
+		 * Blackwell (CA6F) removed GPGet from USERD (0x00..0x8b is
+		 * reserved/zero); track host_get_cached from hardware tail
+		 * semaphore completions instead of reading USERD + 0x88.
+		 */
+		u32 hget = vgpu->is_gb10b ?
+			   (lane->host_get_cached & hmask) :
+			   (READ_ONCE(*(u32 *)((u8 *)lane->hw.c[GSP_PHYS_HW_C_USERD].va +
+					       GSP_VERBATIM_USERD_GPGET_OFF)) & hmask);
 		u32 hfree = (hget - lane->host_put - 1u) & hmask;
 		u32 ring_cap = min_t(u32, GSP_VERBATIM_BATCH_MAX,
 				     lane->hw.gp_fifo_entries - 2u);
@@ -6318,6 +6379,14 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 			goto post_unlock;
 		} else if (rem <= ring_cap && hfree >= rem + 1u) {
 			n = rem;
+			append_tail = true;
+		} else if (vgpu->is_gb10b && rem >= 1u && hfree >= 2u) {
+			/*
+			 * Blackwell has no hardware USERD.GPGet; always close
+			 * multi-chunk bursts with a tail semaphore so
+			 * host_get_cached advances cleanly across ring wraps.
+			 */
+			n = min_t(u32, rem, min_t(u32, ring_cap, hfree - 1u));
 			append_tail = true;
 		} else if (rem >= 2u && hfree >= 1u) {
 			n = min_t(u32, rem - 1u, min_t(u32, ring_cap, hfree));
@@ -6950,6 +7019,16 @@ void gsp_phys_verbatim_dma_unmap(struct nv_vgpu_device *vgpu, u64 iova,
 
 	end = (iova + length < iova) ? ~0ULL : (iova + length);
 
+	/*
+	 * Fast O(1) rejection for the 99% case where QEMU unmaps a guest DMA
+	 * range that verbatim never pinned (e.g. guest RM RPC buffers or pages
+	 * already unpinned on VAS teardown), avoiding verbatim_lock contention
+	 * and O(windows * 512) scans on every 4K/64K dma_unmap.
+	 */
+	if (end - iova <= (2ULL << 20) &&
+	    !verbatim_page_own_range_any(vgpu, iova, end))
+		return;
+
 	mutex_lock(&verbatim_lock);
 	list_for_each_entry(vas, &verbatim_vas_list, list) {
 		struct gsp_verbatim_unpin_vec unpins = {};
@@ -6963,6 +7042,10 @@ void gsp_phys_verbatim_dma_unmap(struct nv_vgpu_device *vgpu, u64 iova,
 		mutex_lock(&vas->mirror_lock);
 		hash_for_each(vas->win_ht, bkt, w, node) {
 			bool win_dirty = false;
+
+			if (!w->pinned_pa_max || end <= w->pinned_pa_min ||
+			    iova >= w->pinned_pa_max)
+				continue;
 
 			for (s = 0; s < 512u; s++) {
 				if (!w->pinned[s])

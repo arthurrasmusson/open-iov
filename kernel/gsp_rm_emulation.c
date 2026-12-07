@@ -6035,6 +6035,7 @@ static bool gsp_rm_gb10b_ctrl_should_forward(u32 cmd)
 	case 0x00801809u: /* DMA_FLUSH */
 	case 0x0080180cu: /* DMA_INVALIDATE_TLB */
 	case 0x00802009u: /* DEVICE_SCHED */
+	case 0x20801360u: /* FB_GET_CARVEOUT_REGION_INFO (host-only carveout) */
 	case 0x2080a613u: /* PERF telemetry poll (times out 4s on 0FB GB10B) */
 		return false;
 	default:
@@ -6226,6 +6227,22 @@ static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
 					     "vgsp-gb10b-rm: DMA_SET_PAGE_DIRECTORY pdb=0x%llx entries=%u flags=0x%x hVas=0x%x",
 					     phys, nent, fl, hvas);
 			}
+		} else if (req.cmd == 0x20801360u) {
+			/*
+			 * Never leak the host's physical display FRM/UEFI
+			 * carveout into the guest VM (its addresses are absent
+			 * from the guest IOMMU and fail vfio_pin_pages). On the
+			 * first (StatePreInit) query return NV_ERR_NOT_SUPPORTED
+			 * so the guest clears ALLOC_ISO_SYS_MEM_FROM_CARVEOUT
+			 * and allocates all Xorg/GLX/Vulkan surfaces in normal
+			 * guest sysmem; return NV_OK with 0 regions on later
+			 * (StateInit) console queries so driver init succeeds.
+			 */
+			if (rm->gb10b_carveout_queries++ == 0) {
+				out_status = 0x56u; /* NV_ERR_NOT_SUPPORTED */
+				memcpy(reply + 12, &out_status, 4);
+			}
+			memset(reply + hdr_sz, 0, out_params_size);
 		} else if ((req.cmd == 0xc36f0108u || req.cmd == 0xc36f0301u) &&
 			   out_params_size >= 4) {
 			/* Guest work-submit token for emulated Blackwell channels. */
@@ -7603,7 +7620,17 @@ static void gsp_rm_handle_free(struct gsp_emu_context *ctx, const u8 *elem,
 	 * the software pump can never sweep or rebuild a dying verbatim channel.
 	 */
 	gsp_sema_service_channel_del_client(ctx->vgpu, hRoot, hObjOld);
-	if (hObjOld != hRoot)
+	/*
+	 * On GB10B (580 0FB), kernel CeUtils scrubber (hClient=0xc1e00008,
+	 * hVas=0xc) and RC watchdog (hVas=0xcaf00000) free their temporary
+	 * SHARED_MANAGEMENT handle right after COPY_SERVER_PDES while their
+	 * channels continue using the underlying kernel PDB; keep those
+	 * kernel PDBs in svc.vas[] until UNSET_PAGE_DIRECTORY / guest reset
+	 * so svc_scrub_pass() resolves hsem_va/fin_va cleanly.
+	 */
+	if (hObjOld != hRoot &&
+	    !(ctx->vgpu && ctx->vgpu->is_gb10b &&
+	      (hObjOld == 0xcu || hObjOld == 0xcaf00000u)))
 		gsp_sema_service_vaspace_del(hObjOld);
 	gsp_phys_verbatim_on_free(ctx->vgpu, hRoot, hObjOld);
 	gsp_rm_tsg_vas_retire(ctx->vgpu, hRoot, hObjOld);
@@ -8369,6 +8396,7 @@ static void gsp_rm_emu_start_with_gpa(struct gsp_emu_context *ctx,
 
 	rm->parsed = true;
 	rm->active = true;
+	rm->gb10b_carveout_queries = 0;
 
 	/* Emit GSP_INIT_DONE (function 0x1001, sequence 0, init_done_v17_00) */
 	ret = gsp_rm_send(ctx, GSPRM_RPC_EVENT_GSP_INIT_DONE, 0, 0,
