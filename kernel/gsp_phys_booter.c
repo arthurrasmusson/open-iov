@@ -8604,8 +8604,11 @@ static int gsp_phys_preinit_rpcs(void __iomem *bar0, struct pci_dev *pdev)
 			return -ENOMEM;
 		}
 		memcpy(info_buf, info, sizeof(*info));
-		if (pdev->device == 0x2e12 && info_sz >= 936u)
-			((u8 *)info_buf)[930] = 1;
+		if (pdev->device == 0x2e12 && info_sz >= 936u) {
+			((u8 *)info_buf)[126] = 1; /* b64bBar0Supported */
+			((u8 *)info_buf)[908] = 1; /* bPreserveVideoMemoryAllocations */
+			((u8 *)info_buf)[931] = 1; /* bWindowChannelAlwaysMapped (stock 580 GB10B) */
+		}
 		ret = gsp_phys_queue_tx_submit(bar0,
 					       GSP_PHYS_RPC_FUNC_GSP_SET_SYSTEM_INFO,
 					       info_buf, info_sz);
@@ -9561,9 +9564,18 @@ void gsp_phys_backend_static_invalidate(void)
  * must not hold it. Non-fatal: a failed probe leaves the cache as it was and
  * the caller keeps the emulation path.
  */
+static int gsp_phys_gb10b_golden_init(void);
+static int gsp_phys_rmcall_stage1(void __iomem *bar0);
+static int gsp_phys_rmcall_control(void __iomem *bar0, u32 h_object, u32 cmd,
+				   const void *params, u32 params_len,
+				   u32 reply_min, void *out, u32 out_len,
+				   u32 *out_rpc_result, u32 *out_status,
+				   const char *what);
+
 int gsp_phys_backend_static_probe(void)
 {
 	void __iomem *bar0;
+	int ret;
 
 	if (gsp_phys_backend_state() != GSP_PHYS_BACKEND_READY)
 		return -EAGAIN;
@@ -9572,7 +9584,36 @@ int gsp_phys_backend_static_probe(void)
 	if (!bar0)
 		return -ENODEV;
 
-	return gsp_phys_rm_probe(bar0);
+	ret = gsp_phys_rm_probe(bar0);
+	if (!ret && boot_stage.is_gb10b) {
+		/*
+		 * Build the GB10B golden GR0 context image immediately after
+		 * GSP_INIT_DONE, before GR-ELPG idle power-gating (~10-15 s)
+		 * can power-gate PGRAPH without a golden image and corrupt
+		 * PGRAPH/TPCCS/FE state for subsequent 3D channels.
+		 */
+		mutex_lock(&gsp_phys_rm_lock);
+		if (!boot_stage.rmcall_client) {
+			int sret = gsp_phys_rmcall_stage1(bar0);
+			if (!sret) {
+				void *kgr_buf = kvzalloc(1664u, GFP_KERNEL);
+				if (kgr_buf) {
+					u32 krpc = 0, kst = 0;
+					gsp_phys_rmcall_control(bar0,
+						boot_stage.rmcall_subdevice,
+						0x20800a32u, kgr_buf, 1664u,
+						1664u + 24u, kgr_buf, 1664u,
+						&krpc, &kst,
+						"GB10B boot KGR_GET_CONTEXT_BUFFERS_INFO");
+					kvfree(kgr_buf);
+				}
+			}
+		}
+		mutex_unlock(&gsp_phys_rm_lock);
+		if (boot_stage.rmcall_client)
+			gsp_phys_gb10b_golden_init();
+	}
+	return ret;
 }
 
 int gsp_phys_backend_static_get(struct gsp_phys_backend_static_config *out)
@@ -60394,19 +60435,18 @@ static int gsp_phys_hw_register_pt_locked(void __iomem *bar0,
 static int gsp_phys_hw_pages_alloc(struct gsp_phys_hw_pt *pt, u32 pages);
 static void gsp_phys_hw_pages_free(struct gsp_phys_hw_pt *pt, u32 pages);
 
-static u64 gsp_phys_gb10b_priv_pte(u64 pa)
+static u64 gsp_phys_gb10b_priv_pte_low(u64 pa, u32 low12)
 {
 	/*
-	 * Blackwell GMMU v3 privileged VOLATILE (L2-bypass) leaf PTE (gh100/dev_mmu.h):
-	 *   bit 0     VALID = 1
-	 *   bits 2:1  APERTURE = 2 (SYSTEM_COHERENT_MEMORY)
-	 *   bits 7:3  PCF = 3 (PRIVILEGE_RW_ATOMIC_UNCACHED_ACE -> volatile/sysmem!)
+	 * Blackwell GMMU v3 privileged SYSMEM_COH leaf PTE with caller-chosen
+	 * PCF/KIND low12 (stock 580 GB10B: MAIN=0x09d, PATCH=0x08d, other GR0
+	 * context buffers=0x095).
 	 */
-	return (pa & 0x000ffffffffff000ULL) | 0x1dULL;
+	return (pa & 0x000ffffffffff000ULL) | (u64)(low12 & 0xfffu);
 }
 
 static void gsp_phys_gb10b_golden_map_pt(struct gsp_phys_hw_pt *ctx_pt,
-					 u64 va, u64 dma, u32 bytes)
+					 u64 va, u64 dma, u32 bytes, u32 low12)
 {
 	u32 pages = DIV_ROUND_UP(bytes, GSP_PHYS_PAGE_SIZE);
 	u32 i;
@@ -60418,15 +60458,16 @@ static void gsp_phys_gb10b_golden_map_pt(struct gsp_phys_hw_pt *ctx_pt,
 
 		if (win >= 16u || !ctx_pt[win].va)
 			break;
-		put_unaligned_le64(gsp_phys_gb10b_priv_pte(dma +
-					(u64)i * GSP_PHYS_PAGE_SIZE),
+		put_unaligned_le64(gsp_phys_gb10b_priv_pte_low(dma +
+					(u64)i * GSP_PHYS_PAGE_SIZE, low12),
 				   (u8 *)ctx_pt[win].va + (size_t)slot * 8);
 	}
 }
 
 static void gsp_phys_gb10b_golden_map_chunk(struct gsp_phys_hw_pt *ctx_pt,
 					    u64 va,
-					    const struct gsp_phys_boot_chunk *c)
+					    const struct gsp_phys_boot_chunk *c,
+					    u32 low12)
 {
 	u32 i;
 
@@ -60437,8 +60478,8 @@ static void gsp_phys_gb10b_golden_map_chunk(struct gsp_phys_hw_pt *ctx_pt,
 
 		if (win >= 16u || !ctx_pt[win].va)
 			break;
-		put_unaligned_le64(gsp_phys_gb10b_priv_pte(
-					(u64)gsp_phys_chunk_page_dma(c, i)),
+		put_unaligned_le64(gsp_phys_gb10b_priv_pte_low(
+					(u64)gsp_phys_chunk_page_dma(c, i), low12),
 				   (u8 *)ctx_pt[win].va + (size_t)slot * 8);
 	}
 }
@@ -60527,17 +60568,17 @@ static int gsp_phys_gb10b_golden_init(void)
 		put_unaligned_le64(gsp_phys_rmcall_pde((u64)ctx_pt[i].dma),
 				   (u8 *)pd[5].va + (size_t)i * 16u + 8u);
 
-	/* Map golden ctx buffers into [0x120010000..0x121ffffff]. */
-	gsp_phys_gb10b_golden_map_chunk(ctx_pt, 0x120010000ULL, &gb10b_gctx.fecs);
+	/* Map golden ctx buffers into [0x120010000..0x121ffffff] matching stock 580.196.07 PCFs. */
+	gsp_phys_gb10b_golden_map_chunk(ctx_pt, 0x120010000ULL, &gb10b_gctx.fecs, 0x095u);
 	gsp_phys_gb10b_golden_map_pt(ctx_pt, 0x120020000ULL, (u64)gmain.dma,
-				     GSP_PHYS_GB10B_MAIN_SIZE);
+				     GSP_PHYS_GB10B_MAIN_SIZE, 0x09du);
 	gsp_phys_gb10b_golden_map_pt(ctx_pt, 0x120178000ULL, (u64)gpatch.dma,
-				     GSP_PHYS_GB10B_PATCH_SIZE);
-	gsp_phys_gb10b_golden_map_chunk(ctx_pt, 0x12017c000ULL, &gb10b_gctx.bundle);
-	gsp_phys_gb10b_golden_map_chunk(ctx_pt, 0x120180000ULL, &gb10b_gctx.unr);
-	gsp_phys_gb10b_golden_map_chunk(ctx_pt, 0x120200000ULL, &gb10b_gctx.pagepool);
-	gsp_phys_gb10b_golden_map_chunk(ctx_pt, 0x120220000ULL, &gb10b_gctx.rtv);
-	gsp_phys_gb10b_golden_map_chunk(ctx_pt, 0x121000000ULL, &gb10b_gctx.attr);
+				     GSP_PHYS_GB10B_PATCH_SIZE, 0x08du);
+	gsp_phys_gb10b_golden_map_chunk(ctx_pt, 0x12017c000ULL, &gb10b_gctx.bundle, 0x095u);
+	gsp_phys_gb10b_golden_map_chunk(ctx_pt, 0x120180000ULL, &gb10b_gctx.unr, 0x095u);
+	gsp_phys_gb10b_golden_map_chunk(ctx_pt, 0x120200000ULL, &gb10b_gctx.pagepool, 0x095u);
+	gsp_phys_gb10b_golden_map_chunk(ctx_pt, 0x120220000ULL, &gb10b_gctx.rtv, 0x095u);
+	gsp_phys_gb10b_golden_map_chunk(ctx_pt, 0x121000000ULL, &gb10b_gctx.attr, 0x095u);
 	dma_wmb();
 
 	/* 0. Mirror global split-GVAS reserved PDEs to GSP-RM server (0x20800a9f on internal subdevice). */
@@ -65122,7 +65163,7 @@ gsp_phys_hw_sys_mem_desc(const struct gsp_phys_hw_pt *pt, u64 size)
 }
 
 static void gsp_phys_hw_gb10b_map_page(struct gsp_phys_hw_lane *hw,
-				       u64 va, u64 dma)
+				       u64 va, u64 dma, u32 low12)
 {
 	u32 rel_win = (u32)((va >> 21) - (hw->va_base >> 21));
 	u32 slot = (u32)((va >> 12) & 0x1ffu);
@@ -65137,28 +65178,32 @@ static void gsp_phys_hw_gb10b_map_page(struct gsp_phys_hw_lane *hw,
 	}
 	if (!pt_va)
 		return;
-	put_unaligned_le64(gsp_phys_gb10b_priv_pte(dma), pt_va + (size_t)slot * 8);
+	put_unaligned_le64(gsp_phys_gb10b_priv_pte_low(dma, low12),
+			   pt_va + (size_t)slot * 8);
 }
 
 static void gsp_phys_hw_gb10b_map_contig(struct gsp_phys_hw_lane *hw,
-					 u64 va, u64 dma, u32 bytes)
+					 u64 va, u64 dma, u32 bytes, u32 low12)
 {
 	u32 pages = DIV_ROUND_UP(bytes, GSP_PHYS_PAGE_SIZE);
 	u32 i;
 
 	for (i = 0; i < pages; i++)
 		gsp_phys_hw_gb10b_map_page(hw, va + (u64)i * GSP_PHYS_PAGE_SIZE,
-					   dma + (u64)i * GSP_PHYS_PAGE_SIZE);
+					   dma + (u64)i * GSP_PHYS_PAGE_SIZE,
+					   low12);
 }
 
 static void gsp_phys_hw_gb10b_map_chunk(struct gsp_phys_hw_lane *hw, u64 va,
-					const struct gsp_phys_boot_chunk *c)
+					const struct gsp_phys_boot_chunk *c,
+					u32 low12)
 {
 	u32 i;
 
 	for (i = 0; i < c->pages; i++)
 		gsp_phys_hw_gb10b_map_page(hw, va + (u64)i * GSP_PHYS_PAGE_SIZE,
-					   (u64)gsp_phys_chunk_page_dma(c, i));
+					   (u64)gsp_phys_chunk_page_dma(c, i),
+					   low12);
 }
 
 static void gsp_phys_hw_lane_ctx_map(struct gsp_phys_hw_lane *hw,
@@ -65205,25 +65250,25 @@ static void gsp_phys_hw_lane_fill_ptes(struct gsp_phys_hw_lane *hw)
 
 	if (boot_stage.is_gb10b && hw->ctxpt_pages) {
 		gsp_phys_hw_gb10b_map_chunk(hw, hw->va_base + GSP_PHYS_GB10B_OFF_UNR,
-					    &gb10b_gctx.unr);
+					    &gb10b_gctx.unr, 0x095u);
 		gsp_phys_hw_gb10b_map_chunk(hw, hw->va_base + GSP_PHYS_GB10B_OFF_PRIV,
-					    &gb10b_gctx.priv);
+					    &gb10b_gctx.priv, 0x095u);
 		gsp_phys_hw_gb10b_map_chunk(hw, hw->va_base + GSP_PHYS_GB10B_OFF_FECS,
-					    &gb10b_gctx.fecs);
+					    &gb10b_gctx.fecs, 0x095u);
 		gsp_phys_hw_gb10b_map_contig(hw, hw->va_base + GSP_PHYS_GB10B_OFF_PM,
-					     hw->pm_pa, hw->pm_size);
+					     hw->pm_pa, hw->pm_size, 0x095u);
 		gsp_phys_hw_gb10b_map_contig(hw, hw->va_base + GSP_PHYS_GB10B_OFF_PATCH,
-					     hw->patch_pa, hw->patch_size);
+					     hw->patch_pa, hw->patch_size, 0x08du);
 		gsp_phys_hw_gb10b_map_chunk(hw, hw->va_base + GSP_PHYS_GB10B_OFF_BUNDLE,
-					    &gb10b_gctx.bundle);
+					    &gb10b_gctx.bundle, 0x095u);
 		gsp_phys_hw_gb10b_map_chunk(hw, hw->va_base + GSP_PHYS_GB10B_OFF_PAGEPOOL,
-					    &gb10b_gctx.pagepool);
+					    &gb10b_gctx.pagepool, 0x095u);
 		gsp_phys_hw_gb10b_map_chunk(hw, hw->va_base + GSP_PHYS_GB10B_OFF_RTV,
-					    &gb10b_gctx.rtv);
+					    &gb10b_gctx.rtv, 0x095u);
 		gsp_phys_hw_gb10b_map_contig(hw, hw->va_base + GSP_PHYS_GB10B_OFF_MAIN,
-					     hw->main_pa, hw->main_size);
+					     hw->main_pa, hw->main_size, 0x09du);
 		gsp_phys_hw_gb10b_map_chunk(hw, hw->va_base + GSP_PHYS_GB10B_OFF_ATTR,
-					    &gb10b_gctx.attr);
+					    &gb10b_gctx.attr, 0x095u);
 	} else if (hw->ctxpt_pages) {
 		gsp_phys_hw_lane_ctx_map(hw, gsp_phys_hw_lane_ctx_va(hw, GSP_PHYS_RMCALL_VA_GR_CTX),
 					 hw->main_pa, hw->main_size);
@@ -65313,7 +65358,11 @@ static void gsp_phys_hw_lane_free_chunks(struct gsp_phys_hw_lane *hw)
 
 	for (i = 0; i < GSP_PHYS_HW_LANE_C_COUNT; i++) {
 		u32 pages = (i == GSP_PHYS_HW_C_RING && hw->ring_pages) ?
-			    hw->ring_pages : 1u;
+			    hw->ring_pages :
+			    (i == GSP_PHYS_HW_C_MTHDBUF && !hw->is_ce &&
+			     boot_stage.is_gb10b) ?
+			    DIV_ROUND_UP(GSP_PHYS_GB10B_FAULT_SIZE,
+					 GSP_PHYS_PAGE_SIZE) : 1u;
 
 		gsp_phys_hw_pages_free(&hw->c[i], pages);
 	}
@@ -65519,6 +65568,10 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 				out->gp_fifo_entries = 512u;
 				ret = gsp_phys_hw_pages_alloc(&out->c[i], 1u);
 			}
+		} else if (i == GSP_PHYS_HW_C_MTHDBUF && boot_stage.is_gb10b) {
+			ret = gsp_phys_hw_pages_alloc(&out->c[i],
+				DIV_ROUND_UP(GSP_PHYS_GB10B_FAULT_SIZE,
+					     GSP_PHYS_PAGE_SIZE));
 		} else {
 			ret = gsp_phys_hw_pt_alloc(&out->c[i]);
 		}
@@ -65578,6 +65631,7 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 
 		if (i == GSP_PHYS_HW_C_CTLPT ||
 		    i == GSP_PHYS_HW_C_RING ||
+		    (i == GSP_PHYS_HW_C_MTHDBUF && boot_stage.is_gb10b) ||
 		    (i == GSP_PHYS_HW_C_NOTIF && !notif_sys))
 			continue;
 		scnprintf(what, sizeof(what), "verbatim slot%u %s",
@@ -65650,7 +65704,7 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 		memset(&cs, 0, sizeof(cs));
 		cs.h_va_space = cpu_to_le32(cfg->h_vas);
 		cs.flags = cpu_to_le32(0);
-		cs.subctx_id = cpu_to_le32(0xffffffffu);
+		cs.subctx_id = cpu_to_le32(boot_stage.is_gb10b ? 0u : 0xffffffffu);
 		rpc = 0;
 		status = 0;
 		ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
@@ -65753,7 +65807,8 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	ch.flags = cpu_to_le32(ch_flags);
 	ch.h_context_share = cpu_to_le32(out->h_ctxshare);
 	ch.h_va_space = cpu_to_le32(0);
-	ch.engine_type = cpu_to_le32(0); /* TSG carries GR0 */
+	ch.engine_type = cpu_to_le32(boot_stage.is_gb10b ?
+				     GSP_PHYS_RMCALL_ENGINE_GR0 : 0u);
 	ch.internal_flags = cpu_to_le32(int_flags);
 	ch.instance_mem = gsp_phys_hw_sys_mem_desc(&out->c[GSP_PHYS_HW_C_INST],
 						   GSP_PHYS_PAGE_SIZE);
@@ -65769,7 +65824,9 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	ch.h_userd_memory[0] = cpu_to_le32(boot_stage.is_gb10b ? 0u :
 					   out->h_mem[GSP_PHYS_HW_C_USERD]);
 	ch.mthdbuf_mem = gsp_phys_hw_sys_mem_desc(&out->c[GSP_PHYS_HW_C_MTHDBUF],
-						  GSP_PHYS_PAGE_SIZE);
+						  boot_stage.is_gb10b ?
+							GSP_PHYS_GB10B_FAULT_SIZE :
+							GSP_PHYS_PAGE_SIZE);
 	ch.error_notifier_mem.base = cpu_to_le64(out->notif_pa);
 	ch.error_notifier_mem.size = cpu_to_le64(GSP_PHYS_RMCALL_NOTIFIER_SIZE);
 	ch.error_notifier_mem.address_space = cpu_to_le32(aspace);
@@ -65797,10 +65854,9 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 		if (boot_stage.is_gb10b) {
 			/*
 			 * Match stock 580.196.07 GB10B user GR0 channel:
-			 * single 10-entry PROMOTE_CTX with PA+VA+init=1 for
-			 * per-channel MAIN/PM/PATCH and VA-only for global
-			 * BUNDLE_CB/PAGEPOOL/ATTRIBUTE_CB(16MiB-aligned)/
-			 * RTV_CB_GLOBAL/FECS/PRIV/UNR, before ALLOC(0xce97).
+			 * exact 8-entry PROMOTE_CTX (MAIN/PATCH PA+VA+init=1;
+			 * BUNDLE/PAGEPOOL/ATTR(16MiB-aligned)/RTV/FECS/PRIV VA-only)
+			 * before ALLOC(0xce97).
 			 */
 			memset(p, 0, sizeof(*p));
 			gsp_phys_rmcall_promote_entry_fill(p, 0,
@@ -65808,35 +65864,28 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 				out->main_pa, out->va_base + GSP_PHYS_GB10B_OFF_MAIN,
 				out->main_size, ctx_attr, 1, 0);
 			gsp_phys_rmcall_promote_entry_fill(p, 1,
-				GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PM,
-				out->pm_pa, out->va_base + GSP_PHYS_GB10B_OFF_PM,
-				out->pm_size, ctx_attr, 1, 0);
-			gsp_phys_rmcall_promote_entry_fill(p, 2,
 				GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PATCH,
 				out->patch_pa, out->va_base + GSP_PHYS_GB10B_OFF_PATCH,
 				out->patch_size, ctx_attr, 1, 0);
-			gsp_phys_rmcall_promote_entry_fill(p, 3,
+			gsp_phys_rmcall_promote_entry_fill(p, 2,
 				GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_BUNDLE_CB,
 				0, out->va_base + GSP_PHYS_GB10B_OFF_BUNDLE, 0, 0, 0, 0);
-			gsp_phys_rmcall_promote_entry_fill(p, 4,
+			gsp_phys_rmcall_promote_entry_fill(p, 3,
 				GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PAGEPOOL,
 				0, out->va_base + GSP_PHYS_GB10B_OFF_PAGEPOOL, 0, 0, 0, 0);
-			gsp_phys_rmcall_promote_entry_fill(p, 5,
+			gsp_phys_rmcall_promote_entry_fill(p, 4,
 				GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_ATTRIBUTE_CB,
 				0, out->va_base + GSP_PHYS_GB10B_OFF_ATTR, 0, 0, 0, 0);
-			gsp_phys_rmcall_promote_entry_fill(p, 6,
+			gsp_phys_rmcall_promote_entry_fill(p, 5,
 				GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_RTV_CB_GLOBAL,
 				0, out->va_base + GSP_PHYS_GB10B_OFF_RTV, 0, 0, 0, 0);
-			gsp_phys_rmcall_promote_entry_fill(p, 7,
+			gsp_phys_rmcall_promote_entry_fill(p, 6,
 				GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_FECS_EVENT,
 				0, out->va_base + GSP_PHYS_GB10B_OFF_FECS, 0, 0, 0, 0);
-			gsp_phys_rmcall_promote_entry_fill(p, 8,
+			gsp_phys_rmcall_promote_entry_fill(p, 7,
 				GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_PRIV_MAP,
 				0, out->va_base + GSP_PHYS_GB10B_OFF_PRIV, 0, 0, 0, 0);
-			gsp_phys_rmcall_promote_entry_fill(p, 9,
-				GSP_PHYS_RMCALL_GR_CTX_BUFFER_ID_UNR_PRIV_MAP,
-				0, out->va_base + GSP_PHYS_GB10B_OFF_UNR, 0, 0, 0, 0);
-			ret = gsp_phys_hw_lane_promote_locked(bar0, out, p, 10u,
+			ret = gsp_phys_hw_lane_promote_locked(bar0, out, p, 8u,
 					"verbatim GB10B PROMOTE_CTX");
 			if (ret)
 				goto err_rm;
@@ -65917,26 +65966,14 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	if ((cfg->child_mask & GSP_PHYS_HW_CHILD_GR3D) && boot_stage.is_gb10b) {
 		rpc = 0;
 		status = 0;
-		ret = gsp_phys_rmcall_alloc_gr_object_class(bar0,
-				gsp_phys_rmcall_class_gr_3d(), hb + 0x14u,
-				out->h_channel, "verbatim BLACKWELL_B",
+		ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
+				out->h_channel, hb + 0x14u,
+				gsp_phys_rmcall_class_gr_3d(), NULL, 0,
+				false, NULL, "verbatim BLACKWELL_B", true,
 				&rpc, &status);
 		if (ret)
 			goto err_rm;
 		out->h_obj_3d = hb + 0x14u;
-		if (cfg->lane_slot == 0 && out->gb10b_patch.va) {
-			const u32 *pw = out->gb10b_patch.va;
-			u32 k, nz = 0;
-			for (k = 0; k < 256u; k += 2u) {
-				if (pw[k] || pw[k + 1u]) {
-					if (nz < 32u)
-						pr_info("vgsp-gb10b: patch[%02u] reg=0x%08x val=0x%08x\n",
-							k / 2u, pw[k], pw[k + 1u]);
-					nz++;
-				}
-			}
-			pr_info("vgsp-gb10b: slot0 post-0xce97 patch pairs=%u\n", nz);
-		}
 	}
 	if (cfg->child_mask & GSP_PHYS_HW_CHILD_COMPUTE) {
 		rpc = 0;
