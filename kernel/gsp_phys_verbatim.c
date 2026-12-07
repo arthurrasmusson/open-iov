@@ -242,7 +242,7 @@ MODULE_PARM_DESC(gsp_phys_verb_mirror_debounce_ms,
 #define GSP_VERBATIM_USERD_DIAG_TRIES	20u	/* ~500 ms bounded miss diag */
 #define GSP_VERBATIM_FRONTIER_GRACE_MS	200u	/* mode=2 ring-frontier grace */
 #define GSP_VERBATIM_FRONTIER_MAX	256u	/* max entries/frontier probe */
-#define GSP_VERBATIM_GPA_HASH_BITS	10	/* 1024 buckets */
+#define GSP_VERBATIM_GPA_HASH_BITS	16	/* 65536 buckets (O(1) at 128 GiB) */
 
 #define GSP_VERBATIM_HOST_VA_LIMIT	0x800000000000ULL /* 128 TiB */
 #define GSP_VERBATIM_RSVD_VA_LO		0x100000000ULL    /* 4 GiB */
@@ -1133,6 +1133,11 @@ static inline u32 verbatim_page_hash_key(struct nv_vgpu_device *vgpu,
 	return hash_64(k, GSP_VERBATIM_GPA_HASH_BITS);
 }
 
+static inline u64 verbatim_page_own_mask(const struct nv_vgpu_device *vgpu)
+{
+	return (vgpu && vgpu->is_gb10b) ? ~((2ULL << 20) - 1) : ~0xfffULL;
+}
+
 static void verbatim_page_own_add(struct nv_vgpu_device *vgpu,
 				  u64 page_base, u32 ap)
 {
@@ -1142,10 +1147,22 @@ static void verbatim_page_own_add(struct nv_vgpu_device *vgpu,
 
 	if (!vgpu || !ap)
 		return;
-	page_base &= ~0xfffULL;
-	cand = kzalloc(sizeof(*cand), GFP_KERNEL);
+	page_base &= verbatim_page_own_mask(vgpu);
 	bkt = verbatim_page_hash_key(vgpu, page_base, ap);
 
+	/* Fast path: increment existing bucket entry without kzalloc/kfree. */
+	spin_lock_irqsave(&verbatim_gpa_lock, flags);
+	hlist_for_each_entry(cur, &verbatim_page_ht[bkt], node) {
+		if (cur->vgpu == vgpu && cur->page_base == page_base &&
+		    cur->ap == ap) {
+			cur->refcnt++;
+			spin_unlock_irqrestore(&verbatim_gpa_lock, flags);
+			return;
+		}
+	}
+	spin_unlock_irqrestore(&verbatim_gpa_lock, flags);
+
+	cand = kzalloc(sizeof(*cand), GFP_KERNEL);
 	spin_lock_irqsave(&verbatim_gpa_lock, flags);
 	hlist_for_each_entry(cur, &verbatim_page_ht[bkt], node) {
 		if (cur->vgpu == vgpu && cur->page_base == page_base &&
@@ -1175,7 +1192,7 @@ static void verbatim_page_own_del(struct nv_vgpu_device *vgpu,
 
 	if (!vgpu || !ap)
 		return;
-	page_base &= ~0xfffULL;
+	page_base &= verbatim_page_own_mask(vgpu);
 	bkt = verbatim_page_hash_key(vgpu, page_base, ap);
 
 	spin_lock_irqsave(&verbatim_gpa_lock, flags);
@@ -1424,7 +1441,7 @@ bool gsp_phys_verbatim_page_owned(struct nv_vgpu_device *vgpu, u64 pa, u32 ap)
 	    (ap != GSP_VERBATIM_AP_SYS && ap != GSP_VERBATIM_AP_FB))
 		return false;
 
-	page_base = pa & ~0xfffULL;
+	page_base = pa & verbatim_page_own_mask(vgpu);
 	bkt = verbatim_page_hash_key(vgpu, page_base, ap);
 
 	spin_lock_irqsave(&verbatim_gpa_lock, flags);
@@ -1448,6 +1465,8 @@ static bool verbatim_page_own_range_any(struct nv_vgpu_device *vgpu,
 					u64 iova, u64 end)
 {
 	unsigned long flags;
+	u64 mask = verbatim_page_own_mask(vgpu);
+	u64 step = (vgpu && vgpu->is_gb10b) ? (2ULL << 20) : PAGE_SIZE;
 	u64 p;
 	bool hit = false;
 
@@ -1455,7 +1474,7 @@ static bool verbatim_page_own_range_any(struct nv_vgpu_device *vgpu,
 		return false;
 
 	spin_lock_irqsave(&verbatim_gpa_lock, flags);
-	for (p = iova & PAGE_MASK; p < end; p += PAGE_SIZE) {
+	for (p = iova & mask; p < end; p += step) {
 		struct gsp_verbatim_page_node *cur;
 		u32 bkt = verbatim_page_hash_key(vgpu, p, GSP_VERBATIM_AP_SYS);
 
@@ -1466,7 +1485,7 @@ static bool verbatim_page_own_range_any(struct nv_vgpu_device *vgpu,
 				goto out_unlock;
 			}
 		}
-		if (p + PAGE_SIZE < p)
+		if (p + step < p)
 			break;
 	}
 out_unlock:
