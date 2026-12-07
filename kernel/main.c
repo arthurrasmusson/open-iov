@@ -460,6 +460,7 @@ static void nv_vgpu_create_static_types(void)
         { .name = "nvidia-vgpu-gb10-4g", .description = "NVIDIA GB10 Blackwell vGPU (4 GiB)", .vdev_id = 0x10de2e12, .pdev_id = 0x10de2e12, .max_instances = 4, .vram_mb = 4096 },
         { .name = "nvidia-vgpu-gb10-8g", .description = "NVIDIA GB10 Blackwell vGPU (8 GiB)", .vdev_id = 0x10de2e12, .pdev_id = 0x10de2e12, .max_instances = 4, .vram_mb = 8192 },
         { .name = "nvidia-vgpu-gb10-16g", .description = "NVIDIA GB10 Blackwell vGPU (16 GiB)", .vdev_id = 0x10de2e12, .pdev_id = 0x10de2e12, .max_instances = 2, .vram_mb = 16384 },
+        { .name = "nvidia-vgpu-gb10-128g", .description = "NVIDIA GB10 Blackwell vGPU (128 GiB Unified)", .vdev_id = 0x10de2e12, .pdev_id = 0x10de2e12, .max_instances = 1, .vram_mb = 114688 },
         { .name = "nvidia-vgpu-pascal", .description = "NVIDIA Pascal vGPU", .vdev_id = 0x10de1db1, .pdev_id = 0x10de1db1, .max_instances = 1, .vram_mb = 512 },
     };
 

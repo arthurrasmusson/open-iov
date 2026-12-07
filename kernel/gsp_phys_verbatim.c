@@ -220,9 +220,10 @@ MODULE_PARM_DESC(gsp_phys_verb_mirror_debounce_ms,
  * Constants & Data Structures
  * ============================================================ */
 
-#define GSP_VERBATIM_WIN_HASH_BITS	10	/* 1024 buckets */
-#define GSP_VERBATIM_WIN_MAX		4096u	/* up to 8 GiB mapped VA/VAS */
-#define GSP_VERBATIM_FULL_MIRROR_WIN_MAX 4096u	/* M1 full-PDB mirror cap */
+#define GSP_VERBATIM_WIN_HASH_BITS	14	/* 16384 buckets (O(1) at 128 GiB) */
+#define GSP_VERBATIM_WIN_MAX		4096u	/* up to 8 GiB mapped VA/VAS (Turing) */
+#define GSP_VERBATIM_FULL_MIRROR_WIN_MAX 4096u	/* M1 full-PDB mirror cap (Turing) */
+#define GSP_VERBATIM_WIN_MAX_GB10B	65536u	/* up to 128 GiB mapped VA/VAS (GB10B) */
 #define GSP_VERBATIM_PDB_MAX_ENTRIES	256u	/* bounded guest PDB walk */
 #define GSP_VERBATIM_MAX_VAS		31u	/* slots 0..30 (slot 31 = GDDR6 mig) */
 #define GSP_VERBATIM_MAX_VAS_ALIASES	64u	/* DUP_OBJECT VAS alias pairs */
@@ -350,8 +351,9 @@ struct gsp_verbatim_sync_scratch {
 	u64 pt4k[512];
 	u64 pt64k[32];
 	u64 eff_pte[512];
-	struct gsp_phys_hw_pde2_op new_ops[GSP_VERBATIM_WIN_MAX];
-	struct gsp_verbatim_win *new_wins[GSP_VERBATIM_WIN_MAX];
+	u32 ops_cap;
+	struct gsp_phys_hw_pde2_op *new_ops;
+	struct gsp_verbatim_win **new_wins;
 };
 
 struct gsp_verbatim_vas {
@@ -2119,12 +2121,44 @@ static void verbatim_unpin_push(struct gsp_verbatim_vas *vas,
  * VAS Mirror Lifecycle & Full GMMU v2 -> 4K Host Sync
  * ============================================================ */
 
+static void verbatim_scratch_free(struct gsp_verbatim_vas *vas)
+{
+	if (!vas || !vas->scratch)
+		return;
+	kvfree(vas->scratch->new_ops);
+	kvfree(vas->scratch->new_wins);
+	kvfree(vas->scratch);
+	vas->scratch = NULL;
+}
+
+static int verbatim_scratch_alloc(struct gsp_verbatim_vas *vas)
+{
+	struct gsp_verbatim_sync_scratch *sc;
+	u32 cap = (vas->vgpu && vas->vgpu->is_gb10b) ?
+		  GSP_VERBATIM_WIN_MAX_GB10B : GSP_VERBATIM_WIN_MAX;
+
+	sc = kvzalloc(sizeof(*sc), GFP_KERNEL);
+	if (!sc)
+		return -ENOMEM;
+	sc->new_ops = kvcalloc(cap, sizeof(*sc->new_ops), GFP_KERNEL);
+	sc->new_wins = kvcalloc(cap, sizeof(*sc->new_wins), GFP_KERNEL);
+	if (!sc->new_ops || !sc->new_wins) {
+		kvfree(sc->new_ops);
+		kvfree(sc->new_wins);
+		kvfree(sc);
+		return -ENOMEM;
+	}
+	sc->ops_cap = cap;
+	vas->scratch = sc;
+	return 0;
+}
+
 static void verbatim_vas_release(struct kref *kref)
 {
 	struct gsp_verbatim_vas *vas =
 		container_of(kref, struct gsp_verbatim_vas, ref);
 
-	kvfree(vas->scratch);
+	verbatim_scratch_free(vas);
 	kfree(vas);
 	atomic_dec(&verbatim_state_refs);
 }
@@ -2198,8 +2232,7 @@ static void verbatim_vas_mirror_teardown_locked(struct gsp_verbatim_vas *vas)
 	}
 	vas->nwins = 0;
 	vas->has_z_kind = false;
-	kvfree(vas->scratch);
-	vas->scratch = NULL;
+	verbatim_scratch_free(vas);
 
 	if (wins || unpinned)
 		pr_info("vgsp-verbatim: VAS mirror torn down hc=0x%x hVas=0x%x (wins=%u unpinned_pages=%u)\n",
@@ -2292,8 +2325,9 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 		      0x5ULL : 0xdULL;
 	u32 root_entries, root_ap, i3;
 	u32 pinned_now = 0, pin_errs = 0, dirty_wins = 0, vanished = 0;
-	u32 win_cap = READ_ONCE(gsp_phys_verb_full_mirror) ?
-		      GSP_VERBATIM_FULL_MIRROR_WIN_MAX : GSP_VERBATIM_WIN_MAX;
+	u32 win_cap = is_gb10b ? GSP_VERBATIM_WIN_MAX_GB10B :
+		      (READ_ONCE(gsp_phys_verb_full_mirror) ?
+		       GSP_VERBATIM_FULL_MIRROR_WIN_MAX : GSP_VERBATIM_WIN_MAX);
 	u32 first_added_pde = 0;
 	u64 first_added_va = 0;
 	u64 added_va[4] = { };
@@ -2302,6 +2336,8 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 
 	if (!vas->hw_vas.active || !vas->guest_pdb_pa || !sc)
 		return -EAGAIN;
+	if (win_cap > sc->ops_cap)
+		win_cap = sc->ops_cap;
 
 	vas->sync_gen++;
 	if (!vas->sync_gen)
@@ -2617,7 +2653,8 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 						w = kvzalloc(sizeof(*w), GFP_KERNEL);
 						if (!w)
 							continue;
-						if (gsp_phys_hw_pt_alloc(&w->pt)) {
+						if (!is_gb10b &&
+						    gsp_phys_hw_pt_alloc(&w->pt)) {
 							kvfree(w);
 							continue;
 						}
@@ -2677,6 +2714,10 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 						}
 						continue;
 					}
+
+					/* Lazy 4 KiB PT allocation on GB10B when huge-leaf is ineligible. */
+					if (!w->pt.va && gsp_phys_hw_pt_alloc(&w->pt))
+						continue;
 
 					/*
 					 * Batch-promote eligible guest VIDMEM blocks in
@@ -5891,15 +5932,13 @@ static int verbatim_lane_ensure_hw_locked(struct gsp_verbatim_lane *lane)
 			mutex_unlock(&vas->mirror_lock);
 			return -ENOSPC;
 		}
-		vas->scratch = kvzalloc(sizeof(*vas->scratch), GFP_KERNEL);
-		if (!vas->scratch) {
+		if (verbatim_scratch_alloc(vas)) {
 			mutex_unlock(&vas->mirror_lock);
 			return -ENOMEM;
 		}
 		ret = gsp_phys_hw_vas_create(vslot, &vas->hw_vas);
 		if (ret) {
-			kvfree(vas->scratch);
-			vas->scratch = NULL;
+			verbatim_scratch_free(vas);
 			mutex_unlock(&vas->mirror_lock);
 			return ret;
 		}
