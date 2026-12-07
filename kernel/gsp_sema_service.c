@@ -5344,6 +5344,8 @@ static int svc_walk_vaspaces_collect(struct nv_vgpu_device *vgpu, u64 va,
 	return count;
 }
 
+static u32 svc_cur_vas;
+
 static int svc_walk_vaspaces_ex(struct nv_vgpu_device *vgpu, u64 va,
 				u64 *addr, int *ap, bool sys_only)
 {
@@ -5385,6 +5387,22 @@ static int svc_walk_vaspaces_ex(struct nv_vgpu_device *vgpu, u64 va,
 		}
 		local[j + 1] = k;
 	}
+	if (vgpu->is_gb10b) {
+		u32 cur_hvas = READ_ONCE(svc_cur_vas);
+
+		if (cur_hvas) {
+			for (i = 1; i < n; i++) {
+				if (local[i].h_vaspace == cur_hvas) {
+					struct svc_vaspace tmp = local[i];
+
+					memmove(&local[1], &local[0],
+						(size_t)i * sizeof(local[0]));
+					local[0] = tmp;
+					break;
+				}
+			}
+		}
+	}
 
 	for (i = 0; i < n; i++) {
 		u64 wpa = 0;
@@ -5393,6 +5411,17 @@ static int svc_walk_vaspaces_ex(struct nv_vgpu_device *vgpu, u64 va,
 
 		if (va >> SVC_MMU_VA_BITS)
 			break;
+		/*
+		 * GB10B 0FB coexistence: Xorg/GL/Vulkan map 0x121000000 into
+		 * SYSMEM (unlike discrete GPUs where it is VIDMEM). Never let
+		 * those foreign graphics VASes answer a sys_only UVM semaphore
+		 * pool lookup and poison UVM's bootcache.
+		 */
+		if (vgpu->is_gb10b && sys_only &&
+		    (local[i].h_vaspace == 0x10005u ||
+		     (local[i].h_vaspace & 0xffff0000u) == 0xbfef0000u ||
+		     (local[i].h_vaspace & 0xfff00000u) == 0xbee00000u))
+			continue;
 		if (trace)
 			pr_info("sema-walk[%d]: va=0x%llx pdb=0x%llx entries=%u\n",
 				i, va, local[i].pdb, local[i].entries);
@@ -35039,13 +35068,13 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 		 * is global over VASes and can name a page from another
 		 * address space that maps the same GPU VA.
 		 */
-		if (ch->h_vaspace) {
+		if (ch->h_vaspace && vgpu->is_gb10b) {
 			u64 vpa = 0;
 			int vap = SVC_APERTURE_SYS;
 			u64 in_page = va & (SEMA_PAGE_SIZE - 1);
 
-			if (!svc_walk_vas_by_handle(vgpu, ch->h_vaspace,
-						    page_va, &vpa, &vap) &&
+			if (svc_walk_vas_by_handle(vgpu, ch->h_vaspace,
+						   page_va, &vpa, &vap) &&
 			    vpa &&
 			    !svc_read_ap(vgpu, vpa + in_page, vap, p,
 					 chunk)) {
