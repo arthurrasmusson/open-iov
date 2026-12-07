@@ -1500,6 +1500,13 @@ void gsp_phys_verbatim_doorbell_note(struct nv_vgpu_device *vgpu, u32 token)
 
 void gsp_phys_verbatim_note_pte_dirty(void)
 {
+	/*
+	 * Order guest PTE stores (e.g. UVM CE svc_write / svc_fill on
+	 * gsp-sema-svc) strictly before publishing the new generation so the
+	 * concurrent gsp-verbatim kthread cannot observe the bumped gen while
+	 * reading stale pre-write guest page-table bytes.
+	 */
+	smp_wmb();
 	atomic64_inc(&verbatim_pte_gen);
 }
 
@@ -2336,6 +2343,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 
 	if (!vas->hw_vas.active || !vas->guest_pdb_pa || !sc)
 		return -EAGAIN;
+	smp_rmb();
 	if (win_cap > sc->ops_cap)
 		win_cap = sc->ops_cap;
 

@@ -10556,10 +10556,16 @@ static int svc_fill(struct nv_vgpu_device *vgpu, u64 addr, u64 value, u32 elem,
 		}
 		if (done_out)
 			*done_out = done;
+		gsp_phys_verbatim_note_pte_dirty();
 		return rc;
 	}
-	return svc_fill_1d(vgpu, addr, value, elem, count, phys, aperture,
-			   done_out);
+	{
+		int rc = svc_fill_1d(vgpu, addr, value, elem, count, phys,
+				     aperture, done_out);
+
+		gsp_phys_verbatim_note_pte_dirty();
+		return rc;
+	}
 }
 
 /*
@@ -20016,11 +20022,17 @@ static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 		}
 		if (done_out)
 			*done_out = done;
+		gsp_phys_verbatim_note_pte_dirty();
 		return rc;
 	}
-	return svc_copy_1d(vgpu, dst, src, total, dst_phys, dst_aperture,
-			   src_phys, src_aperture, done_out,
-			   owner_ch, owner_idx, owner_hash);
+	{
+		int rc = svc_copy_1d(vgpu, dst, src, total, dst_phys,
+				     dst_aperture, src_phys, src_aperture,
+				     done_out, owner_ch, owner_idx, owner_hash);
+
+		gsp_phys_verbatim_note_pte_dirty();
+		return rc;
+	}
 }
 
 static int svc_copy_1d(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
@@ -21056,6 +21068,7 @@ src_page_done:
 		} else {
 			if (svc_write(vgpu, dst + o, bounce, chunk))
 				SVC_COPY_TRUNC_RET(-EIO);
+			gsp_phys_verbatim_note_pte_dirty();
 			if (audit && (!o || o + chunk == total))
 				svc_copy_audit_chunk(vgpu, dst_orig, o, bounce,
 						     chunk, false, dst + o,
