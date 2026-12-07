@@ -2829,6 +2829,7 @@ static int gsp_phys_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		       phys.is_gb10b ? 40u : 64u, ret);
 		goto err_unmap;
 	}
+	dma_set_max_seg_size(&pdev->dev, UINT_MAX);
 
 	/*
 	 * The bootloader fetches its code/data over host-sysmem DMA before

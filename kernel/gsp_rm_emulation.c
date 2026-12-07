@@ -1126,6 +1126,8 @@ int gsp_rm_post_channel_event_client_force_alt(struct nv_vgpu_device *vgpu,
 				continue;
 			if (rm->events[i].h_src != h_alt_src)
 				continue;
+			if ((rm->events[i].notify_index & 0xffffu) != 0u)
+				continue;
 			if (gsp_disp_engine_owns_object(vgpu,
 							rm->events[i].h_src))
 				continue;
@@ -6170,6 +6172,54 @@ static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
 						out_status = st;
 						out_params_size = ps;
 						forwarded = true;
+						/*
+						 * Snoop engine non-stall interrupt vectors from
+						 * INTERNAL_INTR_GET_KERNEL_TABLE (0x20800a5c) so
+						 * verbatim completions can raise direct hardware
+						 * non-stall IRQs (cudaEventBlockingSync wakeup).
+						 */
+						if (req.cmd == TU104_CTRL_INTERNAL_INTR_GET_KERNEL_TABLE &&
+						    st == 0 && ps >= 4u) {
+							u32 tlen = 0, ti;
+							const u8 *tp = (const u8 *)rsp + hdr_sz;
+
+							memcpy(&tlen, tp, 4);
+							if (tlen > TU104_INTR_TABLE_MAX_SIZE)
+								tlen = TU104_INTR_TABLE_MAX_SIZE;
+							if (4u + tlen * sizeof(struct tu104_intr_table_entry) > ps)
+								tlen = (ps - 4u) / sizeof(struct tu104_intr_table_entry);
+							ctx->vgpu->nonstall_vec_gr0 = U32_MAX;
+							ctx->vgpu->nonstall_vec_ce_any = U32_MAX;
+							for (ti = 0; ti < ARRAY_SIZE(ctx->vgpu->nonstall_vec_ce); ti++)
+								ctx->vgpu->nonstall_vec_ce[ti] = U32_MAX;
+							for (ti = 0; ti < tlen; ti++) {
+								struct tu104_intr_table_entry ent;
+
+								memcpy(&ent, tp + 4u + ti * sizeof(ent), sizeof(ent));
+								if (ent.vectorNonStall == 0xffffffffu ||
+								    ent.vectorNonStall >= 512u)
+									continue;
+								if (ent.engineIdx == 84u) { /* MC_ENGINE_IDX_GR0 */
+									ctx->vgpu->nonstall_vec_gr0 = ent.vectorNonStall;
+								} else if (ent.engineIdx >= 15u && ent.engineIdx <= 34u) {
+									/* MC_ENGINE_IDX_CE0..CE19 */
+									u32 ci = ent.engineIdx - 15u;
+
+									ctx->vgpu->nonstall_vec_ce[ci] = ent.vectorNonStall;
+									if (ctx->vgpu->nonstall_vec_ce_any == U32_MAX)
+										ctx->vgpu->nonstall_vec_ce_any = ent.vectorNonStall;
+								}
+							}
+							nv_vgpu_info(ctx->vgpu,
+								     "vgsp-gb10b-rm: INTR_GET_KERNEL_TABLE len=%u nonstall GR0=%u CE0=%u CE1=%u CE2=%u CE3=%u anyCE=%u",
+								     tlen,
+								     ctx->vgpu->nonstall_vec_gr0,
+								     ctx->vgpu->nonstall_vec_ce[0],
+								     ctx->vgpu->nonstall_vec_ce[1],
+								     ctx->vgpu->nonstall_vec_ce[2],
+								     ctx->vgpu->nonstall_vec_ce[3],
+								     ctx->vgpu->nonstall_vec_ce_any);
+						}
 						if (gb10b_ctrl_log < 128)
 							nv_vgpu_info(ctx->vgpu,
 								     "vgsp-gb10b-rm: CTRL FWD cmd=0x%08x -> status=0x%x out=%u",

@@ -140,6 +140,9 @@ struct nv_vgpu_device {
 	void *bar_emul_ctx;
 	void *mm_ctx;
 	bool is_gb10b;
+	u32 nonstall_vec_gr0;
+	u32 nonstall_vec_ce[20];
+	u32 nonstall_vec_ce_any;
 	void *irq_ctx;
 	
 	u64 fb_base;

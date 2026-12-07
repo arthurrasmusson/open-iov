@@ -233,6 +233,10 @@ void gsp_emu_inject_completion_interrupt(struct gsp_emu_context *ctx, u32 seq_id
 /* Raise the GSP event interrupt (falcon SWGEN0 + CPU_INTR leaf/top + MSI-X)
  * so the guest's ISR drains the status queue and wakes poll() waiters. */
 void gsp_emu_raise_gsp_event_irq(struct gsp_emu_context *ctx);
+/* Raise an engine non-stalling completion interrupt (CPU_INTR leaf/top + MSI-X)
+ * so the guest's lockless top-half ISR wakes NV01_EVENT_NONSTALL_INTR waiters
+ * (cudaEventBlockingSync / stream & device sync) without GSP-RM queue traffic. */
+void gsp_emu_raise_nonstall_irq(struct gsp_emu_context *ctx, u32 vector);
 
 /* ============================================================
  * Debug/Statistics

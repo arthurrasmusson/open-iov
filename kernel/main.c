@@ -660,6 +660,14 @@ static int nv_vgpu_mdev_create(struct mdev_device *mdev)
 
 	/* No physical backend reference until init_work starts one */
 	vgpu->phys_backend_ref = false;
+	vgpu->nonstall_vec_gr0 = U32_MAX;
+	vgpu->nonstall_vec_ce_any = U32_MAX;
+	{
+		unsigned int ci;
+
+		for (ci = 0; ci < ARRAY_SIZE(vgpu->nonstall_vec_ce); ci++)
+			vgpu->nonstall_vec_ce[ci] = U32_MAX;
+	}
 
  	/* Initialize VFIO device open/close tracking */
  	atomic_set(&vgpu->vfio_dev_open_count, 0);

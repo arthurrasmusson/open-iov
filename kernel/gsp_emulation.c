@@ -751,6 +751,8 @@ void gsp_emu_inject_completion_interrupt(struct gsp_emu_context *ctx, u32 seq_id
  */
 void gsp_emu_raise_gsp_event_irq(struct gsp_emu_context *ctx)
 {
+	struct nv_vgpu_bar_emul_ctx *bctx;
+	unsigned long flags;
 	u32 reg, val;
 	u32 leaf_idx = GSP_EMU_GSP_EVENT_VECTOR / 32;
 	u32 leaf_bit = GSP_EMU_GSP_EVENT_VECTOR % 32;
@@ -760,6 +762,10 @@ void gsp_emu_raise_gsp_event_irq(struct gsp_emu_context *ctx)
 
 	if (!ctx || !ctx->bar0_vaddr)
 		return;
+
+	bctx = ctx->vgpu ? ctx->vgpu->bar_emul_ctx : NULL;
+	if (bctx)
+		spin_lock_irqsave(&bctx->shadow_lock, flags);
 
 	/* IRQMASK / IRQDEST: route SWGEN0 to the CPU (idempotent). */
 	reg = GSP_EMU_REG_RISCV_IRQMASK;
@@ -787,7 +793,67 @@ void gsp_emu_raise_gsp_event_irq(struct gsp_emu_context *ctx)
 	val = gsp_emu_shadow_read32(ctx, reg);
 	gsp_emu_shadow_write32(ctx, reg, val | (1U << top_bit));
 
+	if (bctx)
+		spin_unlock_irqrestore(&bctx->shadow_lock, flags);
+
 	gsp_emu_inject_completion_interrupt(ctx, 0);
+}
+
+void gsp_emu_raise_nonstall_irq(struct gsp_emu_context *ctx, u32 vector)
+{
+	struct nv_vgpu_bar_emul_ctx *bctx;
+	unsigned long flags;
+	u32 leaf_idx, leaf_bit, subtree, top_idx, top_bit;
+	u32 leaf_off, top_off, leaf_en_off, top_en_off;
+	u32 leaf_en, top_en;
+	bool fire = true;
+
+	if (!ctx || !ctx->bar0_vaddr || vector >= 512u)
+		return;
+
+	leaf_idx = vector / 32u;
+	leaf_bit = vector % 32u;
+	subtree  = vector / 64u;
+	top_idx  = subtree / 32u;
+	top_bit  = subtree % 32u;
+	leaf_off = GSP_EMU_REG_CPU_INTR_LEAF_BASE + leaf_idx * 4u;
+	top_off  = GSP_EMU_REG_CPU_INTR_TOP_BASE + top_idx * 4u;
+	leaf_en_off = (GSP_EMU_REG_FULL_PHYS_OFFSET + 0x1200u) + leaf_idx * 4u;
+	top_en_off  = (GSP_EMU_REG_FULL_PHYS_OFFSET + 0x1608u) + top_idx * 4u;
+
+	bctx = ctx->vgpu ? ctx->vgpu->bar_emul_ctx : NULL;
+	if (bctx)
+		spin_lock_irqsave(&bctx->shadow_lock, flags);
+
+	gsp_emu_shadow_write32(ctx, leaf_off,
+			       gsp_emu_shadow_read32(ctx, leaf_off) |
+			       (1U << leaf_bit));
+	gsp_emu_shadow_write32(ctx, top_off,
+			       gsp_emu_shadow_read32(ctx, top_off) |
+			       (1U << top_bit));
+
+	if (ctx->vgpu && ctx->vgpu->is_gb10b) {
+		leaf_en = gsp_emu_shadow_read32(ctx, leaf_en_off);
+		top_en  = gsp_emu_shadow_read32(ctx, top_en_off);
+		fire = !!(leaf_en & (1U << leaf_bit)) &&
+		       !!(top_en & (1U << top_bit));
+	}
+
+	if (bctx)
+		spin_unlock_irqrestore(&bctx->shadow_lock, flags);
+
+	if (fire) {
+		static bool logged_once;
+
+		if (!logged_once) {
+			logged_once = true;
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-irq: non-stall vector %u active (LEAF[%u] bit %u TOP[%u] bit %u)",
+				     vector, leaf_idx, leaf_bit, top_idx,
+				     top_bit);
+		}
+		gsp_emu_inject_completion_interrupt(ctx, 0);
+	}
 }
 
 /* ============================================================

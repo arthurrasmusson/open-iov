@@ -898,6 +898,112 @@ int nv_vgpu_bar_emul_write(struct nv_vgpu_device *vgpu, int bar_idx,
 		static u32 gb10b_wr_log;
 		u32 w = *val32;
 
+		/*
+		 * Hardware CPU interrupt tree W1C/W1S semantics on GB10B
+		 * (BAR0 is trapped, not mmap'd):
+		 *  - 0xB81000..0xB8103C: CPU_INTR_LEAF[0..15] (W1C) + TOP sync
+		 *  - 0xB81200..0xB8123C: CPU_INTR_LEAF_EN_SET[0..15] (W1S)
+		 *  - 0xB81400..0xB8143C: CPU_INTR_LEAF_EN_CLEAR[0..15] (W1C)
+		 *  - 0xB81608..0xB8160C: CPU_INTR_TOP_EN_SET[0..1] (W1S)
+		 *  - 0xB81610..0xB81614: CPU_INTR_TOP_EN_CLEAR[0..1] (W1C)
+		 *  - 0xB81640:           CPU_INTR_LEAF_TRIGGER (SW IRQ)
+		 *  - 0x110004:           GSP FALCON_IRQSCLR (W1C on 0x110008)
+		 */
+		if (offset >= 0xB81000ULL && offset < 0xB81040ULL) {
+			u32 idx = (u32)((offset - 0xB81000ULL) >> 2);
+			u32 subtree = idx >> 1;
+			u32 *leaf, *top;
+
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			leaf = (u32 *)((u8 *)ctx->bar0_shadow + 0xB81000ULL);
+			top  = (u32 *)((u8 *)ctx->bar0_shadow + 0xB81600ULL);
+			leaf[idx] &= ~w;
+			if (leaf[subtree * 2u] | leaf[subtree * 2u + 1u])
+				top[subtree >> 5] |= (1U << (subtree & 31u));
+			else
+				top[subtree >> 5] &= ~(1U << (subtree & 31u));
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			return 0;
+		}
+		if (offset >= 0xB81200ULL && offset < 0xB81240ULL) {
+			u32 idx = (u32)((offset - 0xB81200ULL) >> 2);
+			u32 *en_set, *en_clr;
+
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			en_set = (u32 *)((u8 *)ctx->bar0_shadow + 0xB81200ULL);
+			en_clr = (u32 *)((u8 *)ctx->bar0_shadow + 0xB81400ULL);
+			en_set[idx] |= w;
+			en_clr[idx] = en_set[idx];
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			return 0;
+		}
+		if (offset >= 0xB81400ULL && offset < 0xB81440ULL) {
+			u32 idx = (u32)((offset - 0xB81400ULL) >> 2);
+			u32 *en_set, *en_clr;
+
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			en_set = (u32 *)((u8 *)ctx->bar0_shadow + 0xB81200ULL);
+			en_clr = (u32 *)((u8 *)ctx->bar0_shadow + 0xB81400ULL);
+			en_set[idx] &= ~w;
+			en_clr[idx] = en_set[idx];
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			return 0;
+		}
+		if (offset >= 0xB81608ULL && offset < 0xB81610ULL) {
+			u32 idx = (u32)((offset - 0xB81608ULL) >> 2);
+			u32 *en_set, *en_clr;
+
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			en_set = (u32 *)((u8 *)ctx->bar0_shadow + 0xB81608ULL);
+			en_clr = (u32 *)((u8 *)ctx->bar0_shadow + 0xB81610ULL);
+			en_set[idx] |= w;
+			en_clr[idx] = en_set[idx];
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			return 0;
+		}
+		if (offset >= 0xB81610ULL && offset < 0xB81618ULL) {
+			u32 idx = (u32)((offset - 0xB81610ULL) >> 2);
+			u32 *en_set, *en_clr;
+
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			en_set = (u32 *)((u8 *)ctx->bar0_shadow + 0xB81608ULL);
+			en_clr = (u32 *)((u8 *)ctx->bar0_shadow + 0xB81610ULL);
+			en_set[idx] &= ~w;
+			en_clr[idx] = en_set[idx];
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			return 0;
+		}
+		if (offset == 0xB81640ULL) {
+			u32 vec = w & 0xfffu;
+
+			if (vec < 512u) {
+				u32 leaf_idx = vec / 32u;
+				u32 leaf_bit = vec % 32u;
+				u32 subtree  = vec / 64u;
+				u32 top_idx  = subtree / 32u;
+				u32 top_bit  = subtree % 32u;
+				u32 *leaf, *top;
+
+				spin_lock_irqsave(&ctx->shadow_lock, flags);
+				leaf = (u32 *)((u8 *)ctx->bar0_shadow + 0xB81000ULL);
+				top  = (u32 *)((u8 *)ctx->bar0_shadow + 0xB81600ULL);
+				leaf[leaf_idx] |= (1U << leaf_bit);
+				top[top_idx]   |= (1U << top_bit);
+				*(u32 *)((u8 *)ctx->bar0_shadow + 0xB81640ULL) = 0;
+				spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+				if (vgpu->gsp_comm_ctx)
+					gsp_emu_inject_completion_interrupt(
+						vgpu->gsp_comm_ctx, 0);
+			}
+			return 0;
+		}
+		if (offset == 0x110004ULL) {
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			*(u32 *)((u8 *)ctx->bar0_shadow + 0x110008ULL) &= ~w;
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			return 0;
+		}
+
 		/* SEC2 EMEM control port (NV_PSEC_EMEMC(0) = 0x840ac0) */
 		if (offset == 0x840ac0) {
 			spin_lock_irqsave(&ctx->shadow_lock, flags);

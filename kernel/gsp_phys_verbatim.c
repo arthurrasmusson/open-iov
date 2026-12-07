@@ -48,6 +48,7 @@
 #include "vgsp_compat.h"
 
 #include "include/nvidia-vgpu-vfio.h"
+#include "gsp_emulation.h"
 #include "gsp_phys_booter.h"
 #include "gsp_phys_gpu.h"
 #include "gsp_phys_verbatim.h"
@@ -202,6 +203,12 @@ module_param_named(gsp_phys_verb_gb10b_huge, gsp_phys_verb_gb10b_huge,
 		   bool, 0644);
 MODULE_PARM_DESC(gsp_phys_verb_gb10b_huge,
 	"GB10B: map full 2 MiB windows as contiguous SMMUv3 sg_table + Blackwell GMMU v3 2 MiB huge leaf PTEs (default 1)");
+
+static uint gsp_phys_verb_gb10b_pte_mode = 1u;
+module_param_named(gsp_phys_verb_gb10b_pte_mode, gsp_phys_verb_gb10b_pte_mode,
+		   uint, 0644);
+MODULE_PARM_DESC(gsp_phys_verb_gb10b_pte_mode,
+	"GB10B leaf PTE attribute mode: 0=force SYSMEM_COH (0x5), 1=preserve guest aperture+PCF [default], 2=preserve + clear UNCACHED on non-coh, 3=force NON_COH+CACHED on 2 MiB huge leaves");
 
 static uint gsp_phys_verb_mirror_debounce_ms;
 module_param_named(gsp_phys_verb_mirror_debounce_ms,
@@ -1711,6 +1718,23 @@ static u32 verbatim_gb10b_demote_huge_win_locked(struct gsp_verbatim_vas *vas,
 	return verbatim_gb10b_unmap_huge_sgt(vas->vgpu, w);
 }
 
+static inline u64 verbatim_gb10b_pte_low12(u64 guest_pte, bool is_huge)
+{
+	u32 mode = READ_ONCE(gsp_phys_verb_gb10b_pte_mode);
+	u64 low = guest_pte & 0x0fffULL;
+
+	if (mode == 0u)
+		return 0x5ULL | (guest_pte & 0x0ff8ULL);
+	if (mode == 3u && is_huge)
+		return 0x7ULL | ((guest_pte & 0x0ff8ULL) & ~0x8ULL);
+	if (mode == 2u && (low & 0x7ULL) == 0x7ULL)
+		low &= ~0x8ULL;
+	/* Ensure VALID + SYSMEM aperture (2=COH or 3=NON_COH). */
+	if (((low >> 1) & 3u) < 2u)
+		low = 0x5ULL | (guest_pte & 0x0ff8ULL);
+	return low | 1ULL;
+}
+
 /*
  * Attempt to map a full 2 MiB GB10B window as ONE contiguous 2 MiB SMMUv3
  * sg_table + ONE Blackwell GMMU v3 2 MiB huge leaf PTE in PD0.big.
@@ -1724,7 +1748,7 @@ static int verbatim_gb10b_try_map_huge_win(struct gsp_verbatim_vas *vas,
 	struct nv_vgpu_device *vgpu = vas->vgpu;
 	struct page **pages;
 	u64 *gpas;
-	u64 flags0;
+	u64 flags0, low12;
 	struct scatterlist *sg;
 	dma_addr_t base;
 	u64 expect;
@@ -1734,12 +1758,12 @@ static int verbatim_gb10b_try_map_huge_win(struct gsp_verbatim_vas *vas,
 	if (!vgpu || !dma_dev || !READ_ONCE(gsp_phys_verb_gb10b_huge))
 		return -EOPNOTSUPP;
 
-	flags0 = eff_pte[0] & 0x0ff8ULL;
+	flags0 = eff_pte[0] & 0x0fffULL;
 	for (s = 0; s < 512u; s++) {
 		u64 e = eff_pte[s];
 		u32 gap = (u32)((e >> 1) & 3u);
 
-		if (!(e & 1ULL) || gap < 2u || (e & 0x0ff8ULL) != flags0)
+		if (!(e & 1ULL) || gap < 2u || (e & 0x0fffULL) != flags0)
 			return -EINVAL;
 		if (!(e & 0x000ffffffffff000ULL))
 			return -EINVAL;
@@ -1780,12 +1804,10 @@ static int verbatim_gb10b_try_map_huge_win(struct gsp_verbatim_vas *vas,
 		s += run;
 	}
 
-	ret = sg_alloc_table(&w->huge_sgt, 512u, GFP_KERNEL);
+	ret = sg_alloc_table_from_pages(&w->huge_sgt, pages, 512u, 0,
+					2u << 20, GFP_KERNEL);
 	if (ret)
 		goto err_unpin;
-
-	for_each_sgtable_sg(&w->huge_sgt, sg, i)
-		sg_set_page(sg, pages[i], PAGE_SIZE, 0);
 
 	ret = dma_map_sgtable(dma_dev, &w->huge_sgt, DMA_BIDIRECTIONAL, 0);
 	if (ret) {
@@ -1810,8 +1832,10 @@ static int verbatim_gb10b_try_map_huge_win(struct gsp_verbatim_vas *vas,
 	}
 
 	if (ret) {
-		pr_info_once("vgsp-verbatim: GB10B 2 MiB huge-leaf skipped (dma=0x%llx nents=%u len=0x%llx); using 4 KiB PTEs\n",
-			     (unsigned long long)base, w->huge_sgt.nents,
+		pr_info_once("vgsp-verbatim: GB10B 2 MiB huge-leaf skipped (flags=0x%03llx dma=0x%llx orig=%u nents=%u len=0x%llx); using 4 KiB PTEs\n",
+			     (unsigned long long)flags0,
+			     (unsigned long long)base, w->huge_sgt.orig_nents,
+			     w->huge_sgt.nents,
 			     (unsigned long long)(expect - (u64)base));
 		dma_unmap_sgtable(dma_dev, &w->huge_sgt, DMA_BIDIRECTIONAL, 0);
 		sg_free_table(&w->huge_sgt);
@@ -1819,8 +1843,11 @@ static int verbatim_gb10b_try_map_huge_win(struct gsp_verbatim_vas *vas,
 		goto err_unpin;
 	}
 
-	pr_info_once("vgsp-verbatim: GB10B 2 MiB huge-leaf ACTIVE (dma=0x%llx nents=%u -> 1 PD0.big PTE / 2 MiB)\n",
-		     (unsigned long long)base, w->huge_sgt.nents);
+	low12 = verbatim_gb10b_pte_low12(flags0, true);
+	pr_info_once("vgsp-verbatim: GB10B 2 MiB huge-leaf ACTIVE (guest_low12=0x%03llx host_low12=0x%03llx dma=0x%llx orig=%u nents=%u -> 1 PD0.big PTE / 2 MiB)\n",
+		     (unsigned long long)flags0, (unsigned long long)low12,
+		     (unsigned long long)base, w->huge_sgt.orig_nents,
+		     w->huge_sgt.nents);
 
 	for (s = 0; s < 512u; s++) {
 		u64 pa = gpas[s];
@@ -1836,14 +1863,14 @@ static int verbatim_gb10b_try_map_huge_win(struct gsp_verbatim_vas *vas,
 		verbatim_page_own_add(vgpu, pa, GSP_VERBATIM_AP_SYS);
 		w->guest_pte[s] = eff_pte[s];
 		w->host_pte[s] = cpu_to_le64(
-			0x5ULL | flags0 |
+			low12 |
 			(((u64)base + ((u64)s << PAGE_SHIFT)) &
 			 0x000ffffffffff000ULL));
 	}
 	atomic_add(512, &verbatim_gb10b_pinned_pages);
 	w->gb10b_huge = true;
 	w->huge_dma = base;
-	w->huge_pte = 0x5ULL | flags0 | ((u64)base & 0x000fffffffe00000ULL);
+	w->huge_pte = low12 | ((u64)base & 0x000fffffffe00000ULL);
 	kfree(pages);
 	kfree(gpas);
 	return 0;
@@ -2943,14 +2970,13 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 
 						if (is_gb10b) {
 							/*
-							 * Blackwell GMMU v3 4K SYSMEM COH leaf PTE:
-							 * bit 0 = VALID, bits 2:1 = SYSMEM_COH (2),
-							 * bits 7:3 = guest PCF, bits 11:8 = guest KIND,
-							 * bits 51:12 = ARM SMMUv3 IOVA.
+							 * Blackwell GMMU v3 4K SYSMEM leaf PTE:
+							 * preserve guest aperture (SYSMEM_COH=2 or
+							 * SYSMEM_NON_COH=3), PCF [7:3], KIND [11:8],
+							 * and ARM SMMUv3 IOVA [51:12].
 							 */
 							w->host_pte[s] = cpu_to_le64(
-								0x5ULL |
-								(e & 0x0ff8ULL) |
+								verbatim_gb10b_pte_low12(e, false) |
 								((u64)dev_dma &
 								 0x000ffffffffff000ULL));
 						} else {
@@ -6040,7 +6066,10 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 	struct gsp_phys_fault_info fi;
 	bool active_work = false;
 	bool do_wake_event = false;
+	bool do_nonstall_irq = false;
+	bool nonstall_is_ce = false;
 	bool do_drain = false;
+	u32 nonstall_ce_eng = 0;
 	u32 wake_client = 0;
 	u32 wake_chan = 0;
 	u32 wake_gr3d = 0;
@@ -6273,10 +6302,20 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 			}
 
 			do_drain = true;
+			if (vgpu->is_gb10b) {
+				do_nonstall_irq = true;
+				nonstall_is_ce = lane->is_ce;
+				nonstall_ce_eng = lane->ce_engine_type;
+			}
 			/*
 			 * Coalesce completion wake events so high-rate CUDA /
 			 * vLLM batches cannot overflow the 63-slot guest GSP-RM
 			 * status ring and starve concurrent nvidia-smi RPCs.
+			 * On GB10B, direct hardware non-stall IRQs wake CUDA
+			 * Event(blocking=True)/stream sync locklessly; only
+			 * post RM events for lanes that may have 3D/Xorg
+			 * notifyIndex==0 completion listeners (Pass 1/2/3 skips
+			 * non-zero error notifiers).
 			 */
 			if (time_after_eq(jiffies,
 					  lane->last_event_at +
@@ -7259,6 +7298,23 @@ post_unlock:
 	 * shotgun-broadcasting to other clients, and never injecting host
 	 * physical chid into guest OS_ERROR_LOG / global subdevice RC).
 	 */
+	if (do_nonstall_irq && vgpu->is_gb10b && vgpu->gsp_comm_ctx) {
+		u32 vec = U32_MAX;
+
+		if (!nonstall_is_ce) {
+			vec = READ_ONCE(vgpu->nonstall_vec_gr0);
+		} else {
+			u32 ce_idx = (nonstall_ce_eng >= 9u) ?
+				     (nonstall_ce_eng - 9u) : 0u;
+
+			if (ce_idx < ARRAY_SIZE(vgpu->nonstall_vec_ce))
+				vec = READ_ONCE(vgpu->nonstall_vec_ce[ce_idx]);
+			if (vec == U32_MAX)
+				vec = READ_ONCE(vgpu->nonstall_vec_ce_any);
+		}
+		if (vec != U32_MAX)
+			gsp_emu_raise_nonstall_irq(vgpu->gsp_comm_ctx, vec);
+	}
 	if (do_wake_event && wake_chan)
 		gsp_rm_post_channel_event_client_force_alt(vgpu, wake_client,
 							   wake_chan,
