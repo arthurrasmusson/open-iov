@@ -47785,8 +47785,24 @@ static void svc_replay_note(struct svc_channel *ch, u32 idx, u32 put)
 	 * here, forward-only, before the slot is marked done.
 	 */
 	svc_opdef_finish_ch(ch, idx);
-	if (idx < SVC_GPFIFO_MAX_BITS)
-		set_bit(idx, ch->slot_done_epoch);
+	if (idx < SVC_GPFIFO_MAX_BITS) {
+		/*
+		 * Ring-wrap epoch hygiene: when put has wrapped below idx
+		 * (put <= idx), this slot is still draining the tail of the
+		 * previous epoch. Do not mark it in the new epoch's bitmap,
+		 * and clear slot_done_epoch as the final ring slot retires so
+		 * tail bits from epoch N can never poison live slots at the
+		 * end of epoch N+1 (causing svc_replay_seen() to skip live
+		 * UVM CE pushes and stall uvm_push_end_and_wait).
+		 */
+		if (ch->gpfifo_entries && idx + 1u == ch->gpfifo_entries) {
+			bitmap_zero(ch->slot_done_epoch, SVC_GPFIFO_MAX_BITS);
+			memset(ch->slot_pend_tries, 0,
+			       sizeof(ch->slot_pend_tries));
+		} else if (idx < put) {
+			set_bit(idx, ch->slot_done_epoch);
+		}
+	}
 	/*
 	 * SESSION 153-CONTINUED-4: retirement of a kick-family slot advances
 	 * the GLX client's publish counter (see svc_pub_advance).
@@ -66521,9 +66537,12 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 					ch->counter_last = 0;
 				}
 			}
-			bitmap_zero(ch->slot_done_epoch, SVC_GPFIFO_MAX_BITS);
-			memset(ch->slot_pend_tries, 0,
-			       sizeof(ch->slot_pend_tries));
+			if (ch->last_get <= put) {
+				bitmap_zero(ch->slot_done_epoch,
+					    SVC_GPFIFO_MAX_BITS);
+				memset(ch->slot_pend_tries, 0,
+				       sizeof(ch->slot_pend_tries));
+			}
 			/* GRFIX FIX1b: a recycled slot in the next put epoch
 			 * gets a fresh absolute-bound record; without this a
 			 * wrapped slot would inherit a stale expired launch
@@ -66710,6 +66729,16 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 			if (ch->engine_type && svc_replay_seen(ch, idx, put)) {
 				ch->last_get = (idx + 1) %
 					ch->gpfifo_entries;
+				if (ch->last_get == 0) {
+					bitmap_zero(ch->slot_done_epoch,
+						    SVC_GPFIFO_MAX_BITS);
+					memset(ch->slot_pend_tries, 0,
+					       sizeof(ch->slot_pend_tries));
+				}
+				g = ch->last_get;
+				svc_write_ap(vgpu,
+					     ch->userd_pa + SVC_USERD_GP_GET,
+					     ch->userd_as, &g, sizeof(g));
 				svc.gpfifo_skipped++;
 				continue;
 			}
