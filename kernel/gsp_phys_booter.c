@@ -93,6 +93,18 @@ module_param_named(gsp_phys_perf_boost, gsp_phys_perf_boost_param, bool, 0644);
 MODULE_PARM_DESC(gsp_phys_perf_boost,
 		 "Request P0 boost clocks (AC power + PERF_BOOST_SET_2X/3X CMD_BOOST_TO_MAX) on the physical GPU after stage-4 bringup and clear before unload (default 1; 0 = leave idle P8 clocks)");
 
+static uint gsp_phys_gb10b_clk_min_mhz = 2418u;
+module_param_named(gsp_phys_gb10b_clk_min_mhz, gsp_phys_gb10b_clk_min_mhz,
+		   uint, 0644);
+MODULE_PARM_DESC(gsp_phys_gb10b_clk_min_mhz,
+		 "GB10B locked minimum GPC clock in MHz via PERF_LIMITS_SET_STATUS_V2 (default 2418; 0 = do not lock)");
+
+static uint gsp_phys_gb10b_clk_max_mhz = 3003u;
+module_param_named(gsp_phys_gb10b_clk_max_mhz, gsp_phys_gb10b_clk_max_mhz,
+		   uint, 0644);
+MODULE_PARM_DESC(gsp_phys_gb10b_clk_max_mhz,
+		 "GB10B locked maximum GPC clock in MHz via PERF_LIMITS_SET_STATUS_V2 (default 3003)");
+
 static bool gsp_phys_gddr6_vram_param = true;
 module_param_named(gsp_phys_gddr6_vram, gsp_phys_gddr6_vram_param, bool, 0644);
 MODULE_PARM_DESC(gsp_phys_gddr6_vram,
@@ -875,6 +887,8 @@ bool gsp_phys_boot_requested(void)
 #define GSP_PHYS_RMCALL_CTRL_PERF_SET_POWERSTATE 0x2080205bu
 #define GSP_PHYS_RMCALL_CTRL_PERF_GET_CURRENT_PSTATE 0x20802068u
 #define GSP_PHYS_RMCALL_CTRL_PERF_SET_AUX_POWER_STATE 0x20802092u
+#define GSP_PHYS_RMCALL_CTRL_PERF_LIMITS_SET_STATUS_V2 0x2080e0afu
+#define GSP_PHYS_RMCALL_FUNC_CONTINUATION_RECORD	71u
 #define GSP_PHYS_RMCALL_PERF_BOOST_CMD_CLEAR	0x00u
 #define GSP_PHYS_RMCALL_PERF_BOOST_CMD_MAX	0x02u
 #define GSP_PHYS_RMCALL_PERF_BOOST_INF		0xffffffffu
@@ -10327,14 +10341,30 @@ static int gsp_phys_rmcall_rpc(void __iomem *bar0, u32 function,
 {
 	struct gsp_phys_status_queue sq;
 	u32 tx_seq = boot_stage.tx_seq_num;
+	u32 first_len = min_t(u32, req_len, (u32)GSP_PHYS_MSG_PAYLOAD_MAX);
+	u32 off;
 	int ret;
 
 	memset(rec, 0, sizeof(*rec));
-	ret = gsp_phys_queue_tx_submit(bar0, function, req, req_len);
+	ret = gsp_phys_queue_tx_submit(bar0, function, req, first_len);
 	if (ret) {
 		pr_err("vgsp-boot: rm-call: fn%u submit refused: %d\n",
 		       function, ret);
 		return ret;
+	}
+	for (off = first_len; off < req_len; ) {
+		u32 chunk = min_t(u32, req_len - off,
+				  (u32)GSP_PHYS_MSG_PAYLOAD_MAX);
+
+		ret = gsp_phys_queue_tx_submit(bar0,
+					       GSP_PHYS_RMCALL_FUNC_CONTINUATION_RECORD,
+					       (const u8 *)req + off, chunk);
+		if (ret) {
+			pr_err("vgsp-boot: rm-call: fn%u continuation off=%u len=%u refused: %d\n",
+			       function, off, chunk, ret);
+			return ret;
+		}
+		off += chunk;
 	}
 	boot_stage.rmcall_rpcs++;
 
@@ -10345,6 +10375,38 @@ static int gsp_phys_rmcall_rpc(void __iomem *bar0, u32 function,
 		pr_err("vgsp-boot: rm-call: fn%u no reply within %u ms (%d)\n",
 		       function, GSP_PHYS_RMCALL_TIMEOUT_MS, ret);
 		return ret;
+	}
+
+	/*
+	 * Bidirectional large RPCs (> 64 KiB) echo continuation frames back
+	 * on the status queue; drain them so subsequent RPCs stay aligned.
+	 */
+	if (req_len > (u32)GSP_PHYS_MSG_PAYLOAD_MAX && rec->rpc_result == 0 &&
+	    rec->payload_len >= (u32)GSP_PHYS_MSG_PAYLOAD_MAX) {
+		u32 rx_rem = req_len - rec->payload_len;
+
+		while (rx_rem > 0) {
+			struct gsp_phys_rx_record crec;
+
+			memset(&crec, 0, sizeof(crec));
+			if (gsp_phys_status_wait(&sq,
+						 GSP_PHYS_RMCALL_FUNC_CONTINUATION_RECORD,
+						 false, 0,
+						 GSP_PHYS_RMCALL_TIMEOUT_MS,
+						 &crec)) {
+				pr_warn("vgsp-boot: rm-call: fn%u continuation RX drain ended early (rem=%u)\n",
+					function, rx_rem);
+				gsp_phys_rx_record_free(&crec);
+				break;
+			}
+			if (!crec.payload_len) {
+				gsp_phys_rx_record_free(&crec);
+				break;
+			}
+			rx_rem = (crec.payload_len >= rx_rem) ? 0 :
+				 (rx_rem - crec.payload_len);
+			gsp_phys_rx_record_free(&crec);
+		}
 	}
 
 	if (!boot_stage.rmcall_gr_exec_ok)
@@ -11115,6 +11177,49 @@ static u32 gsp_phys_rmcall_query_pstate_locked(void __iomem *bar0)
  * GDDR6 + PCIe Gen3 clocks instead of idle P8 (300 MHz / 405 MHz / Gen1).
  * Best-effort: never fails stage 4, and cleanly clears before unload.
  */
+static void gsp_phys_gb10b_lock_clocks_locked(void __iomem *bar0,
+					      u32 min_mhz, u32 max_mhz)
+{
+	const u32 params_sz = 80904u;
+	__le32 *p;
+	u32 rpc_result = 0, status = 0;
+	int ret;
+
+	if (!bar0 || !boot_stage.is_gb10b || !boot_stage.rmcall_subdevice)
+		return;
+	p = kvzalloc(params_sz, GFP_KERNEL);
+	if (!p)
+		return;
+
+	/*
+	 * NV2080_CTRL_CMD_PERF_LIMITS_SET_STATUS_V2 (0x2080e0af):
+	 * entry[0] at dw 2  = limitId 0x79 (GPU_LOCKED_CLOCKS_MIN)
+	 * entry[1] at dw 81 = limitId 0x76 (GPU_LOCKED_CLOCKS_MAX)
+	 * type=2 (FREQUENCY), domain=1 (GPCCLK), freq in kHz; type=0 clears.
+	 */
+	p[0] = cpu_to_le32(2u);
+	p[2] = cpu_to_le32(0x79u);
+	p[81] = cpu_to_le32(0x76u);
+	if (min_mhz && max_mhz) {
+		p[3] = cpu_to_le32(2u);
+		p[5] = cpu_to_le32(min_mhz * 1000u);
+		p[6] = cpu_to_le32(1u);
+		p[82] = cpu_to_le32(2u);
+		p[84] = cpu_to_le32(max_mhz * 1000u);
+		p[85] = cpu_to_le32(1u);
+	}
+
+	ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
+				      GSP_PHYS_RMCALL_CTRL_PERF_LIMITS_SET_STATUS_V2,
+				      p, params_sz, 16, NULL, 0,
+				      &rpc_result, &status,
+				      min_mhz ? "GB10B LOCK_GPC_CLOCKS" :
+						"GB10B CLEAR_GPC_CLOCKS");
+	kvfree(p);
+	pr_info("vgsp-gb10b: %s GPC clocks %u..%u MHz -> ret=%d status=0x%x\n",
+		min_mhz ? "locked" : "cleared", min_mhz, max_mhz, ret, status);
+}
+
 static void gsp_phys_rmcall_perf_boost_locked(void __iomem *bar0)
 {
 	u32 rpc_result = 0, status = 0;
@@ -11211,6 +11316,14 @@ static void gsp_phys_rmcall_perf_boost_locked(void __iomem *bar0)
 		}
 	}
 
+	if (boot_stage.is_gb10b) {
+		u32 cmin = READ_ONCE(gsp_phys_gb10b_clk_min_mhz);
+		u32 cmax = READ_ONCE(gsp_phys_gb10b_clk_max_mhz);
+
+		if (cmin && cmax >= cmin)
+			gsp_phys_gb10b_lock_clocks_locked(bar0, cmin, cmax);
+	}
+
 	msleep(100);
 	boot_stage.rmcall_pstate_after =
 		gsp_phys_rmcall_query_pstate_locked(bar0);
@@ -11235,6 +11348,9 @@ static void gsp_phys_rmcall_perf_clear_locked(void __iomem *bar0)
 	if (!bar0 || !boot_stage.rmcall_subdevice ||
 	    !boot_stage.rmcall_perf_boosted)
 		return;
+
+	if (boot_stage.is_gb10b && READ_ONCE(gsp_phys_gb10b_clk_min_mhz))
+		gsp_phys_gb10b_lock_clocks_locked(bar0, 0, 0);
 
 	if (boot_stage.rmcall_perf_boost_api == 3u) {
 		struct {
