@@ -67,6 +67,10 @@
 #include <linux/file.h>
 #include <linux/pagemap.h>
 #include <linux/highmem.h>
+#include <linux/clk.h>
+#ifdef CONFIG_INTERCONNECT
+#include <linux/interconnect.h>
+#endif
 
 #include "nvidia-vgpu-vfio.h"
 #include "gsp_phys_gpu.h"
@@ -79,6 +83,14 @@
 #define GSP_PHYS_VENDOR			0x10de
 #define GSP_PHYS_DEVICE			0x1ed3
 #define GSP_PHYS_DEVICE_GB10B		0x2e12
+
+static bool gsp_phys_gb10b_clk_boost = true;
+module_param_named(gsp_phys_gb10b_clk_boost, gsp_phys_gb10b_clk_boost,
+		   bool, 0644);
+MODULE_PARM_DESC(gsp_phys_gb10b_clk_boost,
+		 "Boost GB10B SoC GPC/SYS/UPROC/NVD clocks and interconnect bandwidth to Fmax via Tegra BPMP on claim (default 1)");
+
+#define GSP_PHYS_GB10B_MAX_CLKS		6
 
 /*
  * GSP firmware to run on the claimed GPU (backend rung 2). Default matches
@@ -1616,9 +1628,121 @@ struct gsp_phys_gpu {
 	struct gsp_phys_boot boot;
 	struct gsp_phys_power_lock locks[GSP_PHYS_MAX_POWER_LOCKS];
 	unsigned int nr_locks;
+	struct clk *gb10b_clks[GSP_PHYS_GB10B_MAX_CLKS];
+	unsigned long gb10b_clk_orig[GSP_PHYS_GB10B_MAX_CLKS];
+#ifdef CONFIG_INTERCONNECT
+	struct icc_path *gb10b_icc_gpu;
+	struct icc_path *gb10b_icc_nvd;
+#endif
 };
 
 static struct gsp_phys_gpu phys;
+
+static void gsp_phys_gb10b_clks_boost(struct pci_dev *pdev, void __iomem *bar0)
+{
+	static const struct {
+		const char *name;
+		u32 fuse_bit;
+		bool is_gpc;
+		bool is_nvd;
+	} tbl[GSP_PHYS_GB10B_MAX_CLKS] = {
+		{ "gpc0clk",  BIT(0), true,  false },
+		{ "gpc1clk",  BIT(1), true,  false },
+		{ "gpc2clk",  BIT(2), true,  false },
+		{ "nvdclk",   0,      false, true  },
+		{ "sysclk",   0,      false, false },
+		{ "uprocclk", 0,      false, false },
+	};
+	u32 gpc_fuse_mask = 0;
+	unsigned long gpc_max = 0, nvd_max = 0;
+	int i;
+
+	if (!pdev || !READ_ONCE(gsp_phys_gb10b_clk_boost))
+		return;
+	if (bar0)
+		gpc_fuse_mask = readl(bar0 + 0x00820c1c);
+
+	for (i = 0; i < GSP_PHYS_GB10B_MAX_CLKS; i++) {
+		struct clk *clk;
+		unsigned long orig, target, after;
+		long rounded;
+
+		if (tbl[i].fuse_bit && gpc_fuse_mask &&
+		    (gpc_fuse_mask & tbl[i].fuse_bit))
+			continue;
+		clk = clk_get(&pdev->dev, tbl[i].name);
+		if (IS_ERR_OR_NULL(clk))
+			continue;
+		orig = clk_get_rate(clk);
+		rounded = clk_round_rate(clk, ULONG_MAX);
+		target = (rounded > 0) ? (unsigned long)rounded : 0;
+		if (target)
+			clk_set_rate(clk, target);
+		after = clk_get_rate(clk);
+		phys.gb10b_clks[i] = clk;
+		phys.gb10b_clk_orig[i] = orig;
+		if (tbl[i].is_gpc && after > gpc_max)
+			gpc_max = after;
+		if (tbl[i].is_nvd && after > nvd_max)
+			nvd_max = after;
+		pr_info("vgsp-gb10b: clk %-8s %lu -> %lu MHz (fmax=%lu MHz)\n",
+			tbl[i].name, orig / 1000000UL, after / 1000000UL,
+			target / 1000000UL);
+	}
+
+#ifdef CONFIG_INTERCONNECT
+	if (gpc_max) {
+		struct icc_path *p = of_icc_get(&pdev->dev, "gpu-write");
+
+		if (!IS_ERR_OR_NULL(p)) {
+			/* 8 MSS ports * 32 B * 0.4 efficiency factor */
+			u32 kBps = Bps_to_icc((u64)gpc_max * 8ULL * 32ULL *
+					      400ULL / 1000ULL);
+			icc_set_bw(p, kBps, 0);
+			phys.gb10b_icc_gpu = p;
+			pr_info("vgsp-gb10b: icc gpu-write bw=%u kBps\n", kBps);
+		}
+	}
+	if (nvd_max) {
+		struct icc_path *p = of_icc_get(&pdev->dev, "video-write");
+
+		if (!IS_ERR_OR_NULL(p)) {
+			u32 kBps = Bps_to_icc((u64)nvd_max * 8ULL * 32ULL *
+					      400ULL / 1000ULL);
+			icc_set_bw(p, kBps, 0);
+			phys.gb10b_icc_nvd = p;
+			pr_info("vgsp-gb10b: icc video-write bw=%u kBps\n", kBps);
+		}
+	}
+#endif
+}
+
+static void gsp_phys_gb10b_clks_release(void)
+{
+	int i;
+
+#ifdef CONFIG_INTERCONNECT
+	if (phys.gb10b_icc_gpu) {
+		icc_set_bw(phys.gb10b_icc_gpu, 0, 0);
+		icc_put(phys.gb10b_icc_gpu);
+		phys.gb10b_icc_gpu = NULL;
+	}
+	if (phys.gb10b_icc_nvd) {
+		icc_set_bw(phys.gb10b_icc_nvd, 0, 0);
+		icc_put(phys.gb10b_icc_nvd);
+		phys.gb10b_icc_nvd = NULL;
+	}
+#endif
+	for (i = GSP_PHYS_GB10B_MAX_CLKS - 1; i >= 0; i--) {
+		if (!phys.gb10b_clks[i])
+			continue;
+		if (phys.gb10b_clk_orig[i])
+			clk_set_rate(phys.gb10b_clks[i], phys.gb10b_clk_orig[i]);
+		clk_put(phys.gb10b_clks[i]);
+		phys.gb10b_clks[i] = NULL;
+		phys.gb10b_clk_orig[i] = 0;
+	}
+}
 
 bool gsp_phys_gpu_claimed(void)
 {
@@ -3319,6 +3443,9 @@ int gsp_phys_gpu_claim(void)
 									&phys.boot,
 									phys.bar0,
 									phys.bar0_len);
+								gsp_phys_gb10b_clks_boost(
+									phys.pdev,
+									phys.bar0);
 							}
 						} else {
 							pr_info("vgsp: GB10B stage 3d dry-run prime complete\n");
@@ -3481,6 +3608,7 @@ void gsp_phys_gpu_release(void)
 			 */
 			gsp_phys_boot_rm_unload(phys.bar0);
 			if (phys.is_gb10b) {
+				gsp_phys_gb10b_clks_release();
 				gsp_phys_gb10b_quiesce(phys.bar0);
 				wpr2_ret = 0;
 			} else {
