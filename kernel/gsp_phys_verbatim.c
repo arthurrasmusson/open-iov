@@ -1550,10 +1550,11 @@ void gsp_phys_verbatim_note_pte_dirty(void)
 {
 	/*
 	 * Order guest PTE stores (e.g. UVM CE svc_write / svc_fill on
-	 * gsp-sema-svc) strictly before publishing the new generation so the
-	 * concurrent gsp-verbatim kthread cannot observe the bumped gen while
-	 * reading stale pre-write guest page-table bytes.
+	 * gsp-sema-svc) strictly before publishing the new generation and
+	 * dirty timestamp so the concurrent gsp-verbatim kthread cannot
+	 * observe the bumped gen while reading stale pre-write guest bytes.
 	 */
+	WRITE_ONCE(verbatim_pte_dirty_ns, ktime_get_ns());
 	smp_wmb();
 	atomic64_inc(&verbatim_pte_gen);
 }
