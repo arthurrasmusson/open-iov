@@ -7255,7 +7255,7 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 					   lane->vas->synced_pte_gen ==
 					   (u64)atomic64_read(&verbatim_pte_gen) &&
 					   delta < (vgpu->is_gb10b ?
-						    30000000000ULL :
+						    600000000000ULL :
 						    100000000ULL)) {
 					u64 dirty_ns = READ_ONCE(verbatim_pte_dirty_ns);
 					u64 settle_ns = (u64)READ_ONCE(
