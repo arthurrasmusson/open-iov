@@ -1,5 +1,103 @@
 # Open-IOV Current State
 
+> **Snapshot: 2026-12-08 ~17:00 (comprehensive docs/wiki/blog refresh; code tip
+> `master @ a224386ce0ae72a16937f1de2385badd60d6281e`, mirrored identically on
+> both `github` (`github.com/arthurrasmusson/open-iov`) and `vgpu`
+> (`git.vgpu.io/open-iov.git`); supersedes the 2026-12-03 entry below).**
+> **Open-IOV (`vgsp.ko`) now runs stock, unmodified NVIDIA Linux drivers across
+> two architectures — x86_64 Turing (`TU104`, `570.144`) and aarch64 Blackwell
+> (`DGX Spark GB10 / GB20B SM 12.1`, Linux `7.0`, `580.196.07`) — delivering
+> bare-metal-class compute, 1080p60 OpenGL 4.6 + Vulkan 1.4 / DXVK graphics,
+> and 2-node 128 GiB tensor-parallel LLM inference (`DeepSeek-V4.1-Flash-1017`,
+> `TP=2`) over dual-rail ConnectX-7 RoCE + zero-coroutine `io_uring` storage at
+> 96%–103% of bare-metal prefill and 113%–144% of bare-metal decode, with zero
+> GPU/MMU faults and zero XIDs.**
+>
+> - **Reference Turing TU104 (`x86_64`, Linux `6.8`, stock `570.144`, RTX 2080
+>   SUPER Max-Q, 2 GiB vGPU, `-vga none`, 2026-12-05, `07854999`).**
+>   Coherent Host PMA **GDDR6 VRAM** (`gsp_phys_gddr6_vram=1`, 64 KiB
+>   residency state machine, `bDisableCompbitBacking=1`), `PERF_BOOST_SET_2X`
+>   **P0 boost clocks**, **28 GR0 / 32 CE** verbatim hardware lanes, shared host
+>   TSG + ContextShare, `NV902D` Z-clear guard (`0x02b8`), Turing sparse PTEs
+>   (`VALID=0, VOL=1`), 8 GiB VAS mirror with 2M/64K fast-skip, and 24-slot
+>   status-ring reply headroom. Single-boot uncut 1080p60 showcase verified
+>   (`files.vgpu.io/files/open-iov-vgsp-1080p60-showcase-20261205`):
+>   * **GDDR6 D2D (256 MiB, PyTorch):** **300.6 GB/s**; **FP16 4096² GEMM:**
+>     **21.79 TFLOPS**; **FP32 512²:** `max_abs_err=3.815e-05` PASS.
+>   * **vLLM (`Qwen2.5-0.5B-Instruct`, FP16, 4/4 CUDA Graphs):** **104.0 tok/s**
+>     (B=1) / **439.0 tok/s** (B=4).
+>   * **CUDA 12.8 compute battery:** **15 / 15 PASS** (`bad=0`, `1.87–2.31 s`
+>     per binary).
+>   * **Graphics (1920×1080, zero faults):** DOOM OpenGL 4.6 **~244 FPS**, DOOM
+>     Vulkan 1.4 **~89 FPS**, Half-Life 2 DXVK-Native **93–114 FPS**.
+>   * Clean GSP-RM suspend (`229 ms`, `MAILBOX0=0x80000000`, `WPR2` down) and
+>     host `nvidia` rebind without reboot.
+> - **Supported DGX Spark Blackwell GB10 (`aarch64`, Linux `7.0.0-1019-nvidia`,
+>   MOK-signed, stock guest `580.196.07`, `10de:2e12` SM 12.1, 2026-12-07,
+>   `9e239194`).**
+>   In-module `mdev_compat.c` (`!CONFIG_VFIO_MDEV`), SEC2 EMEM COT v2 boot +
+>   `580.178.04/gsp_ga10x.bin` (`.fwsignature_gb20y`), 0FB coherent unified
+>   LPDDR5X memory, 5-level 57-bit Blackwell GMMU v3 (`PCF` uncached ACE vs.
+>   cached, sparse PTE `PCF=1 = 0x8`), eager golden GR0 context init at boot
+>   (preventing GR-ELPG corruption with ELPG intact), Blackwell `CA6F`
+>   tail-semaphore ring-wrap tracking (50×–64× 3D speedup), `SET_PB_SEGMENT_EXTENDED_BASE`,
+>   host carveout isolation (`0x20801360`), and 0FB graphics/UVM VAS isolation.
+>   Uncut 1080p60 showcase verified (`files.vgpu.io/files/open-iov-vgsp-gb10-spark-1080p60-20261207`):
+>   * **OpenGL 4.6 (`glmark2 1280×720`):** Score **1,556** (`shading:phong`
+>     **3,139 FPS**, `build` **2,579 FPS**, `bump` **2,544 FPS**, `jellyfish`
+>     **587 FPS**; Geometry + `GL_NV_mesh_shader` PASS).
+>   * **Vulkan 1.4 (`vkmark 1280×720`):** Score **1,204** (`effect2d` **1,276
+>     FPS**, `shading` **1,258 FPS**, `texture` **1,236 FPS**; `vkcube` 1,000
+>     frames).
+>   * **Simultaneous triple coexistence:** OpenGL (`385 FPS`) + Vulkan + PyTorch
+>     CUDA Graphs (`max_err=0.000000`), **0 faults**, **11 ms** clean GSP-RM
+>     suspend and host `nvidia` hand-back.
+> - **Multi-Node 128 GiB GB10 Scale, Dual-Rail ConnectX-7 RoCE & Zero-Coroutine
+>   `io_uring` Storage (2026-12-08, `master @ a224386c`).**
+>   Dedicated `gsp-verbatim` polling kthread (`11–20 µs` submit/done), hardware
+>   non-stall IRQ wakeup (`CPU_INTR` W1C/W1S, fixing 100 ms `cudaEventBlockingSync`
+>   stalls), Blackwell 2 MiB `PD0.big` huge-leaf PTEs + contiguous ARM SMMUv3
+>   `sg_table`, 128 GiB VAS mirror (`nvidia-vgpu-gb10-128g`, 65,536 windows,
+>   65,536-bucket O(1) ownership hash), zero-`vfio_dma_rw` pinned USERD
+>   (`0.22 µs` vs. `5.9 µs`), GPFIFO (`0.62 µs` vs. `38.4 µs`), PT cache
+>   (`pt_cache_ht`), and GSP-RM `cmd_queue` header (`51,257 -> 0` reads),
+>   race-free `pte_smart=1` (`pte_settle_ms=100`, 600 s fallback), Tegra BPMP
+>   Fmax + `CONTINUATION_RECORD` (fn 71) `rpc_sequence` fix + `0x2080e0af` GPC
+>   clock lock, **64-deep GPFIFO pipelining** (`64 × 64 B` tails when `l2flush=0`),
+>   10 ms status-drain coalescing, adaptive idle backoff (cutting host CPU burn
+>   & shared SoC TDP contention), and **`tools/vhost-blk-uring/`** (zero-dep
+>   multi-queue `io_uring` `vhost-user-blk` daemon: `17k–53k -> 179k–204k IOPS`
+>   at `qd=64`, `38k–56k -> 200k–351k IOPS` at `qd=128`, 91% raw NVMe).
+>   * **2× DGX Spark `DeepSeek-V4.1-Flash-1017` (`TP=2`, `s016-ci`, dual-rail
+>     ConnectX-7 VFIO RoCE `216.85 Gb/s` = 100% bare metal, `NCCL 2.30.7` 8 MB
+>     AllReduce `17.92 GB/s`, `B12X_ROCENANTE` 80-op CUDAGraph `1.55 ms`):**
+>     `smoke.py` **3/3 PASS** (text, tool calling, vision), prefill 8k
+>     **596–737 tok/s** (peak `757.7`, **96%–101%** of same-day bare metal),
+>     prefill 32k **674–706 tok/s** (peak `772.8`, **98%–103%** BM), decode
+>     `C=1` code **12.77** (**134%** BM), `C=1` prose **11.73** (**144%** BM),
+>     `C=2` code **18.54 tok/s agg** (**113%** BM), FP8 4096³ **64.65–67.28
+>     TFLOPS** (**101.1%** BM), BF16 **36.13–36.58 TFLOPS** (**99.6%** BM),
+>     **0 GPU/MMU faults**, **0 XIDs**. *(Same-day hardware note: both bare-metal
+>     and VM runs were subject to identical host-level `SW Power Capping`.)*
+> - **Honest open frontiers (2026-12-08):**
+>   * **Security & stability hardening** before untrusted multi-tenant production
+>     (adversarial RPC/pushbuffer/GMMU fuzzing, strict fault containment and
+>     channel-reset recovery, formal audit).
+>   * **Strict multi-tenant enforcement**: multi-mdev coexistence works; hard
+>     concurrent VRAM quotas, fair-share GPU scheduling, and end-to-end
+>     multi-tenant GMMU enforcement are active engineering work.
+>   * **Guest `dma-buf` / discrete-VRAM PCI P2PDMA export**: guest
+>     `CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED` currently reports `0` (not needed
+>     for 0FB unified-memory RoCE with `B12X_ROCENANTE` or `NCCL 2.30.7`;
+>     required for discrete-VRAM GPUDirect RDMA over `ibv_reg_dmabuf_mr`).
+>   * **Windows guests (WDDM / DirectX 11/12)** and **non-KVM hypervisor
+>     transports** (Xen, Qubes OS Air, OpenXT/Argo).
+>   * **Broader GPU matrix** (community RTX 3090 Ampere Rust fork at
+>     `github.com/luke/open-iov-3090-rs`; expanding native `vgsp.ko` support
+>     across Ampere, Ada Lovelace, Hopper, and Blackwell).
+> - **Host unit/regression suite:** `make test-fast` **32 / 32 PASSED** (x86_64
+>   Linux 6.8 + aarch64 Linux 7.0 clean builds).
+>
 > **Snapshot: 2026-12-03 ~14:50 (observer wiki/status round; code tip
 > `vgpu/master @ 8c29daca`; supersedes the 2026-11-29 ~12:35 entry below).**
 > **The graphics video gate is met.** The host demand-paged BAR1 GMMU plus the
