@@ -72199,13 +72199,22 @@ static int svc_thread(void *arg)
 		}
 
 		for (g = 0; g < n_vgpus; g++) {
+			bool gb10b_verb_idle;
+
 			vgpu = vgpus[g];
+			gb10b_verb_idle = vgpu->is_gb10b &&
+					  gsp_phys_verbatim_thread_running() &&
+					  gsp_phys_verbatim_active();
 
 			/*
 			 * Push-buffer base discovery: a chunked walk of guest
 			 * RAM finds the pages whose first push names a
+			 * candidate pushbuffer. Skip while GB10B verbatim is
+			 * already active so idle/disk-I/O pauses don't sweep
+			 * guest RAM via vfio_dma_rw 500x/sec.
 			 */
-			svc_pb_discover(vgpu);
+			if (!gb10b_verb_idle)
+				svc_pb_discover(vgpu);
 
 			/*
 			 * SESSION 153-CONT-34: doorbell writes the guest made
@@ -72234,11 +72243,10 @@ static int svc_thread(void *arg)
 			 * Rolling RAM scan: the pushbuffers of some clients
 			 * are not covered by the VA map, so sweep guest RAM in
 			 * bounded windows in parallel with the targeted pass.
-			 * Work per pass is fixed, which keeps the emulation
-			 * responsive while a full sweep completes every few
-			 * seconds.
+			 * Skip on GB10B once verbatim lanes are active.
 			 */
-			svc_apply_pushes(vgpu);
+			if (!gb10b_verb_idle)
+				svc_apply_pushes(vgpu);
 
 			/*
 			 * Deferred readability probes for faked CE pushes
@@ -72249,7 +72257,7 @@ static int svc_thread(void *arg)
 
 		if (n_vgpus && vgpus[0]->is_gb10b) {
 			if (gsp_phys_verbatim_thread_running())
-				msleep(2);
+				msleep(10);
 			else
 				usleep_range(200, 500);
 		} else {

@@ -272,7 +272,7 @@ MODULE_PARM_DESC(gsp_phys_verb_mirror_debounce_ms,
 #define GSP_VERBATIM_AP_LANE		5u	/* pinned guest USERD/GPFIFO ring page */
 
 #define GSP_VERBATIM_RING_PIN_MAX	16u	/* up to 64 KiB guest GPFIFO ring */
-#define GSP_VERBATIM_PIPE_MAX		32u	/* max simultaneous inflight tails on GB10B */
+#define GSP_VERBATIM_PIPE_MAX		64u	/* max simultaneous inflight tails on GB10B */
 
 #define GSP_GDDR6_BLK_SHIFT		16u	/* 64 KiB coherence blocks */
 #define GSP_GDDR6_BLK_SIZE		(1ULL << GSP_GDDR6_BLK_SHIFT)
@@ -6897,16 +6897,16 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 				verbatim_ce_coverage_post_locked(lane);
 			}
 
-			do_drain = true;
 			if (vgpu->is_gb10b) {
 				do_nonstall_irq = true;
 				nonstall_is_ce = lane->is_ce;
 				nonstall_ce_eng = lane->ce_engine_type;
 			}
 			/*
-			 * Coalesce completion wake events so high-rate CUDA /
-			 * vLLM batches cannot overflow the 63-slot guest GSP-RM
-			 * status ring and starve concurrent nvidia-smi RPCs.
+			 * Coalesce completion wake events (and host status
+			 * ring drain) so high-rate CUDA / vLLM batches cannot
+			 * overflow the 63-slot guest GSP-RM status ring or
+			 * thrash the host booter lock on every kernel finish.
 			 * On GB10B, direct hardware non-stall IRQs wake CUDA
 			 * Event(blocking=True)/stream sync locklessly; only
 			 * post RM events for lanes that may have 3D/Xorg
@@ -6918,10 +6918,13 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 					  msecs_to_jiffies(vgpu->is_gb10b ?
 							   10 : 4))) {
 				do_wake_event = true;
+				do_drain = true;
 				wake_client = lane->h_client;
 				wake_chan = lane->h_channel;
 				wake_gr3d = lane->h_gr3d;
 				lane->last_event_at = jiffies;
+			} else if (!vgpu->is_gb10b) {
+				do_drain = true;
 			}
 			active_work = true;
 
@@ -7178,7 +7181,8 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 			}
 			active_work = true;
 			if (!(vgpu->is_gb10b && READ_ONCE(gsp_phys_verb_pipeline) &&
-			      lane->pipe_cnt < GSP_VERBATIM_PIPE_MAX &&
+			      lane->pipe_cnt < min_t(u32, GSP_VERBATIM_PIPE_MAX,
+						     gsp_phys_hw_gb10b_tail_slots()) &&
 			      lane->vas && !READ_ONCE(lane->vas->unmap_deferred) &&
 			      (lane->burst_active || guest_put != lane->guest_submitted))) {
 				mutex_unlock(&verbatim_lock);
@@ -7204,10 +7208,12 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 	{
 		bool use_pipe = vgpu->is_gb10b &&
 				READ_ONCE(gsp_phys_verb_pipeline);
+		u32 pipe_lim = min_t(u32, GSP_VERBATIM_PIPE_MAX,
+				     gsp_phys_hw_gb10b_tail_slots());
 		u32 cur_sub = use_pipe ? lane->guest_submitted : lane->guest_get;
 		bool can_sub = !lane->inflight ||
 			       (use_pipe &&
-				lane->pipe_cnt < GSP_VERBATIM_PIPE_MAX &&
+				lane->pipe_cnt < pipe_lim &&
 				lane->vas &&
 				!READ_ONCE(lane->vas->unmap_deferred));
 
@@ -8097,7 +8103,7 @@ static int verbatim_kthread_fn(void *data)
 		up_read(&verbatim_vgpu_rwsem);
 
 		if (pumped) {
-			spin_until_ns = ktime_get_ns() + 250000ULL;
+			spin_until_ns = ktime_get_ns() + 100000ULL;
 			cond_resched();
 			continue;
 		}
@@ -8106,20 +8112,20 @@ static int verbatim_kthread_fn(void *data)
 			if (ktime_get_ns() < spin_until_ns)
 				cpu_relax();
 			else
-				usleep_range(10, 25);
+				usleep_range(25, 50);
 			continue;
 		}
 
 		if (any_busy) {
 			if (atomic64_read(&verbatim_doorbell_pokes) != last_pokes) {
-				spin_until_ns = ktime_get_ns() + 250000ULL;
+				spin_until_ns = ktime_get_ns() + 100000ULL;
 				continue;
 			}
 			if (ktime_get_ns() < spin_until_ns) {
 				cpu_relax();
 				continue;
 			}
-			usleep_range(15, 40);
+			usleep_range(40, 80);
 			continue;
 		}
 
@@ -8128,8 +8134,11 @@ static int verbatim_kthread_fn(void *data)
 			atomic_read(&verbatim_kthread_stop) ||
 			kthread_should_stop() ||
 			atomic64_read(&verbatim_doorbell_pokes) != last_pokes,
-			msecs_to_jiffies(2));
-		spin_until_ns = ktime_get_ns() + 250000ULL;
+			msecs_to_jiffies(20));
+		if (atomic64_read(&verbatim_doorbell_pokes) != last_pokes)
+			spin_until_ns = ktime_get_ns() + 100000ULL;
+		else
+			spin_until_ns = 0;
 	}
 
 	pr_info("vgsp-verbatim: dedicated polling kthread stopped\n");

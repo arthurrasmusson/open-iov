@@ -66566,6 +66566,16 @@ module_param_named(gsp_phys_verb_gb10b_l2flush, gsp_phys_verb_gb10b_l2flush,
 MODULE_PARM_DESC(gsp_phys_verb_gb10b_l2flush,
 	"Emit full L2_FLUSH_DIRTY in GB10B verbatim GR tail pushbuffers (default 0: GB10B SYSMEM_COH is hardware coherent and guest pushbuffers emit their own barriers)");
 
+u32 gsp_phys_hw_gb10b_tail_slots(void)
+{
+	/*
+	 * Without L2_FLUSH_DIRTY each GB10B tail is 11 dwords (44 B <= 64 B),
+	 * fitting 64 disjoint slots in the 4 KiB VA_PB_TAIL page. With
+	 * L2_FLUSH_DIRTY each tail is 18 dwords (72 B <= 128 B) -> 32 slots.
+	 */
+	return READ_ONCE(gsp_phys_verb_gb10b_l2flush) ? 32u : 64u;
+}
+
 int gsp_phys_hw_ring_submit(struct gsp_phys_hw_lane *hw,
 			    const struct gsp_phys_gp_entry *entries, u32 count,
 			    u32 *host_put_io, u32 tail_seq, bool append_tail)
@@ -66604,8 +66614,13 @@ int gsp_phys_hw_ring_submit(struct gsp_phys_hw_lane *hw,
 	}
 
 	if (append_tail) {
+		bool gb10b_l2 = READ_ONCE(gsp_phys_verb_gb10b_l2flush) &&
+				!hw->is_ce;
+
 		half_off = boot_stage.is_gb10b ?
-			   ((tail_seq & 31u) * 128u) :
+			   (READ_ONCE(gsp_phys_verb_gb10b_l2flush) ?
+			    ((tail_seq & 31u) * 128u) :
+			    ((tail_seq & 63u) * 64u)) :
 			   ((tail_seq & 1u) ? 0x800u : 0x0u);
 		p = (u32 *)(pb_base + half_off);
 		tail_va = hw->va_pb_tail + half_off;
@@ -66617,12 +66632,13 @@ int gsp_phys_hw_ring_submit(struct gsp_phys_hw_lane *hw,
 			 * GB10B uses hardware-coherent LPDDR5X (SYSMEM_COH)
 			 * and guest CUDA pushbuffers emit their own barriers;
 			 * skipping L2_FLUSH_DIRTY avoids flushing 24 MiB of
-			 * L2 cache on every eager kernel submission (32 slots
-			 * x 128 B in VA_PB_TAIL support 32-deep pipelining).
+			 * L2 cache on every eager kernel submission (64 slots
+			 * x 64 B in VA_PB_TAIL support 64-deep pipelining;
+			 * 32 slots x 128 B when l2flush=1).
 			 */
 			u32 idx = 0;
 
-			if (READ_ONCE(gsp_phys_verb_gb10b_l2flush) && !hw->is_ce) {
+			if (gb10b_l2) {
 				p[idx++] = 0x2001001eu; /* WFI */
 				p[idx++] = 0x00000001u; /* WFI_SCOPE_ALL */
 				p[idx++] = 0x2004000au; /* MEM_OP_A..D */
