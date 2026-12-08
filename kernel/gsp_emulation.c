@@ -917,7 +917,7 @@ static int gsp_emu_thread_fn(void *data)
         gsp_emu_poll_boot(ctx);
 
         /* GSP-RM msgq emulation (physical path: sysmem cmd/status queues) */
-        gsp_rm_emu_poll(ctx);
+        bool rm_handled = gsp_rm_emu_poll(ctx);
 
         if (doorbell_val != 0) {
             /* ACK doorbell immediately */
@@ -946,11 +946,15 @@ static int gsp_emu_thread_fn(void *data)
             else
                 ctx->processed_rpcs++;
         } else {
-            /* Adaptive polling: busy-wait first, then sleep (interruptible for kthread_stop) */
+            /* Adaptive polling: busy-wait only while bursts are active, then sleep */
             static int poll_count = 0;
-            if (poll_count < GSP_EMU_POLL_BUSY_US) {
+            if (rm_handled) {
+                poll_count = 0;
+            } else if (poll_count < GSP_EMU_POLL_BUSY_US) {
                 udelay(1);
                 poll_count++;
+            } else if (ctx->vgpu && ctx->vgpu->is_gb10b) {
+                usleep_range(50, 150);
             } else {
                 /* Use interruptible sleep so kthread_stop can wake us */
                 schedule_timeout_interruptible(usecs_to_jiffies(GSP_EMU_POLL_SLEEP_MAX_US));

@@ -174,6 +174,8 @@ struct gsp_rm_emu {
 	u64		stat_off;
 	u64		cmd_gpa;	/* GPA of command queue base (diagnostic) */
 	u64		stat_gpa;	/* GPA of status queue base (diagnostic) */
+	struct page	*cmd_hdr_page;	/* GB10B pinned cmd queue TX header page */
+	u64		cmd_hdr_gpa;	/* page-aligned GPA of cmd_hdr_page */
 	u32		cmd_size;	/* bytes */
 	u32		stat_size;	/* bytes */
 	u32		cmd_msgcount;
@@ -320,6 +322,7 @@ void gsp_rm_emu_reset(struct gsp_emu_context *ctx);
 void gsp_rm_emu_on_booter_done(struct gsp_emu_context *ctx);
 void gsp_rm_emu_on_gb10b_cot_done(struct gsp_emu_context *ctx,
 				  u64 libos_args_gpa);
-void gsp_rm_emu_poll(struct gsp_emu_context *ctx);
+bool gsp_rm_emu_poll(struct gsp_emu_context *ctx);
+void gsp_rm_emu_dma_unmap(struct nv_vgpu_device *vgpu, u64 iova, u64 length);
 
 #endif /* _GSP_RM_EMULATION_H_ */

@@ -1617,6 +1617,7 @@ static void nv_vgpu_vfio_dev_dma_unmap(struct vfio_device *vdev, u64 iova, u64 l
 {
 	struct nv_vgpu_device *vgpu = container_of(vdev, struct nv_vgpu_device, vfio_dev);
 
+	gsp_rm_emu_dma_unmap(vgpu, iova, length);
 	gsp_phys_verbatim_dma_unmap(vgpu, iova, length);
 }
 

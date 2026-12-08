@@ -1107,6 +1107,7 @@ static inline bool svc_ddx_win_family(const struct svc_channel *ch)
  */
 #define SEMA_HOT_PAGES		(SEMA_PA_MAX >> SEMA_PAGE_SHIFT)
 static unsigned long svc_hot[BITS_TO_LONGS(SEMA_HOT_PAGES)];
+static atomic_t svc_hot_count = ATOMIC_INIT(0);
 static u32 svc_map_hash[SEMA_MAP_MAX * 2];
 
 /* VA spaces whose page directory the driver published / learned VA->PA pairs. */
@@ -1210,8 +1211,8 @@ static void svc_mark_hot(u64 pa)
 {
 	u64 page = pa >> SEMA_PAGE_SHIFT;
 
-	if (page < SEMA_HOT_PAGES)
-		set_bit(page, svc_hot);
+	if (page < SEMA_HOT_PAGES && !test_and_set_bit(page, svc_hot))
+		atomic_inc(&svc_hot_count);
 }
 
 /*
@@ -33440,6 +33441,7 @@ static void svc_session_flush(void)
 	memset(svc_userd_sweep_at, 0, sizeof(svc_userd_sweep_at));
 	memset(svc_userd_sweep_n, 0, sizeof(svc_userd_sweep_n));
 	memset(svc_hot, 0, sizeof(svc_hot));
+	atomic_set(&svc_hot_count, 0);
 	memset(svc_retry_q, 0, sizeof(svc_retry_q));
 	memset(svc_pool_pa, 0, sizeof(svc_pool_pa));
 	memset(svc_fwd_rel, 0, sizeof(svc_fwd_rel));
@@ -33979,7 +33981,12 @@ static u64 svc_hot_cursor;
 static void svc_apply_hot(struct nv_vgpu_device *vgpu)
 {
 	static u8 *buf;
-	u64 i, scanned = 0;
+	unsigned long page;
+	u64 scanned = 0;
+	bool wrapped = false;
+
+	if (!atomic_read(&svc_hot_count))
+		return;
 
 	if (!buf) {
 		buf = kmalloc(SEMA_PAGE_SIZE, GFP_KERNEL);
@@ -33987,18 +33994,32 @@ static void svc_apply_hot(struct nv_vgpu_device *vgpu)
 			return;
 	}
 
-	for (i = 0; i < SEMA_HOT_PAGES && scanned < SVC_HOT_BUDGET; i++) {
-		u64 page = (svc_hot_cursor + i) % SEMA_HOT_PAGES;
-		u64 gpa = page * SEMA_PAGE_SIZE;
+	page = (unsigned long)(svc_hot_cursor % SEMA_HOT_PAGES);
+	while (scanned < SVC_HOT_BUDGET) {
+		unsigned long next = find_next_bit(svc_hot, SEMA_HOT_PAGES,
+						   page);
+		u64 gpa;
 
-		if (!test_bit(page, svc_hot))
+		if (next >= SEMA_HOT_PAGES) {
+			if (wrapped || page == 0) {
+				svc_hot_cursor = 0;
+				break;
+			}
+			wrapped = true;
+			page = 0;
 			continue;
-		if (svc_read(vgpu, gpa, buf, SEMA_PAGE_SIZE))
-			continue;
-		svc_apply_page_data(vgpu, buf, gpa);
+		}
+		if (wrapped && next >= (unsigned long)(svc_hot_cursor % SEMA_HOT_PAGES)) {
+			svc_hot_cursor = next;
+			break;
+		}
+		gpa = (u64)next * SEMA_PAGE_SIZE;
+		if (!svc_read(vgpu, gpa, buf, SEMA_PAGE_SIZE))
+			svc_apply_page_data(vgpu, buf, gpa);
 		scanned++;
+		page = next + 1;
+		svc_hot_cursor = page % SEMA_HOT_PAGES;
 	}
-	svc_hot_cursor = (svc_hot_cursor + i) % SEMA_HOT_PAGES;
 }
 
 static void svc_apply_pushes(struct nv_vgpu_device *vgpu)
@@ -72094,9 +72115,24 @@ static int svc_thread(void *arg)
 				 * completion polling; still skip heavy idle
 				 * guest-RAM discovery scans while verbatim is
 				 * busy so we don't contend on memory/RM.
+				 * Never msleep while UVM CE is actively pumping
+				 * (pumped=true) or we throttle page-table
+				 * updates to 3 ms/push during weight loading.
 				 */
+				static u64 svc_last_pumped_ns;
+
+				if (pumped) {
+					svc_last_pumped_ns = ktime_get_ns();
+					cond_resched();
+					continue;
+				}
 				if (any_inflight || any_busy) {
-					msleep(pumped ? 1 : 2);
+					if (ktime_get_ns() - svc_last_pumped_ns < 5000000ULL)
+						usleep_range(50, 100);
+					else if (n_vgpus && vgpus[0]->is_gb10b)
+						msleep(10);
+					else
+						msleep(2);
 					continue;
 				}
 			} else if (any_inflight) {
@@ -72211,10 +72247,14 @@ static int svc_thread(void *arg)
 			svc_retry_poll(vgpu);
 		}
 
-		if (n_vgpus && vgpus[0]->is_gb10b)
-			usleep_range(200, 500);
-		else
+		if (n_vgpus && vgpus[0]->is_gb10b) {
+			if (gsp_phys_verbatim_thread_running())
+				msleep(2);
+			else
+				usleep_range(200, 500);
+		} else {
 			msleep(10);
+		}
 	}
 
 	/*

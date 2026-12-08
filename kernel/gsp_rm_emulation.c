@@ -9,6 +9,8 @@
 #include <linux/kernel.h>
 #include <linux/slab.h>
 #include <linux/vfio.h>
+#include <linux/iommu.h>
+#include <linux/highmem.h>
 #include <linux/delay.h>
 #include <linux/string.h>
 
@@ -8235,16 +8237,91 @@ static void gsp_rm_handle_element(struct gsp_emu_context *ctx, const u8 *elem)
  * writePtr == readPtr. A 62->0 transition is a legitimate wrap, NOT
  * queue death.
  */
-static void gsp_rm_poll_commands(struct gsp_emu_context *ctx)
+static void gsp_rm_unpin_cmd_hdr_locked(struct gsp_rm_emu *rm)
+{
+	if (!rm || !rm->cmd_hdr_page)
+		return;
+	if (rm->vgpu)
+		vfio_unpin_pages(&rm->vgpu->vfio_dev,
+				 (dma_addr_t)rm->cmd_hdr_gpa, 1);
+	rm->cmd_hdr_page = NULL;
+	rm->cmd_hdr_gpa = 0;
+}
+
+static int gsp_rm_read_cmd_hdr(struct gsp_emu_context *ctx,
+			       struct gsprm_msgq_tx_header *tx)
+{
+	struct gsp_rm_emu *rm = ctx->rm_emu;
+	struct nv_vgpu_device *vgpu = ctx->vgpu;
+
+	if (vgpu && vgpu->is_gb10b && rm->ptes &&
+	    atomic_read(&vgpu->vfio_dev_open_count) > 0) {
+		u32 pte_idx = (u32)(rm->cmd_off >> 12);
+		u32 pg_off = (u32)(rm->cmd_off & 0xfffu);
+
+		if (pte_idx < rm->mq.pageTableEntryCount &&
+		    pg_off + sizeof(*tx) <= PAGE_SIZE) {
+			u64 gpa = rm->ptes[pte_idx] & ~0xfffULL;
+			void *k;
+
+			mutex_lock(&rm->stat_lock);
+			if (rm->cmd_hdr_page && rm->cmd_hdr_gpa != gpa)
+				gsp_rm_unpin_cmd_hdr_locked(rm);
+			if (!rm->cmd_hdr_page && gpa) {
+				struct page *pg = NULL;
+				int n = vfio_pin_pages(&vgpu->vfio_dev,
+						       (dma_addr_t)gpa, 1,
+						       IOMMU_READ, &pg);
+				if (n == 1 && pg) {
+					rm->cmd_hdr_page = pg;
+					rm->cmd_hdr_gpa = gpa;
+				}
+			}
+			if (rm->cmd_hdr_page) {
+				k = kmap_local_page(rm->cmd_hdr_page);
+				memcpy(tx, (const u8 *)k + pg_off, sizeof(*tx));
+				kunmap_local(k);
+				mutex_unlock(&rm->stat_lock);
+				return 0;
+			}
+			mutex_unlock(&rm->stat_lock);
+		}
+	}
+	return gsp_rm_read_buf(ctx, rm->cmd_off, tx, sizeof(*tx));
+}
+
+void gsp_rm_emu_dma_unmap(struct nv_vgpu_device *vgpu, u64 iova, u64 length)
+{
+	struct gsp_emu_context *ctx;
+	struct gsp_rm_emu *rm;
+	u64 end;
+
+	if (!vgpu || !vgpu->is_gb10b || !length)
+		return;
+	ctx = vgpu->gsp_comm_ctx;
+	if (!ctx || !ctx->rm_emu)
+		return;
+	rm = ctx->rm_emu;
+	if (!READ_ONCE(rm->cmd_hdr_page))
+		return;
+	end = (iova + length < iova) ? ~0ULL : (iova + length);
+	mutex_lock(&rm->stat_lock);
+	if (rm->cmd_hdr_page && rm->cmd_hdr_gpa >= iova && rm->cmd_hdr_gpa < end)
+		gsp_rm_unpin_cmd_hdr_locked(rm);
+	mutex_unlock(&rm->stat_lock);
+}
+
+static bool gsp_rm_poll_commands(struct gsp_emu_context *ctx)
 {
 	struct gsp_rm_emu *rm = ctx->rm_emu;
 	struct gsprm_msgq_tx_header tx;
+	bool handled = false;
 	int ret;
 
-	ret = gsp_rm_read_buf(ctx, rm->cmd_off, &tx, sizeof(tx));
+	ret = gsp_rm_read_cmd_hdr(ctx, &tx);
 	if (ret) {
 		/* VM may be gone or device closed; stay quiet, retry later */
-		return;
+		return false;
 	}
 
 	/* A healthy driver ALWAYS has writePtr < msgCount. Anything else
@@ -8256,8 +8333,11 @@ static void gsp_rm_poll_commands(struct gsp_emu_context *ctx)
 			     tx.writePtr, rm->cmd_msgcount);
 		gsp_emu_clear_boot_state(ctx, "stale GSP-RM queue header");
 		gsp_rm_emu_reset(ctx);
-		return;
+		return false;
 	}
+
+	if (rm->cmd_read == tx.writePtr)
+		return false;
 
 	/* Consume records until we catch up with the (wrapped) writePtr */
 	while (rm->cmd_read != tx.writePtr) {
@@ -8269,11 +8349,11 @@ static void gsp_rm_poll_commands(struct gsp_emu_context *ctx)
 
 		elem = kmalloc(GSPRM_QUEUE_ELEMENT_SIZE, GFP_KERNEL);
 		if (!elem)
-			return;
+			return handled;
 		ret = gsp_rm_read_buf(ctx, elem_off, elem, GSPRM_QUEUE_ELEMENT_SIZE);
 		if (ret) {
 			kfree(elem);
-			return;
+			return handled;
 		}
 
 		hdr = (const struct gsprm_rpc_header *)(elem + GSPRM_ELEM_HDR_SIZE);
@@ -8294,11 +8374,12 @@ static void gsp_rm_poll_commands(struct gsp_emu_context *ctx)
 					     rm->cmd_read, signature, elem_count,
 					     hdr->function);
 			kfree(elem);
-			return;
+			return handled;
 		}
 
 		gsp_rm_handle_element(ctx, elem);
 		kfree(elem);
+		handled = true;
 
 		/* consume the whole record (all its elements), wrapping
 		 * at msgCount like the driver's own writePtr */
@@ -8309,6 +8390,7 @@ static void gsp_rm_poll_commands(struct gsp_emu_context *ctx)
 	 * header (MSGQ_FLAGS_SWAP_RX: read pointers live in the peer's queue). */
 	gsp_rm_write_buf(ctx, rm->stat_off + 0x20,
 			 &rm->cmd_read, sizeof(rm->cmd_read));
+	return handled;
 }
 
 /* ============================================================
@@ -8335,6 +8417,9 @@ void gsp_rm_emu_fini(struct gsp_emu_context *ctx)
 
 	if (!rm)
 		return;
+	mutex_lock(&rm->stat_lock);
+	gsp_rm_unpin_cmd_hdr_locked(rm);
+	mutex_unlock(&rm->stat_lock);
 	kfree(rm->ptes);
 	kfree(rm);
 	ctx->rm_emu = NULL;
@@ -8401,6 +8486,7 @@ void gsp_rm_emu_reset(struct gsp_emu_context *ctx)
 	 * "Bad sequence number" incident class).
 	 */
 	mutex_lock(&rm->stat_lock);
+	gsp_rm_unpin_cmd_hdr_locked(rm);
 	kfree(rm->ptes);
 	rm->ptes = NULL;
 	rm->parsed = false;
@@ -8509,12 +8595,12 @@ void gsp_rm_emu_on_booter_done(struct gsp_emu_context *ctx)
 	gsp_rm_emu_start_with_gpa(ctx, gpa);
 }
 
-void gsp_rm_emu_poll(struct gsp_emu_context *ctx)
+bool gsp_rm_emu_poll(struct gsp_emu_context *ctx)
 {
 	struct gsp_rm_emu *rm = ctx->rm_emu;
 
 	if (!rm)
-		return;
+		return false;
 
 	/* Retry chain parsing if the first attempt at BOOTER_DONE failed
 	 * (e.g. mailbox not yet visible). Boot stage 2 == BOOTER_DONE.
@@ -8528,11 +8614,11 @@ void gsp_rm_emu_poll(struct gsp_emu_context *ctx)
 			rm->last_parse_retry = jiffies;
 			gsp_rm_emu_on_booter_done(ctx);
 		}
-		return;
+		return false;
 	}
 
 	if (!rm->active)
-		return;
+		return false;
 
-	gsp_rm_poll_commands(ctx);
+	return gsp_rm_poll_commands(ctx);
 }

@@ -8034,7 +8034,12 @@ int gsp_phys_queue_tx_submit(void __iomem *bar0, u32 function,
 	e->rpc_function = cpu_to_le32(function);
 	e->rpc_result = cpu_to_le32(GSP_PHYS_RPC_RESULT_PENDING);
 	e->rpc_result_private = cpu_to_le32(GSP_PHYS_RPC_RESULT_PENDING);
-	e->rpc_sequence = cpu_to_le32(0);
+	/*
+	 * 580+ GSP-RM validates rpc_sequence continuity across multi-frame
+	 * CONTINUATION_RECORD RPCs (frame 0 = N, frame 1 = N+1, ...).
+	 */
+	e->rpc_sequence = cpu_to_le32(boot_stage.is_gb10b ?
+				      boot_stage.tx_seq_num : 0);
 	e->rpc_union = cpu_to_le32(0);
 	if (payload_len)
 		memcpy(elem + GSP_PHYS_MSG_ELEMENT_PAYLOAD_OFF, payload,
@@ -10379,9 +10384,10 @@ static int gsp_phys_rmcall_rpc(void __iomem *bar0, u32 function,
 
 	/*
 	 * Bidirectional large RPCs (> 64 KiB) echo continuation frames back
-	 * on the status queue; drain them so subsequent RPCs stay aligned.
+	 * on the status queue even on non-zero rpc_result once GSP-RM
+	 * allocated a continuation buffer; drain them to keep slots aligned.
 	 */
-	if (req_len > (u32)GSP_PHYS_MSG_PAYLOAD_MAX && rec->rpc_result == 0 &&
+	if (req_len > (u32)GSP_PHYS_MSG_PAYLOAD_MAX &&
 	    rec->payload_len >= (u32)GSP_PHYS_MSG_PAYLOAD_MAX) {
 		u32 rx_rem = req_len - rec->payload_len;
 
@@ -11177,47 +11183,187 @@ static u32 gsp_phys_rmcall_query_pstate_locked(void __iomem *bar0)
  * GDDR6 + PCIe Gen3 clocks instead of idle P8 (300 MHz / 405 MHz / Gen1).
  * Best-effort: never fails stage 4, and cleanly clears before unload.
  */
+static u32 gsp_phys_gb10b_measure_clk_khz_locked(void __iomem *bar0,
+						 u32 clk_domain)
+{
+	__le32 mf[2] = { cpu_to_le32(clk_domain), 0 };
+	u32 rpc_result = 0, status = 0;
+	int ret;
+
+	/* NV2080_CTRL_CMD_CLK_MEASURE_FREQ (0x20809006, 8 B). */
+	ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
+				      0x20809006u, mf, sizeof(mf), 16,
+				      mf, sizeof(mf), &rpc_result, &status,
+				      "GB10B CLK_MEASURE_FREQ");
+	if (ret || status)
+		return 0;
+	return le32_to_cpu(mf[1]);
+}
+
 static void gsp_phys_gb10b_lock_clocks_locked(void __iomem *bar0,
 					      u32 min_mhz, u32 max_mhz)
 {
 	const u32 params_sz = 80904u;
-	__le32 *p;
+	u32 clk_domain = 1u;	/* NV2080_CTRL_CLK_DOMAIN_GPCCLK */
+	u32 freq_adj_pct = 100u;
+	u32 meas_before = 0, meas_after = 0, meas_strict = 0;
+	u32 info_actual = 0, info_target = 0;
+	__le32 *pub, *lpwr, *p, *cinfo;
 	u32 rpc_result = 0, status = 0;
 	int ret;
 
 	if (!bar0 || !boot_stage.is_gb10b || !boot_stage.rmcall_subdevice)
 		return;
+
+	/*
+	 * 1. Query NV2080_CTRL_CMD_CLK_GET_PUBLIC_DOMAIN_INFO_V2 (0x20809064,
+	 *    520 B) for PUBLIC_DOMAIN_GRAPHICS (1) to get the exact internal
+	 *    clkDomain and freqAdjPct scaling used by the chip.
+	 */
+	pub = kvzalloc(520u, GFP_KERNEL);
+	if (pub) {
+		pub[0] = 0;
+		pub[1] = cpu_to_le32(1u);	/* publicDomainInfoListSize = 1 */
+		pub[2] = cpu_to_le32(1u);	/* PUBLIC_DOMAIN_GRAPHICS */
+		ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
+					      0x20809064u, pub, 520u, 16,
+					      pub, 520u, &rpc_result, &status,
+					      "GB10B CLK_GET_PUBLIC_DOMAIN_INFO_V2");
+		if (!ret && !status) {
+			u32 dom = le32_to_cpu(pub[3]);
+			u32 adj = le32_to_cpu(pub[5]);
+
+			if (dom)
+				clk_domain = dom;
+			if (adj)
+				freq_adj_pct = adj;
+			pr_info("vgsp-gb10b: public GRAPHICS domain -> clkDomain=0x%x flags=0x%x freqAdjPct=%u\n",
+				dom, le32_to_cpu(pub[4]), adj);
+		}
+		kvfree(pub);
+	}
+
+	meas_before = gsp_phys_gb10b_measure_clk_khz_locked(bar0, clk_domain);
+
+	/*
+	 * 2. Disable LPWR PG sub-feature 2 (GR-RG) via
+	 *    NV2080_CTRL_CMD_LPWR_FEATURE_PARAMETER_SET (0x2080e802, 1028 B),
+	 *    matching the locked-clocks preparation path (re-enable on clear).
+	 */
+	lpwr = kvzalloc(1028u, GFP_KERNEL);
+	if (lpwr) {
+		lpwr[0] = cpu_to_le32(1u);	/* listSize = 1 */
+		lpwr[1] = cpu_to_le32(3u | (2u << 16));	/* feature.id=3(PG), subId=2 */
+		lpwr[2] = cpu_to_le32(0x37u);	/* param.id=0x37, flag=0 */
+		lpwr[3] = cpu_to_le32((min_mhz && max_mhz) ? 0u : 1u);
+		rpc_result = 0;
+		status = 0;
+		ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
+					      0x2080e802u, lpwr, 1028u, 16,
+					      lpwr, 1028u, &rpc_result, &status,
+					      "GB10B LPWR_FEATURE_PARAMETER_SET");
+		pr_info("vgsp-gb10b: LPWR PG/sub2 set val=%u -> ret=%d status=0x%x param_flag=0x%x\n",
+			(min_mhz && max_mhz) ? 0u : 1u, ret, status,
+			(le32_to_cpu(lpwr[2]) >> 16) & 0xffffu);
+		kvfree(lpwr);
+	}
+
 	p = kvzalloc(params_sz, GFP_KERNEL);
 	if (!p)
 		return;
 
 	/*
-	 * NV2080_CTRL_CMD_PERF_LIMITS_SET_STATUS_V2 (0x2080e0af):
-	 * entry[0] at dw 2  = limitId 0x79 (GPU_LOCKED_CLOCKS_MIN)
-	 * entry[1] at dw 81 = limitId 0x76 (GPU_LOCKED_CLOCKS_MAX)
-	 * type=2 (FREQUENCY), domain=1 (GPCCLK), freq in kHz; type=0 clears.
+	 * 3. NV2080_CTRL_CMD_PERF_LIMITS_SET_STATUS_V2 (0x2080e0af):
+	 *    entry[0] at dw 2  = limitId 0x79 (CLIENT_LOW_STRICT_GPC_MIN)
+	 *    entry[1] at dw 81 = limitId 0x76 (CLIENT_LOW_STRICT_GPC_MAX)
+	 *    freqKHz = mhz * 100000 / freqAdjPct; type=0 clears.
 	 */
-	p[0] = cpu_to_le32(2u);
-	p[2] = cpu_to_le32(0x79u);
-	p[81] = cpu_to_le32(0x76u);
-	if (min_mhz && max_mhz) {
-		p[3] = cpu_to_le32(2u);
-		p[5] = cpu_to_le32(min_mhz * 1000u);
-		p[6] = cpu_to_le32(1u);
-		p[82] = cpu_to_le32(2u);
-		p[84] = cpu_to_le32(max_mhz * 1000u);
-		p[85] = cpu_to_le32(1u);
+	{
+		u32 min_khz = (min_mhz && freq_adj_pct) ?
+			      (u32)div_u64((u64)min_mhz * 100000ULL, freq_adj_pct) : 0;
+		u32 max_khz = (max_mhz && freq_adj_pct) ?
+			      (u32)div_u64((u64)max_mhz * 100000ULL, freq_adj_pct) : 0;
+
+		p[0] = cpu_to_le32(2u);
+		p[2] = cpu_to_le32(0x79u);
+		p[81] = cpu_to_le32(0x76u);
+		if (min_khz && max_khz) {
+			p[3] = cpu_to_le32(2u);
+			p[5] = cpu_to_le32(min_khz);
+			p[6] = cpu_to_le32(clk_domain);
+			p[82] = cpu_to_le32(2u);
+			p[84] = cpu_to_le32(max_khz);
+			p[85] = cpu_to_le32(clk_domain);
+		}
+		rpc_result = 0;
+		status = 0;
+		ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
+					      GSP_PHYS_RMCALL_CTRL_PERF_LIMITS_SET_STATUS_V2,
+					      p, params_sz, 16, NULL, 0,
+					      &rpc_result, &status,
+					      min_mhz ? "GB10B LOCK_GPC_CLOCKS(LOW_STRICT)" :
+							"GB10B CLEAR_GPC_CLOCKS");
+		if (min_khz && max_khz) {
+			msleep(50);
+			meas_after = gsp_phys_gb10b_measure_clk_khz_locked(bar0, clk_domain);
+			/*
+			 * If CLIENT_LOW_STRICT did not lift the measured clock
+			 * near min_khz, also assert LockedClocksMode (0x2080e086)
+			 * and CLIENT_STRICT_GPC_MIN/MAX (0x4c / 0x4b).
+			 */
+			if (meas_after < (min_khz * 8u) / 10u) {
+				u8 lcm[3] = { 1, 1, 1 };
+
+				gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
+							0x2080e086u, lcm, sizeof(lcm), 16,
+							NULL, 0, &rpc_result, &status,
+							"GB10B SET_DEFAULT_LOCKED_CLOCKS_MODE");
+				p[2] = cpu_to_le32(0x4cu);
+				p[81] = cpu_to_le32(0x4bu);
+				rpc_result = 0;
+				status = 0;
+				gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
+							GSP_PHYS_RMCALL_CTRL_PERF_LIMITS_SET_STATUS_V2,
+							p, params_sz, 16, NULL, 0,
+							&rpc_result, &status,
+							"GB10B LOCK_GPC_CLOCKS(STRICT)");
+				msleep(50);
+				meas_strict = gsp_phys_gb10b_measure_clk_khz_locked(bar0, clk_domain);
+			}
+		} else {
+			/* Clear CLIENT_STRICT pair too on unload. */
+			p[2] = cpu_to_le32(0x4cu);
+			p[81] = cpu_to_le32(0x4bu);
+			gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
+						GSP_PHYS_RMCALL_CTRL_PERF_LIMITS_SET_STATUS_V2,
+						p, params_sz, 16, NULL, 0,
+						&rpc_result, &status,
+						"GB10B CLEAR_GPC_CLOCKS(STRICT)");
+		}
+	}
+	kvfree(p);
+
+	/* Query NV2080_CTRL_CMD_CLK_GET_INFO_V2 (0x20809062, 648 B) for actual/target. */
+	cinfo = kvzalloc(648u, GFP_KERNEL);
+	if (cinfo) {
+		cinfo[0] = 0;
+		cinfo[1] = cpu_to_le32(1u);
+		cinfo[3] = cpu_to_le32(clk_domain);
+		if (!gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
+					     0x20809062u, cinfo, 648u, 16,
+					     cinfo, 648u, &rpc_result, &status,
+					     "GB10B CLK_GET_INFO_V2") && !status) {
+			info_actual = le32_to_cpu(cinfo[4]);
+			info_target = le32_to_cpu(cinfo[5]);
+		}
+		kvfree(cinfo);
 	}
 
-	ret = gsp_phys_rmcall_control(bar0, boot_stage.rmcall_subdevice,
-				      GSP_PHYS_RMCALL_CTRL_PERF_LIMITS_SET_STATUS_V2,
-				      p, params_sz, 16, NULL, 0,
-				      &rpc_result, &status,
-				      min_mhz ? "GB10B LOCK_GPC_CLOCKS" :
-						"GB10B CLEAR_GPC_CLOCKS");
-	kvfree(p);
-	pr_info("vgsp-gb10b: %s GPC clocks %u..%u MHz -> ret=%d status=0x%x\n",
-		min_mhz ? "locked" : "cleared", min_mhz, max_mhz, ret, status);
+	pr_info("vgsp-gb10b: %s GPC clocks %u..%u MHz (dom=0x%x adj=%u) -> ret=%d status=0x%x meas=%u->%u/%u kHz info=%u/%u kHz\n",
+		min_mhz ? "locked" : "cleared", min_mhz, max_mhz,
+		clk_domain, freq_adj_pct, ret, status,
+		meas_before, meas_after, meas_strict,
+		info_actual, info_target);
 }
 
 static void gsp_phys_rmcall_perf_boost_locked(void __iomem *bar0)
@@ -66414,6 +66560,12 @@ module_param_named(gsp_phys_verb_ce_l2flush, gsp_phys_verb_ce_l2flush,
 MODULE_PARM_DESC(gsp_phys_verb_ce_l2flush,
 	"Emit MEM_OP_D L2_FLUSH_DIRTY in a CE verbatim lane's flush tail (default 0; an L2 invalidate from a second TSG can discard the GR lane's in-flight writes)");
 
+static bool gsp_phys_verb_gb10b_l2flush;
+module_param_named(gsp_phys_verb_gb10b_l2flush, gsp_phys_verb_gb10b_l2flush,
+		   bool, 0644);
+MODULE_PARM_DESC(gsp_phys_verb_gb10b_l2flush,
+	"Emit full L2_FLUSH_DIRTY in GB10B verbatim GR tail pushbuffers (default 0: GB10B SYSMEM_COH is hardware coherent and guest pushbuffers emit their own barriers)");
+
 int gsp_phys_hw_ring_submit(struct gsp_phys_hw_lane *hw,
 			    const struct gsp_phys_gp_entry *entries, u32 count,
 			    u32 *host_put_io, u32 tail_seq, bool append_tail)
@@ -66452,28 +66604,32 @@ int gsp_phys_hw_ring_submit(struct gsp_phys_hw_lane *hw,
 	}
 
 	if (append_tail) {
-		half_off = (tail_seq & 1u) ? 0x800u : 0x0u;
+		half_off = boot_stage.is_gb10b ?
+			   ((tail_seq & 31u) * 128u) :
+			   ((tail_seq & 1u) ? 0x800u : 0x0u);
 		p = (u32 *)(pb_base + half_off);
 		tail_va = hw->va_pb_tail + half_off;
 
 		if (boot_stage.is_gb10b) {
 			/*
-			 * Blackwell 0xca6f/0xc96f PBDMA WFI + L2_FLUSH_DIRTY (on GR)
-			 * + SYS_MEMBAR + semaphore release with RELEASE_WFI_EN (bit 20):
-			 * guarantees GR0/CE has completely finished and flushed
-			 * L2-cached render/compute writes to coherent LPDDR5X before
-			 * hw->va_sem advances.
+			 * Blackwell 0xca6f/0xc96f PBDMA tail: SYS_MEMBAR +
+			 * semaphore release with RELEASE_WFI_EN (bit 20).
+			 * GB10B uses hardware-coherent LPDDR5X (SYSMEM_COH)
+			 * and guest CUDA pushbuffers emit their own barriers;
+			 * skipping L2_FLUSH_DIRTY avoids flushing 24 MiB of
+			 * L2 cache on every eager kernel submission (32 slots
+			 * x 128 B in VA_PB_TAIL support 32-deep pipelining).
 			 */
 			u32 idx = 0;
 
-			p[idx++] = 0x2001001eu; /* INC_METHOD(1) mthd=0x0078 (WFI) */
-			p[idx++] = 0x00000001u; /* WFI_SCOPE_ALL */
-			if (!hw->is_ce) {
+			if (READ_ONCE(gsp_phys_verb_gb10b_l2flush) && !hw->is_ce) {
+				p[idx++] = 0x2001001eu; /* WFI */
+				p[idx++] = 0x00000001u; /* WFI_SCOPE_ALL */
 				p[idx++] = 0x2004000au; /* MEM_OP_A..D */
 				p[idx++] = 0x00000000u;
 				p[idx++] = 0x00000000u;
 				p[idx++] = 0x00000000u;
-				p[idx++] = 0x10u << 27; /* MEM_OP_D: L2_FLUSH_DIRTY */
+				p[idx++] = 0x10u << 27; /* L2_FLUSH_DIRTY */
 			}
 			p[idx++] = 0x2004000au; /* INC_METHOD(4) mthd=0x0028 (MEM_OP_A..D) */
 			p[idx++] = 0x00000000u; /* MEM_OP_A */
