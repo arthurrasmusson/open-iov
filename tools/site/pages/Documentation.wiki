@@ -1,61 +1,68 @@
 {{About message}}
 
-This is the index of the Open-IOV wiki. If you are new, read '''[[Project Status]]''' first, then '''[[System Overview]]'''. The wiki is a curated public view of the project's maintained documentation; each page names its canonical document in the [https://git.vgpu.io/open-iov.git/ repository].
+This is the complete documentation index of the Open-IOV wiki ('''2026-12-08, <code>master @ a224386c</code>, <code>v1.0.0-prerelease</code>'''). If you are new, start with '''[[Project Status]]''' and '''[[System Overview]]''', or build from first principles via '''[[Virtualization Fundamentals]]''' and '''[[Virtual I/O Internals]]'''. Each page links to its canonical source in the [https://github.com/arthurrasmusson/open-iov repository] ([https://git.vgpu.io/open-iov.git/ mirror]).
 
-== Start here ==
-* [[Project Goals]] — what Open-IOV is for, and the status of each goal
-* [[Project Plan]] — the phases, gates, workstreams and what is next
-* [[Project Status]] — what works today, what is in progress, what is not started
-* [[Install and First Run]] — build, load, and a stock guest driver in about half an hour
-* [[System Overview]] — the architecture in one page
-* [[FAQ]] — common questions, including the current state of CUDA and 3D
+== Start here &amp; first principles ==
+* [[Project Goals]]: mission, non-goals, and goal-by-goal status
+* [[Project Plan]]: phases, gates, workstreams, and next milestones
+* [[Project Status]]: dated, honest state of what works today and what remains open
+* [[Install and First Run]]: build, sign (Linux 7.0 Secure Boot), launch a <code>-vga none</code> VM, and install stock guest drivers
+* [[Virtualization Fundamentals]]: CPU, EPT/Stage-2, IOMMU/SMMU, and device virtualization theory from first principles
+* [[Virtual I/O Internals]]: deep dive into Linux VFIO, <code>mdev</code>, <code>IOMMUFD</code>, region overlays, <code>irqfd</code>/<code>ioeventfd</code>, SR-IOV, and SIOV
+* [[FAQ]]: common questions answered with dated evidence
 
-== Architecture ==
-* [[System Overview]] — principle, layer map, data flows
-* [[GSP and GSP-RM]] — the firmware interface the project emulates
-* [[The Host Module (vgsp.ko)]] — virtual device, emulation core, memory model, forwarding
-* [[The Guest Stack and CUDASW]] — what runs unmodified inside the guest
-* [[The vGSP Execution Plane (vEP)]] — the execution and completion layer
-* [[Introduction to GMMU]] — GPU address translation from first principles
-* [[UVM in the Guest]] — unified memory, semaphores, page trees
-* [[GMMU Multi-Tenant Protection]] — isolation design for multiple VMs and tenants
-* [[Physical GPU Backend and Guest Wiring]] — how guest work reaches real hardware
-* [[Guest Driver Lifecycle: A Field Guide]] — boot to CUDA, with real control IDs and log signatures
-* [[Performance]] — the cost model, tracing, gaps and improvement programme
-* [[Interfaces and Stability]] — which surfaces are contracts, which may change
+== Core architecture &amp; execution ==
+* [[System Overview]]: dual-architecture Turing + Blackwell system map, control plane vs. execution plane
+* [[GSP and GSP-RM]]: Turing FWSEC/Booter and Blackwell SEC2 EMEM COT v2 firmware protocol
+* [[The Host Module (vgsp.ko)]]: virtual PCIe device, demand-paged BAR1 GMMU, Linux 7.0 <code>mdev_compat.c</code>, internal threads, and lock DAG
+* [[The Guest Stack and CUDASW]]: what runs unmodified inside the guest
+* [[The vGSP Execution Plane (vEP)]]: verbatim GR0/CE lanes, pinned USERD/GPFIFO/PT fast paths, and 64-deep pipelining
+* [[Introduction to GMMU]]: 4-level Turing VER2 and 5-level Blackwell VER3 page tables with 2 MiB <code>PD0.big</code> huge leaves
+* [[UVM in the Guest]]: unified memory, channel manager, tracking semaphores, and page trees
+* [[GMMU Multi-Tenant Protection]]: hardware isolation model and PagedAttention / KV-cache protection
+* [[Physical GPU Backend and Guest Wiring]]: physical GPU claim, Host PMA GDDR6, P0 boost, and clean 11-229 ms host rebind
+* [[Guest Driver Lifecycle: A Field Guide]]: boot to CUDA with real control IDs and log signatures
+* [[Performance]]: Turing TU104, Blackwell GB10, and 2-node <code>DeepSeek-V4.1-Flash-1017</code> same-day bare-metal A/B benchmarks
+* [[Interfaces and Stability]]: standardized platform APIs vs. dated observed vendor-internal behaviors
 
-== CUDA ==
-* [[CUDA Userspace Driver]] — the <code>libcuda.so</code> deep dive
-* [[The Execution Frontier]] — the GR compute-launch chain and its leading edge
+== Multi-node AI, RDMA &amp; high-IOPS virtual storage ==
+* [[P2PDMA and RoCE RDMA]]: dual-rail VFIO ConnectX-7 RoCE (216.85 Gb/s), 2 MiB THP shared guest RAM, unified-memory RDMA vs. discrete-VRAM PCI P2PDMA / <code>dma-buf</code> roadmap
+* [[vhost-blk-uring Virtual Storage]]: zero-coroutine, zero-dependency multi-queue Linux <code>io_uring</code> <code>vhost-user-blk</code> daemon (up to 351k random 4 KiB IOPS) and companion <code>vgsp.ko</code> scheduling fixes
 
-== Graphics ==
-* [[Graphics Execution]] — how OpenGL/Vulkan draw commands reach the physical engines
-* [[OpenGL]] — the stock guest GL stack on the emulated vGPU
-* [[Vulkan]] — the guest Vulkan pipeline on the emulated vGPU
-* [[DirectX]] — the Windows/DirectX target
-* [[Virtual Display]] — presenting guest-rendered frames without a physical head
+== CUDA &amp; 3D graphics ==
+* [[CUDA Userspace Driver]]: deep dive into <code>libcuda.so</code>
+* [[The Execution Frontier]]: verified compute and 3D milestones plus remaining hardening frontiers
+* [[Graphics Execution]]: verbatim OpenGL 4.6, Vulkan 1.4, and DXVK-Native execution pipeline
+* [[OpenGL]]: stock guest NVIDIA OpenGL 4.6 on Turing and Blackwell
+* [[Vulkan]]: stock guest NVIDIA Vulkan 1.4 and DXVK-Native on Turing and Blackwell
+* [[DirectX]]: Windows WDDM / Direct3D 11 &amp; 12 target bring-up plan
+* [[Virtual Display]]: zero-copy BAR1 capture (<code>NVA080</code>) and host presentation without a physical head
 
 == Firmware interoperability ==
-* [[GSP 570.144W Firmware Analysis]] — how the 28.5 MB image was decompiled and mapped
-* [[Address Reference]] — firmware-side address tables
-* [[risc-v-gsp-rm-debugger]] — the firmware runtime workbench (hooks, watchpoints, sessions)
+* [[GSP 570.144W Firmware Analysis]]: decompilation and handler map for the 28.5 MB GSP image
+* [[Address Reference]]: firmware-side address tables
+* [[risc-v-gsp-rm-debugger]]: host-side RISC-V firmware runtime workbench (hooks, watchpoints, sessions, standalone simulator)
 * Historical protocol analyses, kept for the record: [[RPC Message Format]] · [[BAR Emulation Specification]] · [[WPR Management]] · [[Migration Protocol]] · [[GSP RPC Emulation]] · [[Error Codes]] · [[vGPU-IO Integration Guide]]
 
-== Portability and ecosystem ==
-* [[Hardware and Software Matrix]] — Reference / Target / Experimental, honestly labelled
-* [[HAAEEP and Collaboration]] — the agent-edge use case, collaboration and licensing models
+== Portability, ecosystem &amp; contributing ==
+* [[Hardware and Software Matrix]]: Reference (Turing TU104), Supported (Blackwell DGX Spark GB10), Community (RTX 3090 Rust fork), and Targets
+* [[Developer Onboarding and Contributing]]: build, <code>make test-fast</code>, contribution tracks, and zero-regression merge rules
+* [[Projects]]: ecosystem index including <code>luke/open-iov-3090-rs</code>, Looking Glass KVMFR, LIME, hypervisors, and AI serving engines
+* [[Looking Glass KVMFR]]: zero-copy shared-memory host display relay (<code>IVSHMEM</code> / <code>LGMP</code>)
+* [[LIME Is Mediated Emulation]]: virtualized ABI-isolation orchestration concept
+* [[High Assurance Platform + AI and Collaboration]]: compartmentalized AI-agent architecture and collaboration models
 
 == Reference ==
 * [[Glossary]]
 * [[FAQ]]
-* [[Error Codes]] — historical naming, superseded by the wire status values
+* [[Error Codes]]: historical naming, superseded by wire status values
 
 == History ==
-This wiki previously hosted the OpenMdev / LibVF.IO project documentation (2021–2023). The pages below are archived for reference; they describe earlier projects and architectures, not Open-IOV.
+This wiki previously hosted documentation from the earlier OpenMdev / LibVF.IO era (2021-2023). Those pages remain archived below with historical banners; they describe earlier projects and architectures, not current Open-IOV <code>vgsp.ko</code>. (Note: [[Virtualization Fundamentals]], [[Virtual I/O Internals]], [[Looking Glass KVMFR]], and [[LIME Is Mediated Emulation]] have been promoted to active, maintained pages above.)
 
-* [[Introduction]] · [[Virtualization Fundamentals]] · [[Virtual I/O Internals]] · [[GPU Driver Internals]] · [[GPU Firmware]] · [[GPU Support]] · [[CPU Support]] · [[Hypervisor Support]] · [[Merged Drivers]] · [[OpenRM]] · [[AMDGPU]] · [[Intel]] · [[Mdev-GPU]] · [[GVM]] · [[Hyperborea]] · [[LIME Is Mediated Emulation]] · [[LibVF.IO Setup Guide]] · [[Looking Glass KVMFR]] · [[VGPU Unlock]] · [[GPU Software Bill Of Materials (SBOM)]]
+* [[Introduction]] · [[GPU Driver Internals]] · [[GPU Firmware]] · [[GPU Support]] · [[CPU Support]] · [[Hypervisor Support]] · [[Merged Drivers]] · [[OpenRM]] · [[AMDGPU]] · [[Intel]] · [[Mdev-GPU]] · [[GVM]] · [[Hyperborea]] · [[LibVF.IO Setup Guide]] · [[VGPU Unlock]] · [[GPU Software Bill Of Materials (SBOM)]]
 
 == Meta ==
 * [[Open-IOV:About|About Open-IOV]]
 * [[Community]]
-* Wiki architecture pages name their canonical source in the repository; when a page and its source disagree, the repository wins.
+* Wiki pages name their canonical source in the repository; when a page and its source disagree, the repository wins.

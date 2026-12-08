@@ -1,5 +1,22 @@
 # The vGSP Execution Plane (vEP)
 
+> **2026-12-08 Architectural Update (`master @ a224386c`):** The early
+> single-in-flight ordered workqueue / software-relocation ladder documented in
+> the historical design sections below has been superseded on the live hot path
+> by the **Verbatim Execution Plane** (`kernel/gsp_phys_verbatim.c`):
+> dedicated `gsp-verbatim` polling kthread (`11–20 µs`), zero-`vfio_dma_rw`
+> pinned `USERD` (`0.22 µs`), `GPFIFO` (`0.62 µs`), and per-VAS guest PT cache
+> (`pt_cache_ht`), **28 GR0 + 32 CE** physical hardware lanes with shared host
+> TSGs + ContextShares, **64-deep GPFIFO pipelining** on GB10B (`l2flush=0`),
+> 4-level Turing (8 GiB, Host PMA GDDR6) and 5-level Blackwell (128 GiB, 2 MiB
+> `PD0.big` huge-leaf + ARM SMMUv3 `sg_table`) VAS mirroring, sparse PTEs,
+> `NV902D` Z-clear guard, Blackwell `CA6F` tail-semaphore ring-wrap tracking,
+> and hardware non-stall IRQ wakeup (`CPU_INTR` W1C/W1S). See
+> [`../../wiki/Execution-Plane.md`](../../wiki/Execution-Plane.md),
+> [`15-p2pdma-and-roce-rdma.md`](15-p2pdma-and-roce-rdma.md), and
+> [`16-vhost-blk-uring-storage.md`](16-vhost-blk-uring-storage.md)
+> for the current verbatim hot path.
+>
 > **What this document is.** The canonical architecture and design document for
 > the layer of `vgsp.ko` that turns guest-authored GPU work into physical
 > execution and guest-visible completion: from a guest CUDA kernel launch's
@@ -45,12 +62,12 @@ parameter-gated; `[wip]` partially implemented; `[wall]` the current blocker;
 
 Two framing terms, used consistently from here on:
 
-* **vGSP (virtual GSP)** — our host-side reimplementation of the GSP/GSP-RM
+* **vGSP (virtual GSP)**: our host-side reimplementation of the GSP/GSP-RM
   interface: the virtual device plus the emulated firmware service that the
   stock guest driver interacts with. `vgsp.ko` is vGSP's implementation. The
   guest believes it is talking to its GPU's GSP; vGSP is the thing it is
   actually talking to.
-* **vEP** — the execution half of vGSP. The *control plane* (boot handshake,
+* **vEP**: the execution half of vGSP. The *control plane* (boot handshake,
   message queues, RPC, RM objects, BAR shadows) makes the guest driver run;
   the *execution plane* makes the guest's work run. This document covers the
   second half and only the seams of the first that shape execution.
@@ -66,7 +83,7 @@ leaves room for the fast paths that stay in software.
 | Rejected name | Why not |
 |---|---|
 | "Work plane" / "work path" | Already used in [`06-host-module-and-hybrid-model.md`](06-host-module-and-hybrid-model.md) and [`09-full-system-picture.md`](09-full-system-picture.md) for the software-executed bridge inside the pump; reusing it would silently change the documented model. |
-| "Submission plane" | Covers only the submit half; hides discovery, translation, counters and completion — over half the subsystem. |
+| "Submission plane" | Covers only the submit half; hides discovery, translation, counters and completion: over half the subsystem. |
 | "Forwarding plane" | Mechanism-centric: forwarding is one execution mode (some work is applied in software by design), and "forwarding" already means a specific ladder in docs 11. |
 | "Data plane" | Networking connotation; the plane's most latency-critical work is state operations (releases, fences), not bulk data. |
 | "vGPU Work Engine" | "Engine" is the hardware term for GR/CE; naming software an engine invites confusion in every review. |
@@ -413,13 +430,13 @@ USERD+0x8c/0x88, `SVC_USERD_GP_PUT`/`SVC_USERD_GP_GET`,
 Today discovery has three cooperating sources, in order of preference:
 
 1. **Injected pins** (debug tooling and, historically, the userspace watcher
-   pipeline) — authoritative but external; `svc_pin_lookup_any`.
-2. **The kernel-native trusted walk** — driver-published page directories
+   pipeline): authoritative but external; `svc_pin_lookup_any`.
+2. **The kernel-native trusted walk**: driver-published page directories
    recorded from `SET_PAGE_DIRECTORY` (`svc_walk_vaspaces`), a self-discovered
    directory (`svc_pd_discover`, `svc_walk_discovered`), and per-VA targeted
    resolution (`svc_targeted_resolve`), all through the shared four-level
    `svc_gmmu_walk` with read-back validation (`svc_lookup_trusted`).
-3. **Content-keyed discovery** — when no translation source can name a GR
+3. **Content-keyed discovery**: when no translation source can name a GR
    ring, `svc_gr_content_discover` scans for the *content* of the ring and the
    staged ctx-init push, pairs them per rank, and validates the pair in
    `svc_gr_content_pin` before pinning. The scan covers **both apertures**:
@@ -451,7 +468,7 @@ pass is milliseconds), passes are paced at one per 2 s (`:7731`), push
 candidates persist across passes so a late ring can pair without re-walking
 6 GiB, a registration re-arms the epoch immediately, and hitting the 60-pass
 cap starts a 30-second cooldown and then a fresh epoch while any registered
-rank still lacks a ring — never the old permanent retirement (`:7712-7734`).
+rank still lacks a ring - never the old permanent retirement (`:7712-7734`).
 
 **Known limits.** The content path is gated to ranks 0–7
 (`SVC_GR_CONTENT_RANKS=8`) and to the documented VA layout
@@ -472,7 +489,7 @@ pending releases, and paces discovery. The release path:
    method stream into operations; releases are recognized as
    increment-method writes to a semaphore VA with a payload.
 2. **Translate** the target VA: `svc_lookup_trusted` first, then the pool
-   resolver `svc_pool_pa_resolve` (`:2284`) — the resolver ISSUE-0001 fix #1
+   resolver `svc_pool_pa_resolve` (`:2284`); the resolver ISSUE-0001 fix #1
    completed by adding the driver-published VAS walk
    (`svc_walk_vaspaces`, `:1274`); a miss is queued in `svc_pending_add`
    (`:6166`) and retried every pass by `svc_apply_pending` (`:6201`), with the
@@ -498,7 +515,7 @@ count poisons every later rank's slot; the early publish is guarded so a
 guessed PUT is never written (the H3 finding, `gsp_sema_service.c:11489-11512`,
 FORENSICS-v2 §b/H3); and the fixed-total mapping points each rank's slot at
 the same word the ctx-init push releases to, so the publish becomes a
-structural no-op (`put == counter_last`, `val <= cur`; `:9096-9109`) — the
+structural no-op (`put == counter_last`, `val <= cur`; `:9096-9109`); the
 grv5 stall ran with `counter publish` ×0 while `pub_calls=180142` and the
 release, notifier clear and event post all fired (FORENSICS-grv5 §1,
 verdict). The E1/E2 debug mirrors and GP_GET read-back for that finding
@@ -528,7 +545,7 @@ landed debug-gated as commit `c39b2a1c`.
   (`gsp_emu_inject_completion_interrupt`). A green boot shows the sequence
   `notifier cleared … status=0xffff` (per GR channel) followed by the event
   post. grv3 (traces off) showed neither and re-queued the identical push;
-  the grv5 repeat with `sema_dbg=Y` settled the question — the notifier
+  the grv5 repeat with `sema_dbg=Y` settled the question: the notifier
   cleared ×34 and the event posted, while the counter publish never wrote.
   The leading reading is therefore the counter publication, not a missing
   wake-up (FORENSICS-grv5 §1; §6.1).
@@ -565,7 +582,7 @@ first forwarded launch and `166` for the second, of which only ~7.9 ms is the
 post-doorbell engine path; ~180 ms is serialized per-window `PDE_UPDATE`
 forwards (local evidence and the prepared harness:
 `tools/cuda-ab/perf/PLAN-AND-HARNESS.md` §1.3). The baseline is a
-forwarding-service cost, not engine time — the number to drive down is the
+forwarding-service cost, not engine time: the number to drive down is the
 7.9 ms and the per-window round trips.
 
 ### 3.5a Copy-out change detection: fingerprint rule
@@ -576,18 +593,18 @@ engine actually modified. That decision used to be a 32-bit additive
 checksum of the page's words, compared against a baseline captured at
 copy-in. The additive form has a structural blind spot: doubling every word
 of a 4 KB page raises each float exponent by one (+2^23 per word), and 1024
-words contribute `1024 * 2^23 = 2^33`, which is exactly `0 (mod 2^32)` — an
+words contribute `1024 * 2^23 = 2^33`, which is exactly `0 (mod 2^32)`: an
 in-place power-of-two scale of a whole page (`c[i] *= 2.0f`) left the
 checksum bit-identical, the page was classified "engine did not touch",
 the write-back was skipped, and the client read the pre-scale values. The
 same blindness applies to `*= 0.5f`, `* 4`, `* 8`, etc. Since `r452`
-(commit `19399f4f`) every change decision in the copy path — the retire
+(commit `19399f4f`) every change decision in the copy path: the retire
 wait's settle scan, the tracked and gap copy-outs, the window witness, the
-late-store witness and the idempotent-launch fingerprint — uses a 64-bit
+late-store witness and the idempotent-launch fingerprint: uses a 64-bit
 FNV-1a hash over the page instead; the additive sum survives only as the
 all-zero filter. Policy rule for the plane: **a change-detection
 fingerprint must not be an algebraic invariant of any plausible kernel
-operation** — use a hash, never a sum.
+operation**: use a hash, never a sum.
 
 The reader side of the same decision is the landing table: a D2H copy of a
 device VA resolves through the last recorded write of that VA. Since `r453`
@@ -686,13 +703,13 @@ are **ours**, written against the interfaces we implement.
 "Arbitrary CUDA" is the 1.0 acceptance bar: stock guest CUDA works for
 real workloads, not one demo, and every time. The program is staged:
 
-* **P1 — single-workload A/B.** `tools/cuda-ab/ab.sh` runs one deterministic
+* **P1: single-workload A/B.** `tools/cuda-ab/ab.sh` runs one deterministic
   workload on the host (bare-metal oracle) and in the guest, then compares
   the stable result lines. Workloads: `victory_mail` (the campaign mail
   kernel), `vector_add`, `smiley` (an ASCII-art deliverable). This is the
   rung that produced the m141-r3 first green forwarded launches in 189/166 ms
   (`895ab8b8`).
-* **P2 — the "arbitrary CUDA kernels" acceptance suite.**
+* **P2: the "arbitrary CUDA kernels" acceptance suite.**
   `tools/cuda-ab/p2/` is eleven self-checking programs covering launch shape
   (1D/2D/3D grids, odd sizes), parameter counts 0–12 with mixed types,
   register/launch-bounds variants, shared memory (reduction + tiled GEMM),
@@ -702,7 +719,7 @@ real workloads, not one demo, and every time. The program is staged:
   deterministic (EMIT mode) until the host GPU is free for capture; the
   suite currently runs `[planned]` pending the reproducibility gate
   (`tools/cuda-ab/READINESS-P2-2026-10-08.md`).
-* **P3 — near-native performance.** `tools/cuda-ab/perf/` is the prepared
+* **P3: near-native performance.** `tools/cuda-ab/perf/` is the prepared
   measurement program: host-oracle vs guest ratios for init, malloc, launch
   (first/warm/throughput), HtoD/DtoH bandwidth, compute GFLOP/s, plus host
   metrics (the backend `elapsed_ms`, injected-latency proxies). Status:
@@ -726,7 +743,7 @@ then breadth, then performance.
 
 ### 6.1 Current
 
-* **The GR completion wall — two faces.** The older face is the
+* **The GR completion wall: two faces.** The older face is the
   launch-descriptor install: the forwarded launch reaches and runs
   front-end methods, the descriptor destination window is accepted, the
   context is valid at dispatch, and yet the inline-QMD install is never
@@ -740,13 +757,13 @@ then breadth, then performance.
   nonzero `qmdvirt` hypothesis; m72 found the SKED `LOCAL_MEMORY_TOTAL_SIZE`
   cancel and added the `lmem_en` block; m91 showed the SM I-fetch MMU_NACK at
   shadow VAs and added `ptr_guest`).
-* **The second face — the completion-counter publication.** grv3 showed a
+* **The second face: the completion-counter publication.** grv3 showed a
   boot where discovery succeeded (three GR rings pinned), the ctx-init
   releases landed (`gr_rel=3`, counter words = 1), and the guest *still*
   stopped, re-queueing the identical push (FORENSICS-grv3 §0/§3). The grv5
   repeat ran with `sema_dbg=Y` and settled it: the release was written to the
   exact pin-backed slot, `notifier cleared` fired ×34 and the channel event
-  posted (`posted=4`) — and `counter publish` still never wrote while
+  posted (`posted=4`), and `counter publish` still never wrote while
   `pub_calls=180142`, because the fixed-total autoreg mapping makes the
   publish a structural no-op (§3.3; FORENSICS-grv5 §1, verdict). The leading
   reading is the counter-slot publication, with the GP_GET write-back as the
@@ -757,8 +774,8 @@ then breadth, then performance.
 * **Reproducibility (ISSUE-0001).** The green/stall split is per-boot. The
   first fix wave landed (kernel-native pool translation `7f21daa7`,
   PROMOTE_CTX reply `88d47c1f`, issue register `a1407659`), and the
-  earlier stall mode — the client freezing at DEVICE because its last CE
-  completion could not be written — is fixed: the v2 campaign consumed all 89
+  earlier stall mode: the client freezing at DEVICE because its last CE
+  completion could not be written - is fixed: the v2 campaign consumed all 89
   CE pushes with zero holds and zero starvation. The stall then moved one
   phase later, to GR ring discovery, where the tree now carries the
   kernel-native discovery lineage (`1ba8ba65`, `ebcfc1c2`) plus the fixed
@@ -773,7 +790,7 @@ then breadth, then performance.
   contexts and P0 isolation work, with the ordered hunks already recorded
   (validation plan in the issue).
 
-### 6.2 Historical (fixed or retired — do not relitigate)
+### 6.2 Historical (fixed or retired: do not relitigate)
 
 * **CE starvation at the boot-critical release.** The old stall was one
   deferred CE release whose semaphore page had no translation, waiting on a
@@ -794,7 +811,7 @@ then breadth, then performance.
 ### 6.3 What is working well, and what is not
 
 **Working well:** the CE path end-to-end (copies, deferred exactly-once
-release, hardware-primary data, engine-authored relay, fault relay) — all
+release, hardware-primary data, engine-authored relay, fault relay): all
 live-verified default-off; kernel-native discovery and the trusted-walk
 truth model; deterministic counter semantics with fixed pool total; the
 mode-matrix discipline (one variable per supervised cycle, one-line
@@ -804,7 +821,7 @@ logged, counted degradations.
 **Not working:** GR dispatch (no grid observed); the GR counter-slot
 publication (structurally dead under the fixed-total mapping; FORENSICS-grv5
 §1); reproducibility at the required 10/10 bar; second-client state
-isolation; and the observability gaps that made both bugs slow to find —
+isolation; and the observability gaps that made both bugs slow to find: 
 counter `pub_calls` counting calls rather than writes (H3; the increment
 still sits before the no-op guards at `gsp_sema_service.c:9085` and correction
 is planned, FORENSICS-grv1 §5 R3), completion traces still behind `sema_dbg`
@@ -837,9 +854,9 @@ the vEP program, not an appendix:
    (the earlier notifier/event question was answered by grv5: they fire;
    FORENSICS-grv5 §1).
 2. **Offline first.** Use the risc-v-gsp-rm-debugger (`debug/risc-v-gsp-rm-vm/`)
-   and its validation tools — `harness/valprobe.py` for one firmware
+   and its validation tools: `harness/valprobe.py` for one firmware
    validation branch, `harness/rehost.py` for one whole function, RPC
-   capture/decode/compare (`debug/risc-v-gsp-rm-vm/docs/45-47`) — to test a
+   capture/decode/compare (`debug/risc-v-gsp-rm-vm/docs/45-47`), to test a
    firmware-side rule without a supervised physical cycle. The entry points
    are [`../05-operations/03-risc-v-gsp-rm-vm.md`](../05-operations/03-risc-v-gsp-rm-vm.md)
    and [`../05-operations/04-risc-v-gsp-rm-debugger-user-guide.md`](../05-operations/04-risc-v-gsp-rm-debugger-user-guide.md).
@@ -905,7 +922,7 @@ delta, never as a guess (docs 06 §5, `RUNBOOK.md` S-scenarios).
 ### 8.3 Concrete paths
 
 * **Driver 610.** Hard gate first: RM 610 requires explicit named-human
-  approval — no acquisition, analysis, emulation edit, physical work or
+  approval, no acquisition, analysis, emulation edit, physical work or
   support claim before it (`docs/23-RM610-READINESS.md`). Once approved:
   acquire the image, run one-command triage
   (`risc-v-gsp-rm-debugger.sh triage`, `docs/40`), diff the RPC inventory
@@ -1003,7 +1020,7 @@ proactive design direction so the architecture is not surprised later.
 Graphics workloads (OpenGL/Vulkan) are GR work too, but they differ from
 compute in ways the vEP will feel directly:
 
-* **Engines:** more than GR — a 3D context still uses GR (graphics
+* **Engines:** more than GR - a 3D context still uses GR (graphics
   pipelines), but video (NVDEC/NVENC) and image (NVJPG/OFA) engines join
   later; CE remains for buffer moves; the engine inventory is a correctness
   surface (doc 05 §6).
@@ -1021,7 +1038,7 @@ compute in ways the vEP will feel directly:
   GMMU and aperture handling are the same, but the emulated host-RAM VRAM
   becomes a real fidelity problem for tiling/swizzle expectations.
 * **Interaction with the current wall:** the descriptor-install wall is
-  shared — a graphics draw also dispatches through GR descriptors. Ceiling
+  shared: a graphics draw also dispatches through GR descriptors. Ceiling
   note: the current docs mark OpenGL/Vulkan `not yet` (docs README status
   table); the 3D plan is to reuse the vEP pipeline once compute dispatch is
   proven, then add a graphics-capture workstream (mode-matrix discipline
@@ -1036,8 +1053,8 @@ reimplementation of the GSP/GSP-RM interface that lets a stock guest driver
 believe it owns a real NVIDIA GPU. `vgsp.ko` is vGSP: the virtual device, the
 emulated boot and message transport, the RM object/control service, and the
 execution plane. The guest never learns it is virtualized for these paths,
-and no component in the stack — host driver, guest driver, firmware, or
-hypervisor — is modified (docs 01, 09 §13).
+and no component in the stack: host driver, guest driver, firmware, or
+hypervisor: is modified (docs 01, 09 §13).
 
 **Why the execution plane is one of vGSP's core problems.** Everything else
 in vGSP is necessary but not sufficient: the control plane makes the driver
@@ -1054,12 +1071,12 @@ project's hardest constraints collide:
   visibility, ordering, faults) must be provided by the forwarding path.
 * **Isolation across tenants.** The same plane is where the multi-tenant
   promise is kept or broken: one physical GPU's engines shared by mdevs
-  requires per-client state, scheduling and fault containment — the
+  requires per-client state, scheduling and fault containment: the
   ISSUE-0002 class today, the fairness policy tomorrow.
 
-**Fit with HAAEEP and the ecosystem.** HAAEEP's premise is compute at the
-edge — local inference, full isolation, no cloud dependency, no license
-(`docs/08-ecosystem/haaeep-and-collaboration.md` §1/§3). That premise is only
+**Fit with High Assurance Platform + AI and the ecosystem.** The platform's premise is compute at the
+edge: local inference, full isolation, no cloud dependency, no license
+(`docs/08-ecosystem/high-assurance-platform-ai-and-collaboration.md` §1/§3). That premise is only
 real if a guest can run its
 own CUDA workloads on hardware it owns, under vGSP, with isolation that a
 security stack can trust. The vEP is the subsystem that turns that premise
@@ -1083,7 +1100,7 @@ content succeeds. In the other, the launch reports fetch success but writes
 nothing (dispatch loss). The submit retry that recovers the first face is the
 fast re-arm: the same method block is re-published on a fresh GPFIFO ring
 entry and the mode-35 lane-enable tail plus channel/TSG schedules and the
-doorbell are re-issued — no shadow re-copy, no QMD re-read, no content
+doorbell are re-issued, no shadow re-copy, no QMD re-read, no content
 change. Identical content flipping outcome across attempts is the signature
 of stale engine-side fetch state, not a content or relocation error.
 
@@ -1102,14 +1119,14 @@ Two code changes follow from that:
   two 8-page banks by submit epoch, so the bytes at a program VA change every
   two launches, while the captured guest QMDs carry the QMD v2.3
   cache-control word (word 5) with the
-  `INVALIDATE_INSTRUCTION_CACHE` bit (bit 30) clear — the field the client
+  `INVALIDATE_INSTRUCTION_CACHE` bit (bit 30) clear: the field the client
   driver arms only under its forced-invalidate mode. The submit now sets
   that bit in the forwarded QMD when the QMD carries the driver's standard
   cache-control signature (word 5 bits 26..29 set), forcing an instruction
   fetch at dispatch and removing the stale-line window; an unknown QMD
   revision is never touched, and `gsp_phys_gr_icache_inv=0` restores the
   exact pre-change QMD for a one-flip A/B. Setting the bit cannot alter
-  instruction bytes or data — it only invalidates cached fetch state — so
+  instruction bytes or data (it only invalidates cached fetch state) so
   green launches keep their semantics.
 
 The next physical cycle's evidence is the FAULT-CAP lines (or their absence)
@@ -1120,16 +1137,16 @@ left by killed clients).
 
 ## See also
 
-* [`01-system-overview.md`](01-system-overview.md) — principles and layer map
-* [`05-gmmu-amap-hal-gr.md`](05-gmmu-amap-hal-gr.md) — GMMU, channels, GPFIFO, GR, QMD concepts
-* [`09-full-system-picture.md`](09-full-system-picture.md) — the end-to-end map
-* [`10-interaction-and-scheduling.md`](10-interaction-and-scheduling.md) — interaction, locks and scheduling detail
-* [`11-physical-backend-guest-wiring.md`](11-physical-backend-guest-wiring.md) — the physical session and the P0–P6 ladder
-* [`../04-implementation/03-execution-frontier.md`](../04-implementation/03-execution-frontier.md) — the GR launch chain and its leading edge
-* [`../04-implementation/01-known-knowns-and-unknowns.md`](../04-implementation/01-known-knowns-and-unknowns.md) — the execution gate
-* [`../../debug/issue/issue-number-1.md`](../../debug/issue/issue-number-1.md) and [`issue-number-2.md`](../../debug/issue/issue-number-2.md) — reproducibility and multi-kernel tracking
-* [`../05-operations/03-risc-v-gsp-rm-vm.md`](../05-operations/03-risc-v-gsp-rm-vm.md) — the offline firmware debugger used for offline-first work
-* [`../../wiki/Execution-Plane.md`](../../wiki/Execution-Plane.md) — the condensed public wiki version of this document
+* [`01-system-overview.md`](01-system-overview.md): principles and layer map
+* [`05-gmmu-amap-hal-gr.md`](05-gmmu-amap-hal-gr.md): GMMU, channels, GPFIFO, GR, QMD concepts
+* [`09-full-system-picture.md`](09-full-system-picture.md): the end-to-end map
+* [`10-interaction-and-scheduling.md`](10-interaction-and-scheduling.md): interaction, locks and scheduling detail
+* [`11-physical-backend-guest-wiring.md`](11-physical-backend-guest-wiring.md): the physical session and the P0–P6 ladder
+* [`../04-implementation/03-execution-frontier.md`](../04-implementation/03-execution-frontier.md): the GR launch chain and its leading edge
+* [`../04-implementation/01-known-knowns-and-unknowns.md`](../04-implementation/01-known-knowns-and-unknowns.md): the execution gate
+* [`../../debug/issue/issue-number-1.md`](../../debug/issue/issue-number-1.md) and [`issue-number-2.md`](../../debug/issue/issue-number-2.md): reproducibility and multi-kernel tracking
+* [`../05-operations/03-risc-v-gsp-rm-vm.md`](../05-operations/03-risc-v-gsp-rm-vm.md): the offline firmware debugger used for offline-first work
+* [`../../wiki/Execution-Plane.md`](../../wiki/Execution-Plane.md): the condensed public wiki version of this document
 
 ## Change log
 

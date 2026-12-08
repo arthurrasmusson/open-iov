@@ -1,6 +1,6 @@
 # BAR Emulation Specification (GSP 570.144W)
 
-> **Historical document — superseded.** The `BAR_TRAP` RPC (type 0x0A)
+> **Historical document: superseded.** The `BAR_TRAP` RPC (type 0x0A)
 > described here is **not used**: in emulation mode it returns `-ENOTSUPP`,
 > and BAR access is synchronous MMIO through the BAR shadow. Guest-visible BAR
 > windows are BAR0 (16 MB register MMIO), BAR1 (256 MB VRAM aperture) and

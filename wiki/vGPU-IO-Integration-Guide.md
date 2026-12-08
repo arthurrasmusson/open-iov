@@ -1,6 +1,6 @@
 # vGPU-IO Integration Guide
 
-> **Historical document — superseded.** This earlier integration design
+> **Historical document: superseded.** This earlier integration design
 > predates the current stack and is retained for reference only. Canonical
 > documentation:
 > getting started [`../docs/02-getting-started/`](../docs/02-getting-started/),

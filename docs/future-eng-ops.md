@@ -3,7 +3,7 @@
 > Companion to [`eng-ops.md`](eng-ops.md). That document records what the
 > project uses now; this one records risc-v-gsp-rm-debugger capabilities that are built but
 > unused, partially used, planned or research, each tied to an impending
-> project need, scoped explicitly, and carrying an evaluation that can fail —
+> project need, scoped explicitly, and carrying an evaluation that can fail: 
 > plus a kill criterion if it never pays off. Nothing here is a product
 > commitment, and no simulation observation becomes an accuracy claim without
 > the physical-confirmation rules of
@@ -59,7 +59,7 @@ F11, F13). Each item carries exactly one evaluation criterion.
 
 ## 3. Items
 
-### F1 — MCP automation of full port chains
+### F1: MCP automation of full port chains
 
 | Field | Detail |
 |---|---|
@@ -70,7 +70,7 @@ F11, F13). Each item carries exactly one evaluation criterion.
 | **Gates** | MCP server (done) and release pipeline (done, [`21`](../debug/risc-v-gsp-rm-vm/docs/21-CI-RELEASE-PIPELINE.md)); human approval before any RM 610 input; recorded session for every write. |
 | **Effort / priority** | 1–2 engineering-weeks; **P2** (unblocks RM 610 C4/C5). |
 
-### F2 — Multi-version driver port automation (540-series → 570.144 → 580/610)
+### F2: Multi-version driver port automation (540-series → 570.144 → 580/610)
 
 | Field | Detail |
 |---|---|
@@ -81,7 +81,7 @@ F11, F13). Each item carries exactly one evaluation criterion.
 | **Gates** | Versioned parallel directories and anchor policy ([`22`](../debug/risc-v-gsp-rm-vm/docs/22-PORTING-CUDA-AND-DEVICES.md) §1); RM 610 gate; no new acquisition policy. |
 | **Effort / priority** | 2–3 engineering-weeks; **P2**. |
 
-### F3 — Device-port automation scripts
+### F3: Device-port automation scripts
 
 | Field | Detail |
 |---|---|
@@ -92,7 +92,7 @@ F11, F13). Each item carries exactly one evaluation criterion.
 | **Gates** | Supervised access to the reference device; GB10 hardware availability; the 610 gate where labels match. |
 | **Effort / priority** | 1–2 engineering-weeks; **P2**. |
 
-### F4 — Packing injected code and modified GSP images; trial bundles
+### F4: Packing injected code and modified GSP images; trial bundles
 
 | Field | Detail |
 |---|---|
@@ -103,7 +103,7 @@ F11, F13). Each item carries exactly one evaluation criterion.
 | **Gates** | H1.3 for RM dispatch patching; `make sdk`; the docs/12 blob contract; native M2 moments optional. |
 | **Effort / priority** | 2–3 engineering-weeks; **P3**. |
 
-### F5 — Control discovery against the real RM surface
+### F5: Control discovery against the real RM surface
 
 | Field | Detail |
 |---|---|
@@ -114,7 +114,7 @@ F11, F13). Each item carries exactly one evaluation criterion.
 | **Gates** | H1.3 + H2.2 (hard); device map ([`24`](../debug/risc-v-gsp-rm-vm/docs/24-DEVICE-MAP.md)); human approval for 610. |
 | **Effort / priority** | 1–2 engineering-weeks after the gates; **P1** when H2.2 lands. |
 
-### F6 — Value demos extended to rehosted uproc
+### F6: Value demos extended to rehosted uproc
 
 | Field | Detail |
 |---|---|
@@ -125,18 +125,18 @@ F11, F13). Each item carries exactly one evaluation criterion.
 | **Gates** | A rehost shim and a stable symbol DB for the rehosted build (roadmap R2/H2.3). |
 | **Effort / priority** | 2–3 engineering-weeks; **P1**. |
 
-### F7 — Native simulator M2+ (map DSL, snapshots/time-travel, deterministic scheduler)
+### F7: Native simulator M2+ (map DSL, snapshots/time-travel, deterministic scheduler)
 
 | Field | Detail |
 |---|---|
-| **Status** | `partially used`. M1 (RV64IMAC interpreter + `Session` parity) and M1.5 (native exec/access trace) are implemented and differential-tested; the device map and lenient MMIO mode exist. M2–M6 — map DSL, falcon/CSB/PTIMER devices, moments, deterministic scheduler, injection ABI, performance hardening — are designed but not built ([`16-CUSTOM-SIMULATOR.md`](../debug/risc-v-gsp-rm-vm/docs/16-CUSTOM-SIMULATOR.md)). |
+| **Status** | `partially used`. M1 (RV64IMAC interpreter + `Session` parity) and M1.5 (native exec/access trace) are implemented and differential-tested; the device map and lenient MMIO mode exist. M2–M6 (map DSL, falcon/CSB/PTIMER devices, moments, deterministic scheduler, injection ABI, performance hardening) are designed but not built ([`16-CUSTOM-SIMULATOR.md`](../debug/risc-v-gsp-rm-vm/docs/16-CUSTOM-SIMULATOR.md)). |
 | **Need** | QEMU has no cheap snapshots, deterministic replay or in-process device callbacks, so the fuzzing and discovery harnesses pay a fresh session per probe (measured ~36 s/189 probes) and branch exploration is impossible. H4/H5 work and the R5 fuzzing corpus are gated on cheap forks and replay. |
 | **Scope** | Does M2 map DSL + falcon/CSB/PTIMER + moments; M3 deterministic scheduler + event log/replay; M4 device-model parity with H2.2; M5 injection ABI/interception; M6 performance and CLI. Does not claim L2 timing or cycle accuracy, does not replace QEMU before M4, no realtime behaviour. |
 | **Evaluation** | Metric: (a) double-run canonical hash equality, (b) moment save/restore latency against the docs/16 §14 targets (≤100 ms save / ≤50 ms restore at 256 MiB sparse), (c) rehosted boot from a profile plus restore reproducing the event-stream hash. Baseline: fresh-session cost and QEMU. Threshold: all M2/M3 exit criteria in docs/16 §13 met on the rehosted uproc. Kill: if moments cannot restore byte-identical sessions by the M3 exit, drop snapshots and keep deterministic replay-only. |
 | **Gates** | H2.2 exit (hard, cannot start before); docs/16 §13. |
 | **Effort / priority** | 24–36 engineering-weeks for M2–M6; **P1** after H2.2, not before. |
 
-### F8 — Adjacent-microcontroller models
+### F8: Adjacent-microcontroller models
 
 | Field | Detail |
 |---|---|
@@ -147,7 +147,7 @@ F11, F13). Each item carries exactly one evaluation criterion.
 | **Gates** | H2.2; public/authorised source material; a hardware reference capture; docs/23 gate for any 610-family controller. |
 | **Effort / priority** | 6–10 engineering-weeks for PMU/SEC2 stubs; **P2**. |
 
-### F9 — Performance analysis tooling (profiling path, before/after methodology)
+### F9: Performance analysis tooling (profiling path, before/after methodology)
 
 | Field | Detail |
 |---|---|
@@ -158,18 +158,18 @@ F11, F13). Each item carries exactly one evaluation criterion.
 | **Gates** | H2.2 for real firmware; docs/06 M7 rule; docs/05 methodology is authoritative. |
 | **Effort / priority** | 2–3 engineering-weeks; **P3**. |
 
-### F10 — Guest/userspace compatibility friction: RDMA, shared page tables, simulated peers
+### F10 - Guest/userspace compatibility friction: RDMA, shared page tables, simulated peers
 
 | Field | Detail |
 |---|---|
 | **Status** | `research`. No peer-device simulation (DPU/NIC/NVMe), no RDMA path; page-table work exists only on the product GMMU/IOMMU side and in the physical-backend wiring. |
-| **Need** | Edge-AI platforms place GPU, networking and storage VMs in one trust domain with device-to-device data paths ([`haaeep-and-collaboration.md`](08-ecosystem/haaeep-and-collaboration.md)); guest RDMA and shared-page-table flows are a known friction class, and failures are expensive to debug on hardware. A simulated peer would let the page-table contract be regression-tested early. |
+| **Need** | Edge-AI platforms place GPU, networking and storage VMs in one trust domain with device-to-device data paths ([`high-assurance-platform-ai-and-collaboration.md`](08-ecosystem/high-assurance-platform-ai-and-collaboration.md)); guest RDMA and shared-page-table flows are a known friction class, and failures are expensive to debug on hardware. A simulated peer would let the page-table contract be regression-tested early. |
 | **Scope** | Does model DPU/NIC/NVMe peers enough to exercise page-table sharing and a GPUDirect-style map → peer DMA → completion path against the simulated GSP; does not implement real network/storage protocols, does not claim performance, does not modify guests. |
 | **Evaluation** | Metric: peer-interaction failure classes reproduced off-hardware that matched a hardware capture. Baseline: 0. Threshold: one page-table-sharing interaction reproduced and compared against hardware. Kill: if no funded platform scenario needs it at the next review, keep it as a design note and delete the experiment scaffolding. |
 | **Gates** | H2.2/H3; a funded platform use case; no confidential-compute claim; a hardware reference capture. |
 | **Effort / priority** | 8+ engineering-weeks; **P4** research. |
 
-### F11 — SIMD cores and CUDA kernel execution on device
+### F11: SIMD cores and CUDA kernel execution on device
 
 | Field | Detail |
 |---|---|
@@ -180,7 +180,7 @@ F11, F13). Each item carries exactly one evaluation criterion.
 | **Gates** | H6/H3; a funded reason; simulator-security posture (docs/16 §16). |
 | **Effort / priority** | Unbounded research; **P4**. |
 
-### F12 — FPGA soft-processor simulation
+### F12: FPGA soft-processor simulation
 
 | Field | Detail |
 |---|---|
@@ -191,7 +191,7 @@ F11, F13). Each item carries exactly one evaluation criterion.
 | **Gates** | H2/H3 proven; validated device map; explicit funded reason; docs/16 §16 H6.3. |
 | **Effort / priority** | Multi-quarter; **P4**, funded-only. |
 
-### F13 — Verilog recreation of GSP-interacting components and the NVRISC fabric
+### F13: Verilog recreation of GSP-interacting components and the NVRISC fabric
 
 | Field | Detail |
 |---|---|
@@ -202,7 +202,7 @@ F11, F13). Each item carries exactly one evaluation criterion.
 | **Gates** | F12 progress; a funded reason; legal review (tracked docs describe behaviour only). |
 | **Effort / priority** | Multi-quarter research; **P4**. |
 
-### F14 — Hidden/undocumented/unauthorized-code discovery
+### F14: Hidden/undocumented/unauthorized-code discovery
 
 | Field | Detail |
 |---|---|
@@ -213,7 +213,7 @@ F11, F13). Each item carries exactly one evaluation criterion.
 | **Gates** | H1.3/H2.2; docs/14 ethics and safety rules; human review before publication. |
 | **Effort / priority** | 3–5 engineering-weeks plus campaign time; **P2**. |
 
-### F15 — SBOM/architectural understanding from observations
+### F15: SBOM/architectural understanding from observations
 
 | Field | Detail |
 |---|---|

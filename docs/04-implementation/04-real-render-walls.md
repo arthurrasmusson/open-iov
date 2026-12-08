@@ -1,6 +1,18 @@
 # Real-render walls: Vulkan and Xorg on the emulated vGPU
 
-Status: OPEN (2026-10-29, SESSION 64). This page records the measured state
+> **Status: RESOLVED (2026-12-03..07, `master @ a224386c`).** All render walls
+> documented in this historical ledger have been solved by the **host
+> demand-paged BAR1 GMMU** (`kernel/bar1_mmu.c`), the **Verbatim Execution
+> Plane** (`kernel/gsp_phys_verbatim.c`), **coherent Host PMA GDDR6 VRAM**
+> (`gsp_phys_gddr6_vram=1`, `bDisableCompbitBacking=1`, `NV902D` Z-clear guard,
+> Turing sparse PTEs), and the **Blackwell GB10 port** (eager golden GR0 init,
+> `CA6F` tail-sem wrap, 5-level sparse PTEs). Unmodified stock guests now run
+> DOOM OpenGL (`~244 FPS`), DOOM Vulkan (`~89 FPS`), Half-Life 2 DXVK-Native
+> (`93–114 FPS`), `glmark2` (`1,556`, 3,139 FPS peak), and `vkmark` (`1,204`,
+> 1,276 FPS peak) with zero GPU/MMU faults (`-vga none`). This page is retained
+> as the historical forensic ledger of the October–November bring-up.
+
+Historical status at authoring: OPEN (2026-10-29, SESSION 64). This page records the measured state
 of the guest's *display/graphics* consumers - the Vulkan ICD and the Xorg
 server - on the emulated vGPU, with the exact evidence and the next
 subsystem to implement. It complements

@@ -1,6 +1,6 @@
 # Performance, Correctness, and Security Evaluation
 
-> How we measure whether Open-IOV is any good — and how auditors can verify the
+> How we measure whether Open-IOV is any good, and how auditors can verify the
 > claims. Numbers without methodology are not accepted here.
 
 ## 1. The evaluation ladder
@@ -17,30 +17,44 @@ Rung 4  SUSTAINED         workloads run for hours; faults/errors recoverable
 Rung 5  MULTI-TENANT      N VMs, isolation + fairness + no cross-talk
 ```
 
-**Current rung (2026-10-30):** Rungs 1–3 are green for the verified CUDA
-clients: the stock driver probes, `nvidia-smi` enumerates, the full CUDA
-driver-API smoke passes (`ALL OK` 64/64), and guest kernels **execute on the
-physical engine** — vector-add, matrix-multiply and transformer clients verify
-on fresh boots with engine-authored completions relayed to the guest. What
-remains before Rung 3 is claimed outright: the staged-transfer class (some
-large multi-chunk clients still mis-verify; failure modes proven) and the
-every-boot acceptance campaign — plus the **reply-fidelity gate** below. Rung 4
-(sustained) has partial evidence (a 100-launch loop, long soak pending); rung 5
-(multi-tenant) is partial: two mediated devices and two guests coexist, and
-per-guest execution isolation plus fairness measurement are in progress. On the
-graphics side, the X server/GLX run on the emulated vGPU, the engine executes
-GL method streams, and the guest Vulkan pipeline runs end to end; rendered
-(non-black) frames are the frontier
-([`../04-implementation/05-graphics-execution-plan.md`](../04-implementation/05-graphics-execution-plan.md)).
-**No performance numbers are published yet**; the A/B programme in §3 is the
-next measurement step, and the first scheduled public measurement is the
-graphics 60 fps target (no forcing). New to CUDA analysis here: start at
-[`../../userspace/cuda/READ-ME-FIRST.md`](../../userspace/cuda/READ-ME-FIRST.md).
+**Current rung (2026-12-08, `master @ a224386c`):** **Rungs 1–4 are green**
+across both **x86_64 Turing (`TU104`, stock `570.144`)** and **aarch64
+Blackwell (`DGX Spark GB10 / SM 12.1`, Linux `7.0`, stock `580.196.07`)** on
+pure `-vga none` guests (zero software/VirtIO fallback), with **bare-metal
+parity A/B benchmarks published** for 2-node `DeepSeek-V4.1-Flash-1017`
+(`TP=2`):
+
+* **Turing TU104 (RTX 2080 SUPER Max-Q, 2 GiB vGPU, stock `570.144`, 2026-12-05):**
+  GDDR6 D2D **300.6 GB/s** · PyTorch FP16 4096² **21.79 TFLOPS** (FP32
+  `max_abs_err=3.815e-05` PASS) · vLLM `Qwen2.5-0.5B` CUDA Graphs **104.0 /
+  439.0 tok/s** (B=1/B=4) · CUDA 12.8 **15/15 PASS** (`bad=0`) · DOOM OpenGL
+  **~244 FPS**, DOOM Vulkan **~89 FPS**, Half-Life 2 DXVK-Native **93–114 FPS**
+  (1080p) · 0 faults · clean 229 ms host rebind.
+* **Blackwell GB10 (DGX Spark `aarch64`, Linux `7.0`, stock `580.196.07`, 2026-12-07..08):**
+  OpenGL 4.6 `glmark2` **1,556** (3,139 FPS phong) · Vulkan 1.4 `vkmark`
+  **1,204** (1,276 FPS effect2d) · Geometry & Mesh Shaders · simultaneous
+  OpenGL (`385 FPS`) + Vulkan + PyTorch CUDA Graphs (`max_err=0.000000`, `0`
+  faults) · clean 11 ms host rebind.
+* **Multi-Node 2× DGX Spark Same-Day Bare-Metal A/B (`DeepSeek-V4.1-Flash-1017`,
+  `TP=2`, dual-rail ConnectX-7 VFIO RoCE `216.85 Gb/s` = 100% BM,
+  `tools/vhost-blk-uring` `179k–351k` 4 KiB IOPS, 2026-12-08):**
+  `smoke.py` **3/3 PASS** · Prefill 8k **596–737 tok/s** (**96%–101%** BM) ·
+  Prefill 32k **674–706 tok/s** (peak `772.8`, **98%–103%** BM) · Decode `C=1`
+  code **12.77** (**134%** BM), `C=1` prose **11.73** (**144%** BM), `C=2` code
+  **18.54 tok/s agg** (**113%** BM) · FP8 4096³ **64.65–67.28 TFLOPS**
+  (**101.1%** BM) · BF16 **36.13–36.58 TFLOPS** (**99.6%** BM) · 0 GPU/MMU
+  faults · 0 XIDs. *(Hardware caveat: both bare-metal and VM runs experienced
+  identical host-level `SW Power Capping`; see
+  [`../03-architecture/15-p2pdma-and-roce-rdma.md`](../03-architecture/15-p2pdma-and-roce-rdma.md) and [`../03-architecture/16-vhost-blk-uring-storage.md`](../03-architecture/16-vhost-blk-uring-storage.md).)*
+* **Rung 5 (Multi-tenant) & Security Hardening (active):** Multi-mdev
+  coexistence works; hard concurrent VRAM quotas, fair-share GPU scheduling,
+  adversarial RPC/pushbuffer/GMMU fuzzing, and formal security audit remain
+  active gates before untrusted multi-tenant production use.
 
 The **reply-fidelity gate** applies to every emulated control: a control whose
 reply fields the driver consumes is not implemented until the reply is
 coherent (status-only → coherent zeroed params → coherent values for consumed
-fields → exact values) — see
+fields → exact values): see
 [`../../userspace/cuda/docs/04-virtualization-and-emulation.md` §6](../../userspace/cuda/docs/04-virtualization-and-emulation.md).
 
 ## 2. Correctness
@@ -64,7 +78,7 @@ fields → exact values) — see
    signal (UVM asserts, RM validation, CUDA runtime self-tests). Every guest
    diagnostic that fires is a test failure for us, even if the workload
    continues.
-3. **Differential runs**: same workload on (a) native, (b) our device — diff
+3. **Differential runs**: same workload on (a) native, (b) our device - diff
    observables, not just outputs: semaphore value sequences, PUT/GET progress,
    interrupt counts.
 4. **Negative testing**: inject malformed device behaviour in a lab profile and
@@ -75,7 +89,7 @@ fields → exact values) — see
 
 `./scripts/stack_manager.sh test` runs the host suite (`make tests` only builds
 the test binaries). CI (`.github/workflows/ci.yml`) runs on push and pull
-requests only — there is currently no scheduled guest suite and no
+requests only: there is currently no scheduled guest suite and no
 stock-driver contract test. A rung regression is a release blocker;
 [`STATE-CURRENT.md`](../../STATE-CURRENT.md) and this docs tree carry the
 current rung.
@@ -121,18 +135,18 @@ current rung.
 
 ### 3.4 Microbenchmarks (build these first)
 
-1. **RPC round-trip** — from the guest, submit a DEBUG/NOOP-ish RPC in a loop;
+1. **RPC round-trip**: from the guest, submit a DEBUG/NOOP-ish RPC in a loop;
    time doorbell-write → response-visible. Host side: `gsp_emu_get_stats()`
-   gives `total_latency_ns` and counts — divide for per-RPC host cost. Add
+   gives `total_latency_ns` and counts: divide for per-RPC host cost. Add
    `trace_printk` at dispatch entry/exit for a distribution; read via
    `/sys/kernel/debug/tracing/trace`.
-2. **MSI-X latency** — timestamp (guest TSC) at RPC submit → the guest
+2. **MSI-X latency**: timestamp (guest TSC) at RPC submit → the guest
    driver's interrupt handler. Compare with the host `eventfd_signal`
    timestamp.
-3. **BAR0 shadow read latency** — guest loops reading a shadow register;
+3. **BAR0 shadow read latency**: guest loops reading a shadow register;
    expect memory speed (uncached, so roughly 100–300 ns). Anything ≥ 1 µs
    means a trap where there should not be one.
-4. **Doorbell polling cost** — host `top`/`perf` on the `gsp_emu` thread; the
+4. **Doorbell polling cost**: host `top`/`perf` on the `gsp_emu` thread; the
    adaptive poll (busy → 50–100 µs sleep) should sit at ~0% CPU when idle and
    react within one sleep quantum under load. Tune the poll quantum only with
    data.
@@ -146,7 +160,7 @@ Every measurement runs **twice on the same machine, same boot if possible**:
 * **B (vGPU)**: the identical workload in the guest on the emulated vGPU.
 
 Same binary, same input sizes, same environment (governor, clocks, hugepages).
-Report **B/A ratio %** — never absolute numbers alone. Change one variable at a
+Report **B/A ratio %**: never absolute numbers alone. Change one variable at a
 time; if B regresses, you changed the stack, the workload, or the machine, and
 finding which comes before optimizing.
 
@@ -164,21 +178,21 @@ guest test agent. Workload suites and their pass criteria:
 | PyTorch CUDA op (matmul loop) | end-to-end framework | ≥ 90% B/A |
 
 Always log: guest/host driver versions, GPU clocks (`nvidia-smi -q -d CLOCK`
-on both sides — throttling skews everything), and the command lines. Record
+on both sides: throttling skews everything), and the command lines. Record
 results with the release evidence (§5) so regressions are visible across
 commits.
 
 ### 3.6 Where the overhead lives (profile in this order)
 
-1. **RPC dispatch** — the single biggest lever; everything the guest driver
+1. **RPC dispatch**: the single biggest lever; everything the guest driver
    does funnels through the emulation thread.
-2. **Doorbell polling cadence** — too slow costs latency, too hot burns host
+2. **Doorbell polling cadence**: too slow costs latency, too hot burns host
    CPU.
-3. **eventfd/MSI-X delivery** — measure, do not assume.
-4. **BAR0 uncached semantics** — the shadow is uncached to the guest, which is
+3. **eventfd/MSI-X delivery**: measure, do not assume.
+4. **BAR0 uncached semantics**: the shadow is uncached to the guest, which is
    MMIO-correct but slow for large reads; if the driver bulk-reads shadows,
    consider cache-safe sub-regions.
-5. **Memory-model gap** — guest VRAM is host RAM today; DMA-heavy workloads
+5. **Memory-model gap**: guest VRAM is host RAM today; DMA-heavy workloads
    are not representative until the real backing path exists.
 
 ### 3.7 Optimizing safely
@@ -229,7 +243,7 @@ commits.
 * Each release produces a checklist: threat model reviewed, fail-closed paths
   exercised by tests, debug surface verified gated, dependency licenses
   unchanged.
-* We explicitly invite adversarial review — including of the emulation's
+* We explicitly invite adversarial review, including of the emulation's
   response to malformed guest input.
 
 ## 5. Reporting

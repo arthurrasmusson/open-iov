@@ -1,111 +1,78 @@
 # GMMU Multi-Tenant Protection
 
-> **Current — companion summary.** This page condenses
-> [`../docs/03-architecture/14-multi-tenant-gmmu-protection.md`](../docs/03-architecture/14-multi-tenant-gmmu-protection.md)
-> (the canonical document: problem statement, full design, RM struct sketches,
-> walked example, portability, M1–M8 roadmap). Read the canonical document for
-> anything you intend to build against; this page is the quick map.
+> **Defense-in-depth isolation model for sharing one physical GPU across
+> multiple VMs and AI tenants.** Condenses the canonical isolation architecture
+> in [`../docs/03-architecture/14-multi-tenant-gmmu-protection.md`](../docs/03-architecture/14-multi-tenant-gmmu-protection.md)
+> (covering multi-mdev isolation, per-tenant GMMU page directories, and
+> PagedAttention / KV-cache separation for vLLM / High Assurance Platform + AI).
 
-## Overview
+Status: **2026-12-08 (`master @ a224386c`)**; **Layer 1 (KVM + IOMMU/SMMU)**
+is hardware-enforced today and multi-mdev coexistence works; **Layer 2/3
+hardening** (adversarial RPC/pushbuffer/GMMU fuzzing, hard concurrent VRAM
+quotas, fair-share GPU scheduling, and formal third-party audit) remains
+required before untrusted multi-tenant production deployment.
 
-Open-IOV must isolate **multiple mdevs (VMs)** and, for multi-tenant
-inference, **multiple tenants inside one guest** at the GMMU. The design has
-two halves:
+![Open-IOV Multi-Tenant Isolation Model: Defense-in-Depth Across IOMMU, mdev and GMMU](diagrams/rendered/Open-IOV-Multi-Tenant-Isolation.png)
 
-1. **Service-state ownership (baseline 1.0).** The work/completion service
-   (`kernel/gsp_sema_service.c`) is one global context (`static struct
-   sema_svc svc`, `:676`), the pump services the first open mdev
-   (`:13352-13364`), and channels/VA spaces/translations are keyed by
-   guest-chosen values alone (`:847`, `:988`, `:113-130`). Two guests can
-   pick the same handles and VAs (live: channel `0xcaf000d4`;
-   `../debug/issue/issue-number-2.md`), so owner-keying is a prerequisite
-   for any GMMU policy.
-2. **GMMU policy for paged attention (research).** A tenant/agent-aware KV
-   cache protection design across vLLM, a guest utility, RM controls, the
-   vEP, and page tables — post-1.0, dual-gated; never a baseline dependency.
+---
 
-## Isolation layers
+## 1. Three-Layer Isolation Architecture
 
-| Layer | Mechanism | Status |
-|---|---|---|
-| L0 platform | IOMMU/SMMU per-VM DMA, KVM memory/vCPU boundary | live |
-| L1 transport | VFIO mdev per tenant, config/BAR/IRQ mediation | live |
-| L2 vEP state | per-mdev emulation context + (needed) per-mdev work service | live / design |
-| L3 GMMU | per-context page directory (VA space) | live (guest-owned) / design (host-owned) |
-| L4 arbitration | channel ownership, TSG/runlist policy | design |
-| L5 completion | owner-keyed release resolution; no cross-tenant apply | wip |
-| L6 fault | fault attributed to the owning channel/tenant only | wip |
-| L7 application | per-tenant/per-agent VA pooling inside a guest | research |
+| Layer | Enforcer | Guarantee | Current State (2026-12-08) |
+|---|---|---|---|
+| **Layer 1: Hypervisor & Platform Silicon** | KVM (VT-x / AMD-V / ARM EL2), EPT/Stage-2, Platform IOMMU / ARM SMMUv3 + VFIO Containers | Hardware-enforced separation of guest CPU state and guest RAM DMA domains | `[live]` enforced by silicon |
+| **Layer 2: `vgsp.ko` Mediation Boundary** | Per-mdev state, VFIO pin bounds, O(1) ownership hash (`verbatim_page_ht`), `GSP_VERBATIM_AP_PT`/`LANE` unmap segregation, carveout isolation (`0x20801360`), method/kind sanitization | Prevents guest-crafted RPCs, page tables, or pushbuffers from naming pages outside the owning VM's VFIO container or corrupting peer state | `[wip]` core boundaries live; adversarial fuzzing & formal audit required |
+| **Layer 3: Physical GPU Hardware** | Disjoint host GMMU Page Directories (`PDB A != PDB B`), disjoint physical GDDR6 PMA / 0FB allocations, separate host TSGs & ContextShares | Engines executing Tenant A's channels cannot address Tenant B's weights, activations, KV cache, or framebuffers | `[wip]` disjoint VAS/TSGs live; strict cross-VM quotas & fair-share scheduler in progress |
 
-## Hardware primitives: proven vs hypothesis
+---
 
-| Primitive | Status |
-|---|---|
-| 4-level tree, 49-bit VA, 4K/64K/2M pages, dual PDE0 | **proven** (`docs/43-GMMU-PTE-DECODER`; `kernel/gsp_sema_service.c:1058-1072`) |
-| VER2 PTE fields incl. `read_only` (6), `privilege` (5), `encrypted` (4), `kind` | **proven format** (`docs/43` §3) |
-| Separate page directory per VA space (`SET_PAGE_DIRECTORY` with `hVASpace`/`chId`) | **proven** (`kernel/gsp_rm_emulation.c:3310-3314`) |
-| No tenant/ACL/PASID field in the VER2 PTE/PDE | **proven absence** in the field catalogue |
-| RO-leaf write enforcement | **hypothesis** (needs a supervised probe; M7) |
-| Encryption-domain (CCS) as a tenant boundary | **hypothesis** |
+## 2. Hardware Primitives: Proven vs. Open
 
-## The design in brief
+* **Proven hardware primitive:** Per-context GMMU Page Directory Base (`PDB`)
+  on both Turing VER2 (4-level, 49-bit) and Blackwell VER3 (5-level, 57-bit).
+  Neither format carries a hardware tenant-ID/ACL field inside PTEs (`peer_id`
+  selects a fabric peer, not a security domain), so isolation is strictly
+  **topological**: a physical page is reachable by a channel if and only if
+  `vgsp.ko` mirrors it into that channel's host PDB.
+* **Open verification:** Hardware `read_only` (bit 6) enforcement under
+  adversarial shader stores and encrypted-memory (CCS) semantics remain to be
+  formally probed and audited before relying on shared read-only weight pages
+  across untrusted tenants.
 
-* **Design A (stock-compatible).** Extended vLLM reserves a VA range per
-  agent; a new guest utility (`oiv-agentd`) publishes tag records to a
-  device-memory **tag mailbox** the vEP can read (emulation mode: guest
-  vidmem is host RAM, `kernel/bar_init.c:68-77`). The vEP enforces
-  owner↔VA-subtree match at map time and at submit time. No guest KMD
-  change. Research (M6).
-* **Design B (explicit controls).** New vGPU-private RM controls —
-  `TENANT_BIND` (0x90f10120), `TAG_RANGE` (…21), `UNTAG_RANGE` (…22),
-  `TENANT_SHARE` (…23), `AGENT_CHANNEL_BIND` (…24), `TAG_QUERY` (…25) —
-  plus struct sketches in the canonical doc §4.5. Requires a guest KMD
-  extension: post-1.0, gated (M8).
-* **Granularities.** Per-KV-block tagging (finest; software+PTE policy,
-  sharing needs RO enforcement); per-tenant separate page directories
-  (the only proven hardware lever); per-agent separate channels (fault/QoS
-  containment; optional per-agent sub-directories). Degradation ladder and
-  per-granularity cost/failure analysis in canonical §4.7.
+---
 
-## Walked example (two tenants, paged_attention_v2)
+## 3. Attention Isolation for Multi-Tenant LLM Serving & AI Agents
 
-Two agents A1/A2 each own a VA pool and channels. A malicious T1 kernel
-naming an A2 VA hits a missing PTE (GMMU fault) and/or is refused by vEP
-submit-time policy; the fault is attributed to A1 only (T2 untouched); a
-periodic owner-vs-PTE audit with canaries catches escapes. If only
-per-tenant separation exists, the deployable contract is **one agent per
-tenant, one tenant per context** (canonical §5.4).
+Two high-value deployment patterns motivate this design:
 
-## Key code anchors (master `1f571dda`)
+1. **AI-Agent VM Compartmentalization (`High Assurance Platform + AI`):**
+   An untrusted coding or computer-use agent runs in VM A while the local model
+   server (`vLLM` / `SGLang`) runs in VM B on the same physical GPU. Even if
+   the agent is fully compromised, KVM + IOMMU + disjoint host GMMU PDBs
+   prevent it from inspecting the model server's weights, prompts, or KV cache.
+2. **Per-Tenant PagedAttention / KV-Cache Protection:** Within an inference
+   deployment, mapping each tenant's KV-cache blocks (or per-tenant mdev
+   instances) into disjoint GMMU directories ensures a bug or exploit in one
+   tenant's serving context cannot read another tenant's active conversation
+   state.
 
-| What | Where |
-|---|---|
-| per-mdev emulation context | `kernel/include/nvidia-vgpu-vfio.h:133`, `kernel/gsp_emulation.h:130` |
-| global service state | `kernel/gsp_sema_service.c:676`; pump `:13352`; doorbell `:13512` |
-| channel/vaspace registries | `kernel/gsp_sema_service.c:847`, `:988` |
-| GMMU walk (VER2) | `kernel/gsp_sema_service.c:1174`; decode `:1093` |
-| page directory record | `kernel/gsp_rm_emulation.c:3320`; reserved PDEs `:2237-2262` |
-| per-mdev FB sizing | `kernel/bar_init.c:60-77`; `kernel/include/ioctl.h:39-46` |
-| L2 invalidate acked | `kernel/gsp_rm_emulation.c:2519-2532` |
+---
 
-## Roadmap (acceptance criteria in canonical §7.3)
+## 4. Security Hardening Roadmap
 
-M1 per-mdev service state — M2 two-guest isolation gate — M3 per-mdev real
-GSP clients + fairness — M4 independent VRAM sizes/sparse backing — M5
-invalidate + eviction/reclaim (I1–I6 invariants) — M6 Design A prototype —
-M7 RO/permission probe — M8 Design B / CCS / 610 (gated). M1–M5 are the
-1.0 programme; M6–M8 are post-1.0 research, dual-gated, duplicate-not-
-replace, never required by the baseline. RM 610 stays behind its own human
-gate (`docs/23-RM610-READINESS`).
+1. **Adversarial fuzzing** of `gsp_rm_emulation.c` RPCs, `bar1_mmu.c` walks,
+   and `gsp_phys_verbatim.c` pushbuffer/PT mirroring.
+2. **Fault containment & channel-reset recovery** so a hostile guest triggering
+   an MMU/class/shader fault resets only its own host TSG without impacting
+   peer VMs or host stability.
+3. **Hard concurrent VRAM quotas & fair-share scheduling** across simultaneous
+   mdevs (closing graphics milestone M-GL5 and evaluation Rung 5).
+4. **Independent security audit** building on
+   [`../docs/05-operations/05-gpubreach-audit.md`](../docs/05-operations/05-gpubreach-audit.md).
 
-## Related documentation
+## 5. Related Pages
 
-* [`Introduction-to-GMMU.md`](Introduction-to-GMMU.md) — from-first-principles GMMU introduction (what it is, page tables, IOMMU/MMU/SMMU relationships)
-* [`../docs/03-architecture/14-multi-tenant-gmmu-protection.md`](../docs/03-architecture/14-multi-tenant-gmmu-protection.md) — canonical
-* [`../docs/03-architecture/13-vexecution-plane.md`](../docs/03-architecture/13-vexecution-plane.md) — vEP vocabulary (parallel)
-* [`../docs/03-architecture/05-gmmu-amap-hal-gr.md`](../docs/03-architecture/05-gmmu-amap-hal-gr.md) — GMMU background
-* [`../docs/03-architecture/09-full-system-picture.md`](../docs/03-architecture/09-full-system-picture.md) — multi-tenancy and isolation map
-* [`../docs/03-architecture/11-physical-backend-guest-wiring.md`](../docs/03-architecture/11-physical-backend-guest-wiring.md) — forwarding and page-table seams
-* [`../docs/05-operations/01-performance-correctness-security.md`](../docs/05-operations/01-performance-correctness-security.md) — threat model, rung 5
-* [`../debug/issue/issue-number-2.md`](../debug/issue/issue-number-2.md) — per-client state wedge
-* [`../debug/risc-v-gsp-rm-vm/docs/43-GMMU-PTE-DECODER.md`](../debug/risc-v-gsp-rm-vm/docs/43-GMMU-PTE-DECODER.md) — GMMU field catalogue
+* [`Introduction-to-GMMU.md`](Introduction-to-GMMU.md): VER2 & VER3 page-table mechanics.
+* [`High-Assurance-Platform-AI-and-Collaboration.md`](High-Assurance-Platform-AI-and-Collaboration.md): compartmentalized edge/workstation platform architecture.
+* [`Host-Module.md`](Host-Module.md): lock DAG and per-mdev ownership inside `vgsp.ko`.
+* [`../docs/03-architecture/14-multi-tenant-gmmu-protection.md`](../docs/03-architecture/14-multi-tenant-gmmu-protection.md): full canonical specification.

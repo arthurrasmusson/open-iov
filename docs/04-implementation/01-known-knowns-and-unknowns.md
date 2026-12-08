@@ -2,7 +2,7 @@
 
 > The most important document for planning work. It states, without
 > flattery, what we know, what we know we do not know, and what we do not even
-> know to ask yet — plus how each gap gets closed.
+> know to ask yet, plus how each gap gets closed.
 
 ## 0. How to read this
 
@@ -17,27 +17,37 @@ listed as an unknown-unknown has a *method* by which we will discover it.
 
 ---
 
-## 1. Known-knowns (verified)
+## 1. Known-knowns (verified, 2026-12-08, `master @ a224386c`)
 
 ### 1.1 Device and platform
 
-* A stock 570.144 Linux guest driver probes and initializes against our
-  emulated TU104 device; `nvidia-smi -L` works and the full CUDA driver-API
-  smoke passes (`ALL OK` 64/64, copies matched) — `cuInit`, device queries,
-  context creation, allocation, copies, free and destroy complete, and the
-  copies are verified byte-for-byte. The execution backend is live: CE-class copies are
-  forwarded to the physical copy engine (default off) with engine-authored
-  semaphore releases and a fault relay; the remaining frontier is engine
-  execution — a forwarded guest launch now reaches the front-end (entry
-  fetched, methods run) but the inline launch-descriptor install has not been
-  observed and no grid has dispatched; context validity at dispatch is ruled
-  out (see §2.1 and [`03-execution-frontier.md`](03-execution-frontier.md)).
-* The same guest **boots unmodified**: no guest code, no guest module
-  parameters are required for the initialization path.
-* The host is unmodified in the standalone configuration (distribution NVIDIA
-  driver manages the physical GPU); Open-IOV loads as an independent module.
-* Multi-VM operation multiplies the same emulated device; each mdev is
-  independent.
+* **Dual-architecture unmodified Linux guests run end to end on physical silicon:**
+  * **Reference x86_64 Turing (`TU104`, Linux `6.8`, stock `570.144`, `-vga none`):**
+    Physical host PMA **GDDR6 VRAM** (`300.6 GB/s` D2D), `PERF_BOOST_SET_2X`
+    P0 boost (`21.79 TFLOPS` FP16 GEMM), 15/15 CUDA 12.8 PASS (`bad=0`), vLLM
+    CUDA Graphs (`104/439 tok/s`), OpenGL 4.6 (`~244 FPS` DOOM), Vulkan 1.4
+    (`~89 FPS` DOOM), Half-Life 2 DXVK-Native (`93–114 FPS`), host demand-paged
+    BAR1 GMMU (`kernel/bar1_mmu.c`), zero-copy 1080p60 BAR1 virtual display
+    capture, and clean `229 ms` GSP-RM suspend & host `nvidia` rebind.
+  * **Supported aarch64 Blackwell (`DGX Spark GB10 / GB20B SM 12.1`, Linux `7.0`
+    via in-module `kernel/mdev_compat.c`, MOK-signed, stock `580.196.07`):**
+    SEC2 EMEM COT v2 boot, eager golden GR0 init (ELPG intact), 0FB coherent
+    unified memory, 5-level 57-bit Blackwell GMMU v3 + 2 MiB `PD0.big` huge-leaf
+    PTEs + ARM SMMUv3 `sg_table` up to 128 GiB, `glmark2` **1,556** (3,139 FPS
+    peak), `vkmark` **1,204** (1,276 FPS peak), Geometry & Mesh Shaders, PyTorch
+    SM 12.1 FP8 **64.65–67.28 TFLOPS** (**101.1%** BM), simultaneous triple
+    coexistence (OpenGL + Vulkan + PyTorch, `0` faults), and clean `11 ms` host
+    rebind.
+  * **Multi-node 2× DGX Spark `DeepSeek-V4.1-Flash-1017` (`TP=2`):** VFIO
+    dual-rail ConnectX-7 RoCE (`216.85 Gb/s` = 100% BM) + `tools/vhost-blk-uring`
+    (`179k–351k` 4 KiB IOPS) achieves **96%–103%** of bare-metal 8k/32k prefill
+    and **113%–144%** of bare-metal decode with `smoke.py` 3/3 PASS and `0`
+    GPU/MMU faults (`master @ a224386c`).
+* The guest **boots 100% unmodified**: zero guest code, zero driver patches,
+  and `-vga none` (zero software/VirtIO GPU fallback).
+* The host distribution `nvidia` driver stays installed and unmodified; it is
+  unbound while `vgsp.ko` owns the GPU and cleanly rebound on `rmmod vgsp`.
+* Multiple mediated devices (`mdev`) coexist per host.
 
 ### 1.2 Protocol and firmware
 
@@ -67,7 +77,7 @@ listed as an unknown-unknown has a *method* by which we will discover it.
 * The client's channel memory descriptors carry *physical* addresses we can
   trust (instance/userd/ramfc/method buffers).
 * The client's page-table contract for server-owned ranges is explicit
-  (`COPY_SERVER_RESERVED_PDES`) — and its leaf levels are *empty*, i.e. ours to
+  (`COPY_SERVER_RESERVED_PDES`), and its leaf levels are *empty*, i.e. ours to
   populate.
 * **End-to-end CUDA works in emulation mode.** A stock CUDA program in the
   guest (device properties, `cudaMalloc`, a GPU-authored string kernel, two
@@ -96,43 +106,36 @@ listed as an unknown-unknown has a *method* by which we will discover it.
 Each entry: **what we do not know**, **why it matters**, **how we will learn
 it**, **rough cost**.
 
-### 2.1 Execution forwarding
+### 2.1 Execution forwarding & verbatim execution: SOLVED; Hardening is Now Primary
 
-**Engine topology (solved):** `GPU_GET_ENGINES_V2` now reports the full engine
-inventory including the async copy engine, and the copy-engine capabilities
-match the physical device (two GRCEs). The earlier zeroed secondary engine
-record that made `libcuda` rewrite the channel alloc class and roll back is
-gone; context creation completes and the driver-API smoke passes (see §1.1).
+**Solved (2026-12-03..08):** Both engine topology and full physical execution
+are solved across compute and 3D graphics on Turing (`TU104`) and Blackwell
+(`GB10`). The **Verbatim Execution Plane** (`kernel/gsp_phys_verbatim.c`)
+replays guest CUDA, OpenGL 4.6, Vulkan 1.4, and DXVK-Native pushbuffers directly
+on 28 GR0 / 32 CE physical lanes with mirrored 4-level/5-level GMMU page tables,
+physical GDDR6 PMA / 0FB unified memory, pinned USERD/GPFIFO/PT caches, and
+64-deep pipelining: reaching bare-metal parity on single-node and 2-node
+workloads.
 
-**Partially delivered:** the correct, isolated way to run a guest's engine
-work on the physical GPU. The interface analysis in
-[`../03-architecture/08-physical-gpu-integration.md`](../03-architecture/08-physical-gpu-integration.md)
-shows that proxying through the distribution host driver has no callable entry
-point from kernel context, so the **chosen mechanism** is for the module to own
-the physical GPU and run its real GSP firmware as the resource-manager server
-(the module becomes the host-side RM client). That backend is now live: CE-class
-copies and their releases are forwarded to the physical copy engine (default
-off) with a fault relay, while the emulation path remains the control plane.
-What is still open is **GR (kernel) execution**: a forwarded guest launch now
-reaches the front-end (ring entry fetched, methods run) but the inline
-launch-descriptor install has not been observed and no grid has dispatched —
-context validity at dispatch is ruled out. The chain, evidence and live
-investigation lines are in
-[`03-execution-frontier.md`](03-execution-frontier.md).
+**Open engineering frontiers (2026-12-08):**
 
-**Why:** GR execution is *the* blocker for CUDA kernels, and later for
-graphics.
-
-**Plan:** finish the backend in stages: the launch-descriptor install path and
-GR kernel submission (see
-[`03-execution-frontier.md`](03-execution-frontier.md)); translation of the
-remaining guest work; completion and fault relay for every engine class. Measure each stage against a scorecard: correctness,
-isolation, latency, maintenance cost across driver versions. Deliverable: a
-forwarded `vectorAdd` with verified results. Alternatives (own scheduling
-without GSP; vendor vGPU or SR-IOV paths) are analyzed and rejected or
-deployment-gated in the integration doc.
-
-**Cost:** weeks, not days; the largest single work item in the project.
+1. **Security & adversarial hardening:** Fuzzing guest GSP-RM RPCs, pushbuffer
+   sanitizers, and GMMU page-table mirrors; strict fault containment and
+   per-channel reset recovery; formal third-party security audit before
+   untrusted multi-tenant production use.
+2. **Strict multi-tenant enforcement:** Hard concurrent VRAM quotas, fair-share
+   cross-VM GPU scheduling, and end-to-end multi-tenant GMMU enforcement
+   ([`../03-architecture/14-multi-tenant-gmmu-protection.md`](../03-architecture/14-multi-tenant-gmmu-protection.md)).
+3. **Discrete-VRAM `dma-buf` / PCI P2PDMA export:** Guest
+   `CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED` currently reports `0` (not needed for
+   0FB unified-memory RoCE; required for discrete-VRAM GPUDirect RDMA over
+   `ibv_reg_dmabuf_mr`, see [`../03-architecture/15-p2pdma-and-roce-rdma.md`](../03-architecture/15-p2pdma-and-roce-rdma.md)).
+4. **Windows guests (WDDM / DirectX 11/12)** and **non-KVM hypervisor
+   transports** (Xen, Qubes OS Air, OpenXT/Argo).
+5. **Runtime profile-driven GPU portability:** Expanding beyond Turing TU104
+   and Blackwell GB10 (plus community RTX 3090 Rust fork) across Ampere, Ada
+   Lovelace, Hopper, and Blackwell via declarative runtime profiles rather than
+   compile-time tables.
 
 ### 2.2 Server-owned page tables
 
@@ -169,7 +172,7 @@ remain the top risk; the division-of-labour question above is unchanged.
 ### 2.3 Fault semantics
 
 **Partly known:** the backend-side fault observation and relay now exists
-(default off — a notifier write plus an event post; the auxiliary event post
+(default off: a notifier write plus an event post; the auxiliary event post
 can fail with `no_event`). **Still unknown:** the replay/cancel contract as the
 *guest* expects it in our virtualized setting (we know the buffer sizes and
 that UVM programs them, but not the end-to-end guest-side contract under
@@ -187,7 +190,7 @@ contract; validate with `uvm_fault`-heavy tests (e.g. oversubscribed memory).
 ### 2.4 Version matrix beyond 570.144
 
 **Unknown:** which parts of the observed protocol drift between driver
-families (550/560/570/580 — the families with entries under
+families (550/560/570/580: the families with entries under
 `config/versions/`), how much is negotiated, and how much must be
 configuration.
 
@@ -310,7 +313,7 @@ have it in this document.
 
 * Feed the emulation malformed/partial guest actions (truncated elements,
   bad sequence numbers, out-of-range handles) and require graceful
-  behaviour — this finds assumptions we did not know we had.
+  behaviour: this finds assumptions we did not know we had.
 * Feed the *guest* plausible-but-wrong device behaviour in a lab profile and
   verify the guest recovers (drivers do error recovery we must not break).
 
@@ -328,7 +331,7 @@ tree is the artifact that survives personnel changes.
 To make a defensible statement, we need all of:
 
 1. **Interfaces:** every guest→device message for the CUDA path is either
-   answered or forwarded, for the supported driver family — and every reply
+   answered or forwarded, for the supported driver family, and every reply
    whose fields the driver consumes is coherent, not just `SUCCESS`-shaped
    (the reply-fidelity ladder: status-only → coherent zeroed params → coherent
    values for consumed fields → exact values; see

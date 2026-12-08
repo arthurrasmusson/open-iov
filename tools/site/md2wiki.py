@@ -177,6 +177,29 @@ class Converter:
         n = len(lines)
         while i < n:
             line = lines[i]
+            if re.match(r"^!\[[^\]]*\]\([^)\s]+\)\s*$", line):
+                m_img = re.match(r"^!\[([^\]]*)\]\(([^)\s]+)\)\s*$", line)
+                caption = m_img.group(1).strip()
+                target = m_img.group(2).strip()
+                if target.startswith("mwfile:"):
+                    fname = target[len("mwfile:"):]
+                else:
+                    rel = os.path.normpath(os.path.join("wiki", target))
+                    full = os.path.join(self.repo, rel)
+                    if not os.path.exists(full):
+                        raise ConversionError(
+                            f"{self.src_name}: missing image file: {target} -> {rel}"
+                        )
+                    fname = os.path.basename(rel)
+                width = self.titles.get("image_widths", {}).get(fname, "820px")
+                if caption:
+                    out.append(
+                        f"[[File:{fname}|thumb|center|{width}|{self.inline(caption)}]]"
+                    )
+                else:
+                    out.append(f"[[File:{fname}|thumb|center|{width}]]")
+                i += 1
+                continue
             if line.startswith("```"):
                 fence = line[3:].strip()
                 body = []
@@ -203,11 +226,12 @@ class Converter:
                         img = self.titles.get("mermaid_images", {}).get(self.src_name)
                         if img:
                             out.append(img)
-                        out.append(
-                            "<pre>"
-                            + html.escape("\n".join(fallback), quote=False)
-                            + "</pre>"
-                        )
+                        else:
+                            out.append(
+                                "<pre>"
+                                + html.escape("\n".join(fallback), quote=False)
+                                + "</pre>"
+                            )
                     else:
                         raise ConversionError(
                             f"{self.src_name}: mermaid block without an ASCII fallback"
@@ -286,7 +310,7 @@ class Converter:
     @staticmethod
     def is_block_start(line):
         return bool(
-            re.match(r"^(#{1,6}\s|>|\||```|\*\s|\d+\.\s|-\s|-{3,}\s*$)", line)
+            re.match(r"^(#{1,6}\s|>|\||```|!\[|\*\s|\d+\.\s|-\s|-{3,}\s*$)", line)
         )
 
     @staticmethod

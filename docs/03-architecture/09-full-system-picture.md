@@ -1,5 +1,13 @@
 # The Full System Picture
 
+> **2026-12-08 Update (`master @ a224386c`):** For the current dual-architecture
+> Turing + Blackwell GB10 system map, verbatim execution plane, multi-node
+> ConnectX-7 RoCE, and `vhost-blk-uring` storage diagrams (rendered as high-DPI
+> PNGs), see [`01-system-overview.md`](01-system-overview.md),
+> [`15-p2pdma-and-roce-rdma.md`](15-p2pdma-and-roce-rdma.md), and
+> [`16-vhost-blk-uring-storage.md`](16-vhost-blk-uring-storage.md). The Mermaid
+> walkthrough below remains a detailed component reference.
+>
 > **What this document is.** The visual, end-to-end picture of Open-IOV: every
 > component in the finished system, how they interact, where the work actually
 > executes, how tenancy is isolated and scheduled, how the design stays portable
@@ -92,8 +100,8 @@ translated (work plane) by one kernel module, with no daemon, no host userspace
 and no modified driver on either side. The distribution `nvidia.ko` remains
 installed and unmodified on the host; it is simply unbound from the GPU while
 the service owns it, and the host's display runs on another GPU. Unbinding is
-not a neutral operation on every platform — the board's power domain can
-power-gate the GPU and hard-freeze the host — so ownership must hold a D0 lock
+not a neutral operation on every platform: the board's power domain can
+power-gate the GPU and hard-freeze the host: so ownership must hold a D0 lock
 over the GPU, its board companions and the root port across the whole
 unbind/rebind window; the hazard and the lock are described in
 [`08-physical-gpu-integration.md`](08-physical-gpu-integration.md) §4.2, and the
@@ -106,7 +114,7 @@ driver must never be unbound without the lock.
 The guest driver believes it boots a real GSP. The module completes the
 observable boot stages itself and reports the status the driver polls. In the
 end state, the *backend* additionally boots the physical GPU's real GSP for
-work execution — the two sessions are independent.
+work execution: the two sessions are independent.
 
 ```mermaid
 stateDiagram-v2
@@ -195,7 +203,7 @@ flowchart LR
 ## 3. The memory model
 
 Guest work refers to GPU virtual addresses. The module must know which physical
-pages they denote — for semaphores, push buffers, page trees, and (in the end
+pages they denote, for semaphores, push buffers, page trees, and (in the end
 state) for programming the real GPU's MMU so hardware walks the same pages.
 
 ```mermaid
@@ -345,8 +353,8 @@ Backend boot, the real RM client, channel allocation and real CE copies are
 live; guest-forwarding and relay are default-off; GR execution and real guest
 page tables are the open `[planned]` parts (see
 [`11-physical-backend-guest-wiring.md`](11-physical-backend-guest-wiring.md)).
-That document's §0.4 draws the whole lifecycle on one page — init, running
-work, completion and teardown — with the module's function names and the
+That document's §0.4 draws the whole lifecycle on one page: init, running
+work, completion and teardown, with the module's function names and the
 current GR context-commit wall marked.
 
 ## 5. Scheduling and multi-tenancy
@@ -665,7 +673,7 @@ against a stock guest driver with evidence in the repository.
 * **Emulate what the guest observes, forward what it uses.** Every interface
   the stock driver touches is answered by the module; every operation that must
   be fast goes to real hardware. The guest never learns it is virtualized for
-  the CUDA/initialization path — it sees a TU104 whose GSP answers correctly.
+  the CUDA/initialization path: it sees a TU104 whose GSP answers correctly.
 * **Reply fidelity, not just status.** A reply whose fields the driver consumes
   is only considered done when the values are coherent (status-only, then
   coherent zeroed params, then coherent consumed fields, then exact values).

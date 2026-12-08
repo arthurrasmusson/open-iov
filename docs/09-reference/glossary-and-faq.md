@@ -1,128 +1,111 @@
 # Glossary and FAQ
 
+Status: **2026-12-08 (`master @ a224386c`)**.
+
 ## Glossary
 
 | Term | Meaning |
 |---|---|
-| **AMAPlib** | NVIDIA's shared "address mapping" library: swizzling, bank/channel mapping, aperture rules. Studied for page-table and memory-layout semantics. |
-| **Async copy engine (COPY14)** | A copy-engine instance found in the host oracle's engine list; engine descriptor `0x793ceb0e`, instance 14, client type `0x38`, class pair `0xc9b5`. Its earlier absence from the emulated list was a context-creation blocker; the emulated inventory now includes it (two GRCEs). |
-| **BAR0 / BAR1 / BAR3** | PCI BAR windows of the GPU: register interface (16 MB), VRAM aperture (256 MB), instance/PRAMIN window. |
-| **CE** | Copy Engine: DMA engine; also used for UVM's internal work. |
-| **Class list (classDB)** | The set of RM classes reported as supported (`GPU_GET_CLASSLIST`); engine queries are filtered against it, so the class list, engine list and caps controls must agree. |
-| **CUDASW** | The family of NVIDIA user-space software that sits between applications and the driver: `libcuda`, `libcudart`, JIT compiler, fatbinary loader, and friends. |
-| **Doorbell** | A register/memory location a driver writes to signal "new work is available" for a channel or queue. |
-| **Engine type** | Numeric identifier for an execution engine (`GR = 0x1`, `COPY0 = 0x9`, ...). |
-| **Engine record / engine list** | The per-engine descriptors (kind, instance, class, client type) the driver walks after `GPU_GET_ENGINES`/`GET_ENGINES_V2`; each record must be self-consistent or the driver rewrites the following allocation. |
-| **File virtual address (`libcuda+0x...`)** | An address relative to the start of a shared object file (e.g. a `libcuda` offset), as distinct from a runtime mapping or a Ghidra program address; public docs cite these. |
-| **FWSEC** | Firmware security processor stage of the GSP boot sequence. |
-| **GNND / GB10** | NVIDIA "Grace-Blackwell" systems-on-chip used in DGX Spark and Surface-class laptops; explicit portability targets. |
-| **GPFIFO** | GPU FIFO: a ring of entries, each pointing to a push buffer for a channel. |
-| **GR** | The graphics/compute engine that executes shaders (graphics pipelines and CUDA kernels). |
-| **GSP** | GPU System Processor: the embedded RISC-V (RV64IMAC) that runs firmware containing the Resource Manager. |
-| **GSP-RM** | The Resource Manager running on the GSP ("self-hosted RM"). |
-| **GMMU** | GPU Memory Management Unit: page tables, TLB, fault handling. |
-| **HAL** | Hardware Abstraction Layer: per-generation functions that program registers and formats. |
-| **Host oracle / A-B harness** | The same query or deterministic workload run against a bare-metal (host) driver and inside the guest, then diffed — our reference for what the guest should have seen. |
-| **mdev** | Mediated device: the kernel mechanism that turns a physical device into virtual instances (VFIO). |
-| **MSGQ** | The GSP message queue transport: shared-memory element rings with a page table, plus doorbells. |
-| **PBDMA** | Push-buffer DMA engine in the host scheduler that fetches and executes push buffers. |
-| **PDB** | Page Directory Base: root of a GPU page table. |
-| **PDE / PTE** | Page-directory entry / page-table entry. |
-| **Push buffer** | A stream of method calls (engine commands) submitted via a GPFIFO. |
-| **QMD** | Queue Meta Data: the per-launch descriptor a GR channel reads to execute a kernel grid. |
-| **Reply fidelity** | How completely an emulated reply matches what real hardware returns, as a ladder: status-only → coherent zeroed params → coherent values for consumed fields → exact values. |
-| **RMCore** | The RM's object system: classes, handles, parents, methods. |
-| **RM / RM API** | NVIDIA's Resource Manager and the API used to allocate objects and issue controls. |
-| **resserv / resource server** | The RM component that owns allocation authority, privileges and lifetimes. |
-| **Runlist** | The scheduler's list of channels eligible to run. |
-| **SEC2** | Secure copy engine used by UVM for protected operations. |
-| **Semaphore / tracker** | Memory location written by the GPU to signal progress; UVM's tracker waits on it. |
-| **SRIOV / VF** | Single-root I/O virtualization / virtual functions (hardware partitioning). |
-| **TSG** | Time-Slice Group: channels sharing a scheduling slot. |
-| **USERD** | Per-channel control block in VRAM: PUT/GET pointers and control state. |
-| **UVM** | NVIDIA's unified memory module: VA spaces, page trees, faults, channel manager. |
-| **VA / PA / GPA / IOVA** | Virtual address / physical address / guest physical address / I/O virtual address. |
-| **vidmem / sysmem / aperture** | GPU local memory / system memory / the way an address is qualified (`ADDR_FBMEM = 2`, `ADDR_SYSMEM = 1`). |
-| **VGX version** | The version the guest announces during RPC negotiation; selects message layouts. |
-| **vGPU** | Virtual GPU: this project's device. |
-| **WPR** | Write-Protected Region: VRAM area reserved for firmware. |
+| **0FB (Zero Framebuffer)** | Unified-memory SoC GPU architecture (such as NVIDIA DGX Spark GB10 / GB20B) with no discrete GDDR VRAM; CPU and GPU share coherent LPDDR5X mapped via ARM SMMUv3 and 5-level Blackwell GMMU v3. |
+| **AMAPlib** | Address-mapping component describing DRAM swizzling, bank/channel mapping, and memory-kind aperture rules. |
+| **BAR0 / BAR1 / BAR3** | PCI BAR windows of the GPU: register interface (`16 MiB` TU104 / `64 MiB` GB10B), VRAM aperture (`256 MiB` TU104, served by demand-paged BAR1 GMMU in `kernel/bar1_mmu.c`), and instance/PRAMIN window. |
+| **BPMP (Tegra)** | Boot and Power Management Processor on NVIDIA Grace-Blackwell SoCs; `vgsp.ko` requests Fmax GPU/interconnect clocks via Tegra BPMP on GB10B claim (`9f1a48c4`). |
+| **`CA6F` (`0xca6f`)** | `BlackwellBControlGPFifo` channel class (observed on NVIDIA `580.x` / GB10B). Drops hardware `GPGet` from USERD; `vgsp.ko` tracks ring wrap from hardware tail-semaphore completions (`a5174935`). |
+| **CE (Copy Engine)** | Hardware DMA engine used by CUDA/OpenGL/Vulkan transfers and by UVM for page-table updates and semaphore bookkeeping (`0xc5b5` Turing / `0xcab5` Blackwell). |
+| **COT v2 (`NVDM_TYPE_COT`)** | Chain-of-Trust v2 SEC2 EMEM boot protocol used on Blackwell GB10B (`0x14`) replacing Turing's FWSEC/Booter sequence. |
+| **CUDASW** | User-space NVIDIA software layers between applications and the kernel driver (`libcuda.so`, `libcudart`, JIT/fatbin loader, `libGLX_nvidia`, `nvidia_icd`). |
+| **DMA-BUF (`dma-buf`)** | Standard Linux kernel cross-device buffer sharing framework ([kernel docs](https://docs.kernel.org/driver-api/dma-buf.html)). |
+| **Doorbell** | MMIO register written to notify the GPU (or `vgsp.ko`) of newly appended RPCs or GPFIFO work; wakes `gsp-verbatim` in `<2 µs`. |
+| **Engram Tables** | Disk-backed lookup tables used by `DeepSeek-V4.1-Flash` (`~190 GiB`, issuing `~374k` random 4 KiB `O_DIRECT` reads per 8k prefill); accelerated 6×–12× in KVM VMs by `tools/vhost-blk-uring`. |
+| **FWSEC** | Firmware security stage of the Turing GSP boot sequence (`570.144`). |
+| **GB10 / GB20B** | NVIDIA Blackwell SoC (`10de:2e12`, SM `12.1`, 48 SMs, 24 MiB L2, 0FB unified LPDDR5X) shipping in NVIDIA DGX Spark (`aarch64`). |
+| **GMMU** | GPU Memory Management Unit: 4-level 49-bit VER2 on Turing (`TU104`), 5-level 57-bit VER3 on Blackwell (`GB10B`). |
+| **GPFIFO** | GPU FIFO: per-channel ring of entries pointing to command push buffers. |
+| **GR (GR0)** | Graphics and Compute execution engine running shaders, rasterization, and CUDA grids (`0xc597`/`0xc5c0` Turing; `0xce97`/`0xcec0` Blackwell). |
+| **GSP / GSP-RM** | Embedded RISC-V (`RV64IMAC`) GPU System Processor running NVIDIA's firmware Resource Manager. |
+| **High Assurance Platform + AI** | Compartmentalized virtualization architecture pairing Open-IOV `vgsp.ko` with hypervisor MAC, measured boot (TrenchBoot), and isolated AI agent / inference VMs. |
+| **IOMMU / SMMUv3 / IOMMUFD** | Platform DMA translation & isolation hardware (Intel VT-d, AMD-Vi, ARM SMMUv3) managed via Linux VFIO / [IOMMUFD](https://docs.kernel.org/userspace-api/iommufd.html). |
+| **`io_uring`** | High-performance asynchronous Linux submission/completion ring I/O interface powering `tools/vhost-blk-uring`. |
+| **KVMFR / Looking Glass** | Shared-memory (`IVSHMEM`) zero-copy host framebuffer relay for presenting guest GPU output on the host desktop ([looking-glass.io](https://looking-glass.io/)). |
+| **`mdev` / `mdev_compat.c`** | Linux [VFIO Mediated Device](https://docs.kernel.org/driver-api/vfio-mediated-device.html) subsystem; `kernel/mdev_compat.c` provides an in-module bus/sysfs shim on Linux `7.0` kernels built without `CONFIG_VFIO_MDEV`. |
+| **MSGQ (`cmdq` / `statq`)** | Non-contiguous shared-memory ring pair carrying GSP-RM RPC requests and replies (`CONTINUATION_RECORD` fn `71` for >64 KiB payloads). |
+| **P2PDMA (PCI Peer-to-Peer DMA)** | Linux kernel framework allowing PCIe devices to DMA directly to/from peer BAR memory ([kernel docs](https://docs.kernel.org/driver-api/pci/p2pdma.html)). |
+| **PBDMA** | Push-Buffer DMA front-end unit that fetches GPFIFO entries and dispatches method streams to GR/CE engines. |
+| **PCF (Page Control Flags)** | Blackwell GMMU v3 leaf-PTE attribute bits controlling L2 caching/bypass (`UNCACHED_ACE`) and sparse tiles (`PCF = 1 -> 0x8`). |
+| **PDB / PDE / PTE** | Page Directory Base / Page Directory Entry / Page Table Entry. |
+| **PMA (Host Physical Memory Arena)** | Host-owned lower physical GDDR6 region (`[0x04000000, gsp_fw_rsvd_start)`) used by `vgsp.ko` on Turing to back guest `VIDMEM` at `300.6 GB/s`. |
+| **QMD** | Queue Meta Data: per-launch descriptor consumed by the GR engine to dispatch a CUDA compute grid. |
+| **RoCE (RDMA over Converged Ethernet)** | Low-latency RDMA transport over Ethernet (e.g., dual-rail ConnectX-7 VFIO passthrough at `216.85 Gb/s` across 2× DGX Spark). |
+| **TSG / ContextShare** | Time-Slice Group and ContextShare bundling sibling channels/CUDA streams that share a hardware scheduling slot and local-memory window. |
+| **USERD** | Per-channel control block containing `GP_PUT` / `GP_GET` ring cursors (pinned in `vgsp.ko` for `0.22 µs` reads). |
+| **UVM** | NVIDIA Unified Virtual Memory kernel module (`nvidia-uvm.ko`). |
+| **Verbatim Execution Plane (vEP)** | `kernel/gsp_phys_verbatim.c`: mirrors guest GMMU VASes onto host physical channels and replays guest pushbuffers verbatim on 28 GR0 / 32 CE hardware lanes. |
+| **`vhost-blk-uring`** | `tools/vhost-blk-uring/`: zero-dependency, multi-queue Linux `io_uring` `vhost-user-blk` daemon delivering up to `351k` random 4 KiB IOPS inside KVM guests. |
+| **WPR / WPR2** | Write-Protected Region reserved for signed GSP firmware (in GDDR6 on Turing; in sysmem on 0FB GB10B). |
+
+---
 
 ## FAQ
 
-**Is this a replacement for vLLM on bare metal?**
-No. Continuous batching on bare-metal hosts is the right answer for centralized
-inference. Open-IOV is for compute *inside guests*: Windows/Linux CUDA, 3D,
-video, and secure edge isolation. See the orientation docs.
+**Does the guest driver, host driver, firmware, or hypervisor need to be patched?**
+No. That is an absolute project rule: unmodified stock NVIDIA drivers run in
+the guest (`570.144` on Turing `x86_64`, `580.196.07` on DGX Spark GB10
+`aarch64`), unmodified distribution drivers remain on the host, unmodified
+signed firmware boots the GPU, and unmodified KVM/QEMU runs the VM (`-vga none`).
 
-**Does the guest driver need to be patched?**
-No, and that is a hard project rule. No guest driver patches, no host driver
-patches, no firmware patches, no hypervisor patches.
+**Do CUDA, PyTorch, vLLM, OpenGL 4.6, and Vulkan 1.4 actually run on real silicon?**
+Yes, end to end with zero GPU/MMU faults on both Turing (`TU104`) and
+Blackwell (`DGX Spark GB10`). On Turing (RTX 2080 SUPER Max-Q, 2 GiB vGPU):
+15/15 CUDA 12.8 PASS, PyTorch **21.79 TFLOPS** FP16 & **300.6 GB/s** physical
+GDDR6 D2D, vLLM CUDA Graphs **104 / 439 tok/s**, DOOM OpenGL **~244 FPS**,
+DOOM Vulkan **~89 FPS**, and Half-Life 2 DXVK-Native **93–114 FPS** at 1080p.
+On DGX Spark GB10 (`aarch64`, Linux `7.0`): `glmark2` **1,556** (3,139 FPS
+peak), `vkmark` **1,204** (1,276 FPS peak), PyTorch SM 12.1 FP8 **64.65–67.28
+TFLOPS** (**101.1%** bare metal), and simultaneous OpenGL + Vulkan + PyTorch.
 
-**Does it work with the distribution's NVIDIA driver on the host?**
-Yes — in the standalone configuration the distribution driver owns the physical
-GPU and Open-IOV is an independent module. Building NVIDIA's OpenRM modules from
-source is only needed for the native-vGPU-management workflows.
+**How fast is it compared to bare metal on real multi-node LLM inference?**
+On **2× DGX Spark** running **DeepSeek-V4.1-Flash-1017 (`TP=2`)** over
+dual-rail VFIO ConnectX-7 RoCE (`216.85 Gb/s` = 100% BM) + `vhost-blk-uring`
+(`179k–351k` random 4 KiB IOPS, `master @ a224386c`), same-day A/B benchmarks
+measure **96%–103%** of bare-metal prefill (`8k: 596–737 tok/s`, `32k: 674–706
+tok/s`, peak `772.8`), **113%–144%** of bare-metal decode (`C=1` code `12.77`,
+prose `11.73`, `C=2` code `18.54 tok/s`), `smoke.py` **3/3 PASS**, and **0
+faults / 0 XIDs**. See
+[`../03-architecture/15-p2pdma-and-roce-rdma.md`](../03-architecture/15-p2pdma-and-roce-rdma.md) and [`../03-architecture/16-vhost-blk-uring-storage.md`](../03-architecture/16-vhost-blk-uring-storage.md).
 
-**Why is `nvidia-smi` working but my CUDA kernel not running?**
-The driver-API path works: `cuInit`, device enumeration, `cuCtxCreate` and
-the full smoke test (allocation, copies, free and destroy) complete, and a
-guest kernel launch is forwarded to the physical engine queue. What has not
-been observed yet is *execution*: the engine does not execute the forwarded
-launch descriptor and no engine-authored release appears. That is the current
-frontier, not a setup problem; the chosen execution backend is documented in
-[`../03-architecture/08-physical-gpu-integration.md`](../03-architecture/08-physical-gpu-integration.md).
-See the known-knowns document for the exact status and plan; start at
-[`../../userspace/cuda/READ-ME-FIRST.md`](../../userspace/cuda/READ-ME-FIRST.md).
+**Is it ready for untrusted multi-tenant production hosting today?**
+**Not yet.** While KVM + IOMMU/SMMU isolate guest RAM and multi-mdev
+coexistence works, `vgsp.ko` still requires adversarial fuzzing of guest GSP-RM
+RPCs, pushbuffer sanitizers, and GMMU mirrors, strict channel-reset fault
+containment, hard concurrent VRAM quotas, fair-share GPU scheduling, and a
+formal security audit before exposing hosts to untrusted multi-tenant guests.
 
-**How is this legal / license-clean?**
-Open-IOV is BSD-3-Clause (GPL-2.0 for kernel modules that link GPL-only kernel
-exports); we interoperate with unmodified NVIDIA software rather than
-relicensing it. See the legal document.
+**Which GPUs are supported?**
+In-tree `master`: **Turing `TU104`** (RTX 2080 / 2080 SUPER / 2080 Ti,
+Reference) and **Blackwell `GB10 / GB20B`** (DGX Spark `aarch64`, Supported).
+In the community: **RTX 3090 (Ampere `GA102`)** via Luke Hubbard's Rust fork
+([`luke/open-iov-3090-rs`](https://github.com/luke/open-iov-3090-rs)). See
+[`../06-portability/hardware-software-matrix.md`](../06-portability/hardware-software-matrix.md).
 
-**Will it support Windows guests?**
-Yes, it is a target: same architecture, measured bring-up. See the portability
-matrix.
+**What about Windows guests, Xen / Qubes OS, and discrete `dma-buf` / P2PDMA?**
+* **Windows (WDDM / DirectX 11/12):** Next target; same unmodified-driver
+  architecture (`../../wiki/DirectX.md`).
+* **Xen / Qubes OS Air / OpenXT (Argo):** Target hypervisor transports; the
+  emulation core is transport-independent.
+* **Guest `dma-buf`:** Currently `CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED = 0`
+  (not required on 0FB unified-memory RoCE with `B12X_ROCENANTE` or `NCCL 2.30.7`;
+  needed for discrete-VRAM GPUDirect RDMA over `ibv_reg_dmabuf_mr`).
 
-**Can I run several VMs on one GPU?**
-Yes — that is a core design goal (per-VM mdev, IOMMU isolation, explicit
-scheduling). Multi-tenant maturity depends on the scheduling/isolation work in
-the known-unknowns list.
+**How is Open-IOV licensed? Can companies use it commercially?**
+Yes, with zero fees. Reusable userspace code, tools (`tools/vhost-blk-uring/`),
+scripts, and configuration are **BSD-3-Clause**; Linux kernel modules
+(`kernel/**`) are **GPL-2.0**; published documentation on `open-iov.org` is
+**CC-BY-4.0**. NVIDIA software and firmware are never redistributed. See
+[`legal-and-licensing.md`](legal-and-licensing.md).
 
-**Does it support Xen / Qubes OS Air / Argo / OpenXT?**
-Designed for them; the transport backends are on the roadmap. The emulation
-core is hypervisor-independent by construction.
-
-**What about MIG?**
-MIG is a hardware partitioning mechanism; Open-IOV's scheduling policy can use
-it where available. It is part of the multi-tenancy work.
-
-**How fast is it?**
-No published numbers yet: copy-engine-class work forwarding and engine-authored
-release + fault relay are implemented but default off, and GR/kernel execution
-is still the open frontier (a forwarded guest launch reaches the front-end but
-the inline launch-descriptor install has not been observed — see
-[`../04-implementation/03-execution-frontier.md`](../04-implementation/03-execution-frontier.md));
-even the initialization path has not been measured
-under the project's methodology. Any performance claim will come with the
-methodology and the measurements together (see
-[`../05-operations/01-performance-correctness-security.md`](../05-operations/01-performance-correctness-security.md)).
-
-**Where do I report bugs or ask for help?**
-Open an issue with the standard captures listed in the debugging document. A
-reproduction plus logs is worth more than a description.
-
-**Can I run the live hardware cycles?**
-Live physical-backend cycles are supervised only — one at a time, never
-unattended — and a system is never rebooted without a written reason, a
-post-reboot plan and explicit human approval. The operational detail is in the
-engineering-operations document, Part II
-([`../eng-ops.md`](../eng-ops.md)).
-
-**Can my company use this commercially?**
-Yes, under BSD-3-Clause (kernel modules GPL-2.0), with no fee. We also welcome
-co-development; see the ecosystem document.
-
-**How do I contribute support for my GPU/driver/hypervisor?**
-Follow the "adding a new combination" workflows in the portability and
-maintenance docs; the deliverable is a profile plus evidence from the
-evaluation ladder.
+**How do I contribute or report issues?**
+Read [`../../CONTRIBUTING.md`](../../CONTRIBUTING.md) and
+[`../07-developers/onboarding-and-standards.md`](../07-developers/onboarding-and-standards.md),
+run `make kernel && make test-fast`, and join the community on
+[GitHub](https://github.com/arthurrasmusson/open-iov) or
+[Discord](https://discord.gg/Rb9K9DYxKK).

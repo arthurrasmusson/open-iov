@@ -4,7 +4,7 @@
 >
 > **Development-only.** Host-side tooling that is never shipped, never a driver dependency and never present in a guest; interfaces and file formats may change without notice.
 >
-> Status: 2026-10-30, tree `master @ b4930168`. Tags: `[live]` recorded QEMU sessions; `[wip]` partial device model; `[design]` full device model and custom simulator are roadmap.
+> Status: **2026-12-08 (`master @ a224386c`)**. Tags: `[live]` recorded QEMU & standalone simulator sessions (`290` tests, one-command `triage`, `valprobe.py`, `rehost.py`); `[wip]` S1 partial device model (`B0–B2` on real 570.144 image); `[design]` `B3/B4` message-loop rungs are roadmap.
 
 ## 1. What it is
 
@@ -24,7 +24,7 @@ Its purpose is **capturing how the firmware server behaves, repeatably and safel
 * **Not a complete GSP boot environment.** QEMU `virt` has no falcon windows,
   WPR2, CSB/TRANSCOM, PMU, timers or FB DMA. `probe` reports exactly where the
   real image first diverges (for the TU104 570.144 image: a load-access fault
-  at firmware vaddr `0x4009014` reading `0x2000000000000A00`) — expected data,
+  at firmware vaddr `0x4009014` reading `0x2000000000000A00`): expected data,
   not a boot. A **partial device model** ("S1") exists and boots the real
   image natively through its relocation copy on the simulator's boot ladder
   ([`../debug/risc-v-gsp-rm-vm/docs/36-GSP-DEVICE-MODEL.md`](../debug/risc-v-gsp-rm-vm/docs/36-GSP-DEVICE-MODEL.md));
@@ -77,7 +77,7 @@ A large test suite (hundreds of tests) is run with `make test`, covering unit te
 | `Recorder` | write the durable session (events, snapshots, blobs) |
 | injection SDK | load, register and invoke your own position-independent RV64 service |
 
-Instructions between stops are invisible unless a trace is on (a TCG plugin on QEMU, or `--trace` on the native backend). Two backends — QEMU-RSP and the native interpreter — satisfy the same session API, so scripts, probes, plugins, recordings and comparisons survive a backend change.
+Instructions between stops are invisible unless a trace is on (a TCG plugin on QEMU, or `--trace` on the native backend). Two backends (QEMU-RSP and the native interpreter) satisfy the same session API, so scripts, probes, plugins, recordings and comparisons survive a backend change.
 
 ## 6. Fidelity levels (what a result can mean)
 
@@ -85,8 +85,8 @@ Instructions between stops are invisible unless a trace is on (a TCG plugin on Q
 |---|---|---|
 | **L0** | instruction semantics | high (QEMU TCG, same ISA family) |
 | **L1** | memory behaviour | high for RAM-resident code, conditional on mapping |
-| **L2** | time / concurrency | **not modelled** — never claim |
-| **L3** | device environment (falcon, WPR2, CSB, PMU, timers, DMA, IRQ) | **absent** — device model is roadmap |
+| **L2** | time / concurrency | **not modelled**: never claim |
+| **L3** | device environment (falcon, WPR2, CSB, PMU, timers, DMA, IRQ) | **absent**: device model is roadmap |
 
 A simulator observation is evidence about the firmware, not about silicon. Never quote a session for timing, interrupt, security or confidentiality claims; zero hits in a run are a coverage fact, not proof that code is dead.
 
@@ -132,9 +132,9 @@ Rules that make a session usable as evidence:
 
 ## 9. Related documentation
 
-* [`../docs/05-operations/03-risc-v-gsp-rm-vm.md`](../docs/05-operations/03-risc-v-gsp-rm-vm.md) — project-level purpose, status and limits.
-* [`../docs/05-operations/04-risc-v-gsp-rm-debugger-user-guide.md`](../docs/05-operations/04-risc-v-gsp-rm-debugger-user-guide.md) — the single user front door.
-* [`../docs/05-operations/02-debugging-and-maintenance-workflows.md`](../docs/05-operations/02-debugging-and-maintenance-workflows.md) — captures, failure taxonomy and upgrade workflows.
-* [`GSP-570.144W-Firmware-Analysis.md`](GSP-570.144W-Firmware-Analysis.md) and [`GSP-and-GSP-RM.md`](GSP-and-GSP-RM.md) — the firmware image and architecture the sessions exercise.
-* [`CUDA-Userspace-Driver.md`](CUDA-Userspace-Driver.md) and [`Physical-GPU-Backend.md`](Physical-GPU-Backend.md) — the client side of the RPC traffic and the supervised backend the simulator complements.
-* [`Project-Status.md`](Project-Status.md) and [`../docs/README.md`](../docs/README.md) — honest overall status and the documentation front door.
+* [`../docs/05-operations/03-risc-v-gsp-rm-vm.md`](../docs/05-operations/03-risc-v-gsp-rm-vm.md): project-level purpose, status and limits.
+* [`../docs/05-operations/04-risc-v-gsp-rm-debugger-user-guide.md`](../docs/05-operations/04-risc-v-gsp-rm-debugger-user-guide.md): the single user front door.
+* [`../docs/05-operations/02-debugging-and-maintenance-workflows.md`](../docs/05-operations/02-debugging-and-maintenance-workflows.md): captures, failure taxonomy and upgrade workflows.
+* [`GSP-570.144W-Firmware-Analysis.md`](GSP-570.144W-Firmware-Analysis.md) and [`GSP-and-GSP-RM.md`](GSP-and-GSP-RM.md): the firmware image and architecture the sessions exercise.
+* [`CUDA-Userspace-Driver.md`](CUDA-Userspace-Driver.md) and [`Physical-GPU-Backend.md`](Physical-GPU-Backend.md): the client side of the RPC traffic and the supervised backend the simulator complements.
+* [`Project-Status.md`](Project-Status.md) and [`../docs/README.md`](../docs/README.md): honest overall status and the documentation front door.

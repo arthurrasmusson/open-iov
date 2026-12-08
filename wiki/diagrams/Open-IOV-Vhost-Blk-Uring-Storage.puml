@@ -1,0 +1,38 @@
+@startuml Open-IOV-Vhost-Blk-Uring-Storage
+!include theme.iuml
+top to bottom direction
+
+title High-IOPS Virtual Storage: tools/vhost-blk-uring Zero-Coroutine Multi-Queue io_uring Architecture (a224386c)
+
+rectangle "KVM Guest VM (2 MiB THP Shared tmpfs Guest RAM: prealloc=on, align=2M)" as G_VM #EFF6FF {
+  rectangle "Disk-Resident AI Workload\nDeepSeek-V4.1-Flash 190 GiB Engram Tables\n374,257 Random 4 KiB O_DIRECT Reads / 8k Prefill" as APP #DBEAFE
+  rectangle "Linux Guest virtio_blk Driver\n8 Multiqueue Virtqueues (queue-size=1024)\nAvail / Used Rings + Indirect Descriptors" as VBLK #BFDBFE
+  APP -down-> VBLK : O_DIRECT io_uring\nBlock Requests
+}
+
+rectangle "Control Plane Only (Setup / Teardown: Zero Data-Path Involvement)" as G_CTRL #EEF2FF {
+  rectangle "QEMU vhost-user-blk-pci\nUNIX Domain Socket (/tmp/vhost-model.sock)\nVHOST_USER_SET_MEM_TABLE (SCM_RIGHTS fds)\nVHOST_USER_SET_VRING_{ADDR,KICK,CALL,ENABLE}" as QEMU #E0E7FF
+}
+
+rectangle "Host Userspace Daemon: tools/vhost-blk-uring/vhost_blk_uring.c (Zero External Deps, BSD-3-Clause)" as G_DAEMON #F0FDFA {
+  rectangle "Per-Virtqueue Dedicated pthread (x8 Queues, Pinned to Isolated Host Cores)\n• Raw Linux syscalls: __NR_io_uring_setup / __NR_io_uring_enter (IORING_FEAT_SINGLE_MMAP)\n• 1 Dedicated IORING_SETUP_SINGLE_ISSUER Ring per vq (1,024 SQ/CQ entries, 512 inflight)\n• Intentionally omits COOP_TASKRUN -> NVMe IRQ posts CQEs directly to shared CQ ring\n• Adaptive busy-poll (--poll-us 500): suppresses guest kick VM exits via EVENT_IDX\n• Drops to 0.0% host CPU in poll() when idle (SEQ_CST lost-wakeup closure)" as WORKER #99F6E4
+  rectangle "Dual File-Descriptor Alignment Router\n• 4 KiB aligned offset/len/iov (99.99% Engram & ext4) -> fd_direct (O_DIRECT)\n• Rare unaligned UEFI / superblock probes -> fd_buffered fallback" as ALIGN #CCFBF1
+  WORKER -right-> ALIGN : Zero-Copy gpa_to_va()\nInto Shared Guest RAM
+}
+
+rectangle "Host Linux Kernel & Physical NVMe Storage" as G_NVME #FFFBEB {
+  rectangle "Host NVMe Block Driver & Physical NVMe SSD\n460 GiB model-disk.raw: Direct DMA Into Shared 2 MiB THP Guest RAM\nBare Metal: 222k–381k (qd=64) / 307k–385k (qd=128) Random 4 KiB IOPS" as NVME #FDE68A
+}
+
+VBLK -down-> WORKER : Lockless Virtqueue Rings\nin Shared 2 MiB THP RAM\n(Zero QEMU Coroutines)
+QEMU -[dashed]down-> WORKER : One-Time vhost-user\nSetup & Memory mmap
+ALIGN -down-> NVME : IORING_OP_READ / READV\n(O_DIRECT Zero-Copy DMA)
+
+legend bottom
+  **Measured Guest Impact on DGX Spark GB10 (master @ a224386c):**
+  • Random 4 KiB O_DIRECT (qd=64): 17k–53k (QEMU virtio-blk)  ->  **179k–204k IOPS** (314–357 us avg vs. 288 us bare metal)
+  • Random 4 KiB O_DIRECT (qd=128): 38k–56k (QEMU virtio-blk)  ->  **200k–351k IOPS** (up to 91% of raw host NVMe)
+  • 2x DGX Spark DeepSeek-V4.1-Flash Prefill (8k / 32k): 350–512 / 385–422  ->  **596–737 / 674–706 tok/s** (96%–103% of bare metal)
+endlegend
+
+@enduml

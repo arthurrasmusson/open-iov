@@ -1,205 +1,94 @@
 # GSP and GSP-RM
 
-> **What this page is.** The GPU System Processor hosts NVIDIA's Resource
-> Manager in firmware; since Turing, the guest driver's management path is
-> *talking to that firmware*, not to silicon. This page explains that
-> architecture and the interface the project emulates. Condensed from
-> [`../docs/03-architecture/03-gsp-and-gsp-rm.md`](../docs/03-architecture/03-gsp-and-gsp-rm.md);
-> the docs tree wins on disagreement.
+> **The firmware interface that makes clean-room NVIDIA GPU virtualization
+> possible.** Since Turing, NVIDIA's driver manages the GPU by talking to
+> RISC-V **GPU System Processor (GSP)** firmware (`GSP-RM`) over shared-memory
+> message queues. Open-IOV operates in **dual mode**: emulating GSP-RM as a
+> server toward each guest VM while acting as a real GSP-RM client toward the
+> host physical GPU across both **Turing (`570.144`)** and **Blackwell GB10
+> (`580.178.04`/`580.196.07`)**. Canonical source:
+> [`../docs/03-architecture/03-gsp-and-gsp-rm.md`](../docs/03-architecture/03-gsp-and-gsp-rm.md).
 
-Status: 2026-10-30, tree `master @ b4930168`. Tags: `[live]` proven with the
-stock guest driver; `[wip]` partial; `[wall]` current blocker; `[target]`
-designed end state.
+Status: **2026-12-08 (`master @ a224386c`)**.
 
-## 1. What the GSP is
+![Open-IOV Dual-Mode GSP-RM Control Plane: Emulated Server and Physical Client](diagrams/rendered/Open-IOV-GSP-Dual-Mode-Protocol.png)
 
-The **GSP** is a small embedded RISC-V processor (RV64IMAC) inside NVIDIA
-GPUs. It runs a firmware image (for the 570.144 generation, a ~28 MB ELF)
-that contains, among other things, a full port of NVIDIA's **Resource Manager
-(RM)** — the component that owns GPU initialization, memory, engines,
-interrupts and scheduling.
+---
 
-```text
-   ┌──────────────────────────── GUEST ────────────────────────────┐
-   │  nvidia.ko                                                   │
-   │    RM client path ── RPC ──┐                                  │
-   │    GSP boot code           │                                  │
-   └────────────────────────────┼──────────────────────────────────┘
-                                │  shared memory queues + doorbells
-   ┌────────────────────────────┼──────────────────────────────────┐
-   │  GSP (firmware, RISC-V)    │                                   │
-   │    RM core (RMCore)  ◄─────┘                                   │
-   │    RM API  (object model, clients, handles)                    │
-   │    Resource server (resserv): allocation & lifetime            │
-   │    memory manager, GMMU, FIFO/runlist, interrupts, PMU         │
-   └───────────────────────────────────────────────────────────────┘
-```
+## 1. What the GSP Does on Bare Metal
 
-A driver as complex as NVIDIA's is not written to program silicon directly;
-it is written to talk to an RM, and on modern GPUs a copy of the RM runs on
-the GSP. The driver is therefore an **RM client**: it issues requests,
-receives callbacks, and observes state through a well-defined protocol.
+The **GSP** is an embedded 64-bit RISC-V microcontroller (`RV64IMAC`) inside
+modern NVIDIA GPUs running signed firmware that hosts **GSP-RM**: NVIDIA's
+Resource Manager (RMCore object tree, RM API, `resserv` handle server, GMMU
+setup, engine scheduling/runlists, interrupt routing, and power/clock
+management).
 
-### What the GSP does on bare metal
+Instead of programming GPU registers directly for initialization and resource
+management, stock `nvidia.ko` boots the GSP and becomes an **RM client**
+issuing structured RPCs over non-contiguous system-memory rings (`cmdq` and
+`statq`). That compact, observable RPC boundary is why Open-IOV can keep guest
+drivers, host drivers, firmware, and hypervisors 100% unmodified.
 
-* **It is the device's manager processor.** Since Turing, the driver does not
-  program most of the GPU. The GSP runs NVIDIA's signed firmware — a small
-  RTOS plus the RM server — and owns GPU-global state: initialisation, the
-  memory-management unit's deeper page-table levels, engine configuration,
-  context scheduling, interrupts and power/clock management (PMU). The
-  driver's kernel RM boots it, then becomes its client.
-* **It boots from driver-provided memory.** At power-on the driver carves a
-  firmware-protected region of video memory (WPR2), copies the firmware image
-  there, has the device verify signatures (FWSEC), hands control to the boot
-  ROM ("booter"), which starts the RISC-V core; the firmware runs its RTOS and
-  RM initialisation and signals readiness. Everything the driver does
-  afterwards is a request to that server.
-* **Why this matters for virtualization.** Because the management path is a
-  *firmware interface* — shared-memory queues plus a small RPC protocol,
-  not a pile of register lore — it is small, stable, and observable. That is
-  the interface Open-IOV emulates; it is the reason a virtual NVIDIA GPU is
-  practical at all.
+---
 
-## 2. The boot handshake we emulate
+## 2. Two Supported Boot Architectures (Observed Vendor-Internal Protocols)
 
-The guest driver boots the GSP exactly as it would on bare metal:
+> **Stability note:** Boot sequences, register offsets, and RPC wire layouts
+> below are **observed on dated stock driver/firmware releases**: not
+> vendor-documented stable interfaces guaranteed across future generations.
 
-1. **WPR setup** — carve a firmware-protected region of VRAM and write
-   descriptors into BAR0 registers ([`WPR-Management.md`](WPR-Management.md)).
-2. **FWSEC** — the driver verifies firmware signatures.
-3. **Booter** — the boot ROM consumes the firmware image.
-4. **RISCV start** — the RISC-V core begins executing the firmware.
-5. **GSP init done** — the firmware signals readiness through a status
-   mailbox; the driver proceeds to initialization RPCs.
-
-The emulation implements **stage completion** rather than the stages
-themselves — legitimate because the only observable to the driver is the state
-machine it polls. The same handshake has also been run against real firmware
-on the physical backend: the firmware comes up, delivers its first status
-events, serves the static configuration, and stays live until the unload RPC
-releases it ([`Physical-GPU-Backend.md`](Physical-GPU-Backend.md)).
-
-## 3. The transport: message queues and RPC
-
-GSP-RM's transport is a shared-memory message queue pair:
-
-```text
-  guest system memory (allocated by the guest driver, registered with us)
-  ┌───────────────────────────────┐
-  │ command queue (guest -> GSP)  │  element ring, 4 KB elements
-  ├───────────────────────────────┤
-  │ status queue  (GSP -> guest)  │  element ring
-  └───────────────────────────────┘
-     + a page table describing the queue pages (the buffer is
-       non-contiguous: each page is an independent allocation)
-```
-
-Each element begins with a transport header followed by an **RPC message**
-whose 32-byte header carries header version, length, function, result and
-sequence number. Observations worth knowing (all verified against the stock
-guest):
-
-* `length` covers the fixed part of the message, not variable payloads — do
-  not use it to bound a payload;
-* function numbers are a flat enum shared by several protocols (`SET_GUEST_SYSTEM_INFO` 1,
-  `FREE` 10, `GET_GSP_STATIC_INFO` 65, `GSP_RM_CONTROL` 76, `GSP_RM_ALLOC` 103, ...);
-* replies must be matched to request sequence numbers — the driver runs a
-  reply-matching state machine, and a slow reply is indistinguishable from a
-  hang.
-
-## 4. RMCore, the RM API and the resource server
-
-Three RM concepts make every log readable:
-
-* **RMCore** — the object system. Everything is an object with a class (a
-  32-bit class ID), a handle in a per-client handle space, and a parent
-  object forming a tree rooted at a client. Traces of `GSP_RM_ALLOC` are
-  object creation; traces of `GSP_RM_CONTROL` are method calls on objects.
-* **RM API** — how in-kernel components (and user space via ioctls) allocate
-  objects and call controls, with an implicit-handle and an explicit-handle
-  variant. For a GSP client, part of the API becomes RPCs while some calls
-  are handled locally; memory objects, for example, are allocated locally by
-  the client RM.
-* **Resource server (resserv)** — the allocation authority: it owns handle
-  spaces, enforces privileges and tracks object lifetimes.
-
-## 5. The client/server split (and why page tables matter)
-
-Modern RM is client/server: the **client** (guest `nvidia.ko`) owns
-per-process state and submits work; the **server** (GSP-RM) owns GPU-global
-state — routing, page tables, scheduling domains, engine configuration. For
-virtualized setups the client tells the server which VA ranges the server
-owns, and the server manages the deeper page-table levels for those ranges.
-The client hands over the **physical addresses of its page-table levels**
-plus the VA ranges they cover; on real hardware the server then fills in the
-lower levels for server-owned ranges and the client never writes them.
-
-This is a central fact for the execution work: when the guest's UVM asks the
-"GPU" to map memory, the mapping is expected to materialize in page tables
-that only the server side can write — which is us
-([`UVM-in-the-Guest.md`](UVM-in-the-Guest.md),
-[`Introduction-to-GMMU.md`](Introduction-to-GMMU.md)).
-
-## 6. Event channels and notifications
-
-Beyond request/reply, the guest needs asynchronous events: event objects
-registered with a notification configuration (an MSI-X vector or a memory
-"semaphore" the GPU can write), completion events when channels finish work or
-errors occur, delivered as a strict bit/handle/state triple on the exact
-vector. The emulation's MSI-X path is emulation thread → `eventfd` → KVM →
-guest vector, with the pending-bit array emulated so a masked vector's
-interrupt is not lost.
-
-## 7. How Open-IOV deals with the GSP — two modes
-
-The project handles the GSP in two ways, and they complement each other:
-
-1. **Guest-facing GSP emulation** (`vgsp.ko` *is* the virtual GSP). For each
-   mediated device, the module presents a device whose GSP behaviour is
-   software: it implements the boot state machine the driver polls (stage
-   completion, not silicon), answers the WPR/BAR0 register protocol, serves
-   the message-queue transport and every RPC verb the driver uses during
-   probe, initialisation and runtime, and delivers events via emulated MSI-X.
-   The guest's RM believes it is talking to firmware; it is talking to the
-   emulation.
-2. **The real GSP as the backend server.** When the module owns the physical
-   GPU, it loads the *matching real firmware image* into the device, runs the
-   actual boot (FWSEC → booter → RISC-V → RM init-done), and becomes the RM
-   client itself — "be the host driver's RM" becomes "be the RM client". The
-   same protocol the guest uses one layer up is used here one layer down, and
-   it is what the work path submits through
-   ([`Physical-GPU-Backend.md`](Physical-GPU-Backend.md)).
-
-Keeping the two in sync is a project discipline: what the guest's RM is
-promised (objects, controls, page tables, completions) must be answerable by
-the emulation, and what executes on hardware must round-trip through the real
-firmware session.
-
-### What is emulated today
-
-| Layer | State | Notes |
+| Stage | Turing `TU104` (Observed `570.144`, `x86_64`) | Blackwell `GB10B` (Observed `580.178.04`/`580.196.07`, `aarch64`) |
 |---|---|---|
-| GSP boot state machine | `[live]` | stages complete; the driver's poll loop is satisfied |
-| Message queue transport | `[live]` | including the non-contiguous page table for the queue buffer |
-| RPC request/reply | `[live]` | every function the driver uses during init is answered; unknown functions get a well-formed success reply |
-| Static info tables | `[wip]` | device/FB/BUS/INTR/GMMU tables carry plausible reference values; the engine inventory is complete and agrees with the class list |
-| Controls during init | `[wip]` | ~160 distinct control IDs observed per CUDA run; a small set is special-cased with real values and reply fidelity for the consumed fields keeps improving |
-| Object creation | `[wip]` | handles/parameters are echoed consistently (zeroing the request parameters corrupts the caller); there is no server-side object model yet |
-| Page tables for server-owned ranges | `[wip]` | contract received and recorded; forwarded paths run on module-built scratch tables while full server-owned leaf population is the remaining execution work |
-| Event/notification delivery | `[live]` | MSI-X works; completion counters, notifiers and channel events are serviced and relayed to the guest |
-| Real GSP as the backend server | `[live]` | the module boots the real firmware, serves its RM client ladder, and executes forwarded work through it |
-| Firmware behaviour (routing, scheduling, real execution) | `[live]` | forwarded guest CUDA launches and graphics method streams execute on the physical engines — see [`Execution-Frontier.md`](Execution-Frontier.md) |
+| **WPR2 Location** | Protected region carved in discrete GDDR6 VRAM | Protected region in coherent 0FB unified sysmem (`gsp_fw_heap_size = 133 MiB`) |
+| **Root-of-Trust Handshake** | `FWSEC` signature verification + FRTS → `SEC2` Booter Load (`MAILBOX0 = 0`) → RISC-V active (`RISCV_STATUS = 0x35`) | **SEC2 EMEM COT v2:** single MCTP+NVDM `NVDM_TYPE_COT (0x14)` packet (`sig=384 B`, `pkey=384 B`, `hash384=48 B`) via `NV_PSEC_EMEMC/D (0x840ac0/0x840ac4)` → `.fwsignature_gb20y` → `GSP-FMC` |
+| **Init Ready** | CPU Sequencer (`0x1002`) → `GSP_INIT_DONE` (`0x1001`) | `GSP_INIT_DONE` (`0x1001`) → eager golden GR0 init inside `gsp_phys_backend_static_probe()` (prevents GR-ELPG corruption with ELPG intact, `fe1b99cd`) |
+| **Clean Suspend & Host Rebind** | `UNLOADING_GUEST_DRIVER` (fn `47`) → `MAILBOX0 = 0x80000000` in **229 ms**, `WPR2` down | `UNLOADING_GUEST_DRIVER` (fn `47`) → `MAILBOX0 = 0x80000000` in **11 ms**, `WPR2` down |
 
-## 8. Where the firmware knowledge lives
+---
 
-* [`GSP-570.144W-Firmware-Analysis.md`](GSP-570.144W-Firmware-Analysis.md) —
-  how the 28.5 MB image was decompiled and mapped.
-* [`Address-Reference.md`](Address-Reference.md) — firmware-side address
-  tables.
-* [`RPC-Message-Format.md`](RPC-Message-Format.md),
-  [`GSP-RPC-Emulation.md`](GSP-RPC-Emulation.md) — historical RPC analysis
-  (superseded; kept for the record).
-* [`WPR-Management.md`](WPR-Management.md) — write-protected region semantics.
-* [The execution plane](Execution-Plane.md) and
-  [the execution frontier](Execution-Frontier.md) — what turns this protocol
-  into real work on real hardware.
+## 3. Message Queues, `CONTINUATION_RECORD`, and Pinned `cmdq`
+
+GSP-RM's transport is a pair of non-contiguous 4 KiB-paged system-memory rings
+(`cmdq` guest→GSP, `statq` GSP→guest) described by a queue page table:
+
+* **Pinned `cmd_queue` Header (`e2cb8671`):** `vgsp.ko` pins the guest `cmdq`
+  header page (`cmd_hdr_page`), dropping `gsp_rm_read_buf()` `vfio_dma_rw()`
+  traffic from `51,257 -> 0` calls during prefill.
+* **Multi-Frame `CONTINUATION_RECORD` (fn `71`, `0e1b9619`, `b166cf74`, `e2cb8671`):**
+  Payloads exceeding a single 64 KiB RPC frame span continuation records.
+  On NVIDIA `580.x`, guest continuation frames increment `sequence++` per frame,
+  while physical host multi-frame RPCs require `rpc_sequence = tx_seq_num`
+  (fixing `0x2080e0af` GPC clock locking from `rpc_result=0x3f` to `status=0x0`).
+* **Status-Ring Reply Headroom (`ed723114`):** Reserves `24` slots of the
+  63-slot `statq` exclusively for synchronous RPC replies so high-rate async
+  events cannot overwrite or starve `nvidia-smi` / RM calls.
+* **Key Observed RPC Functions:** `SET_GUEST_SYSTEM_INFO` (`1`), `FREE` (`10`),
+  `UNLOADING_GUEST_DRIVER` (`47`), `GET_GSP_STATIC_INFO` (`65`),
+  `UPDATE_BAR_PDE` (`70`), `CONTINUATION_RECORD` (`71`), `GSP_SET_SYSTEM_INFO`
+  (`72`), `SET_REGISTRY` (`73`), `GSP_RM_CONTROL` (`76`), `GSP_RM_ALLOC` (`103`).
+
+---
+
+## 4. Dual-Mode Operation: Emulated Server + Physical Client
+
+1. **Toward Each Guest VM (`gsp_emulation.c`, `gsp_rm_emulation.c`):**
+   `vgsp.ko` presents an emulated GSP-RM server. It answers boot stage polls,
+   synthesizes/seeds static config, filters host-only controls (blocking slow
+   `0x2080a6xx` PMGR polls and host carveout `0x20801360` on GB10B; setting
+   `bDisableCompbitBacking=1` on TU104; returning `NV_ERR_NOT_SUPPORTED` for
+   `GF100_DISP_SW` `0x9072`), tracks VAS/TSG/ContextShare/channel handles, and
+   delivers MSI-X events.
+2. **Toward Physical Silicon (`gsp_phys_booter.c`, `gsp_phys_gpu.c`):**
+   `vgsp.ko` boots the real GPU's signed firmware, becomes a host-side RM
+   client, locks P0 boost clocks (`PERF_BOOST_SET_2X` / Tegra BPMP +
+   `0x2080e0af`), allocates real hardware GR0/CE channels and host VASes, and
+   suspends GSP-RM cleanly on `rmmod vgsp`.
+
+---
+
+## 5. Related Pages
+
+* [`Driver-Lifecycle-Field-Guide.md`](Driver-Lifecycle-Field-Guide.md): observed init sequence with real control IDs.
+* [`Physical-GPU-Backend.md`](Physical-GPU-Backend.md): physical ownership, D0 power lock, and clean hand-back.
+* [`GSP-570.144W-Firmware-Analysis.md`](GSP-570.144W-Firmware-Analysis.md) & [`Address-Reference.md`](Address-Reference.md): firmware decompilation record.
+* [`Riscv-GSP-RM-Debugger.md`](Riscv-GSP-RM-Debugger.md): host-side RISC-V firmware workbench.

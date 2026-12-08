@@ -1,15 +1,19 @@
 {{About message}}
 
-== Community ==
-'''Chat:''' [https://discord.gg/Rb9K9DYxKK Open-IOV Discord]
+== Join the Open-IOV <code>v1.0.0-prerelease</code> Community ==
+Open-IOV is in '''<code>v1.0.0-prerelease</code>''' and actively seeking '''developers, kernel engineers, security researchers, and testers''' to run real workloads, file bug reports across diverse Linux/AI/graphics virtualization setups, harden the host/guest boundary, and help port additional GPU generations (Ampere, Ada Lovelace, Hopper, Blackwell) and guest operating systems (Windows WDDM / DirectX).
 
-'''Source code and issues:''' [https://git.vgpu.io/open-iov.git/ git.vgpu.io/open-iov]
+* '''GitHub (code, issues &amp; PRs):''' [https://github.com/arthurrasmusson/open-iov github.com/arthurrasmusson/open-iov]
+* '''Self-hosted Git mirror:''' [https://git.vgpu.io/open-iov.git/ git.vgpu.io/open-iov]
+* '''Discord chat:''' [https://discord.gg/Rb9K9DYxKK Open-IOV Discord]
+* '''Technical launch blog:''' [https://vgpu.io/blog/open-iov-vgsp/ vgpu.io/blog/open-iov-vgsp]
 
-== Contributing ==
-The project welcomes contributors of every kind. The most valuable contribution is evidence: a new hardware or software combination tested with the project's methodology, with the captures listed in the repository's debugging document.
+== Where to Start Contributing ==
+The most valuable contribution is reproducible evidence: a hardware or software workload tested on real silicon with host/guest logs, a security finding on the host/guest boundary, or a clean GPU/hypervisor port.
 
-* Start from [[Hardware and Software Matrix]] to see which combinations are Reference, Target or Experimental.
-* The repository's developer onboarding document describes the environment, the coding standards and how a change is landed.
-* For the firmware side, [[risc-v-gsp-rm-debugger]] is the host-side workbench; the tool documentation is in the repository.
+* '''[[Developer Onboarding and Contributing]]''': build, <code>make test-fast</code>, coding standards, contribution tracks, and zero-regression merge rules.
+* '''[[Hardware and Software Matrix]]''': current Reference, Supported, Community (including [https://github.com/luke/open-iov-3090-rs <code>luke/open-iov-3090-rs</code>] for RTX 3090), and Target platforms.
+* '''[[Projects]]''': companion ecosystem projects (Looking Glass KVMFR, LIME, hypervisors, AI serving stacks).
+* '''[[risc-v-gsp-rm-debugger]]''': host-side RISC-V firmware runtime workbench for off-hardware GSP analysis.
 
-'''Editorial policy for this wiki:''' account creation and editing are closed to prevent spam. The wiki is maintained from the project's tracked documentation by the project's publishing bot; corrections and additions are made through the repository.
+'''Editorial policy for this wiki:''' account creation and direct web editing are disabled to prevent spam. The wiki is published directly from the project's tracked repository sources; submit corrections and additions via pull requests or issues on GitHub.

@@ -2,35 +2,36 @@
 
 > **What this document is.** The zoom lens companion to
 > [`09-full-system-picture.md`](09-full-system-picture.md): every
-> cross-component interaction in the system — the exact call paths, queues,
-> doorbells, interrupts, locks and orderings — plus the multi-tenant scheduling
+> cross-component interaction in the system: the exact call paths, queues,
+> doorbells, interrupts, locks and orderings, plus the multi-tenant scheduling
 > model and the timing each interaction is designed to hit. Diagrams are
 > Mermaid; status tags follow the same legend as 09.
 
-Status legend: `[done]` implemented and exercised; `[wip]` in progress;
-`[planned]` designed, not built; hardware/firmware exists in the physical
-world.
+Status (2026-12-08, `master @ a224386c`): `[done]` implemented and verified
+live on Turing TU104 and/or Blackwell GB10; `[wip]` active engineering/hardening;
+`[planned]` designed, not built.
+
+![vgsp.ko Internal Concurrency, Scheduling Cadences and Acyclic Lock Architecture](../../wiki/diagrams/rendered/Open-IOV-Internal-Scheduling-and-Threads.png)
 
 ## 1. Interaction inventory
 
-Every place two components touch, the mechanism, the latency class it belongs
-to, and where it stands.
+Every place two components touch, the mechanism, the measured latency class on
+`master @ a224386c`, and where it stands.
 
-| Interaction | Path and mechanism | Latency class | Status |
+| Interaction | Path and mechanism | Measured / Expected Latency | Status |
 |---|---|---|---|
-| Guest MMIO write to a mapped BAR | PCIe write lands directly in the module's shadow region (no trap) | tens of ns | [done] |
-| Guest doorbell signal (boot, mailbox, channel) | write into BAR0 shadow, observed by the polling service | steering only | [done] |
-| Guest RPC request | element placed in a guest-sysmem message queue, read by the module over VFIO DMA | 10s of us per round trip | [done] |
-| RPC reply + interrupt | module writes reply into the queue, signals eventfd, QEMU raises irqfd into KVM, MSI-X lands in the guest | us | [done] |
-| Push-buffer work | guest appends GPFIFO entries; the per-channel pump reads, decodes and applies them | per entry, us to low ms | [wip] (CE copies forward default-off; GR entry fetch live, launch-descriptor install is the frontier — [`../04-implementation/03-execution-frontier.md`](../04-implementation/03-execution-frontier.md)) |
-| Semaphore release to guest memory | module writes the payload word into the resolved guest page; a forwarded CE copy can have the engine author it | us | [done] (relay default off) |
-| VA-to-PA translation discovery | in-module structure walk, content scan, rescue, pins | us to seconds (scan bounded) | [wip] |
-| Translation internalization from protocol | derive mappings from RM/UVM objects as they are created | us | [planned] |
-| Real channel submission | translated push stream on a real channel, real doorbell; the ladder's real submission is live | us + hardware | [wip] (guest forwarding default-off) |
-| Physical GPU interrupt | real MSI-X into the module's IRQ handler, relayed to guest trackers; forwarded-engine fault observation/relay exists | us | [wip] (default off) |
-| mdev create / destroy | sysfs plus VFIO device registration | ms | [done] |
-| Guest RAM mapping | VFIO / IOMMUFD maps guest pages for DMA | ms once | [done] |
-| Teardown | ordered stop: VM, device close, mdev remove, module unload | s | [done] |
+| Guest MMIO write to BAR1 | `VM_PFNMAP` demand-paged BAR1 GMMU (`bar1_mmu.c`, Turing): faults once per page, then direct access | tens of ns steady state | [done] |
+| Guest doorbell signal (BAR0) | Write into BAR0 shadow → lockless `atomic64_inc(&verbatim_doorbell_pokes)` wakes `gsp-verbatim` | `< 2 µs` wakeup | [done] |
+| Guest RPC request (`cmdq`) | Pinned `cmd_hdr_page` (`0` `vfio_dma_rw` when idle; `51,257 -> 0` reads in prefill) + `CONTINUATION_RECORD` (fn `71`) | `10s of µs` | [done] |
+| RPC reply + interrupt (`statq`) | 24-slot reply headroom in 63-slot status ring → `eventfd` → KVM `irqfd` → Guest MSI-X | `µs` | [done] |
+| Verbatim push-buffer work (GR0 / CE) | Dedicated `gsp-verbatim` kthread reads pinned USERD (`0.22 µs`) & pinned GPFIFO (`0.62 µs`), fast-skip VAS mirror (`pt_cache_ht` / `pte_smart`), submits verbatim to 28 GR0 / 32 CE physical lanes (64-deep pipelined on GB10B) | **`11–20 µs`** submit/done; eager 200-op pipelined `18.3 µs/op`; CUDAGraph `2.75 µs/op` | [done] |
+| Hardware completion wakeup | Engine-authored release semaphore + GB10B hardware non-stall IRQ (`CPU_INTR` W1C/W1S) or 10 ms coalesced RM event | **`~4.1 ms`** on `Event(blocking=True)` (was `101 ms`) | [done] |
+| VAS mirroring & invalidation | 4-level Turing (8 GiB) / 5-level Blackwell (128 GiB, 2 MiB `PD0.big` + SMMUv3 `sg_table`), O(1) 65,536-bucket ownership hash, `GSP_VERBATIM_AP_PT`/`LANE` unmap segregation | O(1) steady state; `pte_smart` 18.4× faster graph capture | [done] |
+| Physical status drain | `gsp_phys_status_drain_tick()` coalesced to `10 ms` on GB10B | amortized `< 0.1%` CPU | [done] |
+| Internal idle CPU management | `verbatim_kthread_fn`: `100 µs` spin ONLY on doorbell/work → `20 ms` idle wait; `gsp_emu_0`: `500–1000 µs` idle backoff; `gsp-sema-svc`: skips RAM scans when GB10B verbatim active (`msleep(10)`) | `< 1%` idle host CPU (frees SoC TDP) | [done] |
+| High-IOPS guest NVMe (`vhost-blk-uring`) | Dedicated `pthread` + `IORING_SETUP_SINGLE_ISSUER` ring per virtqueue over 2 MiB THP shared RAM | `179k–351k` random 4 KiB IOPS (`314–357 µs` @ qd=64) | [done] |
+| Multi-tenant fair-share scheduling & quotas | Disjoint host VAS + TSGs per guest; strict cross-VM quota & fairness enforcement | policy-dependent | [wip] |
+| Teardown & host rebind | Quiesce lanes → `UNLOADING_GUEST_DRIVER` → `WPR2` down → stock host `nvidia` rebind | `11 ms` (GB10B) / `229 ms` (TU104) | [done] |
 
 ## 2. Control-plane call path: guest ioctl to completed reply
 

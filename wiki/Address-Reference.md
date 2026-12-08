@@ -21,7 +21,7 @@
 | Secondary Dispatcher | 0x04ED39DC | 141KB | Branch-based dispatcher |
 | Tertiary Dispatcher | 0x05723EF4 | 13KB | Additional dispatcher |
 | RPC Jump Table | 0x059BE7F4 | 4.9KB | 12 RPC type table |
-| RPC Type Table | 0x059BFEB0 | — | Actual handler addresses |
+| RPC Type Table | 0x059BFEB0 | - | Actual handler addresses |
 
 ## Primary Dispatcher Sub-Commands (Jump Table at 0x057A3AD8)
 | Subcmd | Target | Decompiled |
@@ -76,7 +76,7 @@
 | 10 | 0x057A2404 | ✅ |
 | 11 | 0x057A2364 | ✅ |
 | 12 | 0x057A1F3C | (dup) |
-| 13 | 0x057A299C | — |
+| 13 | 0x057A299C | - |
 | 14 | 0x057A1F3C | (dup) |
 | 15 | 0x057A1F3C | (dup) |
 
@@ -103,8 +103,8 @@
 ## RPC Handlers (from Jump Table at 0x059BFEB0)
 | RPC Type | Name | Handler A | Handler B |
 |----------|------|-----------|-----------|
-| 0x01 | ALLOC | — | — |
-| 0x02 | FREE | — | — |
+| 0x01 | ALLOC | - | - |
+| 0x02 | FREE | - | - |
 | 0x03 | MAP | 0x05766AB7 | 0x05778A37 |
 | 0x04 | UNMAP | 0x057669B7 | 0x05779937 |
 | 0x05 | PIN | 0x057664B7 | 0x0577A3B7 |
@@ -112,9 +112,9 @@
 | 0x07 | SCHEDULE | 0x05767F37 | 0x0575AEB7 |
 | 0x08 | YIELD | 0x0575AE37 | 0x05767337 |
 | 0x09 | NOTIFY | 0x0577C8B7 | 0x05767837 |
-| 0x0A | BAR_TRAP | 0x057675B7 | — |
-| 0x0B | MIGRATE | — | — |
-| 0x0C | DEBUG | — | — |
+| 0x0A | BAR_TRAP | 0x057675B7 | - |
+| 0x0B | MIGRATE | - | - |
+| 0x0C | DEBUG | - | - |
 
 ## Specialized Main Handlers
 | Function | Address | Size |
@@ -122,7 +122,7 @@
 | `rpc_alloc_main` | 0x057E94EC | 40 KB |
 | `rpc_schedule_main` | 0x051EFBF4 | 1.8 KB |
 | `rpc_bar_trap_handler` | 0x04CB8188 | 40 KB |
-| `rpc_pin_handler` | 0x04ED34B8 | — |
+| `rpc_pin_handler` | 0x04ED34B8 | - |
 
 ## WPR Handlers
 | Handler | Address | Size |

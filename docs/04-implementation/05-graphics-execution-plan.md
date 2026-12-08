@@ -1,6 +1,18 @@
 # Graphics execution plan: real GL pixels through the emulated vGPU
 
-> **Status: OPEN (2026-10-28).** This is the implementation-ready plan for the
+> **Status: MILESTONES M-GL1..M-GL4 & M-GL6 MET (2026-12-03..07, `master @
+> a224386c`); M-GL5 (concurrent multi-VM 3D isolation) open.** The host
+> demand-paged BAR1 GMMU (`kernel/bar1_mmu.c`), Verbatim Execution Plane
+> (`kernel/gsp_phys_verbatim.c`), coherent Host PMA GDDR6 VRAM, and Blackwell
+> GB10 port exceeded all single-VM graphics targets on pure `-vga none` stock
+> guests: Turing TU104 DOOM OpenGL **~244 FPS**, DOOM Vulkan **~89 FPS**,
+> Half-Life 2 DXVK-Native **93–114 FPS**, zero-copy 1080p60 BAR1 virtual
+> display; Blackwell GB10 `glmark2` **1,556** (3,139 FPS peak), `vkmark`
+> **1,204** (1,276 FPS peak), Geometry & Mesh Shaders, simultaneous 3D +
+> PyTorch CUDA with zero faults. The original 2026-10-28 plan text below is
+> preserved for historical engineering traceability.
+>
+> *(Historical header - 2026-10-28):* This is the implementation-ready plan for the
 > **graphics execution layer**: the component that must execute the guest
 > NVIDIA vGPU driver's OpenGL/3D command streams on the physical GPU so that
 > glxgears and GZDoom's OpenGL renderer produce real pixels through the
@@ -98,7 +110,7 @@ class bind of `0xC597` (TURING_A) on the channel subchannel and collects
 observed VA operands: program (`0x2014`/`0x2018` runs),
 tex header/sampler pools (`0x1574`/`0x155c`), vertex substitute (`0x0f84`),
 upload source/destination (`0x180`), and the LAUNCH_DMA/LOAD_INLINE_DATA
-payload (`0x1b0`) — `:6945-7049`, `:11993-12032`. It synthesizes a 64-word
+payload (`0x1b0`); `:6945-7049`, `:11993-12032`. It synthesizes a 64-word
 QMD and captures it through the unchanged GR candidate ring
 (`:7060-7287`, `:6686`). The client's memory-writing uploads are applied by
 a standalone subchannel-0 pair tracker (`:12045-12084`) and the section
@@ -121,7 +133,7 @@ requires `seen/prog/param/rel/trusted` (`:7082-7084`). Witness lines:
    channel and is lost today: R17 measured that no readable push ever writes
    `prog=0x121201b00` (`session-149-BRIEF.md:276-285`). The synthesized
    launch therefore only runs a 12-28 B fallback blob or an operator hex
-   program (`sema_gl_prog_hex`, `:6877-6913`) — a development crutch, not
+   program (`sema_gl_prog_hex`, `:6877-6913`); a development crutch, not
    pixels.
 3. Capture must survive the "one-shot setup push rewritten in place"
    class: re-captures come from hash-verified replays now
@@ -168,7 +180,7 @@ the VA shadow with a once-only key (`kernel/gsp_sema_service.c:8979-9060`).
    memory (BAR1 shadow or pinned guest RAM) and copied back on the
    completion edge, exactly like the current bounce/copy-out but for the RT
    and depth surfaces.
-4. Program/constant bytes: R17's measurement stands — the program page is
+4. Program/constant bytes: R17's measurement stands - the program page is
    empty in every host-visible source until the CE/LID delivery executes
    (`docs/04-implementation/04-real-render-walls.md` §20-§21).
 
@@ -257,7 +269,7 @@ What must be mirrored/provided:
 | Requirement | Where it stands |
 |---|---|
 | Real execution channel/context | Mode 35 "real-client user lane" replays the 570.144 client's compute-context sequence and executes on V7 (`booter:924`, `:9022-9033`); the promote ladder builds MAIN/PM/PATCH and the golden image. |
-| 3D class object (0xC597) | `GSP_PHYS_RMCALL_CLASS_GR_3D 0xc597` is defined (`booter:396`) and the alloc helper is generic (`gsp_phys_rmcall_alloc_gr_object_class`, `:8936-8964`); it is constructed on the golden lane in several modes (`:9035-9043`, `:9665`), but **not on V7** (mode 35 logs "the capture carries no 0xc597 on the user lane", `:9029-9033`) — a class object must be added on V7 and validated. |
+| 3D class object (0xC597) | `GSP_PHYS_RMCALL_CLASS_GR_3D 0xc597` is defined (`booter:396`) and the alloc helper is generic (`gsp_phys_rmcall_alloc_gr_object_class`, `:8936-8964`); it is constructed on the golden lane in several modes (`:9035-9043`, `:9665`), but **not on V7** (mode 35 logs "the capture carries no 0xc597 on the user lane", `:9029-9033`); a class object must be added on V7 and validated. |
 | 3D context global buffers | Already promoted: BUNDLE_CB / PAGEPOOL / ATTRIBUTE_CB / RTV_CB_GLOBAL (`booter:531-534`, `:605-621`, golden9 sized buffers `:985-1008`). The engine context image therefore contains the 3D subcontext data. |
 | Method block | `gsp_phys_rmcall_build_gr_launch` (`:16834-16947`) emits compute init + inline QMD + PCAS + report-sem; the verbatim path (`:16878-16921`) already replays a captured raw method window and rewrites its address/QMD words. A 3D mode adds `SET_OBJECT 0xC597` + the captured state/upload/draw methods instead of the compute prelude. Note the channel's GR subchannel is 1 (`:442`) and the compute init binds `0xC5C0` (`:16693-16698`); the 3D bind replaces it per section. |
 | Operand pages | The page list is built from QMD words 32-49 (`:19678`, `:6673-6682`); it must be generalized to the recognized 3D operand VAs, with the shadow/alias machinery (`:19654-19785`) reused. |
@@ -281,7 +293,7 @@ Effort: L. Depends on G-A, G-B.
 
 On Turing, a QMD is a *compute* launch descriptor; there is no QMD that
 rasterizes. "Graphics-shaped" therefore means: derive the draw inputs and
-author the state + a DRAW method ourselves — program (`0x2014/0x2018`,
+author the state + a DRAW method ourselves: program (`0x2014/0x2018`,
 already decoded), constant buffers (bind + LID uploads, partly decoded),
 vertex buffers (SET_VERTEX_STREAM_SUBSTITUTE is decoded only as a pointer,
 `gsp_sema_service.c:6979-6983`; the real stream/index methods are not),
@@ -292,7 +304,7 @@ The vertex count for the draw would be inferred, not read.
 Pros: fewer pages to mirror than a full replay if only draw-relevant state is
 bound; still uses the hardware rasterizer.
 
-Cons: we author state the driver owns — any wrong field silently
+Cons: we author state the driver owns - any wrong field silently
 mis-renders; the per-draw state lives in the client ring, so G-A/G-B are
 still prerequisites; the program bytes are still lost without G-B; it is a
 subset of (i)'s work plus extra invention.
@@ -307,13 +319,13 @@ the RT.
 
 What breaks correctness, concretely:
 - **Fixed-function raster and ROP**: depth test, stencil, alpha blending,
-  culling, clipping, perspective-correct interpolation, MSAA — none exist in
+  culling, clipping, perspective-correct interpolation, MSAA: none exist in
   a compute launch; reimplementing them is writing a GPU.
 - **Sampling**: mipmaps, LOD selection, anisotropic filtering, wrap modes
   and sRGB conversion are texture-unit behaviour.
 - **Shader semantics**: the client's GLSL is already compiled to SASS by the
   guest driver; executing that SASS as a whole-SM compute program does not
-  give it vertex inputs, varying interpolation, or per-fragment coverage —
+  give it vertex inputs, varying interpolation, or per-fragment coverage: 
   the very things the 3D pipeline supplies.
 - **The claim itself**: even GZDoom's first frame uses FBOs
   (scene → post-process), depth testing, alpha blending and mipmapped
@@ -347,7 +359,7 @@ All gates are measured with the artifacts listed in section D; a milestone is
 met only when its gate reproduces on **two consecutive fresh cycles** (three
 for M-GL1) with the module hash recorded.
 
-### M-GL1 — Client context-init work decodes and executes; the client leaves its retry loop
+### M-GL1: Client context-init work decodes and executes; the client leaves its retry loop
 
 Gate (all in one run):
 1. GL client ring resolved: no `sema-chan: GR ring h=<client> ... found no
@@ -378,13 +390,13 @@ request);
 `FAULT-PDE` at the program VA + `CODEHASH h0=0`
 (`booter:18806-18883`, `:18997`; G-B/G-D);
 `GR LAUNCH FAILED: timeout ... qmd_rel=...` (`booter:20825`; engine did not
-retire — class/sched fields or completion wiring).
+retire: class/sched fields or completion wiring).
 
-### M-GL2 — glxgears renders non-black frames
+### M-GL2: glxgears renders non-black frames
 
 Gate:
 1. A GZF2 record stream is captured from the **GL client's swap** (see D for
-   the GLX shim; the repo's `sdl_cap.c` is SDL-only — glxgears does not use
+   the GLX shim; the repo's `sdl_cap.c` is SDL-only: glxgears does not use
    SDL).
 2. ≥1 frame with ≥5% of pixels above luminance 8/255 and ≥2 distinct
    dominant colours; two frames ≥500 ms apart differ in ≥1% of pixels
@@ -401,7 +413,7 @@ colour → draws executed but state/vertex data wrong (G-D);
 `FAULT-CAP ... code_src=guest-hpa code64=000...` → program source lost
 (G-B).
 
-### M-GL3 — GZDoom GL opens a window and presents non-black frames through the mdev
+### M-GL3: GZDoom GL opens a window and presents non-black frames through the mdev
 
 Gate:
 1. GZDoom (`vid_rendermode=4`, `vid_preferbackend=0`) runs on `DISPLAY=:0`
@@ -419,7 +431,7 @@ executed; `GR submit refused ... n_data` → operand pages; app crashes with
 SASS (G-B; cf. R18's single-page kernel lesson); `SYNTH-FAULT` per frame →
 forward failed or refused.
 
-### M-GL4 — 60 fps sustained in ONE VM, no forcing
+### M-GL4: 60 fps sustained in ONE VM, no forcing
 
 Gate:
 1. glxgears: "N frames in T seconds = X FPS" with X ≥ 60 over a 60 s
@@ -441,7 +453,7 @@ ladder; S144 addendum 16b) → G-E; X WAIT with static member → present
 completion not authored; `GR-STALL-backend` per frame → completion is
 software-only and the app's ladder is what "ran".
 
-### M-GL5 — Two VMs, two mdevs concurrently
+### M-GL5: Two VMs, two mdevs concurrently
 
 Verification checklist before the gate:
 1. Second mdev creates and its guest RM bootstraps (the S151 open question:
@@ -468,7 +480,7 @@ busy: hold active`, `:25509`); second guest's launches resolve the first
 guest's pages (wrong results / ledger rewrite storms, `:7584-7594`); second
 RM init fails in the boot ladder.
 
-### M-GL6 — Flawless 60 fps split-screen video
+### M-GL6: Flawless 60 fps split-screen video
 
 Gate: 600+ frames at 60/1 fps, ≥95% unique frames, both halves show real
 GZDoom GL gameplay through the two mdevs, encoded with the existing
@@ -517,7 +529,7 @@ sema_gr_util_scan=0 sema_dbg=Y
 used by R15-R17; `util_scan>0` is a measured regression source, keep 0;
 `sema_dbg=Y` raises the bounded witnesses). The base script's ladder already
 passes `gr_promote=25`; the later `=35` wins at insmod and is snapshotted by
-the boot ladder — verify the boot log names mode 35
+the boot ladder: verify the boot log names mode 35
 (`booter:8612-8613`).
 
 Post-load, before Xorg:
@@ -573,7 +585,7 @@ If G-A fails: confirm the guest scanner is running the widened prefixes
 and use `echo <va> >> /tmp/guest_want_vas.txt` for a targeted pin. If G-B
 fails with `entry_replay=1` keeping `cap_trust=0`, the pass is an un-hashed
 replay: wait one fresh push or use the hash-admitted path
-(`gsp_sema_service.c:29069-29080`) — do not add a bypass.
+(`gsp_sema_service.c:29069-29080`); do not add a bypass.
 
 Expected time-to-first-signal: minutes. Do not proceed to M-GL2 until 3
 cycles pass.

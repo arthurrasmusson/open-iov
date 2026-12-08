@@ -1,117 +1,83 @@
 # Interfaces and Stability
 
-> **Scope.** The interfaces Open-IOV exposes or consumes, which of them are
-> **contracts** (stable, versioned, safe to build on), which are **not**
-> (bring-up and debug surfaces, free to change), and *why* the stable set is
-> stable. This is the compatibility policy for the project's own software — the
-> interfaces of *other people's* software are fixed by the project's rules
-> (nothing is patched). Canonical sources:
-> [`../docs/eng-ops.md`](../docs/eng-ops.md) (engineering rules),
-> [`../docs/06-portability/hardware-software-matrix.md`](../docs/06-portability/hardware-software-matrix.md)
-> (version/device profiles) and the headers/schemas named below; the docs tree
-> wins on disagreement.
+> **Scope.** The exact distinction between **standardized / vendor-documented
+> stable interfaces** (carrying compatibility guarantees), **Open-IOV's own
+> public contracts**, **observed-but-not-guaranteed vendor-internal behaviors**
+> (dated to specific GPU/driver builds), and **unstable internal/debug
+> surfaces**.
+> Canonical sources: [`../docs/eng-ops.md`](../docs/eng-ops.md) and
+> [`../docs/06-portability/hardware-software-matrix.md`](../docs/06-portability/hardware-software-matrix.md).
 
-Status: 2026-10-30, tree `master @ b4930168`.
+Status: **2026-12-08 (`master @ a224386c`, `v1.0.0-prerelease`)**.
 
-## 1. Why interfaces are the product
+---
 
-Open-IOV's durability comes from a single idea: **own the interface, not a
-snapshot of it**, and **never patch anyone**. The interfaces the project
-*consumes* — the stock NVIDIA driver's device expectations, the kernel's VFIO/
-mdev UAPI, the hypervisor's DMA and interrupt interfaces — are therefore
-immutable by construction: if the project changed what the guest driver sees,
-the stock driver would break, and the project would have failed its own rule.
+## 1. The Four Interface Classes
 
-The interfaces the project *exposes* are split deliberately into three
-classes, and everything below is one of them:
+Every boundary Open-IOV touches belongs to exactly one of four stability
+classes. We state this distinction explicitly so engineers, integrators, and
+security reviewers never confuse a standardized kernel API with an observed
+firmware heuristic:
 
-| Class | Promise | Examples |
+| Class | Compatibility Guarantee | Examples in Open-IOV |
 |---|---|---|
-| **Consumer contracts** | stable; versioned; changes are additive or bump a version | the guest-visible device interface, the mdev lifecycle surface, the userspace management library, the configuration schemas, tooling evidence formats |
-| **Bring-up and debug surfaces** | *no* promise — names and semantics may change between builds | module parameters, debug filesystem files, internal state shapes |
-| **Internal surfaces** | no promise, no consumers outside the module | kernel functions, structs, heuristics |
+| **1. Standardized & Upstream-Documented Platform APIs** | **Guaranteed by upstream standards / Linux UAPI / vendor public specs** | Linux VFIO, VFIO-mdev, IOMMUFD, PCI P2PDMA, DMA-BUF, KVM, `io_uring`, THP, module signing; QEMU `vhost-user` & IVSHMEM; Xen Grant Tables & Event Channels; PCIe / MSI-X; CUDA, OpenGL 4.6, Vulkan 1.4, GPUDirect RDMA public APIs |
+| **2. Open-IOV Consumer Contracts** | **Versioned / additive-by-default** | mdev type names (`nvidia-vgpu-turing`, `-1g`, `-2g`, `nvidia-vgpu-gb10-128g`), `libiov`/`libvgpu` (`userspace/include/libvgpu.h`), `config/` profile schemas, `greeneye-session/1` evidence format, `tools/vhost-blk-uring` CLI & `vhost-user` wire protocol |
+| **3. Observed Vendor-Internal Behaviors** | **Observed on dated builds: NOT vendor-guaranteed across future drivers or silicon** | GSP-RM RPC numbers, `CONTINUATION_RECORD` (fn 71), `NV0080`/`NV2080`/`NVA080` control layouts, FWSEC/Booter & SEC2 EMEM COT v2 boot handshakes, Turing VER2 & Blackwell VER3 GMMU PTE encodings (`PD0.big`, `PCF`), class IDs (`0xc46f`/`0xc597` vs. `0xca6f`/`0xce97`), `NV902D` `0x02b8` behavior |
+| **4. Internal & Bring-Up Debug Surfaces** | **No stability promise: may change between commits** | `/sys/module/vgsp/parameters/*`, `/sys/kernel/debug/vgsp/gsp-phys-*`, internal `vgsp.ko` structs/functions, `tools/guest-diag/`, `risc-v-gsp-rm-debugger` CLI/plugins |
 
-## 2. Stable interfaces (contracts)
+---
 
-| Interface | Consumers | Why it is stable | Change policy |
-|---|---|---|---|
-| **The guest-visible device interface**: PCI configuration space, BAR0 register interface, BAR1/BAR3 apertures, MSI-X; the GSP boot protocol; the GSP-RM message-queue transport and RPC functions; RM object/control semantics; events and completions | stock NVIDIA guest drivers (Linux and Windows) | *It is NVIDIA's interface*, fixed by the driver version the profile targets. The no-patch rule means changing it is not an option: any update must keep the unmodified driver working | Never changed by us. New driver/firmware versions enter as **profiles with measured deltas** ([`Hardware-Software-Matrix.md`](Hardware-Software-Matrix.md)); the emulation answers the version the driver negotiates |
-| **The host/platform surface of `vgsp.ko`**: the VFIO **mdev lifecycle** (mdev type names such as `nvidia-vgpu-turing`, `-1g`, `-2g`; sysfs create/remove; the VFIO region, DMA and IRQ UAPI) | QEMU/libvirt and management tooling; any conforming VFIO consumer | It is the kernel's mdev/VFIO contract plus a small, documented set of type names that tooling (and user scripts) reference by name | Additive by default; renaming or removing a type requires a migration note and a supported overlap window |
-| **The userspace management library** (`libvgpu` / `libiov`; header `userspace/include/libvgpu.h`): error codes, memory/type enums, VF, migration and WPR operations; versioned soname | project tooling and integrators writing management workflows | A small C API with a versioned shared-object name; its consumers link rather than copy | Additive changes keep the soname; breaking changes bump it. The surface is small on purpose — it is a management API, not the data path |
-| **Configuration profiles** (`config/versions/*.yaml`, `config/hardware/*.yaml`): per-driver and per-device adaptation data | the module's version adaptation and the porting workflows | Data contract: the porting promise is "a new version is a profile plus a measured delta", which only holds if the schema is stable | Additive fields; semantic changes are versioned with the profile |
-| **Developer-tooling evidence formats**: the recorded-session format (`greeneye-session/1`), the symbol database, the injection ABI (v1) | recorded evidence, replays and future sessions of the firmware workbench | Evidence must remain interpretable years later, so the formats are declared back-compatibility items even though the tooling itself is development-only | Version bumps with migration notes; additive fields preferred; a breaking change needs a shim or a format-version bump |
-| **The documentation canon** | users, integrators, future contributors | The docs tree is the declared source of truth: where a wiki page or summary disagrees with the repository documents, the repository wins | Corrections update the docs tree first, then the derived pages |
+## 2. Standardized Upstream Interfaces Consumed by Open-IOV
 
-## 3. Explicitly not stable (may change)
+Open-IOV deliberately anchors its host, hypervisor, networking, and storage
+architecture on stable upstream interfaces:
 
-Nothing in this list is safe to build on; treat it as subject to change
-between builds, without notice:
+| Interface | Reference | Role in Open-IOV |
+|---|---|---|
+| **Linux VFIO & Mediated Devices (`mdev`)** | [VFIO docs](https://docs.kernel.org/driver-api/vfio.html) · [`mdev` docs](https://docs.kernel.org/driver-api/vfio-mediated-device.html) | Exposes virtual PCIe GPUs to QEMU/libvirt (native `mdev.ko` on Linux `6.8`, ABI-compatible `kernel/mdev_compat.c` on Linux `7.0`) |
+| **Linux IOMMUFD** | [IOMMUFD UAPI](https://docs.kernel.org/userspace-api/iommufd.html) | Next-generation IOMMU/PASID/SIOV address-space management |
+| **Linux PCI P2PDMA & DMA-BUF** | [PCI P2PDMA](https://docs.kernel.org/driver-api/pci/p2pdma.html) · [DMA-BUF](https://docs.kernel.org/driver-api/dma-buf.html) | Host kernel foundation for discrete-VRAM GPUDirect RDMA roadmap |
+| **Linux `io_uring` & Transparent Huge Pages** | [`io_uring`](https://docs.kernel.org/userspace-api/io_uring.html) · [THP](https://docs.kernel.org/admin-guide/mm/transhuge.html) | Powers `tools/vhost-blk-uring` (`IORING_SETUP_SINGLE_ISSUER`) and 2 MiB contiguous guest RAM shared across GMMU, SMMUv3, RoCE, and NVMe |
+| **QEMU `vhost-user` & IVSHMEM** | [`vhost-user` spec](https://www.qemu.org/docs/master/interop/vhost-user.html) · [IVSHMEM](https://www.qemu.org/docs/master/system/devices/ivshmem.html) | Zero-copy block I/O (`vhost-blk-uring`) and display relay (Looking Glass KVMFR) |
+| **Linux Module Signing** | [Module Signing](https://docs.kernel.org/admin-guide/module-signing.html) | Secure Boot MOK signing for `vgsp.ko` on Linux `7.0` |
+| **Xen Grant Tables & Event Channels** | [Grant Table](https://wiki.xenproject.org/wiki/Grant_Table) · [Event Channels](https://wiki.xenproject.org/wiki/Event_Channel_Internals) | Target transport interfaces for Xen / Qubes Air / OpenXT |
 
-* **Module parameters** (`/sys/module/vgsp/parameters/*`) — bring-up and debug
-  knobs (targeted probes, forced behaviours, diagnostic mirrors). They exist to
-  run experiments; names and semantics change as the canonical paths replace
-  them.
-* **Debug filesystem surfaces** (the module's `gsp-phys-*` controls and
-  counters) — observability only; no format or lifetime promise.
-* **`vgsp.ko` internals** — functions, structures, state layouts; there are no
-  external consumers and no stability promise.
-* **Emulation internals** — ring/USERD discovery heuristics, shadow windows,
-  scratch mappings, scan cadences, and the parameter-gated forwarding and
-  graphics seams while they are validated. When a seam graduates, it becomes a
-  documented configuration surface and leaves this list.
-* **Scripts, harnesses and test clients** (`scripts/`, `tools/`,
-  `tools/guest-diag/`) — working material, not products.
-* **The firmware workbench's CLI, plugins and probe files**
-  ([`Riscv-GSP-RM-Debugger.md`](Riscv-GSP-RM-Debugger.md)) — development-only
-  by declaration; interfaces and file formats may change without notice.
-  (Exception: the *session format* above is versioned precisely so recorded
-  evidence survives tool change.)
-* **This wiki and the site** — a curated, dated documentation view, refreshed
-  with status changes; it is not an API.
+---
 
-## 4. Why the stable set is stable
+## 3. How We Handle Observed Vendor-Internal Drift
 
-Three kinds of reason, and each stable interface has at least one of them:
+Because vendor-internal GSP-RM wire formats, control layouts, and GPU class
+encodings are **not** guaranteed stable across NVIDIA driver branches or GPU
+generations, Open-IOV isolates them rather than hard-coding assumptions across
+the whole driver:
 
-1. **It is externally specified.** The guest-visible device interface is
-   NVIDIA's; the mdev lifecycle is the kernel's. Stability is inherited, and
-   the project's rules forbid "fixing" either side.
-2. **It has declared consumers.** The user library, the mdev type names, the
-   configuration schemas and the evidence formats have real consumers
-   (tooling, scripts, evidence archives). A contract exists because someone
-   else depends on it — not because it was convenient to freeze.
-3. **The project's own rules make it so.** *No patches* + *profiles, not
-   rewrites* means the device-facing behaviour must evolve the way NVIDIA's
-   driver evolves — by version, never by surprise.
+1. **No patches anywhere:** We never patch guest or host drivers to "freeze" an
+   internal ABI; instead, we adapt on the host side via per-generation and
+   per-driver profiles ([`Hardware-Software-Matrix.md`](Hardware-Software-Matrix.md)).
+2. **Dated provenance:** Every observed register, RPC ID, control layout, and
+   engine quirk carries its exact tested driver/silicon anchor: currently
+   **Turing `TU104` / `570.144`** and **Blackwell `GB10` / `580.178.04` &
+   `580.196.07`**.
+3. **Offline triage before live cycles:** New firmware/driver versions are
+   triaged offline with [`Riscv-GSP-RM-Debugger.md`](Riscv-GSP-RM-Debugger.md)
+   (`triage` + `version_diff`) and host A/B oracle captures before modifying
+   `vgsp.ko`.
 
-**Change discipline, in one sentence:** prefer additive; version what
-consumers link against or parse; never break evidence or an unmodified
-driver; document the migration when something must move.
+---
 
-## 5. Open items (stability questions we expect to close)
+## 4. Open Stability Work (Toward `v1.0.0` GA)
 
-* **Userspace library freeze point.** When the management workflows stabilise,
-  declare an API freeze (a 1.0 surface) so integrators can rely on it.
-* **Graduating debug seams.** The parameter-gated forwarding and graphics
-  seams will migrate from debug knobs to documented configuration as they are
-  validated; the graduating list is tracked on
-  [`Project-Status.md`](Project-Status.md).
-* **Schema formality.** The configuration profiles are documented data today;
-  a formal schema would make the "profile + measured delta" promise checkable
-  by tooling.
-* **Evidence-format externalisation.** If parties outside the project archive
-  workbench sessions, the session and symbol formats need the same public
-  versioning treatment as the user library.
+* **Freeze `libiov` API & formal YAML profile schemas** once Ampere/Ada/Hopper
+  runtime profile loading lands.
+* **Graduate stable execution parameters** (pinned hot paths, BAR1 GMMU,
+  64-deep GB10B pipelining) from debug module parameters into clean device
+  profile configuration.
+* **Complete adversarial security hardening** across every untrusted guest
+  boundary (RPC parser, pushbuffer validator, GMMU walker).
 
-## 6. Related pages
+---
 
-* [`Project-Goals.md`](Project-Goals.md) — the goals this compatibility
-  policy serves.
-* [`Host-Module.md`](Host-Module.md) — where the mdev surface and the debug
-  parameters live.
-* [`Hardware-Software-Matrix.md`](Hardware-Software-Matrix.md) — how
-  profiles, versions and devices are handled.
-* [`Riscv-GSP-RM-Debugger.md`](Riscv-GSP-RM-Debugger.md) — the development-only
-  tooling and its versioned session format.
-* [`Performance.md`](Performance.md) — why debug surfaces are explicitly not
-  configuration.
+## 5. Related Pages
+
+* [`Host-Module.md`](Host-Module.md) · [`Hardware-Software-Matrix.md`](Hardware-Software-Matrix.md) · [`Virtual-IO-Internals.md`](Virtual-IO-Internals.md) · [`Project-Goals.md`](Project-Goals.md)

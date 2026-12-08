@@ -1,0 +1,32 @@
+@startuml Open-IOV-Internal-Scheduling-and-Threads
+!include theme.iuml
+top to bottom direction
+
+title vgsp.ko Internal Concurrency, Scheduling Cadences & Acyclic Lock Architecture
+
+rectangle "Host Kernel Threads & Event-Driven Contexts Inside vgsp.ko" as G_THR #F0FDFA {
+  rectangle "1. gsp_emu_N (Per-mdev Control Plane)\ngsp_emulation.c\n• Polls pinned cmdq header (0 vfio_dma_rw/idle)\n• Busy-wait burst -> 50–150 us -> GB10B 500–1000 us\n• Owns RM object/VAS/channel lifecycle hooks\n• Posts statq replies (24-slot reply headroom) + MSI-X" as TEMU #CCFBF1
+
+  rectangle "2. gsp-verbatim (Dedicated Hot-Path Kthread)\ngsp_phys_verbatim.c (gsp_phys_verbatim_thread=1)\n• Woken locklessly via atomic verbatim_doorbell_pokes\n• 100 us busy-spin armed ONLY on doorbell / pumped work\n• Backoff: 25–50 us (inflight) -> 40–80 us -> 20 ms idle wait\n• Services 28 GR0 + 32 CE lanes, 64-deep GB10B pipelining\n• 10 ms coalesced physical status drain & RM wake events" as TVERB #99F6E4
+
+  rectangle "3. gsp-sema-svc (UVM / Boot-Time Service Thread)\ngsp_sema_service.c\n• Handles UVM init CE channels & bootstrap tracking sems\n• Skips redundant RAM push scans once GB10B verbatim active\n• Backoff: cond_resched() while pumping -> msleep(10) idle" as TSEMA #CCFBF1
+
+  rectangle "4. BAR1 VM_PFNMAP Fault Context (Guest vCPU Trap)\nbar1_mmu.c\n• Runs directly in faulting vCPU process context\n• Walks guest Turing BAR1 PDB3 -> inserts PFN via vmf_insert_pfn\n• NEVER calls vfio_dma_rw() inside vm_ops->fault" as TBAR1 #DBEAFE
+}
+
+rectangle "Strict Acyclic Lock DAG (Zero Lock-Order Inversions)" as G_DAG #EEF2FF {
+  rectangle "Level 0: vfio_iommu_type1.lock (VFIO DMA, outside all BAR1/verbatim locks)\n  -> Level 1: mm->mmap_lock (Linux mm / pin_user_pages_remote)\n    -> Level 2a: vgpu->bar1_mmu_sem (rwsem) -> bar1_sys_pin_lock / guest_ram_lock / ptl\n    -> Level 2b: vgpu->bar1_mapping_lock (never nested with bar1_mmu_sem)\n  -> Independent Execution Lock: verbatim_vgpu_rwsem -> verbatim_lock (leaf mutex)\n    -> Hardware Booter Lock: gsp_phys_booter mutex (10 ms coalesced drain)" as LOCKS #E0E7FF
+}
+
+rectangle "Hardware GPU Scheduling Hierarchy (Managed by Physical GSP-RM)" as G_HW #FFFBEB {
+  rectangle "Physical Runlists (GR0, COPY0..N)\nTime-Slice Groups (TSGs) + ContextShares\n• Sibling guest CUDA streams share host TSG + CtxShare (shared local mem)\n• PBDMA hardware fetches 4,096-entry GPFIFO rings (64-deep inflight on GB10B)\n• Real GPU SMs & Copy Engines execute concurrently at P0 boost clocks" as HWSCHED #FDE68A
+}
+
+TEMU -down-> TVERB : VAS/Channel Alloc\n& MMU_INVALIDATE\n(zero locks held)
+TSEMA -[dashed]right-> TVERB : Hands off promoted\nGR0 / CE / CUDA lanes
+TBAR1 -[dashed]up-> TVERB : bar1_epoch GDDR6\nDemotion Hook
+TVERB -down-> HWSCHED : Doorbell Writes &\n64-Deep Pipelining
+TEMU -[hidden]down-> LOCKS
+LOCKS -[hidden]down-> HWSCHED
+
+@enduml

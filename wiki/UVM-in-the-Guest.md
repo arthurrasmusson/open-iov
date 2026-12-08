@@ -5,9 +5,12 @@
 > Canonical source: [`../docs/03-architecture/04-uvm.md`](../docs/03-architecture/04-uvm.md);
 > where this page and the docs tree disagree, the docs tree wins.
 
-Status: 2026-10-30, tree `master @ b4930168`. Tags: `[live]` observed with the
-stock guest driver; `[wip]` partially working, software bridge in charge;
-`[gated]` implemented default-off; `[target]` planned end state.
+Status: **2026-12-08 (`master @ a224386c`)**. On the live Verbatim Execution
+Plane ([`Execution-Plane.md`](Execution-Plane.md)), UVM channel init, page
+trees, tracking semaphores, CUDA compute, PyTorch, vLLM, and multi-node
+collectives run end to end on real silicon with zero faults across both Turing
+`TU104` (`570.144`) and Blackwell `GB10` (`580.196.07`). Tags in the historical
+table below mark early bring-up states (`[live]`, `[wip]`, `[gated]`, `[target]`).
 
 ## 1. What UVM is
 
@@ -25,7 +28,7 @@ running its own memory-management work on the GPU.
 | Fault handling | fault buffer plus notification; UVM resolves and replays/cancels faults |
 
 For CUDA, UVM is entered early: `cuInit` → driver init → `UVM_REGISTER_GPU`.
-If UVM cannot register the GPU, CUDA does not start — which is why "UVM
+If UVM cannot register the GPU, CUDA does not start, which is why "UVM
 advances" is the project's primary correctness metric on the way to CUDA.
 
 ## 2. The registration path (traced end to end)
@@ -44,7 +47,7 @@ libcuda: UVM_REGISTER_GPU ioctl (0x25)
     uvm_page_tree_init                      (page tables for the VA space)
 ```
 
-Each stage has a distinct failure signature — see
+Each stage has a distinct failure signature: see
 [`Driver-Lifecycle-Field-Guide.md`](Driver-Lifecycle-Field-Guide.md).
 
 ## 3. What UVM requires from the "GPU"
@@ -79,9 +82,9 @@ uvm_channel.c:4184 pending push '' started at uvm_channel.c:2535 in channel_init
     releasing value 1
 ```
 
-Mechanically, UVM built a push ending in a **semaphore release** — a method
+Mechanically, UVM built a push ending in a **semaphore release**: a method
 sequence (CE channel class, e.g. `TURING_DMA_COPY_A`) that sets an address and
-a payload and launches a DMA operation to write the payload to memory — then
+a payload and launches a DMA operation to write the payload to memory: then
 submitted it and waits for the payload to appear. On real hardware the copy
 engine writes it; on our device nobody does unless the emulation does. The
 push we found in guest RAM decodes as:
@@ -99,7 +102,7 @@ the semaphore's GPU VA**, which requires a GPU-VA → guest-PA translation. The
 host does this through the learned VA→PA map: while the channel's GPFIFO
 has pending entries it reads each push, decodes the method stream and runs the
 work (page-table memsets, copies, semaphore releases). When a push page cannot
-be resolved — or a channel consumes entries without any release landing — it
+be resolved (or a channel consumes entries without any release landing) it
 falls back to content: guest RAM is scanned for release groups and pending
 payloads are applied forward-only. A release is applied only when
 `payload > current`, so recycled push buffers and stale copies are harmless.
@@ -113,7 +116,7 @@ wait.
   page per channel manager, addressed as 4-byte slots (1024 per page).
 * Each page has a **GPU VA** (chosen by the client's RM) and a **CPU VA** (a
   kernel mapping). UVM polls the CPU VA; the GPU writes the GPU VA.
-* Both addresses are recorded in UVM's structures in guest memory — the key
+* Both addresses are recorded in UVM's structures in guest memory: the key
   that makes translation possible without extra help from the guest.
 * The CPU VA is a direct-map address, so `PA = cpu_va - page_offset_base`
   (verified live: writing the payload there completes the push).
@@ -156,13 +159,13 @@ Failure signatures characterized live:
 
 UVM exercises in minutes what a driver test suite would test in hours: memory
 allocation, page tables, channel setup, push generation, semaphore semantics,
-fault handling and error recovery — all with continuous self-checks and loud
+fault handling and error recovery: all with continuous self-checks and loud
 diagnostics. When UVM registers cleanly and CUDA workloads pass, the device is
 behaving like a real GPU.
 
 ## 9. Related documentation
 
-* [`../docs/03-architecture/04-uvm.md`](../docs/03-architecture/04-uvm.md) — canonical chapter (this page's source).
-* [`Guest-Stack-and-CUDASW.md`](Guest-Stack-and-CUDASW.md), [`GSP-and-GSP-RM.md`](GSP-and-GSP-RM.md) — the guest stack and the RM objects UVM consumes.
-* [`CUDA-Userspace-Driver.md`](CUDA-Userspace-Driver.md) — the userspace half of the contract; [`Execution-Plane.md`](Execution-Plane.md), [`Execution-Frontier.md`](Execution-Frontier.md) — how UVM's pushes execute, and the current leading edge.
-* [`../docs/04-implementation/01-known-knowns-and-unknowns.md`](../docs/04-implementation/01-known-knowns-and-unknowns.md) — server-owned page tables and the fault contract.
+* [`../docs/03-architecture/04-uvm.md`](../docs/03-architecture/04-uvm.md): canonical chapter (this page's source).
+* [`Guest-Stack-and-CUDASW.md`](Guest-Stack-and-CUDASW.md), [`GSP-and-GSP-RM.md`](GSP-and-GSP-RM.md): the guest stack and the RM objects UVM consumes.
+* [`CUDA-Userspace-Driver.md`](CUDA-Userspace-Driver.md) (the userspace half of the contract; [`Execution-Plane.md`](Execution-Plane.md), [`Execution-Frontier.md`](Execution-Frontier.md)) how UVM's pushes execute, and the current leading edge.
+* [`../docs/04-implementation/01-known-knowns-and-unknowns.md`](../docs/04-implementation/01-known-knowns-and-unknowns.md): server-owned page tables and the fault contract.

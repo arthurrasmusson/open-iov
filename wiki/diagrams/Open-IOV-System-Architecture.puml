@@ -1,0 +1,49 @@
+@startuml Open-IOV-System-Architecture
+!include theme.iuml
+top to bottom direction
+
+title Open-IOV (vgsp.ko): End-to-End Dual-Architecture System Map (Dec 2026)
+
+rectangle "Guest VM: 100% Unmodified Stock NVIDIA Stack (Zero Open-IOV Code)" as G_VM #EFF6FF {
+  rectangle "Applications & AI Frameworks\nCUDA 12.8/13.0 · PyTorch · vLLM\nOpenGL 4.6 · Vulkan 1.4 · DXVK" as GAPP #DBEAFE
+  rectangle "Stock NVIDIA Userspace\nlibcuda.so · libcudart\nlibGLX_nvidia · nvidia_icd" as GUSR #DBEAFE
+  rectangle "Stock Guest Kernel Driver\nnvidia.ko · nvidia-uvm · nvidia-modeset\n570.144 (x86_64) | 580.196.07 (aarch64)" as GKO #BFDBFE
+  GAPP -right-> GUSR
+  GUSR -right-> GKO
+}
+
+rectangle "Hypervisor Transport: Unmodified KVM / QEMU (Linux 6.8 x86_64 & Linux 7.0 aarch64)" as G_HYP #EEF2FF {
+  rectangle "VFIO Mediated Device (mdev) + IOMMU Isolation\nNative mdev.ko (6.8) or in-module mdev_compat.c (7.0)  |  Intel VT-d / AMD-Vi / ARM SMMUv3 + virtio-iommu-pci\nBAR mmap · EPT/Stage-2 MMIO traps · irqfd / eventfd MSI-X · Shared 2 MiB THP Guest RAM" as VFIO #E0E7FF
+}
+
+rectangle "Host Kernel Module: vgsp.ko (Single Standalone GPL-2.0 Module)" as G_MOD #F0FDFA {
+  rectangle "Virtual PCIe Device Model\nmain.c · bar_emulation.c · irq.c\nPCIe Config · BAR0/1/3 · MSI-X" as VDEV #CCFBF1
+  rectangle "GSP-RM Control Plane\ngsp_emulation.c · gsp_rm_emulation.c\nFWSEC/Booter & SEC2 COT v2\nPinned cmdq · CONTINUATION_RECORD" as CTRL #CCFBF1
+  rectangle "Host Demand-Paged BAR1 GMMU\nbar1_mmu.c (bar1_mmu=1)\nTuring VER2 Walk · MMU_INVALIDATE Zap\nRead-Only gsp-phys-bar1 mmap" as BAR1 #CCFBF1
+  rectangle "Verbatim Execution Plane (vEP)\ngsp_phys_verbatim.c · gsp_sema_service.c\ngsp-verbatim kthread · 28 GR0 / 32 CE\nPinned USERD/GPFIFO/PT · 64-Deep Pipe\nVAS Mirror: 4-Lvl Turing / 5-Lvl GB10 2M" as VEP #99F6E4
+  rectangle "Physical GPU Backend\ngsp_phys_gpu.c · gsp_phys_booter.c\nReal GSP-RM Client · P0 / Tegra BPMP\nGDDR6 PMA (TU104) / 0FB Unified (GB10)\nClean 11–229 ms Suspend & Rebind" as PHYS #99F6E4
+
+  VDEV -right-> CTRL : BAR0 & Doorbells
+  VDEV -down-> BAR1 : BAR1 Faults
+  CTRL -down-> VEP : VAS / Channel Hooks
+  BAR1 -right-> VEP : GDDR6 Coherence
+  VEP -right-> PHYS : Verbatim Pushes &\nMirrored PTEs
+}
+
+rectangle "Physical Silicon & Host Peripherals" as G_HW #FFFBEB {
+  rectangle "Host Zero-Copy Display\nNVA080 / BAR1 GOB De-Tile\nIntel VA-API / Looking Glass KVMFR" as DISP #FEF3C7
+  rectangle "Physical NVIDIA GPU\nReal GSP RISC-V · GR0 & CE Engines\nGMMU (VER2 49-bit / VER3 57-bit)\nGDDR6 (TU104) or LPDDR5X (GB10)" as SILICON #FDE68A
+  rectangle "High-Speed Multi-Node I/O\nConnectX-7 RoCE (VFIO Passthrough)\nvhost-blk-uring (io_uring Storage)" as IO #FEF3C7
+}
+
+GKO -down-> VFIO : Virtual PCIe\nMMIO · DMA · MSI-X
+VFIO -down-> VDEV : VFIO UAPI
+VFIO -[dashed]down-> IO : Shared 2 MiB THP\nGuest RAM
+BAR1 -down-> DISP : Zero-Copy\nRead-Only mmap
+PHYS -down-> SILICON : Real GSP-RM RPC\n& HW Doorbells
+
+legend bottom
+  |<#DBEAFE> Guest VM (Unmodified Stock NVIDIA) |<#E0E7FF> Unmodified KVM / QEMU / VFIO |<#CCFBF1> vgsp.ko Emulation & BAR1 |<#99F6E4> vgsp.ko Verbatim Plane & Backend |<#FDE68A> Physical GPU & Host I/O |
+endlegend
+
+@enduml

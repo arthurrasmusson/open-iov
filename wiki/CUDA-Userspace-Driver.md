@@ -1,23 +1,19 @@
-# CUDA Userspace Driver (`libcuda.so`) — Analysis Deep Dive
+# CUDA Userspace Driver (`libcuda.so`): Analysis Deep Dive
 
-> **Status (2026-10-30, honest).** The analysis covers the whole library for
-> driver 570.144 and the tooling is version-agnostic. The *control plane* gets
-> the stock guest stack through `cuInit`, device enumeration, `cuCtxCreate`
-> and the full driver-API smoke test — allocation, copies, free and destroy
-> complete end to end (`ALL OK`; the 64-byte payload round-trips exactly).
-> The *data plane* decodes guest push buffers and executes the memory and
-> semaphore work it understands; CUDA kernel launches are forwarded to the
-> physical execution path and execute on the physical GPU — the
-> engine-authored completions relay to the guest and its synchronisation
-> waits resolve. The vector-add (`VADD n=32768 bad=0`), matrix-multiply
-> (`MATMUL n=256 bad=0`) and transformer (`dh=256 seq=64 bad=0`,
-> `FFN4 layers=4 bad=0`) clients verify green on fresh boots, and a
-> ring-block ownership defect that could stall the first client after a
-> reboot was root-caused and fixed. The staged-transfer class (multi-megabyte
-> transfers between guest memory and device memory) is under repair with its
-> failure modes proven. Graphics (OpenGL/Vulkan) shares this driver's object
-> machinery on a parallel frontier
-> ([`Graphics-Execution.md`](Graphics-Execution.md)). Canonical detail:
+> **Status (`2026-12-08`, `master @ a224386c`, `v1.0.0-prerelease`).** The
+> static/dynamic analysis below covers `libcuda.so.1.1` for driver `570.144`
+> and the methodology is version-agnostic. Today, the entire stock CUDA stack
+> (`libcuda.so`, `libcudart`, PyTorch, vLLM, CUDA Graphs, `NCCL 2.30.7`, and
+> `B12X_ROCENANTE`) executes end to end on physical silicon via the **Verbatim
+> Execution Plane** ([`Execution-Plane.md`](Execution-Plane.md)) across both
+> **x86_64 Turing (`TU104`, `570.144`, CUDA `12.8`)**: 15/15 CUDA battery
+> PASS (`bad=0`), `300.6 GB/s` GDDR6 D2D, `21.79 TFLOPS` FP16, `104/439 tok/s`
+> vLLM, and **aarch64 Blackwell (`DGX Spark GB10`, `580.196.07`, CUDA `13.0`)**
+>: `64.65–67.28 TFLOPS` FP8 (`101%` BM) and 2-node `DeepSeek-V4.1-Flash`
+> (`TP=2`) at `96%–103%` bare-metal prefill and `113%–144%` decode, with zero
+> faults. Graphics (`OpenGL 4.6`, `Vulkan 1.4`, `DXVK-Native`) rides the same
+> verbatim execution plane ([`Graphics-Execution.md`](Graphics-Execution.md)).
+> Canonical detail:
 > [`01-architecture.md`](../userspace/cuda/docs/01-architecture.md)
 > through `08`; reading order
 > [`../userspace/cuda/READ-ME-FIRST.md`](../userspace/cuda/READ-ME-FIRST.md);
@@ -32,20 +28,20 @@ application or language runtime loads to talk to a GPU. For 570.144 it is a
 | Property | Value |
 |---|---|
 | Exports | 659 (public `cu*` API plus internal/legacy entry points) |
-| Imports | 243 — libc/libpthread/libdl/librt only; no NVIDIA userspace dependency on the CUDA path |
+| Imports | 243: libc/libpthread/libdl/librt only; no NVIDIA userspace dependency on the CUDA path |
 | `.text` | `0x179ec0`–`0xe94c63` (13.7 MB); 29,494 functions found by full analysis (28,925 with unwind tables) |
-| `.rodata` | ~53 MB — error strings, dispatch/version tables, **embedded device code** |
+| `.rodata` | ~53 MB: error strings, dispatch/version tables, **embedded device code** |
 | CUDA note | CUDA 12.8; supported kernel-driver ABIs `[470, 535, 550, 560, 565, 570]` |
 
 Two entry surfaces coexist: the **public driver API** (`cuInit`,
 `cuCtxCreate_v2`, `cuMemAlloc_v2`, `cuLaunchKernel`, …) and the
-**entry-table API** — `cuGetExportTable`, a 128-bit-UUID-keyed lookup that
+**entry-table API**: `cuGetExportTable`, a 128-bit-UUID-keyed lookup that
 hands internal tables to the CUDA runtime (`libcudart`), tooling and
 interposition libraries. Tables are versioned by a leading `struct_size`
 field and are append-only.
 
-The library embeds **device code** — cubins for memcpy/memset kernels, the
-graph scheduler, syscall trampolines and preemption-handler assembly — and
+The library embeds **device code**: cubins for memcpy/memset kernels, the
+graph scheduler, syscall trampolines and preemption-handler assembly: and
 loads it through its own module machinery, so a stripped `libcuda.so` still
 contains many small ELF images in `.rodata`. The CUDA *runtime* (`libcudart`,
 the `cuda*` API) is a separate stock library that bottoms out in `libcuda`; it
@@ -81,7 +77,7 @@ kernel driver + GSP-RM + GPU
   tool callbacks and `cuGetProcAddress` tables (`_vN`/`_ptsz` variants are part
   of that data). Below it, the hand-written layer reads the per-thread context
   stack, validates state, takes one context lock, calls one engine function and
-  returns a `CUresult` — the semantic work is always one layer down.
+  returns a `CUresult`: the semantic work is always one layer down.
 * **Internal engine.** Owns the object graph: process globals (init state,
   kernel-client handle, device list), device (chip/caps/limits, vtables),
   context (memory/channel/stream managers, QMD pools, ISR thread), stream,
@@ -90,7 +86,7 @@ kernel driver + GSP-RM + GPU
   table: the **RM backend** (the one Open-IOV cares about) plus SoC, Amodel,
   MPS and WDDM. It turns engine operations into RM controls and object
   allocations over `/dev/nvidia*`, and owns the **driver-ABI adaptation**
-  layer — one instance per supported kernel-driver ABI, chosen at `cuInit`.
+  layer: one instance per supported kernel-driver ABI, chosen at `cuInit`.
 * **Hardware layer.** Chip-specific method/QMD/semaphore/doorbell encoders
   selected by compute capability. The userspace driver *builds* the GPU
   command streams; the kernel driver allocates, maps, schedules and services
@@ -160,7 +156,7 @@ trap handler for debuggers and `device-side assert`.
 **UVM and GSP-RM.** When UVM is available the driver registers GPUs, VA
 spaces, channels and managed allocations and pushes UVM semaphores into the
 same streams; without it CUDA degrades to zero-copy. GSP-RM changes nothing
-from userspace — it still issues RM ioctls; inside the kernel driver controls
+from userspace: it still issues RM ioctls; inside the kernel driver controls
 become GSP-RM RPCs, which Open-IOV's host module answers.
 
 ## 4. Why forwarding matters, and where we are
@@ -174,7 +170,7 @@ the data plane (`docs/08`).
 * **Stated architecture:** *emulate the interface, pass through the work,
   never patch anyone.* Prototype the host-RM/GSP proxy first for correctness,
   measure, then move the hot path to direct submission if the budgets demand
-  it — work path abstracted from day one.
+  it: work path abstracted from day one.
 * **Control plane today:** GSP-RM emulation, RPC handling, BAR/PCI/MSI-X
   emulation and object/control replies are implemented; the stock guest stack
   completes `cuInit`, device enumeration, `cuCtxCreate` and the driver-API
@@ -202,17 +198,17 @@ not honour `paramsSize`, so it reads **16-byte** class params starting there
 (the upper 8 bytes are the hook's saved `rbp`) and copies 16 bytes of reply
 params back over the same buffer. With the old zeroed reply that copy-back
 zeroed the saved `rbp`; the function's epilogue then loaded `rbp = 0` and its
-next access — reloading a pointer from `[rbp-0x38]` — faulted at
+next access (reloading a pointer from `[rbp-0x38]`) faulted at
 `0xffffffffffffffc8` (the store was the kernel's `copy_to_user`).
 
 **The fix:** echo the request's params back, forcing only `status` to `NV_OK`;
-the copy-back then writes exactly the bytes it read, and the fault disappears —
+the copy-back then writes exactly the bytes it read, and the fault disappears: 
 the same thing the real GSP-RM does for these in/out params.
 
 **The general rule:** the userspace library is a *consumer of emulated data*.
-A wrong reply is worse than a slow one. Work up the reply-fidelity ladder —
+A wrong reply is worse than a slow one. Work up the reply-fidelity ladder: 
 status-only → coherent zeroed params → coherent values for consumed fields →
-exact values — and validate each rung with the A/B oracle.
+exact values, and validate each rung with the A/B oracle.
 
 ## 6. How to look things up
 
@@ -223,13 +219,13 @@ tools/cudatool.py info|exports|functions|nearest|crash|delta <lib>
 tools/callwalk.py <callgraph.tsv> callers|callees|chain ...
 ```
 
-* **`cudatool.py`** — build id/sections/exports/ABI note (`info`), symbol map
+* **`cudatool.py`**: build id/sections/exports/ABI note (`info`), symbol map
   (`exports`), function ranges from `.eh_frame_hdr` (`functions`), containing
   function and nearest export for an address (`nearest`), dmesg `ip` to file
   vaddr (`crash`), and an interface-level diff (`delta`).
-* **`callwalk.py`** — caller/callee trees and shortest call paths over the
+* **`callwalk.py`**: caller/callee trees and shortest call paths over the
   callgraph index.
-* **Annotated corpus** — `570.144/annotations/names.tsv` (our name map; exports
+* **Annotated corpus**: `570.144/annotations/names.tsv` (our name map; exports
   exact, internals grow over time) and `subsystems.tsv`; corpus headers carry
   the recovered name, file address and direct callers/callees. The generated corpus
   is not distributed.

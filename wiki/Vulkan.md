@@ -1,125 +1,60 @@
 # Vulkan
 
-> **Scope.** How a stock guest Vulkan application runs on the emulated vGPU:
-> the guest-side stack, the verbatim submit/completion path on physical GDDR6,
-> and the current live status — including full 1080p Vulkan and DXVK-Native
-> gaming (GZDoom Vulkan and Half-Life 2). The shared host machinery is on
-> [`Graphics-Execution.md`](Graphics-Execution.md); the CUDA compute chain is
-> on [`Execution-Frontier.md`](Execution-Frontier.md). Canonical sources:
-> [`../docs/04-implementation/04-real-render-walls.md`](../docs/04-implementation/04-real-render-walls.md)
-> and
-> [`../docs/04-implementation/05-graphics-execution-plan.md`](../docs/04-implementation/05-graphics-execution-plan.md);
-> the docs tree wins on disagreement.
+> **How stock guest Vulkan 1.4 and DXVK-Native applications execute verbatim on
+> physical Turing and Blackwell silicon through `vgsp.ko`.** Shared graphics
+> architecture: [`Graphics-Execution.md`](Graphics-Execution.md).
 
-Status: 2026-12-05, tree `master` (coherent host PMA GDDR6 VRAM, P0 boost
-clocks, verbatim GR/CE execution). Tags: `[live]` observed with the stock guest
-driver; `[wip]` partial; `[wall]` current blocker; `[target]` defined success
-state.
+Status: **2026-12-08 (`master @ a224386c`)**; `[live]` on both **x86_64 Turing
+(`TU104`, Vulkan `1.4.303`, stock `570.144`)** and **aarch64 Blackwell (`DGX
+Spark GB10`, Vulkan `1.4`, stock `580.196.07`)**.
 
-## 1. The guest Vulkan stack
+![Verbatim Vulkan 1.4 / DXVK Queue Submit and Fence Completion Sequence](diagrams/rendered/Open-IOV-Vulkan-Submit-Sequence.png)
 
-A Vulkan application loads the **loader** (`libvulkan.so`), which dispatches to
-an **installable client driver (ICD)** — for NVIDIA GPUs, the NVIDIA Vulkan
-driver. On Linux, Vulkan compute does not require an X server; the display
-path does (through `nvidia-modeset`/DRM for presentation). The kernel-side
-requirements are the same as CUDA's: `nvidia.ko`, the GSP client, channels,
-memory objects and fences.
+---
 
-At device creation the driver also walks the **display/modeset device**
-allocation path (the `ALLOC_DEVICE` class family) — on a vGPU-style device the
-driver expects the host to provide those display classes, which the emulation
-must answer for `vkCreateDevice` to succeed. Past that gate, the driver
-behaves much like the compute stack: memory types through its VidHeap classes,
-queues as channels, and work as method streams.
+## 1. Guest Stack & Verbatim Submit Path
 
-## 2. The submit and completion path (observed)
+An unmodified guest Vulkan application loads `libvulkan.so`, which dispatches
+to NVIDIA's stock installable client driver (`nvidia_icd.json`). Under our
+strict `-vga none` policy, `vulkaninfo --summary` reports **only one discrete
+device** (the `vgsp` NVIDIA GPU: zero `llvmpipe` or `virtio` ICDs).
 
-```mermaid
-sequenceDiagram
-  participant App as Guest app
-  participant ICD as NVIDIA Vulkan driver
-  participant KMD as nvidia.ko + GSP client
-  participant VG as vgsp.ko emulation
-  participant GPU as Physical GPU (GR/CE)
-  App->>ICD: record command buffer, then vkQueueSubmit(fence)
-  ICD->>KMD: push buffer + GPFIFO entry + doorbell
-  KMD-->>VG: method stream (compute C5C0 shape + copy shapes)
-  VG->>VG: capture the section, translate to a vendor launch,<br/>relocate operands into reachable shadow pages
-  VG->>GPU: submit on a real channel (launch descriptor install)
-  GPU-->>VG: engine-authored release
-  VG-->>KMD: completion relay (MSI-X + poller)
-  KMD-->>App: fence released, vkWaitForFences returns
-  App->>App: reuse buffers, read back the frame
-```
+When the guest calls `vkQueueSubmit(cmdBuf, fence)`:
+1. The stock ICD appends command buffers to its guest pushbuffer, updates
+   `USERD GP_PUT`, and rings a BAR0 channel doorbell.
+2. `gsp-verbatim` wakes in `<2 µs`, reads pinned `USERD` (`0.22 µs`) and
+   `GPFIFO` (`0.62 µs`), and fast-skip syncs the mirrored host VAS (preserving
+   both Turing `VALID=0, VOL=1` and Blackwell `PCF=1` sparse tiles).
+3. On Turing Z-kind VASes (`vas->has_z_kind`), `verbatim_patch_2d_zeta_clear()`
+   automatically guards unguarded `NV902D` depth-pool clears with `0x02b8=TRUE/FALSE`.
+4. Physical GR0 / CE hardware lanes execute shaders, draws, and copies directly
+   against coherent physical **Host PMA GDDR6** (Turing, `bDisableCompbitBacking=1`)
+   or **0FB unified LPDDR5X** (Blackwell GB10) and write both the guest fence
+   semaphore and host tail semaphore.
+5. `vgsp.ko` advances the guest ring cursor (`GP_GET` / Blackwell `CA6F`
+   tail-sem tracker) and delivers completion wakeups via MSI-X / GB10B hardware
+   non-stall IRQs (`CPU_INTR`) so `vkWaitForFences()` returns cleanly with zero
+   100 ms poll timeouts.
 
-```text
-app: vkQueueSubmit(fence)
-  -> NVIDIA driver: push buffer + GPFIFO entry + doorbell
-  -> vgsp.ko: capture section, translate to a vendor launch,
-     relocate operands into shadow pages, submit on a real channel
-  -> physical GPU: front-end fetch, engine executes, authors release
-  -> vgsp.ko: completion relay (MSI-X + poller) back to the guest
-  -> app: fence releases; frame readback proceeds
-ASCII fallback above; the sequence shows one queue submit end to end.
-```
+---
 
-Two mechanics make this work today: the emulation decodes the driver's
-compute-dispatch shape — a **direct method stream** (object bind, window runs,
-code runs, a subchannel data-port stream) with **no inline launch descriptor**
-— and *translates* it into a launch the real engine accepts, and it derives
-the submit's release groups from the driver's own push words so the fence
-value is released when the engine completes (the "fence fold": the pre-built
-GPFIFO continuation beyond the put pointer is swept and the submit's release
-groups are applied forward-only).
+## 2. Verified Live Status (2026-12-08)
 
-## 3. Status on the emulated vGPU (2026-12-05)
+| Platform & Workload | Verified Result | Notes |
+|---|---|---|
+| **Turing `TU104`** (stock `570.144`, `1920×1080`): **GZDoom Vulkan 1.4.303** | **~89 FPS** (`10 ms/frame`) | Physical Host PMA GDDR6, zero faults |
+| **Turing `TU104`** (`1920×1080`): **Half-Life 2 (DXVK-Native D3D9Ex → Vulkan)** | **93–114 FPS** live City 17 (`d1_trainstation_01` / `02`) | Sparse PTEs + `NV902D` Z-clear guard + `0xbeea0100` USERD fix; 0 MMU faults, 0 watchdogs |
+| **Blackwell `GB10`** (DGX Spark `aarch64`, Linux `7.0`, stock `580.196.07`): **`vkmark 1280×720`** | **Score 1,204** (`effect2d` **1,276 FPS**, `shading` **1,258 FPS**, `texture` **1,236 FPS**, `cube` **1,135 FPS**, `vertex` **1,117 FPS**) | `CA6F` tail-sem ring wrap + eager golden GR0 (ELPG enabled), `faults: seen=0` |
+| **Blackwell `GB10`**: **`vkcube` + Triple Coexistence** | **1,000 frames clean** + concurrent OpenGL (`385 FPS`) + PyTorch CUDA Graphs | Zero DeviceLost, zero host faults |
 
-| Item | State |
-|---|---|
-| `vkCreateDevice` on the emulated vGPU (Vulkan `1.4.303`, stock `570.144`) | `[live]` |
-| Full pipeline: instance, device, GDDR6 allocation, images/views/buffers/shaders, descriptors, command buffers, fences, WSI presentation | `[live]` |
-| Verbatim GR0/CE hardware execution + coherent physical GDDR6 PMA VRAM + P0 boost clocks | `[live]` |
-| Full 1080p 3D Vulkan rendering — GZDoom Vulkan (`~89 fps` @ `1920x1080`) | `[live]` |
-| DXVK-Native (D3D9Ex → Vulkan `1.4.303`) — **Half-Life 2** live City 17 gameplay at **93–114 FPS** (`1920x1080`, zero faults) | `[live]` |
-| Multi-host / multi-GPU architecture Vulkan CTS validation | `[planned]` |
+---
 
-## 4. How the verbatim Vulkan path works
+## 3. Open Work
 
-Early prototypes translated individual compute dispatches and ran into shader
-delivery and page-table walls (the historical black-frame stage). The live
-architecture replaces per-dispatch translation with **verbatim execution**:
+* Full Khronos Vulkan CTS test runs across Turing and Blackwell.
+* Ray-tracing (`VK_KHR_ray_tracing_pipeline`) extension validation.
+* Multi-VM simultaneous Vulkan isolation (M-GL5) and Windows WDDM Vulkan guests.
 
-1. **8 GiB VAS mirror with fast-skip PDB walks** — guest GMMU page tables
-   (2 MiB and 64 KiB pages) are mirrored onto host hardware VAS channels,
-   mapping shader/program pages, descriptors, textures, and render targets at
-   their native guest virtual addresses.
-2. **Coherent host PMA GDDR6 VRAM** — guest VIDMEM allocations are backed by
-   real physical GDDR6 on the host GPU (with `VOLATILE=1` on SYSMEM PTEs and
-   `bDisableCompbitBacking=1`), giving Vulkan and DXVK native device-local
-   bandwidth without CPU-side surface readback.
-3. **28 GR0 / 32 CE hardware lanes with method sanitization** — guest push
-   streams replay directly on real hardware channels with safety guards (such
-   as sanitizing host-unsafe `NV902D` Z-clear / privileged methods and
-   matching USERD/display synchronization) while engine-authored releases wake
-   guest fences cleanly.
+## 4. Related Pages
 
-## 5. Scope and open work
-
-* Proven on the reference TU104 host (RTX 2080 SUPER Mobile / Max-Q, stock
-  Linux NVIDIA `570.144`, `-vga none`) with both native Vulkan (GZDoom) and
-  DXVK-Native (Half-Life 2).
-* Broader Vulkan CTS coverage, ray-tracing/mesh-shader extensions, multi-VM
-  simultaneous 3D isolation, and Windows WDDM Vulkan guests remain open.
-
-## 6. Related pages
-
-* [`Graphics-Execution.md`](Graphics-Execution.md) — the shared lanes, the
-  `0xC597` graphics stream and the ranked walls.
-* [`OpenGL.md`](OpenGL.md) — the GL path through the X server.
-* [`DirectX.md`](DirectX.md) — the Windows/DirectX target.
-* [`CUDA-Userspace-Driver.md`](CUDA-Userspace-Driver.md) — the userspace
-  driver model the Vulkan ICD mirrors in structure.
-* [`Introduction-to-GMMU.md`](Introduction-to-GMMU.md) — translation and the
-  engines.
-* [`../docs/04-implementation/04-real-render-walls.md`](../docs/04-implementation/04-real-render-walls.md) —
-  the measured wall ledger, with every experiment and its verdict.
+* [`Graphics-Execution.md`](Graphics-Execution.md) · [`OpenGL.md`](OpenGL.md) · [`Virtual-Display.md`](Virtual-Display.md) · [`Execution-Plane.md`](Execution-Plane.md)

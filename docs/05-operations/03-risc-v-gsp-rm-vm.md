@@ -1,4 +1,4 @@
-# GSP in a RISC-V VM — risc-v-gsp-rm-debugger (experimental)
+# GSP in a RISC-V VM: risc-v-gsp-rm-debugger (experimental)
 
 > Status: implemented, documented and tested (audit: [docs/27](../../debug/risc-v-gsp-rm-vm/docs/27-TOOL-AUDIT.md); value demos: [docs/25](../../debug/risc-v-gsp-rm-vm/docs/25-VALUE-VALIDATION.md)).
 > This is experimental developer tooling. It is not part of the shipped
@@ -70,7 +70,7 @@ architecture) are described in `docs/07-PORTABILITY-PLAYBOOKS.md`.
 When the question is an accept/refuse predicate on a control or entry (e.g. a
 promote/shape the firmware keeps refusing), run the firmware's own validation
 branch offline first with `harness/valprobe.py` (crafted state, labelled
-outcome addresses, deterministic; `docs/47-VALIDATION-PREDICATE-PROBE.md`) —
+outcome addresses, deterministic; `docs/47-VALIDATION-PREDICATE-PROBE.md`): 
 it answers in seconds what would otherwise cost a static guess or a supervised
 cycle. Use `harness/rehost.py` (`docs/46-SURGICAL-REHOST.md`) for a whole
 handler/function whose first missing state is itself the finding.
@@ -111,7 +111,7 @@ capture decode/compare/stimulus tooling (`harness/rm_capture.py`, docs/45),
 surgical rehost (`harness/rehost.py`, docs/46) and the validation-predicate
 probe (`harness/valprobe.py`, docs/47). The predicate probe executes the
 shipped firmware's own accept/refuse branch offline with crafted state and
-labelled outcomes (seconds, deterministic) — the intended first stop for
+labelled outcomes (seconds, deterministic): the intended first stop for
 control/entry-shape questions before any supervised cycle. The functional
 GMMU page-table walker and launch memory-contract auditor
 (`sim/gmmu_walk.py`, `harness/launch_audit.py`, docs/48) resolve every
@@ -120,11 +120,11 @@ parameter/program pages, release slot) against captured page tables and
 classify mismatches, so "where would the engine read/write this VA?" is an
 offline question. The suite is at 489 tests.
 
-Limits: fidelity is instruction/memory semantics (L0/L1) — no timing (L2) and
+Limits: fidelity is instruction/memory semantics (L0/L1), no timing (L2) and
 no device environment (L3); host message traffic (B4/B5) is not yet served,
 so sessions stay boot-state/predicate level; the GR engine and other GPU
 execution units are **not** modelled, so engine/silicon behaviour remains a
-hardware question. Not implemented: custom simulator (R2), MCP plugin (R3) —
+hardware question. Not implemented: custom simulator (R2), MCP plugin (R3); 
 roadmap. The long-term program (adversarial navigation, adjacent
 microcontrollers, custom simulator, Verilog soft-core, agentic platform) is
 documented in `debug/risc-v-gsp-rm-vm/RISC-V-GSP-RM-DEBUGGER-ROADMAP.md`.
@@ -136,7 +136,7 @@ developer-tools list on 2026-10-02, after:
 
 1. the v0.1 surface passed the tool audit on a clean checkout
    (`debug/risc-v-gsp-rm-vm/docs/27-TOOL-AUDIT.md`);
-2. the full suite ran green — 194 tests
+2. the full suite ran green: 194 tests
    (`python3 -m unittest discover -s tests -t .`);
 3. the usage recipes and the s01–s10 end-to-end value demonstrations were
    verified (`debug/risc-v-gsp-rm-vm/docs/25-VALUE-VALIDATION.md`);

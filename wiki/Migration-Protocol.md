@@ -1,6 +1,6 @@
 # Migration Protocol (RPC 0x0B)
 
-> **Historical document — superseded.** This page records the MIGRATE RPC
+> **Historical document: superseded.** This page records the MIGRATE RPC
 > (type 0x0B) as seen in firmware analysis; in emulation mode the MIGRATE RPC
 > returns `-ENOTSUPP`. The live migration implementation is
 > [`../kernel/migration.c`](../kernel/migration.c); design and status are
@@ -30,7 +30,7 @@ The MIGRATE RPC (type 0x0B) implements live migration for vGPU virtual functions
 | 10 | 0x057A2404 | ✅ | Phase 1: Prepare variant |
 | 11 | 0x057A2364 | ✅ | Phase 1: Prepare variant |
 | 12 | 0x057A1F3C | (dup) | Duplicate entry |
-| 13 | 0x057A299C | — | Phase 2: Transfer |
+| 13 | 0x057A299C | - | Phase 2: Transfer |
 | 14 | 0x057A1F3C | (dup) | Duplicate entry |
 | 15 | 0x057A1F3C | (dup) | Duplicate entry |
 

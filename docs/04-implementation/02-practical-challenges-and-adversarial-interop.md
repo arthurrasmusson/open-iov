@@ -1,7 +1,7 @@
 # Practical Challenges and Adversarial Interoperability
 
 > How we intend to implement compute/CUDA support *fast and correctly*, and the
-> discipline that keeps the whole stack unmodified — ours included.
+> discipline that keeps the whole stack unmodified: ours included.
 
 ## 1. The central engineering bet
 
@@ -18,7 +18,7 @@ the project portable, maintainable and legally clean.
 Correctness is not "no crash". It is:
 
 * the guest observes the same **values** (capabilities, handles, table
-  contents) it would on real hardware — a control whose reply fields the
+  contents) it would on real hardware: a control whose reply fields the
   driver consumes is only "implemented" once its reply is coherent, not just
   `SUCCESS`-shaped (the reply-fidelity ladder: status-only → coherent zeroed
   params → coherent values for consumed fields → exact values; see
@@ -34,10 +34,10 @@ Correctness is not "no crash". It is:
 
 Two budgets matter, and they are different:
 
-* **Initialization latency** — how long from VM start to CUDA ready. Dominated
+* **Initialization latency**: how long from VM start to CUDA ready. Dominated
   by RPC round-trips and guest driver's own work. Target: within 2× of physical
   device initialization in the same guest.
-* **Steady-state throughput/latency** — kernel launch overhead, copy
+* **Steady-state throughput/latency**: kernel launch overhead, copy
   bandwidth, and completion latency. Target: published, stable, and within an
   agreed factor of native for each supported operation class.
 
@@ -47,7 +47,7 @@ without a methodology is not accepted in this project.
 ### 2.3 The fast paths
 
 * **Pure state operations** (semaphores, membar, fences, some memops) are
-  satisfied in the emulation directly — they are microseconds in hardware and
+  satisfied in the emulation directly: they are microseconds in hardware and
   would otherwise cost a round trip to the physical GPU and back.
 * **Management operations** (object creation, capability queries, mappings)
   are answered from cached/derived state where the hardware has no side effects
@@ -59,7 +59,7 @@ without a methodology is not accepted in this project.
   software as a fail-closed correctness bridge. GR (kernel) execution is the
   open frontier: a forwarded guest launch reaches the front-end but the inline
   launch-descriptor install has not been observed and no grid has dispatched
-  (context validity at dispatch is ruled out — see
+  (context validity at dispatch is ruled out: see
   [`03-execution-frontier.md`](03-execution-frontier.md)).
 
 ## 3. Forwarding: the options and the chosen mechanism
@@ -83,8 +83,8 @@ without a methodology is not accepted in this project.
        schedules.
 ```
 
-The full analysis — which interfaces exist, why the proxy is unavailable, and
-the ownership model — is in
+The full analysis, which interfaces exist, why the proxy is unavailable, and
+the ownership model: is in
 [`../03-architecture/08-physical-gpu-integration.md`](../03-architecture/08-physical-gpu-integration.md).
 The work path stays abstracted behind one interface so the backend can be
 swapped. Software execution of decoded state/memory operations remains a
@@ -96,9 +96,9 @@ correctness bridge for bring-up, not the data plane.
 |---|---|
 | **Page tables on both sides** | We populate server-owned ranges using the layout the client hands us and the entry encodings from AMAP/HAL references; a validator compares our tables against what the guest expects before enabling a channel. |
 | **Memory coherence** | Guest sysmem is coherent by construction (same physical pages); VRAM objects must be migrated to real VRAM or DMA-mapped. Phase 2 picks per-object policy with correctness first. |
-| **Scheduling between tenants** | One real GPU, N guest channels — schedule explicitly (time-slice/partition), measure fairness, audit isolation. Never let the guest's own scheduler influence another tenant. |
+| **Scheduling between tenants** | One real GPU, N guest channels: schedule explicitly (time-slice/partition), measure fairness, audit isolation. Never let the guest's own scheduler influence another tenant. |
 | **Fault handling** | Reproduce faults under forwarding, implement replay/cancel on the guest's terms, and make fault latency measurable. |
-| **State explosion** | Drivers create enormous state. We do not model all of it — we model what the guest *observes*, and forward what it *uses*. Anything unobserved stays unmodeled. |
+| **State explosion** | Drivers create enormous state. We do not model all of it: we model what the guest *observes*, and forward what it *uses*. Anything unobserved stays unmodeled. |
 | **Version drift** | Version-keyed handlers with a configuration-driven profile per (driver, firmware) family; new versions added by measurement, never by guessing. |
 | **Security of the debug tooling** | Debug parameters are development-grade; the productized build keeps only read-only diagnostics and gates destructive ones behind explicit opt-in. |
 
@@ -118,13 +118,13 @@ impossible in practice.
 In this repository, patch files exist only as build glue for the *optional*
 OpenRM submodule build (`legacy-patches/nvidia/`, applied by `install.sh`).
 The runtime and the guest stack are never patched, and the deployment path uses
-the distribution driver — so nothing patched is required to run the stack.
+the distribution driver: so nothing patched is required to run the stack.
 
 ### 5.2 How compliance is verified
 
 * **Contract tests** (goal): CI builds run against *stock* drivers obtained
   from distribution repositories (or vendor runfiles), and against
-  *unmodified* hypervisor packages. Today CI is push/PR-triggered only — builds,
+  *unmodified* hypervisor packages. Today CI is push/PR-triggered only: builds,
   kernel/unit/KUnit/mock tests, static analysis and docs checks; there is no
   scheduled guest suite or stock-driver contract test yet, so the guest ladder
   is still run by hand (see the operations docs).
@@ -135,7 +135,7 @@ the distribution driver — so nothing patched is required to run the stack.
   deployment path uses the unpatched distribution driver; anything that fails
   this is a bug.
 * **Behavioral equivalence**: where we answer from emulation, we validate the
-  values against traces from real hardware (or from our decompiled study notes) —
+  values against traces from real hardware (or from our decompiled study notes): 
   not against our own previous answers.
 
 ### 5.3 What we *can* change
@@ -160,12 +160,12 @@ the distribution driver — so nothing patched is required to run the stack.
 
 Because our artifacts are:
 
-* **Interface definitions** (protocol tables, structures) — survive versions.
-* **Measured contracts** (what the guest observes) — survive reimplementation.
-* **Configuration** (profiles per version/hardware) — survive hardware.
-* **Tests** (contract ladders) — catch drift immediately.
+* **Interface definitions** (protocol tables, structures): survive versions.
+* **Measured contracts** (what the guest observes): survive reimplementation.
+* **Configuration** (profiles per version/hardware): survive hardware.
+* **Tests** (contract ladders): catch drift immediately.
 
-A new driver version or GPU is therefore *data + verification*, not a rewrite —
+A new driver version or GPU is therefore *data + verification*, not a rewrite: 
 the difference between a hobby project and infrastructure.
 
 ## 7. The "thrilling" part (for developers)

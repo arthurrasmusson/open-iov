@@ -1,14 +1,14 @@
 # The AI Edge, Multi-Tenancy, and the Ecosystem Open-IOV Serves
 
-> This document explains *why now* — the industry context that makes a
+> This document explains *why now*: the industry context that makes a
 > permissively licensed GPU virtualization block necessary, the kinds of
 > multi-tenancy we do and do not serve, and the projects Open-IOV is designed
 > to plug into.
 
 ## 1. First, what we are not: vLLM on bare metal stays the datacenter answer
 
-Multi-tenant inference at datacenter scale — the kind measured in tokens per
-second per dollar across an NVIDIA SuperPOD — is best served by **vLLM-style
+Multi-tenant inference at datacenter scale: the kind measured in tokens per
+second per dollar across an NVIDIA SuperPOD: is best served by **vLLM-style
 continuous batching running on bare-metal GPU hosts**. That architecture gives
 one model server the whole GPU, batches requests dynamically across tenants at
 the *request* layer, and achieves utilization that no virtualization scheme can
@@ -40,7 +40,7 @@ AI engineering and interactive agent work increasingly happen on endpoints and
 edge servers. Those environments are not Kubernetes clusters; they are
 workstations, laptops, kiosks, and small virtualized servers. Users of these
 systems need the *guest* to have a real CUDA runtime, real 3D, and real
-video — without a vendor license, a vendor host stack, or a version-locked
+video, without a vendor license, a vendor host stack, or a version-locked
 driver.
 
 ### 2.2 A secure agent runtime at the edge
@@ -49,9 +49,9 @@ An autonomous agent (Claude Code, OpenCode, a harness of your choosing) is a
 **capability-constrained, untrusted-by-default workload**. It has network
 access, it runs arbitrary generated code, and it should never be able to reach
 the model weights, the training data, or another tenant's GPU state. Running
-the agent in its own VM with a *virtualized* GPU — rather than sharing a
+the agent in its own VM with a *virtualized* GPU, rather than sharing a
 physical GPU through a passthrough device or through a process-level
-abstraction — gives the isolation boundary the security model needs.
+abstraction: gives the isolation boundary the security model needs.
 
 Because this need is concrete and urgent, and because no permissively licensed
 implementation exists, **now is the right time to reboot Open-IOV** as a
@@ -66,59 +66,62 @@ cannot be updated by its users is a dead end. Open-IOV is designed as a
 [`../06-portability/hardware-software-matrix.md`](../06-portability/hardware-software-matrix.md)
 and [`../05-operations/02-debugging-and-maintenance-workflows.md`](../05-operations/02-debugging-and-maintenance-workflows.md)).
 
-## 3. HAAEEP: a High Assurance Agent Edge Environment Platform
+## 3. High Assurance Platform + AI
 
-We propose a concrete, buildable target that ties all of the above together —
-and we invite others to co-develop it.
+We propose a concrete, buildable target architecture that ties all of the above
+together, and we invite hypervisor, security, and AI-infrastructure engineers
+to co-develop it.
 
 ```
 ┌───────────────────────────────────────────────────────────────────────┐
-│  EDGE DEVICE (single GPU, local inference only, fully offline)        │
+│  EDGE / WORKSTATION NODE (single GPU, local inference, isolated VMs)  │
 │                                                                       │
 │  ┌──────────────────┐   capability-constrained, untrusted by default  │
-│  │ Agent VM(s)      │   (Claude Code / OpenCode / harness)            │
-│  │  no GPU          │   may hold credentials & code                 │
+│  │ Agent VM(s)      │   (coding / computer-use agent harness)         │
+│  │  isolated / vGPU │   holds untrusted code & browser state          │
 │  └────────┬─────────┘                                                │
-│           │ API calls to model server (no external endpoint)          │
-│  ┌────────┴─────────┐   model server VM: vLLM / SGLang / ...          │
-│  │ Inference VM     │   owns the GPU (via Open-IOV mdev or Xen fancy  │
-│  │  GPU: virtual    │   forwarding); isolated by the GPU hypervisor   │
+│           │ MAC-controlled API calls to model server                  │
+│  ┌────────┴─────────┐   model server VM: vLLM / SGLang / DeepSeek     │
+│  │ Inference VM     │   uses Open-IOV vgsp.ko (verified up to 96–103% │
+│  │  GPU: vGSP mdev  │   BM prefill / 113–144% BM decode on 2x GB10)   │
 │  └────────┬─────────┘                                                │
 │           │                                                           │
 │  ┌────────┴─────────┐   infrastructure VMs: networking, storage,      │
-│  │ Other VMs        │   user desktop, ... — GPU-accelerated where      │
-│  │  GPU: virtual    │   needed, without touching the inference weights │
+│  │ Other VMs        │   user desktop, ...: GPU-accelerated where      │
+│  │  GPU: vGSP mdev  │   needed, without touching the inference weights │
 │  └──────────────────┘                                                │
 │                                                                       │
-│  Hypervisor: KVM / Xen + Argo/OpenXT / Qubes OS Air — with            │
+│  Hypervisor: KVM / Xen + Argo/OpenXT / Qubes OS Air, with            │
 │  TrenchBoot measured boot and Flask-XSM/HMX mandatory access control  │
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
 Design points:
 
-1. **No external inference.** The model runs locally on the edge device inside
-   its own VM. No requests to an external OpenAI-style endpoint are required —
-   or permitted by the platform's network policy.
-2. **GPU virtualization provides the separation.** A VM that owns the physical
-   GPU (e.g. a Xen domain with `xen-pci` passthrough) can serve GPU acceleration
-   to other domains through Open-IOV; an agent VM can never touch the GPU's
-   state, and the inference VM's weights are isolated from the agent VM.
+1. **No mandatory external inference.** The model runs locally inside its own
+   hardware-isolated VM. No requests to an external endpoint are required: or
+   permitted when network policy forbids egress.
+2. **GPU virtualization provides the separation.** A host or GPU-owning domain
+   serves GPU acceleration to isolated domains through Open-IOV; an untrusted
+   agent VM can never inspect the inference VM's weights or KV cache.
 3. **Layered isolation.** Agent VMs (capability-constrained) ≠ inference VM
-   (holds weights) ≠ adjacent functional VMs (desktop, network, storage) ≠
-   hypervisor. Each boundary is enforced by a different mechanism (mandatory
-   access control, device virtualization, IOMMU).
-4. **KV cache interoperability.** The inference VM's vLLM/SGLang deployment
-   keeps using its own plugins (including KV-cache management), unchanged.
-5. **Attestable.** With TrenchBoot, the edge device can measure the
-   firmware → hypervisor → OS chain, so a remote party can verify the platform
-   before sending sensitive work to it.
+   (holds weights & KV cache) ≠ adjacent functional VMs (desktop, network,
+   storage) ≠ hypervisor. Each boundary is enforced by an independent mechanism
+   (mandatory access control, device virtualization, IOMMU/SMMU, per-context
+   GMMU directories).
+4. **KV-cache and serving interoperability.** Unmodified vLLM, SGLang,
+   TensorRT-LLM, and KV-cache connectors (such as LMCache or Inferra) keep
+   running unchanged inside the inference VM.
+5. **Attestable.** With TrenchBoot, the node can measure the firmware →
+   hypervisor → OS chain so a remote party can verify the platform before
+   sending sensitive data to it.
 
-We call this the **High Assurance Agent Edge Environment Platform (HAAEEP)**.
-It is a *use-case architecture*, not a product: Open-IOV provides the GPU
-component, and each platform project provides the rest. See
-[`../08-ecosystem/haaeep-and-collaboration.md`](../08-ecosystem/haaeep-and-collaboration.md)
-for the full design, including the roadmap and how to help.
+We refer to this architecture as **High Assurance Platform + AI**. It is a
+*use-case architecture*, not a monolithic product: Open-IOV provides the GPU
+virtualization IP block, and each platform project provides its own strength.
+See
+[`../08-ecosystem/high-assurance-platform-ai-and-collaboration.md`](../08-ecosystem/high-assurance-platform-ai-and-collaboration.md)
+for the full design, roadmap, and collaboration models.
 
 ## 4. The ecosystem Open-IOV plugs into
 
@@ -153,8 +156,8 @@ We explicitly invite *both* open source and commercial collaboration:
 * **Hardware vendors**: nothing is required from you. Our goal is that new
   hardware works through configuration and measurement, without firmware or
   driver changes. If you want to help, test hardware and share traces.
-* **Researchers and auditors**: the documentation in this tree — including the
-  protocol and firmware analysis — is written to be attackable. We want your
+* **Researchers and auditors**: the documentation in this tree, including the
+  protocol and firmware analysis: is written to be attackable. We want your
   findings.
 
 The license split (BSD-3-Clause for the reusable project, GPL-2.0 for kernel
@@ -170,4 +173,4 @@ above legally frictionless. See [`../09-reference/legal-and-licensing.md`](../09
 * An edge device can run an agent VM, an inference VM and a desktop VM on one
   GPU, with the model never leaving the device.
 * A new GPU generation is supported by a configuration update plus measured
-  verification — not a rewrite.
+  verification, not a rewrite.

@@ -1,94 +1,77 @@
 {{About message}}
 
 __NOTOC__
-<div style="border:1px solid #c8ccd1; background:#f8f9fa; padding:0.9em 1.2em; margin-bottom:1em;">
-'''Open-IOV''' is an open-source virtualization layer for NVIDIA GPUs: it runs '''stock, unmodified NVIDIA drivers inside virtual machines''' — Linux and Windows — with CUDA on hardware you own, '''without proprietary vGPU licenses''', without patching the guest driver, the host driver, the hypervisor or the firmware.
+<div style="border:1px solid #c8ccd1; background:#f8f9fa; padding:1.0em 1.3em; margin-bottom:1.1em;">
+'''Open-IOV (Open IO Virtualization - vGPU)''' is a GMMU hypervisor for demikernel / libos accelerators. It runs '''completely unmodified, stock NVIDIA drivers inside virtual machines''' with hardware-accelerated '''CUDA, PyTorch, vLLM, OpenGL 4.6, Vulkan 1.4, and DXVK''' on hardware you already own: '''no proprietary vGPU licenses, no guest driver patches, no host driver patches, no firmware patches, and no hypervisor forks.'''
 
 '''''Emulate the interface. Pass through the work. Never patch anyone.'''''
 
-The only new component is one host kernel module (<code>vgsp.ko</code>), which implements the interface the guest driver expects to talk to — the GPU System Processor and its resource-manager firmware — and arranges for the guest's work to run on real GPU hardware.
+'''Release status: <code>v1.0.0-prerelease</code> (2026-12-08, <code>master @ a224386c</code>).''' We are actively looking for developers, kernel engineers, and testers to run workloads, report bugs across cross-purpose virtualization stacks, audit the host/guest boundary, and help add support for new GPU generations and guest operating systems.
 
-'''[[Open-IOV:About|About Open-IOV]]''' · '''[[Community|Community]]''' · '''[[Documentation|Documentation]]'''
+'''[[Open-IOV:About|About Open-IOV]]''' · '''[[Documentation|Documentation Index]]''' · '''[[Install and First Run|Quick Start]]''' · '''[[Developer Onboarding and Contributing|Contribute]]''' · '''[[Community|Community]]''' · '''[https://vgpu.io/blog/open-iov-vgsp/ Launch Blog]''' · '''[https://github.com/arthurrasmusson/open-iov GitHub]'''
 </div>
 
-== Start here ==
-* '''[[Project Goals]]''' — what Open-IOV is for, and the status of each goal.
-* '''[[Project Plan]]''' — how the work is sequenced, gated, and what is next.
-* '''[[Project Status]]''' — the honest, dated state of the project.
-* '''[[Install and First Run]]''' — fresh host to a stock guest driver in about half an hour.
-* '''[[System Overview]]''' — how Open-IOV works, in one page.
-* '''[[Documentation]]''' — the full index of this wiki.
-* '''[[FAQ]]''' — the questions we get asked most.
+[[File:Open-IOV-System-Architecture.png|thumb|center|860px|Open-IOV dual-architecture system map: unmodified guest NVIDIA drivers on Turing TU104 (x86_64) and Blackwell DGX Spark GB10 (aarch64) executing verbatim on physical silicon via vgsp.ko.]]
 
-== Project status (2026-12-03) ==
+== Project status (2026-12-08, <code>master @ a224386c</code>) ==
 {| class="wikitable"
-! Area !! State
+! Area !! State !! Verified Evidence
 |-
-| Emulated vGPU device (PCI, BARs, MSI-X, VFIO mdev) || Working
+| '''Virtual PCIe device, BAR0/1/3, MSI-X, VFIO mdev''' || '''Live''' || Native <code>mdev.ko</code> on Linux 6.8 (<code>x86_64</code>); in-module <code>mdev_compat.c</code> on Linux 7.0 (<code>aarch64</code>, Secure Boot MOK-signed); host demand-paged BAR1 GMMU (<code>bar1_mmu.c</code>).
 |-
-| GSP boot emulation and GSP-RM message queues / RPC || Working
+| '''GSP boot &amp; GSP-RM control plane''' || '''Live''' || Dual-mode Turing FWSEC/Booter (<code>570.144</code>) + Blackwell SEC2 EMEM COT v2 (<code>580.178.04</code> / <code>580.196.07</code>), pinned <code>cmdq</code>, <code>CONTINUATION_RECORD</code> (fn 71), clean 11-229 ms host rebind without rebooting.
 |-
-| Stock guest driver probe, nvidia-smi (TU104) || Working
+| '''CUDA, PyTorch &amp; vLLM compute''' || '''Live''' || '''Turing TU104:''' 15/15 CUDA 12.8 PASS (<code>bad=0</code>), 300.6 GB/s physical GDDR6 D2D, 21.79 TFLOPS FP16, vLLM 104 / 439 tok/s (CUDA Graphs). '''Blackwell GB10:''' 64.65-67.28 TFLOPS FP8 (101.1% BM), 36.58 TFLOPS BF16 (99.6% BM).
 |-
-| CUDA userspace init and the driver-API smoke (ALL OK, 64-byte payload round-trips) || Working
+| '''OpenGL 4.6, Vulkan 1.4 &amp; DXVK-Native''' || '''Live''' || Pure <code>-vga none</code> (zero software fallback). '''Turing TU104 (1080p):''' DOOM OpenGL ~244 FPS, DOOM Vulkan ~89 FPS, Half-Life 2 DXVK 93-114 FPS, zero-copy 1080p60 BAR1 virtual display. '''Blackwell GB10:''' <code>glmark2</code> 1,556 (3,139 FPS peak), <code>vkmark</code> 1,204 (1,276 FPS peak), Geometry &amp; Mesh Shaders, simultaneous 3D + PyTorch (0 faults).
 |-
-| Guest CUDA kernel execution on real hardware || Working — vector-add, matrix-multiply and transformer kernels run green on fresh boots, and the acceptance battery gate is closed (2026-11-19): two consecutive clean-boot guest-accept --cuda runs and a green live t/03 (VADD bad=0, STATUS OK, EXPECT_CUDA_BATTERY=closed), re-proven in r63 and later rounds. The latest full acceptance run (2026-11-20 19:49Z) is red on the known UVM/GR-wait lottery (victory_mail rc=1, 205 s); the flag stays closed. The path fixed the CE/GR ring and pool pairing, the GR ctx-init semaphores, the init preamble (host-path SW methods and the SET_VALID_SPAN_OVERFLOW_AREA trio were resetting FECS), the program-page re-rooter, the pa=0 fill/relocate class and the launch lottery. The staged-transfer class and per-guest isolation remain in progress
+| '''Multi-node RoCE RDMA &amp; <code>vhost-blk-uring</code> storage''' || '''Live''' || '''2x DGX Spark <code>DeepSeek-V4.1-Flash-1017</code> (<code>TP=2</code>):''' dual-rail VFIO ConnectX-7 RoCE '''216.85 Gb/s''' (100.0% BM), <code>tools/vhost-blk-uring</code> '''179k-351k''' random 4 KiB IOPS (up to 91% raw NVMe), 8k/32k prefill '''96%-103%''' BM (596-737 / 674-706 tok/s), decode '''113%-144%''' BM, <code>smoke.py</code> 3/3 PASS, 0 faults / 0 XIDs.
 |-
-| Display and KMS (nvidia-modeset/NvKms, /dev/dri, X) || Working — the emulated display engine serves the modeset push buffers and notifier completion; NvKms registers, X settles and glxinfo reports OpenGL 4.6.0 with direct rendering. The vGPU display-control lane (0xA083 head queries, 0xA080 surface set/cleanup) is implemented and wire-correct, and a guest virtual-display program exists; since 2026-12-03 the host captures the NVA080 surface zero-copy from BAR1 at 60 fps — see [[Virtual Display]] |
+| '''Community GPU ports''' || '''Active''' || Ampere '''RTX 3090 (<code>GA102</code>)''' community Rust fork by Luke Hubbard: [https://github.com/luke/open-iov-3090-rs <code>luke/open-iov-3090-rs</code>].
 |-
-| 3D graphics: Xorg + OpenGL, Vulkan || '''Working in the measured configuration (2026-12-03): a real 1080p60 virtual display.''' The host demand-paged BAR1 GMMU (kernel/bar1_mmu.c, bar1_mmu=1) plus the verbatim GL/CE execution plane (gsp_phys_verbatim_gl=2, gsp_phys_verbatim_ce=1) run the stock guest's own GL draws and copies verbatim, and a read-only mmap() of gsp-phys-bar1 captures the NVA080 surface zero-copy at 60 fps (no glReadPixels). Measured: GZDoom MAP01 94.23 fps mean on a 1920×1080 XFCE desktop, capture 60.00 fps with 0/1800 black frames and 0 tears (vdisp13); a same-boot showcase runs stock driver info + DOOM 1 E1M1 (75.2 fps active) + live post-Doom CUDA 12.8 (victory_mail rc=0, STATUS OK) with 0/7380 black frames (showcase2). OpenGL 4.6 + CUDA 12.8 coexist in one boot (coexist5: pass assertions=6 failed=0). Two 1080p60 videos and driver tarballs are uploaded and full-decode verified. History: the GL pixel gate closed 2026-11-18 (a stock glReadPixels read a non-black engine-rendered frame); the 11-22 → 11-29 waves closed the partial-MME/DS-poison class and exonerated the synthetic store path, ending at the GLX X11 window map/present wall, which the 12-03 BAR1 GMMU + verbatim pivot closed. Remaining: multi-tenant presents (two VMs, two mdevs), the every-boot acceptance campaign, the Windows path — see [[Graphics Execution]], [[OpenGL]], [[Vulkan]], [[Virtual Display]] |
+| '''Security hardening &amp; multi-tenant enforcement''' || '''In progress''' || Multi-mdev coexistence works and KVM + IOMMU/SMMU isolate guest RAM. Adversarial RPC/pushbuffer/GMMU fuzzing, hard concurrent VRAM quotas, fair-share GPU scheduling, and formal security audit remain required before untrusted multi-tenant production use.
 |-
-| Windows guests, multi-tenancy, migration, performance || Not yet — multiple mediated devices (different emulated VRAM sizes) and multiple guests already coexist; per-guest execution isolation is in progress
+| '''Discrete-VRAM <code>dma-buf</code> / PCI P2PDMA''' || '''In progress''' || 0FB unified-memory RoCE runs at 100.0% bare metal without <code>dma-buf</code>. Guest <code>CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED</code> is currently 0; discrete-VRAM GPUDirect RDMA is on the roadmap.
+|-
+| '''Windows guests (WDDM / DirectX 11/12) &amp; Xen/Qubes''' || '''Target / Planned''' || Next OS and hypervisor transport milestones on the same unmodified-driver architecture.
 |}
 
-The full story, with evidence and the current wall: [[Project Status]] and [[The Execution Frontier]].
+Full dated status and open engineering frontiers: '''[[Project Status]]''' · '''[[Performance]]''' · '''[[The Execution Frontier]]'''.
 
-== Graphics ==
-* [[Graphics Execution]] — how guest 3D work reaches the physical engines
-* [[OpenGL]] — the stock guest GL stack on the emulated vGPU
-* [[Vulkan]] — the guest Vulkan pipeline on the emulated vGPU
-* [[DirectX]] — the Windows/DirectX target
-* [[Virtual Display]] — presenting guest-rendered frames without a physical head
+== Start here (progressive disclosure) ==
+* '''[[Virtualization Fundamentals]]''' and '''[[Virtual I/O Internals]]''': first-principles CPU/MMU/IOMMU virtualization theory and Linux VFIO / <code>mdev</code> / <code>IOMMUFD</code> / SR-IOV / SIOV internals.
+* '''[[System Overview]]''': how <code>vgsp.ko</code> separates control-plane emulation from verbatim physical execution.
+* '''[[Install and First Run]]''': build, sign (Linux 7.0 Secure Boot), create an mdev, boot a <code>-vga none</code> VM, and verify real silicon execution.
+* '''[[Project Goals]]''' · '''[[Project Plan]]''' · '''[[Project Status]]''' · '''[[FAQ]]'''.
 
-== Deep dives ==
-* [[System Overview]] — the architecture before any subsystem
-* [[Project Goals]] — mission, scope and goal-by-goal status
-* [[GSP and GSP-RM]] — the firmware interface we emulate
-* [[The vGSP Execution Plane (vEP)]] — how guest work becomes execution and completion
-* [[The Host Module (vgsp.ko)]] — the module internals
-* [[The Guest Stack and CUDASW]] — what runs unmodified in the guest
-* [[CUDA Userspace Driver]] — the <code>libcuda.so</code> analysis
-* [[Introduction to GMMU]] — GPU address translation from first principles
-* [[UVM in the Guest]] — unified memory as a correctness oracle
-* [[Physical GPU Backend and Guest Wiring]] — how work reaches real hardware
-* [[The Execution Frontier]] — the leading edge, evidence-led
-* [[Performance]] — the cost model, tracing and improvement programme
-* [[Interfaces and Stability]] — which surfaces are contracts, which may change
-* [[Guest Driver Lifecycle: A Field Guide]] — boot to CUDA with real IDs and log signatures
+== Architecture &amp; deep dives ==
+* '''[[GSP and GSP-RM]]''': Turing FWSEC/Booter and Blackwell SEC2 EMEM COT v2 dual-mode firmware protocol.
+* '''[[The vGSP Execution Plane (vEP)]]''': verbatim GR0/CE lanes, pinned USERD/GPFIFO/PT fast paths, and 64-deep pipelining.
+* '''[[The Host Module (vgsp.ko)]]''': virtual PCIe device, demand-paged BAR1 GMMU, Linux 7.0 <code>mdev_compat.c</code>, internal threads, and lock DAG.
+* '''[[Introduction to GMMU]]''' and '''[[GMMU Multi-Tenant Protection]]''': 4-level Turing VER2, 5-level Blackwell VER3 with 2 MiB <code>PD0.big</code> huge leaves, and multi-tenant isolation.
+* '''[[Physical GPU Backend and Guest Wiring]]''': physical GPU claim, Host PMA GDDR6, P0 boost, and clean 11-229 ms host rebind.
+* '''[[The Guest Stack and CUDASW]]''' · '''[[CUDA Userspace Driver]]''' · '''[[UVM in the Guest]]''' · '''[[Guest Driver Lifecycle: A Field Guide]]'''.
+* '''[[Interfaces and Stability]]''': standardized platform APIs vs. dated observed vendor-internal behaviors.
 
-== Firmware interoperability ==
-* [[GSP 570.144W Firmware Analysis]]
-* [[Address Reference]]
-* [[RPC Message Format]] · [[BAR Emulation Specification]] · [[WPR Management]] · [[Migration Protocol]] · [[GSP RPC Emulation]] (historical, superseded)
-* [[risc-v-gsp-rm-debugger]] — the firmware runtime workbench
+== Multi-node AI, RDMA &amp; high-IOPS virtual storage ==
+* '''[[P2PDMA and RoCE RDMA]]''': dual-rail VFIO ConnectX-7 RoCE (216.85 Gb/s), 2 MiB THP shared guest RAM, and discrete-VRAM PCI P2PDMA / <code>dma-buf</code> roadmap.
+* '''[[vhost-blk-uring Virtual Storage]]''': zero-coroutine, zero-dependency multi-queue Linux <code>io_uring</code> <code>vhost-user-blk</code> daemon (up to 351k random 4 KiB IOPS) and companion <code>vgsp.ko</code> scheduling fixes.
+* '''[[Performance]]''': full Turing TU104, Blackwell GB10, and same-day 2-node <code>DeepSeek-V4.1-Flash-1017</code> bare-metal A/B tables.
 
-== Project and ecosystem ==
-* [[Hardware and Software Matrix]] — supported combinations, honestly labelled
-* [[HAAEEP and Collaboration]] — the agent-edge use case and how to work with us
-* [[FAQ]] · [[Glossary]]
+== 3D graphics &amp; virtual display ==
+* '''[[Graphics Execution]]''': how unmodified OpenGL 4.6, Vulkan 1.4, and DXVK-Native run verbatim on physical silicon.
+* '''[[OpenGL]]''' · '''[[Vulkan]]''' · '''[[DirectX]]''' (Windows target) · '''[[Virtual Display]]''' (zero-copy BAR1 capture) · '''[[Looking Glass KVMFR]]'''.
 
-== Community ==
-* Source and issues: [https://git.vgpu.io/open-iov.git/ git.vgpu.io/open-iov]
-* Chat: [https://discord.gg/Rb9K9DYxKK Open-IOV Discord]
+== Firmware tooling, ecosystem &amp; contributing ==
+* '''[[risc-v-gsp-rm-debugger]]''': host-side RISC-V firmware runtime workbench (dev-only) · '''[[GSP 570.144W Firmware Analysis]]''' · '''[[Address Reference]]'''.
+* '''[[Projects]]''': ecosystem index including <code>luke/open-iov-3090-rs</code> (RTX 3090 Rust fork), '''[[Looking Glass KVMFR]]''', and '''[[LIME Is Mediated Emulation]]'''.
+* '''[[Hardware and Software Matrix]]''' · '''[[High Assurance Platform + AI and Collaboration]]''' · '''[[Developer Onboarding and Contributing]]''' · '''[[Glossary]]'''.
 
-== About Open-IOV ==
-Open-IOV runs unmodified NVIDIA driver stacks inside virtual machines with GPU compute on hardware you own — no proprietary vGPU license, and no patches to the guest driver, the host driver, the hypervisor or the firmware. The project adds one host kernel module (<code>vgsp.ko</code>) that implements the interface the guest driver expects to talk to — the GPU System Processor and its resource-manager firmware — and arranges for the guest's work to run on real GPU hardware.
+== Community &amp; repositories ==
+* '''GitHub (primary):''' [https://github.com/arthurrasmusson/open-iov github.com/arthurrasmusson/open-iov]
+* '''Self-hosted Git mirror:''' [https://git.vgpu.io/open-iov.git/ git.vgpu.io/open-iov]
+* '''Launch blog &amp; demos:''' [https://vgpu.io/blog/open-iov-vgsp/ vgpu.io/blog/open-iov-vgsp]
+* '''Discord:''' [https://discord.gg/Rb9K9DYxKK Open-IOV Discord]
 
-* '''Mission:''' make NVIDIA GPUs fully virtualizable, by anyone, for any hypervisor, without modifying NVIDIA software, firmware or hardware.
-* '''Principles:''' no patches anywhere; honest status carried with dated evidence; an independent, self-contained IP block; durability by owning the interface rather than a snapshot of it.
-* '''Licensing:''' all documentation on this site is [https://creativecommons.org/licenses/by/4.0/ CC-BY-4.0]; the project's code is BSD-3-Clause (GPL-2.0 for the kernel modules); NVIDIA software and firmware are used unmodified and are not redistributed.
-
-'''[[Open-IOV:About|Read more about Open-IOV →]]'''
-
-== About this wiki ==
-This wiki previously hosted documentation from the earlier project era (2021–2023). Those pages are retained for reference under [[Documentation|History]]; current documentation starts at [[Documentation]].
+== Licensing &amp; wiki notes ==
+All documentation on this site is licensed [https://creativecommons.org/licenses/by/4.0/ CC-BY-4.0]. Open-IOV source code is '''BSD-3-Clause''' for userspace libraries, tools (including <code>tools/vhost-blk-uring</code>), scripts, and configuration, and '''GPL-2.0''' for Linux kernel modules (<code>kernel/**</code>). Unmodified NVIDIA drivers and firmware are never redistributed. Historical 2021-2023 project archive pages are preserved under [[Documentation#History|Documentation (History)]].

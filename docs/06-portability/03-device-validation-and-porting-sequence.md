@@ -48,7 +48,7 @@ and VFIO/mdev, not the marketing tier:
 | Ada consumer (RTX 40) | AD102/AD103/AD104 | Lab loan or purchase; workstation rental | ROM/VBIOS variants across board partners; inventory is profile data |
 | Blackwell consumer (RTX 50) | GB202/GB203 | Vendor eval, partner loan, purchase | Newer driver/firmware family; validate the pairing before debugging |
 | GB10-class | DGX Spark, Surface-class RTX laptops | Vendor eval / short loan, retail where available | aarch64 hosts, laptop ROM/VBIOS quirks, possible RV64GC and FMC partition model (docs/07 P3) |
-| Datacenter compute | A100, H100/H200, L40S | Cloud bare-metal rental or partner lab; short loans | Rental instances frequently expose MIG/vGPU rather than raw PCIe passthrough — confirm before paying for a cycle |
+| Datacenter compute | A100, H100/H200, L40S | Cloud bare-metal rental or partner lab; short loans | Rental instances frequently expose MIG/vGPU rather than raw PCIe passthrough: confirm before paying for a cycle |
 | Datacenter/rack scale | GB200-class, NVL systems | Partner lab access only | Multi-tenant policy and MIG-aware handling; out of reach for casual rental |
 
 Procurement rules:
@@ -65,28 +65,28 @@ Procurement rules:
 Preflight is a checklist, not a ritual (see the RUNBOOK for the host-specific
 commands):
 
-1. **Host qualification** — x86_64 or aarch64 host, IOMMU enabled
+1. **Host qualification**: x86_64 or aarch64 host, IOMMU enabled
    (`intel_iommu=on`/`amd_iommu=on`, `iommu=pt` on aarch64), ACS/isolation
    confirmed, kernel with `vfio-pci`; record `uname -a`, kernel, and QEMU
    version.
-2. **Slot and power** — card seated and powered per vendor spec; auxiliary
+2. **Slot and power**: card seated and powered per vendor spec; auxiliary
    power connected; sufficient PSU headroom; thermals monitored for the cycle
    (a throttled device invalidates timing-flavoured observations; timing is not
    claimed anyway, docs/06 M7).
-3. **Isolation** — bind the target GPU to `vfio-pci`; keep the host distro
+3. **Isolation**: bind the target GPU to `vfio-pci`; keep the host distro
    driver reserved as the **oracle**, never as the emulated anchor (anchor
    discipline, docs/22 §1).
-4. **Baseline capture** — before any guest runs: host oracle captures
+4. **Baseline capture** - before any guest runs: host oracle captures
    (`rmtool engine list --format=json`, `rmtool mem stats --format=json`
    via `rmharness`, docs/17), `lspci -vvv` for the physical and virtual
    functions, ROM/VBIOS hash, firmware family and version string.
-5. **Guest image** — stock guest driver of the exact version under test, a
+5. **Guest image**: stock guest driver of the exact version under test, a
    CUDA smoke workload and the ioctl/control tracer
    (`tools/guest-diag/ioctl_trace.c`).
-6. **Supervision plan** — named operator, one-cycle approval, expected
+6. **Supervision plan**: named operator, one-cycle approval, expected
    duration, watchdog, and the rollback path (old anchor directories and
    config untouched; never reuse old-version addresses).
-7. **Simulator rehearsal first** — run the sub-sections below in `--dry-run`,
+7. **Simulator rehearsal first**: run the sub-sections below in `--dry-run`,
    then in simulator-only mode, before the physical cycle. A plan that cannot
    complete in simulation is not ready for silicon.
 
@@ -102,23 +102,23 @@ device under test.
 
 Per driver/firmware version `N`:
 
-1. **Acquire and version** — obtain the runfile and matching GSP `.fwimage`
+1. **Acquire and version**: obtain the runfile and matching GSP `.fwimage`
    through the project's acquisition rules; lay out
    `firmware/<SERIES>-GSP/<N>/` and `config/versions/<N>.yaml` (documentation
    until the load path reads it). Never overwrite a working version; hash
    every input immediately.
-2. **Static triage** — extract the image, build/locate the symbol DB, and run
+2. **Static triage**: extract the image, build/locate the symbol DB, and run
    the release pipeline in dry-run first:
    `harness/version_diff.py` and `harness/ci_release.py` (docs/21). The sweep
    orchestrator wraps this per version:
    `python3 harness/port_driver_versions.py --versions <N> --target <N>=<fwimage> --dry-run`
    (docs/28 §2; unadmitted pilot, evaluation in future-eng-ops F2).
-3. **Simulator evidence** — execute the sweep against the previous branch and
+3. **Simulator evidence**: execute the sweep against the previous branch and
    the anchor:
    `python3 harness/port_driver_versions.py --run --baseline <N-1> ...`;
    the per-version bundle carries `version-diff/`, `portability-matrix/` and
    `mutation-smoke/` results plus the M1–M6 skeleton.
-4. **Device profile** — for a new device run
+4. **Device profile**: for a new device run
    `python3 harness/port_new_device.py --run --device <name> --firmware <N-image> --reference <anchor-image> --out dumps/port-<name>`
    (docs/28 §3; unadmitted pilot, evaluation in future-eng-ops F3); fill the
    profile from §4 evidence and reconcile the engine inventory against the
@@ -131,9 +131,9 @@ Per driver/firmware version `N`:
    * compare the physical captures with the simulator sessions
      (`./risc-v-gsp-rm-debugger.sh compare`, M1–M6) and resolve every delta as profile, logic or
      fidelity gap (docs/07 P4).
-6. **No new guest regression** — run the existing guest/CUDA ladder rungs and
+6. **No new guest regression**: run the existing guest/CUDA ladder rungs and
    confirm no rung regressed before the next version.
-7. **Rollback point** — keep the previous version's directories, config and
+7. **Rollback point**: keep the previous version's directories, config and
    guest driver untouched until the next version's bundle is complete.
 
 Only after the current branch's bundle is complete does it become the

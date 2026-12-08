@@ -1,0 +1,42 @@
+@startuml Open-IOV-Multi-Tenant-Isolation
+!include theme.iuml
+top to bottom direction
+
+title Open-IOV Multi-Tenant Isolation Model: Defense-in-Depth Across IOMMU, mdev & GMMU
+
+rectangle "Tenant VMs (Untrusted / Compartmentalized Workloads: High Assurance Platform + AI, vLLM Tenants)" as G_TENANT #EFF6FF {
+  rectangle "Tenant VM A (e.g. Coding Agent)\nOwn Kernel + Stock nvidia.ko\nGuest RAM Domain A · mdev A" as VMA #DBEAFE
+  rectangle "Tenant VM B (e.g. Model Server / Desktop)\nOwn Kernel + Stock nvidia.ko\nGuest RAM Domain B · mdev B" as VMB #DBEAFE
+  VMA -[hidden]right-> VMB
+}
+
+rectangle "Layer 1: Platform & Hypervisor Hardware Isolation [Enforced by Silicon]" as G_L1 #EEF2FF {
+  rectangle "KVM CPU Isolation (VT-x / AMD-V / ARM EL2)\nEPT / NPT / Stage-2 Guest RAM Separation" as KVMISO #E0E7FF
+  rectangle "Platform IOMMU / ARM SMMUv3 + VFIO Containers\nPer-VM DMA Translation Domain: DMA Cannot Escape Owning VM RAM" as IOMMUISO #E0E7FF
+}
+
+rectangle "Layer 2: vgsp.ko Mediation & Validation Boundary [Hardening in Progress]" as G_L2 #F0FDFA {
+  rectangle "Per-mdev Virtual Device & RM State\nDisjoint PCI/BAR0/MSI-X · Separate cmdq/statq\nNo Cross-mdev Handle / VA Table Sharing" as MDEVISO #CCFBF1
+  rectangle "Verbatim VAS Mirror & Method Sanitizer\n• Strict GPA Bounds Checking via VFIO Pin Tables\n• O(1) Page-Ownership Hash & Unmap Segregation\n• Disjoint Host Physical VAS (PDB) Per Guest VAS\n• Carveout Isolation & Method/Kind Sanitization" as VASISO #99F6E4
+}
+
+rectangle "Layer 3: Physical GPU Hardware Isolation Boundaries" as G_L3 #FFFBEB {
+  rectangle "Physical GMMU Page Directories\nHost PDB A != Host PDB B\nDisjoint Physical GDDR6 / 0FB Allocations\n(Optional: Per-Tenant KV-Cache / PagedAttention Partitions)" as GMMUISO #FDE68A
+  rectangle "Physical Execution Engines & Scheduling\nSeparate Host TSGs & ContextShares per Tenant\nHardware Fault Containment & Channel Reset" as ENGISO #FEF3C7
+}
+
+VMA -down-> KVMISO
+VMB -down-> KVMISO
+KVMISO -down-> IOMMUISO
+IOMMUISO -down-> MDEVISO
+MDEVISO -down-> VASISO
+VASISO -down-> GMMUISO
+GMMUISO -down-> ENGISO
+
+legend bottom
+  **Security Honesty (2026-12-08):** Layer 1 (KVM + IOMMU) is hardware-enforced today. Multi-mdev coexistence works, while Layer 2
+  adversarial RPC/pushbuffer fuzzing, strict multi-tenant VRAM quotas, fair-share GPU scheduling, and formal security audit remain
+  active hardening milestones before untrusted multi-tenant production deployment.
+endlegend
+
+@enduml

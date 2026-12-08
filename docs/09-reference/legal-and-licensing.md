@@ -12,7 +12,7 @@
 | Component | License | Rationale |
 |---|---|---|
 | `kernel/**` (e.g. `vgsp.ko`) | **GPL-2.0** (`MODULE_LICENSE("GPL v2")`) | The Linux kernel exports the interfaces we need (VFIO, mdev, IOMMU, DMA) under `EXPORT_SYMBOL_GPL`. GPL-2.0 is the legally correct choice. |
-| `userspace/**`, `tools/**`, `scripts/**`, `config/**`, `docs/**` | **BSD-3-Clause** | Maximizes reuse and adoption — the project's mission. |
+| `userspace/**`, `tools/**`, `scripts/**`, `config/**`, `docs/**` | **BSD-3-Clause** | Maximizes reuse and adoption: the project's mission. |
 | Third-party submodules and imported trees | their own licenses | Not relicensed; used under their terms. |
 
 Per-file `SPDX-License-Identifier` headers always govern.
@@ -24,23 +24,23 @@ welcome and requires no license fee.
 ## 2. How we learn the interfaces
 
 Open-IOV is built by **reverse engineering and decompilation**: we study the
-behaviour of vendor drivers and firmware — in VMs, on hardware, and by
-disassembling published firmware images and analysed binaries — and we
+behaviour of vendor drivers and firmware, in VMs, on hardware, and by
+disassembling published firmware images and analysed binaries, and we
 reimplement the interfaces we discover. What this project publishes is our
 own work: behaviour descriptions, numeric identifiers, layouts, emulation
 code, and the evidence behind each observation.
 
 In this repository you will find:
 
-* **GSP firmware images** (`firmware/**/*.fwimage.bin`) — fetched from public
+* **GSP firmware images** (`firmware/**/*.fwimage.bin`): fetched from public
   distribution channels (e.g. `linux-firmware`); used to understand and
   emulate the firmware interface. They are **not distributed in this
   repository**: like all firmware blobs they are gitignored and kept only as
   local study material.
-* **Decompiled/disassembled artifacts** (`firmware/**/decompiled/`) — our own
+* **Decompiled/disassembled artifacts** (`firmware/**/decompiled/`): our own
   analysis output, kept locally for study and cited in the wiki. They are
   gitignored and never committed.
-* **Reformatted interface tables** — IDs, structures and message layouts that
+* **Reformatted interface tables**: IDs, structures and message layouts that
   we derived, published in `wiki/` and in this documentation tree.
 
 **Our rule:** publish *our work product* (facts, layouts, behaviours, code and

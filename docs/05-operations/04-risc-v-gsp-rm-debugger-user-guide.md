@@ -59,7 +59,7 @@ What "good" looks like:
 3. `analyze` renders hook/watch/breakpoint events and a coherent summary;
 4. `probe` reports a bounded first divergence (for the TU104 570.144 image, a
    load-access fault at firmware vaddr `0x4009014` reading
-   `0x2000000000000A00`) — that is expected data, not a boot;
+   `0x2000000000000A00`): that is expected data, not a boot;
 5. `inject` returns matching values on the direct and firmware-dispatched
    paths.
 
@@ -431,22 +431,22 @@ Tool documentation (`debug/risc-v-gsp-rm-vm/docs/`): [00 overview](../../debug/r
 
 Project documentation:
 
-* [Open-IOV Defensive Operations Runbook](../RUNBOOK.md) — incident scenarios
+* [Open-IOV Defensive Operations Runbook](../RUNBOOK.md): incident scenarios
   S1–S10, evidence bundles, escalation tree;
-* [GSP in a RISC-V VM](03-risc-v-gsp-rm-vm.md) — project-level purpose, status
+* [GSP in a RISC-V VM](03-risc-v-gsp-rm-vm.md): project-level purpose, status
   and limits;
 * [Debugging and maintenance workflows](02-debugging-and-maintenance-workflows.md)
-  — captures, failure taxonomy and the upgrade runbook;
+: captures, failure taxonomy and the upgrade runbook;
 * [Hardware and software matrix](../06-portability/hardware-software-matrix.md)
-  — support ladder and the portability pipeline;
+: support ladder and the portability pipeline;
 * [Adversarial interoperability](../04-implementation/02-practical-challenges-and-adversarial-interop.md)
-  — the no-patch rule;
-* [Engineering operations](../eng-ops.md) — tool admission, workflows and
+: the no-patch rule;
+* [Engineering operations](../eng-ops.md): tool admission, workflows and
   retirement (the cross-cutting engineering-operations document);
 * CUDA playbook:
   [`userspace/cuda/docs/07-version-upgrade-playbook.md`](../../userspace/cuda/docs/07-version-upgrade-playbook.md)
   and [`userspace/cuda/READ-ME-FIRST.md`](../../userspace/cuda/READ-ME-FIRST.md);
-* [Documentation front door](../README.md) — the full reading order.
+* [Documentation front door](../README.md): the full reading order.
 
 <!-- change (2026-10-02): correct the TCG plugin filename to the actual
 qemu/greeneye_trace.c, list the docs 28/29 scaffolds in the tool inventory and

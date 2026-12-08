@@ -1,0 +1,36 @@
+@startuml Open-IOV-Three-MMU-Address-Translation
+!include theme.iuml
+top to bottom direction
+
+title The Three MMUs in Open-IOV: CPU MMU, GPU GMMU (VER2 & VER3), and Platform IOMMU/SMMU
+
+rectangle "Stage 1: Guest Process & Kernel (CPU MMU + Guest GPU Driver)" as G_S1 #EFF6FF {
+  rectangle "Guest CPU MMU (CR3 / TTBR0)\nProcess VA -> Guest Physical Address (GPA)" as CPUMMU #DBEAFE
+  rectangle "Guest GPU Driver (nvidia.ko / nvidia-uvm)\nAllocates GPU VA Spaces (VAS) & Builds Guest GMMU Page Tables\nTuring VER2: 49-bit VA (PD3->PD2->PD1->Dual PD0->4K/64K/2M)\nBlackwell VER3: 57-bit VA (PD4->PD3->PD2->PD1->PD0->4K/64K/2M)" as GGMMU #BFDBFE
+  CPUMMU -right-> GGMMU : Guest CPU maps\nBAR1 & Sysmem
+}
+
+rectangle "Stage 2: Host Translation & Isolation Boundary (vgsp.ko + Platform IOMMU)" as G_S2 #F0FDFA {
+  rectangle "BAR1 Demand-Paged GMMU (bar1_mmu.c, Turing)\nTraps VM_PFNMAP BAR1 CPU Faults\nWalks Guest BAR1 PDB3 -> VIDMEM Shadow / Pinned Sysmem / Sparse Zero\nZaps VMAs on MMU_INVALIDATE (bar1_epoch Coherence)" as BAR1M #CCFBF1
+  rectangle "Host Verbatim VAS Mirror (gsp_phys_verbatim.c)\nMirrors Guest GPU VAs into Host Hardware VAS\n• Turing VIDMEM -> Physical Host PMA GDDR6 (64 KiB residency)\n• Turing/GB10 SYSMEM -> Pinned Guest Pages -> IOMMU/SMMU DMA Addr\n• GB10B 2 MiB PD0.big Huge-Leaf PTE + Contiguous SMMUv3 sg_table\n• Sparse PTEs: Turing (VALID=0,VOL=1) / Blackwell (PCF=1 = 0x8)" as MIRROR #99F6E4
+  rectangle "Platform IOMMU / ARM SMMUv3\nIntel VT-d / AMD-Vi / ARM SMMUv3 + Guest virtio-iommu-pci\nEnforces VM DMA Isolation: Device IOVA -> Host Physical Address (HPA)" as IOMMU #E0E7FF
+  BAR1M -[dashed]right-> MIRROR : Demote GDDR6 <-> Sysmem\non Host/BAR1 Access
+  MIRROR -down-> IOMMU : dma_map_page /\ndma_map_sgtable (2 MiB)
+}
+
+rectangle "Stage 3: Physical Backing Memory" as G_S3 #FFFBEB {
+  rectangle "Physical GPU GDDR6 VRAM\n(Turing TU104 Host PMA Arena)\n~300.6 GB/s L2-Cacheable" as GDDR6 #FDE68A
+  rectangle "Unified Coherent LPDDR5X / Host DRAM\n(GB10 0FB 128 GiB / TU104 Sysmem)\n2 MiB THP Shared tmpfs (align=2M)" as DRAM #FEF3C7
+}
+
+GGMMU -down-> BAR1M : Guest CPU Access\nto BAR1 Aperture
+GGMMU -down-> MIRROR : GPU Engine VA\n(Pushbuffers, Shaders,\nTensors, Surfaces)
+MIRROR -down-> GDDR6 : Turing L2-Cacheable\nVIDMEM Leaf PTEs
+IOMMU -down-> DRAM : Hardware-Enforced\nHPA DMA Access
+
+legend bottom
+  **Key Architectural Invariant:** Guest GPU virtual addresses remain identical inside mirrored host VASes (no shader/pointer patching).
+  Per-context GMMU Page Directories isolate GPU contexts; the platform IOMMU/SMMU enforces host physical memory isolation across VMs.
+endlegend
+
+@enduml

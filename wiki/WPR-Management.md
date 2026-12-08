@@ -1,6 +1,6 @@
 # WPR (Write/Read Protect Region) Management
 
-> **Historical document — superseded.** WPR is the **write-protected region of
+> **Historical document: superseded.** WPR is the **write-protected region of
 > VRAM reserved for firmware**, not a generic read/write-protect mechanism; the
 > read-protect framing below is historical reverse-engineering material.
 > Canonical documentation:
@@ -15,7 +15,7 @@ WPR (Write Protect Region / Read Protect Region) provides memory isolation for v
 |---------|---------|------|------|
 | WPR Handler 1 | 0x04F00B0C | 62 KB | Primary WPR management |
 | WPR Handler 2 | 0x04F00C78 | 62 KB | Secondary/timeout handling |
-| String Table | 60 locations | — | Completion/timeout strings |
+| String Table | 60 locations | - | Completion/timeout strings |
 
 ## String References (60 Total)
 

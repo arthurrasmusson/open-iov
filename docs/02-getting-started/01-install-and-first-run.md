@@ -1,97 +1,120 @@
 # Install and First Run
 
-> Goal: from a fresh Ubuntu 22.04/24.04 host with a supported NVIDIA GPU to a
-> guest VM running stock `nvidia.ko` and `nvidia-smi`, in about half an hour.
+> **Goal:** Build `vgsp.ko`, verify host unit/regression tests, create a virtual
+> GPU (`mdev`), and run **stock, unmodified NVIDIA drivers** inside a KVM/QEMU
+> guest on either **x86_64 Turing (`570.144`)** or **aarch64 Blackwell DGX
+> Spark GB10 (`580.196.07`)**, with zero VirtIO/software GPU fallback
+> (`-vga none`).
+>
+> **Safety prerequisite:** Before claiming a physical host GPU for live
+> execution, read the supervised operational safety checklist and clean-release
+> rules in [`../eng-ops.md`](../eng-ops.md) (Part II) and
+> [`../RUNBOOK.md`](../RUNBOOK.md). Never enable `gsp_phys_repower`.
+
+Status: **2026-12-08 (`master @ a224386c`)**.
+
+---
 
 ## 1. Prerequisites
 
-**Host**
+### Host (Validated Reference & Supported Platforms)
 
-* Ubuntu 22.04 or 24.04, x86_64 (aarch64 is a roadmap target;
-  see [`../06-portability/hardware-software-matrix.md`](../06-portability/hardware-software-matrix.md)).
-* An NVIDIA GPU supported by the current emulation profile (Turing TU104 is the
-  reference; see the matrix document for the current support list).
-* A recent NVIDIA **host** driver installed and working (`nvidia-smi` works on
-  the host). This is *not* modified by Open-IOV.
-* IOMMU enabled (`intel_iommu=on` / `amd_iommu=on`), hugepages configured,
-  kernel headers for your running kernel.
-* `qemu-system-x86_64`, `libvirt` optional. KVM enabled.
-* Root (or sudo) for module load and mdev creation.
+| Requirement | Reference: x86_64 Turing (`TU104`) | Supported: aarch64 Blackwell (`DGX Spark GB10`) |
+|---|---|---|
+| **OS & Kernel** | Ubuntu 22.04 / 24.04, Linux `6.8` (native `mdev.ko`) | Ubuntu 24.04 `aarch64`, Linux `7.0.0-1019-nvidia` (in-module `kernel/mdev_compat.c` compiled automatically when `!CONFIG_VFIO_MDEV`) |
+| **GPU Silicon** | Turing RTX 2080 / 2080 SUPER / 2080 Ti (`10de:1ed3` / TU104) | NVIDIA GB10 / GB20B (`10de:2e12`, SM 12.1, 0FB coherent unified memory) |
+| **Host Firmware** | Stock `nvidia/570.144` GSP image (`gsp_tu10x.bin`) | Stock `nvidia/580.178.04/gsp_ga10x.bin` (carries `.fwsignature_gb20y`) + extracted `gb20b_boot_bundle.bin` |
+| **IOMMU** | `intel_iommu=on` or `amd_iommu=on` ([Linux VFIO docs](https://docs.kernel.org/driver-api/vfio.html)) | ARM SMMUv3 + `CONFIG_VFIO`, `CONFIG_IOMMUFD` |
+| **Secure Boot** | Optional | Enroll Open-IOV MOK key (`mokutil --import`) so signed `vgsp.ko` loads under Secure Boot ([Linux module signing](https://docs.kernel.org/admin-guide/module-signing.html)) |
+| **Display / GPU Isolation** | Keep host desktop on iGPU (e.g., Intel UHD `i915`) so physical NVIDIA GPU sits at `0 MiB` before claim | Stop `nvidia-persistenced` / `gnome-remote-desktop` so host `nvidia` unbinds cleanly |
+| **Hypervisor** | `qemu-system-x86_64` + KVM (libvirt optional) | `qemu-system-aarch64` + KVM (`virtio-iommu-pci`) |
 
-**Guest**
+See [`../06-portability/hardware-software-matrix.md`](../06-portability/hardware-software-matrix.md)
+for the complete support ladder (including the community Rust RTX 3090 fork at
+`luke/open-iov-3090-rs`).
 
-* Ubuntu 24.04 server ISO (the reference guest), or any Linux with the matching
-  stock NVIDIA driver available. Windows guests are a roadmap target.
-* The guest needs no Open-IOV component at all — that is the point.
+### Guest
 
-## 2. Get the code and build
+* Ubuntu 24.04 (`x86_64` or `aarch64`) running the **stock, unmodified NVIDIA
+  Linux driver** (`570.144` on Turing; `580.196.07` on GB10).
+* **Zero Open-IOV code in the guest**: no patched drivers, no custom guest
+  agent, and `-vga none` in QEMU so no VirtIO/QXL/software GPU exists in the VM.
+
+---
+
+## 2. Clone, Build & Verify (Rootless Fast Gate)
 
 ```bash
-git clone https://git.vgpu.io/open-iov.git
+# Clone from GitHub or the self-hosted mirror:
+git clone https://github.com/arthurrasmusson/open-iov.git
+# Mirror: git clone https://git.vgpu.io/open-iov.git
 cd open-iov
-./install.sh deps        # build/runtime dependencies
-./install.sh nvidia      # optional: NVIDIA open kernel modules (submodule) + patches
-./install.sh firmware    # GSP firmware image (verified)
-./install.sh build       # kernel module + userspace
-```
 
-`install.sh` performs the same steps as the manual flow below and is safe to
-re-run. To see what any step does, read `install.sh` — it is intentionally
-short and comments the order.
-
-### Manual build (equivalent, and what developers use day to day)
-
-```bash
-# 1. Kernel module first: it generates Module.symvers used by the next step.
+# 1. Build vgsp.ko (auto-detects Linux 6.8 native mdev vs Linux 7.0 mdev_compat)
 make kernel
 
-# 2. Optional: NVIDIA OpenRM modules (needed only for native vGPU-management
-#    workflows; see section 3). They must see our symbols:
-#    KBUILD_EXTRA_SYMBOLS=<repo>/kernel/Module.symvers
-./scripts/build_nvidia_openrm.sh
-
-# 3. Userspace library + examples
+# 2. Build userspace library and host tests
 make userspace
+
+# 3. Run rootless static & regression suite (32/32 assertions must pass)
+make test-fast
+
+# 4. Optional (for high-IOPS virtual NVMe / Engram LLM workloads):
+make -C tools/vhost-blk-uring
 ```
 
-**Build-order matters.** The NVIDIA modules resolve symbols that
-`vgsp.ko` exports; building them in the wrong order produces
-`Unknown symbol` failures at load time. See
-[`../03-architecture/06-host-module-and-hybrid-model.md`](../03-architecture/06-host-module-and-hybrid-model.md).
+On Secure Boot hosts (such as DGX Spark Linux `7.0`), sign `kernel/vgsp.ko`
+with your enrolled MOK key using `/usr/src/linux-headers-$(uname -r)/scripts/sign-file`.
 
-## 3. Load the stack and create a virtual GPU
+---
+
+## 3. Load `vgsp.ko` & Create a Virtual GPU (`mdev`)
+
+### Path A: Standalone Emulated Control Plane (Quick Bring-Up)
 
 ```bash
-./scripts/stack_manager.sh status        # check what is currently loaded
-./scripts/stack_manager.sh load-stack    # vfio/mdev prereqs -> open-iov -> nvidia (optional)
-./scripts/stack_manager.sh mdev-create   # create a vGPU mediated device
+./scripts/stack_manager.sh status        # inspect loaded modules and mdevs
+./scripts/stack_manager.sh load-stack    # vfio/mdev prereqs -> vgsp.ko
+./scripts/stack_manager.sh mdev-create   # create a mediated vGPU device
 ./scripts/stack_manager.sh mdev-list     # inspect /sys/bus/mdev/devices/
 ```
 
-**The `nvidia` (OpenRM) stage is optional.** It is needed only when the host
-must run NVIDIA's OpenRM modules built against the symbols `vgsp.ko`
-exports — that is, the native vGPU-management/RM-callback workflows. The
-QEMU/emulated path uses the distribution driver that already manages the
-physical GPU; `load-stack` skips the OpenRM submodule when a distribution
-driver is present, and the build steps for it (`./install.sh nvidia`,
-`./scripts/build_nvidia_openrm.sh`) can be skipped. When the OpenRM path *is*
-used, the build and load order in
-[`../03-architecture/06-host-module-and-hybrid-model.md`](../03-architecture/06-host-module-and-hybrid-model.md)
-§7 applies.
+### Path B: Supervised Physical Backend (Full Hardware Compute & 3D Execution)
 
-The mdev device is the virtual GPU. Everything after this point treats it like
-any other VFIO device.
+To execute guest CUDA, PyTorch, vLLM, OpenGL 4.6, and Vulkan 1.4 workloads on
+real physical silicon, `vgsp.ko` claims exclusive ownership of the physical GPU
+(while the distribution `nvidia` driver remains installed and unmodified,
+temporarily unbound) and boots the physical GSP-RM session:
 
-## 4. Launch a reference guest
+* **Turing TU104 (`x86_64`):** Load with physical backend enabled
+  (`gsp_phys_gpu=1 gsp_phys_hazard_ack=1 gsp_phys_boot=1 gsp_phys_gddr6_vram=1
+  gsp_phys_perf_boost=1 gsp_phys_verbatim_gl=2 gsp_phys_verbatim_ce=1
+  gsp_phys_verbatim_cuda=1 bar1_mmu=1`), then create a Turing profile mdev
+  (`nvidia-vgpu-turing-2g` or `nvidia-vgpu-turing-4g`).
+* **Blackwell GB10 (`aarch64`, DGX Spark):** Ensure `power/control=on` on
+  `000f:00:00.0` & `000f:01:00.0`, extract `gb20b_boot_bundle.bin` via
+  `scripts/extract_gb20b_bundle.py`, load signed `vgsp.ko` with
+  `gsp_phys_gpu=1 gsp_phys_hazard_ack=1 gsp_phys_boot=1
+  gsp_phys_fw=nvidia/580.178.04/gsp_ga10x.bin gsp_phys_verbatim_gl=1
+  gsp_phys_verbatim_cuda=1 gsp_phys_verbatim_ce=1`, and create an mdev from
+  `nvidia-vgpu-gb10-{4g,8g,16g,128g}`.
 
-```bash
-./scripts/stack_manager.sh qemu          # reference raw-QEMU guest with the mdev
-```
+> **Module parameter stability notice:** The `gsp_phys_*` bring-up parameters
+> are documented development controls while canonical defaults stabilize; see
+> [`../../wiki/Interfaces-and-Stability.md`](../../wiki/Interfaces-and-Stability.md)
+> and [`../eng-ops.md`](../eng-ops.md) (Part II) for exact supervised cycle
+> recipes and clean-release checks.
 
-Or integrate with your own stack (libvirt, Xen, ...): attach the mdev
-device to the guest exactly as you would any VFIO device:
+---
+
+## 4. Launch a KVM/QEMU Guest
+
+Attach the created mdev UUID as a standard VFIO PCIe device behind a PCIe root
+port, with `-vga none` (strict anti-fallback policy) and 2 MiB-aligned shared
+guest RAM:
 
 ```xml
+<!-- libvirt XML snippet -->
 <hostdev mode='subsystem' type='mdev' model='vfio-pci'>
   <source>
     <address uuid='<mdev-uuid>'/>
@@ -99,102 +122,97 @@ device to the guest exactly as you would any VFIO device:
 </hostdev>
 ```
 
-**Important:** for correct PCIe link capabilities in the guest, attach the
-device behind a root port rather than on the root bus (QEMU rewrites the
-device's PCIe capability when it detects a root-complex-integrated endpoint).
-This is documented with the actual register values in
-[`../05-operations/02-debugging-and-maintenance-workflows.md`](../05-operations/02-debugging-and-maintenance-workflows.md).
+* **Root-port requirement (x86_64):** Always place the `vfio-pci` mdev behind a
+  `pcie-root-port`, not directly on `pcie.0`; QEMU rewrites PCIe link
+  capabilities on root-complex-integrated endpoints.
+* **aarch64 DGX Spark note:** Attach `virtio-iommu-pci` and back guest RAM with
+  2 MiB THP-enabled `tmpfs` (`memory-backend-file,...,share=on,prealloc=on,align=2M`)
+  to unlock Blackwell 2 MiB `PD0.big` huge-leaf PTEs, dual-rail ConnectX-7 RoCE
+  ([`../03-architecture/15-p2pdma-and-roce-rdma.md`](../03-architecture/15-p2pdma-and-roce-rdma.md)),
+  and optional `tools/vhost-blk-uring` storage
+  ([`../03-architecture/16-vhost-blk-uring-storage.md`](../03-architecture/16-vhost-blk-uring-storage.md)).
 
-## 5. Install the stock driver in the guest
+---
 
-Inside the guest (the reference guest has SSH and a guest agent configured):
+## 5. Install the Stock NVIDIA Driver in the Guest
+
+Inside the guest VM, install NVIDIA's completely unmodified stock driver:
 
 ```bash
-sudo apt update
-sudo apt install -y linux-headers-generic build-essential
-# Install the stock NVIDIA driver matching the emulation profile.
-# The validated combination is the stock 570.144 Linux runfile (same driver
-# version as the emulation target). The distro 570.x package can install a
-# different 570 build; if you use it, keep the version notes from the
-# hardware/software matrix at hand.
+# x86_64 Turing guest (reference anchor: 570.144)
+sudo apt update && sudo apt install -y linux-headers-generic build-essential
 sudo sh ./NVIDIA-Linux-x86_64-570.144.run
+sudo reboot
+
+# aarch64 DGX Spark GB10 guest (supported anchor: 580.196.07 open kernel modules)
+sudo apt update && sudo apt install -y nvidia-driver-580-open
 sudo reboot
 ```
 
-Then verify:
+---
+
+## 6. Verify Hardware Execution & Anti-Fallback Proof
+
+Inside the guest, confirm that **only** the physical-backed `vgsp` GPU is
+present and that compute + 3D execute on real silicon:
 
 ```bash
-nvidia-smi            # must list the virtual GPU
-lsmod | grep -c nvidia
+# 1. Anti-fallback proof: only the NVIDIA GPU exists (zero virtio/llvmpipe)
+lspci -nn | grep -iE 'vga|3d|display'
+ls -l /sys/class/drm/
+nvidia-smi
+
+# 2. Graphics verification
+glxinfo -B | grep -iE 'renderer|version|direct'
+vulkaninfo --summary
+
+# 3. Compute verification (CUDA / PyTorch / vLLM)
+python3 -c "import torch; print(torch.cuda.get_device_name(0), torch.cuda.is_available())"
 ```
 
-If `nvidia.ko` fails to probe, capture the four standard artifacts described in
-[`../05-operations/02-debugging-and-maintenance-workflows.md`](../05-operations/02-debugging-and-maintenance-workflows.md)
-(host dmesg, guest dmesg, guest `lspci -vvv`, guest module parameters) and file
-an issue.
+**Expected live results (2026-12-08):**
+* **Turing TU104 (`570.144`):** `nvidia-smi` reports RTX 2080 SUPER / CUDA 12.8;
+  `glxinfo` reports OpenGL 4.6.0 NVIDIA; `vulkaninfo` reports discrete Vulkan
+  1.4.303; CUDA 15/15 battery passes (`bad=0`); PyTorch FP16 GEMM ~21.8 TFLOPS
+  & GDDR6 D2D ~300 GB/s; vLLM CUDA Graphs ~104/439 tok/s; DOOM GL ~244 FPS,
+  DOOM Vulkan ~89 FPS, Half-Life 2 DXVK 93–114 FPS.
+* **Blackwell GB10 (`580.196.07`):** `nvidia-smi` reports NVIDIA GB10 / P0
+  2418 MHz; `glmark2` 1,556 (3,139 FPS peak); `vkmark` 1,204 (1,276 FPS peak);
+  PyTorch SM 12.1 FP8 ~65–67 TFLOPS & BF16 ~36.5 TFLOPS; simultaneous OpenGL +
+  Vulkan + PyTorch with `0` host faults.
 
-## 6. First CUDA check
+---
+
+## 7. Observing `vgsp.ko` Telemetry & Clean Teardown
+
+All kernel logs use the **`vgsp`** / **`vgsp-<subsystem>:`** prefix:
 
 ```bash
-# in the guest
-git clone https://github.com/NVIDIA/cuda-samples.git
-cd cuda-samples/Samples/1_Utilities/deviceQuery && make && ./deviceQuery
+sudo dmesg -w | grep -iE 'vgsp|bar1|verbatim'
 ```
 
-**Expectation today:** driver probe, `nvidia-smi`, device enumeration, and the
-full CUDA driver-API smoke (`ALL OK` 64/64, copies matched) work.
-Engine execution is the remaining gap: CE-class copies are forwarded to the
-physical copy engine (default off), while for CUDA kernel execution the
-guest's launch now reaches the front-end but the inline launch-descriptor
-install has not been observed (context validity at dispatch is ruled out). Before drawing conclusions from a CUDA failure,
-read the honest status in
-[`../04-implementation/01-known-knowns-and-unknowns.md`](../04-implementation/01-known-knowns-and-unknowns.md)
-and the debugger's guide [`../../userspace/cuda/READ-ME-FIRST.md`](../../userspace/cuda/READ-ME-FIRST.md).
-
-## 7. Day-to-day operations
+### Clean Teardown & Host Driver Hand-Back (No Reboot)
 
 ```bash
-./scripts/stack_manager.sh up          # build all + load + create mdev
-./scripts/stack_manager.sh status      # modules, mdev, vfio, firmware
-./scripts/stack_manager.sh test        # host test suite
-./scripts/stack_manager.sh unload      # correct-order teardown
-./scripts/stack_manager.sh cleanup-crash
+# 1. Power off the guest VM cleanly
+# 2. Remove the mdev device (mdev_compat enforces -EBUSY if VFIO fd is still open)
+echo 1 | sudo tee /sys/bus/mdev/devices/<mdev-uuid>/remove
+
+# 3. Unload vgsp.ko (suspends physical GSP-RM cleanly in 11 ms GB10 / 229 ms TU104,
+#    drops WPR2, and rebinds the stock host nvidia driver)
+sudo rmmod vgsp
+nvidia-smi   # confirms host GPU is back under stock host nvidia.ko
 ```
 
-Load order is: prerequisites → kernel module → (optional) NVIDIA OpenRM →
-firmware. Unload is the reverse. The manager enforces this; do not `rmmod`
-by hand while a VM holds the mdev.
+---
 
-## 8. Watching the emulation work
+## 8. Troubleshooting Index
 
-Every meaningful decision the emulation makes is visible in `dmesg` with the
-prefix **`vgsp:`** (module logs) and the per-RPC traces. Handy:
-
-```bash
-sudo dmesg -w | grep -iE 'gsp-resman-vfio|gsp_|rpc'      # live
-sudo dmesg -T | grep -iE 'gsp-resman-vfio' | tail -50    # recent
-```
-
-Developer debug knobs (module parameters) are documented in
-[`../05-operations/02-debugging-and-maintenance-workflows.md`](../05-operations/02-debugging-and-maintenance-workflows.md).
-
-## 9. Troubleshooting index
-
-| Symptom | Start here |
+| Symptom | Where to Look |
 |---|---|
-| Module will not load | `dmesg`, `modinfo vgsp.ko`, stale module state → `cleanup-crash` |
-| No mdev type for your GPU | [hardware matrix](../06-portability/hardware-software-matrix.md) |
-| Guest sees wrong PCIe link speed/width | root-port attachment + config-space mirror (debugging doc) |
-| `nvidia.ko` probe fails in guest | guest dmesg + `lspci -vvv` + [driver lifecycle field guide](../03-architecture/07-driver-lifecycle-field-guide.md) |
-| `nvidia-smi` works, CUDA kernel execution does not | expected today: the driver-API smoke passes; CE copies are forwarded (default off); the guest's GR launch reaches the front-end but the inline launch-descriptor install has not been observed (context validity at dispatch is ruled out) — see [`../04-implementation/03-execution-frontier.md`](../04-implementation/03-execution-frontier.md) and [`../04-implementation/01-known-knowns-and-unknowns.md`](../04-implementation/01-known-knowns-and-unknowns.md) |
-| VM boot fails or the guest hangs | `scripts/stack_manager.sh cleanup-crash`, then reboot |
-
-## 10. Uninstall
-
-```bash
-./scripts/stack_manager.sh unload
-sudo rmmod vgsp nvidia nvidia_modeset nvidia_uvm  # if present
-```
-
-The project never modifies your host driver's files; removing the Open-IOV
-module and its mdev devices returns the host to its previous state.
+| `vgsp.ko` refuses to load on Linux 7.0 Secure Boot | Sign `kernel/vgsp.ko` with your enrolled MOK key (`mokutil --list-enrolled`) |
+| `echo 1 > .../remove` returns `-EBUSY` | QEMU still holds an open VFIO device fd; stop the VM first |
+| Guest sees wrong PCIe link speed/width | Attach `vfio-pci` behind a `pcie-root-port`, not directly on `pcie.0` |
+| Guest `nvidia.ko` probe fails | Capture host `dmesg`, guest `dmesg`, guest `lspci -vvv` → [`../03-architecture/07-driver-lifecycle-field-guide.md`](../03-architecture/07-driver-lifecycle-field-guide.md) |
+| Physical backend unload / WPR2 check | [`../eng-ops.md`](../eng-ops.md) Part II & [`../RUNBOOK.md`](../RUNBOOK.md) |
+| Low guest random NVMe IOPS during LLM prefill | Replace QEMU `virtio-blk-pci` with `tools/vhost-blk-uring` over 2 MiB THP `tmpfs` → [`../03-architecture/16-vhost-blk-uring-storage.md`](../03-architecture/16-vhost-blk-uring-storage.md) |

@@ -26,7 +26,7 @@ BAR1, an MSI-X capability, and a link capability the driver accepts.
 **Emulation:** config space is synthesized; BAR sizes are enforced; the
 *hypervisor* is the usual source of surprises (a device attached to the root
 bus can have its PCIe capability rewritten to "root complex integrated
-endpoint", which removes link information the driver wants — attach behind a
+endpoint", which removes link information the driver wants: attach behind a
 root port).
 
 **Log signature:** none from us; guest-side `lspci -vvv` is the reference.
@@ -97,7 +97,7 @@ fallback). Representative controls:
 | `0x20800a40`-family | internal device info table | per-index values, entry count |
 | `0x20801112` | FIFO device info table | engine inventory; count must match engine queries |
 | `0x20800a5c` | interrupt kernel table | vector topology the driver maps |
-| `0x20800a59` | GMMU static info | **fault buffer sizes** (replayable/legacy) — a wrong value breaks UVM early |
+| `0x20800a59` | GMMU static info | **fault buffer sizes** (replayable/legacy): a wrong value breaks UVM early |
 | `0x20800a01` | display static info | display count (headless values are fine) |
 | `0x20801823/-a/b` | BUS/FB info V2 | sysmem connection type and PCIe link caps feed bandwidth calculations |
 | `0x20802a07` | CE physical caps | per-engine support bits; UVM refuses to make channels without `sysmem` support |
@@ -105,7 +105,7 @@ fallback). Representative controls:
 | `0x20802a02` | CE PCE mask | one bit per engine |
 | `0x20802a08` | CE fault method buffer size | method buffer sizing |
 | `0x90f10106` | vaspace reserved-PDE contract | **carries page-table physical addresses** (see GSP-RM doc) |
-| `0x20800123` / `0x20800170` | `GPU_GET_ENGINES` / `GET_ENGINES_V2` | engine inventory (filtered by the class list / classDB); values are consumed — the guest must see the full engine list, including the async copy engine (`COPY14`); that inventory is now complete, and the context-creation wait lives later in the completion path |
+| `0x20800123` / `0x20800170` | `GPU_GET_ENGINES` / `GET_ENGINES_V2` | engine inventory (filtered by the class list / classDB); values are consumed: the guest must see the full engine list, including the async copy engine (`COPY14`); that inventory is now complete, and the context-creation wait lives later in the completion path |
 | `0x800201` | `GPU_GET_CLASSLIST` | class list (classDB); must agree with the engine list and the CE caps controls |
 | `0x2080012b` | GPU_PROMOTE_CTX (560-byte params) | historically issued immediately before context creation and answered by the generic fallback. Context creation now returns; in the host GR ladder this promote is the load-bearing GR context-validity operation, and a wrong shape is a known server wedge (no retry; reboot policy - [`08-physical-gpu-integration.md`](08-physical-gpu-integration.md) §7) |
 | `0x20803039` | NVLink masks/VBIOS info | fallback: generic `SUCCESS` with zeroed params |
@@ -166,7 +166,7 @@ their memsets, copies and semaphore releases in software by translating the
 semaphore VA to a guest physical address (see the UVM and host-module docs).
 This is a bridge, not forwarding: no work reaches the physical GPU yet.
 
-**Live development front (2026-09-29):** CUDA context creation — the client
+**Live development front (2026-09-29):** CUDA context creation - the client
 reaches `cuCtxCreate` and currently ends in a forced `rc=999` on a completion
 wait; the engine inventory is complete and the completion/translation path is
 the focus. The engine-record layout and the alloc reply-fidelity checks are

@@ -30,7 +30,7 @@ Rules for reading under pressure:
 2. Follow the **response order** exactly; do not skip the pairing/hash check.
 3. Before any action that could change `vgsp`, complete the evidence
    bundle (§6) and pass the escalation gates (§7).
-4. Record the outcome where the scenario says to record it — a finding without
+4. Record the outcome where the scenario says to record it: a finding without
    a record is lost work.
 5. If an action is not in this runbook and not in the linked project docs,
    treat it as a candidate for a new runbook entry, not as improvisation.
@@ -108,7 +108,7 @@ Golden artifacts are append-only history: never edit a stored golden session
   behaviour; sessions contain no host-specific paths in their metadata.
 * Bound growth deliberately: `dumps/` is gitignored scratch, so keep every
   golden session and release bundle, publish the SHA-256 list before deleting
-  anything, and prune only scratch sessions past the review window — a
+  anything, and prune only scratch sessions past the review window: a
   multi-gigabyte session is a scoping failure (fixed stimulus, fixed budgets,
   region-scoped snapshots), not a storage problem to solve with new tooling.
 
@@ -148,7 +148,7 @@ Golden artifacts are append-only history: never edit a stored golden session
 
 ## 4. The OODA ordering for a hostile update
 
-"Hostile" here means *unplanned firmware change plus deliberate opacity* —
+"Hostile" here means *unplanned firmware change plus deliberate opacity*: 
 new images on a hidden schedule, stripped and signed, hardware-coupled,
 possibly with anti-analysis or decoy behaviour. It does not assume a malicious
 actor, and it does not justify shortcuts.
@@ -182,7 +182,7 @@ Each scenario follows the same template: symptoms, detection, evidence,
 response order, tools/commands, decision criteria, rollback, where to record.
 Scenarios are incidents to run, not roadmap claims.
 
-### S1 — New GSP/RM firmware release
+### S1: New GSP/RM firmware release
 
 | Attribute | Detail |
 |---|---|
@@ -230,7 +230,7 @@ python3 harness/version_diff.py \
 ./risc-v-gsp-rm-debugger.sh analyze dumps/<new-run> --symbols symbols-<NEW>.json
 ```
 
-### S2 — New kernel driver / open-kernel-modules release
+### S2: New kernel driver / open-kernel-modules release
 
 | Attribute | Detail |
 |---|---|
@@ -269,7 +269,7 @@ sudo dmesg -T | grep -i 'Unknown symbol'
 # (guest: stock nvidia.ko; no Open-IOV code in the guest, ever)
 ```
 
-### S3 — Functionality moving between kernel and GSP, or between userspace versions
+### S3: Functionality moving between kernel and GSP, or between userspace versions
 
 | Attribute | Detail |
 |---|---|
@@ -307,7 +307,7 @@ python3 harness/reach.py --target <symbol> --method auto --out dumps/reach-<symb
 ./risc-v-gsp-rm-debugger.sh compare dumps/<old-run> dumps/<new-run> --symbols
 ```
 
-### S4 — New CUDA userspace / toolkit interacting unexpectedly with the GSP
+### S4: New CUDA userspace / toolkit interacting unexpectedly with the GSP
 
 | Attribute | Detail |
 |---|---|
@@ -350,7 +350,7 @@ cd ../..
 tools/cuda-ab/ab.sh all      # host oracle + guest run + compare
 ```
 
-### S5 — New GPU model or architecture (RTX 5090 / GB10-class, aarch64 hosts)
+### S5: New GPU model or architecture (RTX 5090 / GB10-class, aarch64 hosts)
 
 | Attribute | Detail |
 |---|---|
@@ -390,7 +390,7 @@ python3 harness/portability_matrix.py \
 #   install qemu-system-misc, or point GREENEYE_QEMU at the binary
 ```
 
-### S6 — New instructions or ISA changes in NV-RISCV / falcon / GSP
+### S6: New instructions or ISA changes in NV-RISCV / falcon / GSP
 
 | Attribute | Detail |
 |---|---|
@@ -420,7 +420,7 @@ python3 examples/scripts/sim_diff.py        # requires QEMU; prints PARITY: OK o
 make test
 ```
 
-### S7 — Significant VBIOS/ROM changes
+### S7: Significant VBIOS/ROM changes
 
 | Attribute | Detail |
 |---|---|
@@ -457,7 +457,7 @@ cd debug/risc-v-gsp-rm-vm
 ./risc-v-gsp-rm-debugger.sh compare dumps/<old-run> dumps/<new-run> --symbols
 ```
 
-### S8 — Encrypted/protected memory or protected instructions (measurement plan; non-claims)
+### S8: Encrypted/protected memory or protected instructions (measurement plan; non-claims)
 
 | Attribute | Detail |
 |---|---|
@@ -503,7 +503,7 @@ python3 -m greeneye.device_map show dumps/<ver>-device-map.json
 #   session.target.mmio_log / session.target.mmio_unknown
 ```
 
-### S9 — New microcontrollers and new inter-/intra-microcontroller APIs and DMA lines
+### S9: New microcontrollers and new inter-/intra-microcontroller APIs and DMA lines
 
 | Attribute | Detail |
 |---|---|
@@ -538,7 +538,7 @@ python3 -m greeneye.device_map merge dumps/<ref>-device-map.json dumps/<ver>-dev
 ./risc-v-gsp-rm-debugger.sh compare dumps/<last-good-run> dumps/<stall-run> --symbols
 ```
 
-### S10 — Multi-version matrix operations and CI (RM 610 requires explicit human approval)
+### S10: Multi-version matrix operations and CI (RM 610 requires explicit human approval)
 
 | Attribute | Detail |
 |---|---|
@@ -597,7 +597,7 @@ docs/14 §6 adversarial pack and the docs/21 release tree.
   mutation-smoke/                 findings.jsonl, summary.md, sessions/
 ```
 
-Checklist — every box must be true or explicitly waived with a reason:
+Checklist - every box must be true or explicitly waived with a reason:
 
 * [ ] firmware identity: SHA-256, version string, family and pairing notes;
 * [ ] input provenance: channel, date, and the exact file names analysed;
@@ -690,52 +690,52 @@ Stop conditions (do not proceed, do not "temporarily" work around):
 | Early stall on PMU/SEC2/ACR/SOE | `probe --record` + device map | stub the missing exchange; gate security semantics | S9 |
 | Matrix/CI drift; 610 mentioned | `ci_release --dry-run` | dry-run clean; 610 hard gate | S10 |
 
-Golden rule: **freeze, hash, pair, reproduce, classify, evidence, then act** —
+Golden rule: **freeze, hash, pair, reproduce, classify, evidence, then act**; 
 and never let the last step touch anything we do not own.
 
 ## 10. Related documentation
 
 RISC-V GSP-RM debugger suite (experimental; implemented, documented and tested):
 
-* [risc-v-gsp-rm-debugger user guide](05-operations/04-risc-v-gsp-rm-debugger-user-guide.md) — what it
+* [risc-v-gsp-rm-debugger user guide](05-operations/04-risc-v-gsp-rm-debugger-user-guide.md): what it
   is, quickstart, tool chooser and troubleshooting;
-* [GSP in a RISC-V VM](05-operations/03-risc-v-gsp-rm-vm.md) — project-level
+* [GSP in a RISC-V VM](05-operations/03-risc-v-gsp-rm-vm.md): project-level
   purpose, status and limits;
 * [`debug/risc-v-gsp-rm-vm/docs/00-OVERVIEW.md`](../debug/risc-v-gsp-rm-vm/docs/00-OVERVIEW.md)
-  — tool status and doc map;
+: tool status and doc map;
 * [`debug/risc-v-gsp-rm-vm/RISC-V-GSP-RM-DEBUGGER-ROADMAP.md`](../debug/risc-v-gsp-rm-vm/RISC-V-GSP-RM-DEBUGGER-ROADMAP.md)
-  — H1–H7 program;
+: H1–H7 program;
 * [`debug/risc-v-gsp-rm-vm/docs/06-ACCURACY.md`](../debug/risc-v-gsp-rm-vm/docs/06-ACCURACY.md)
-  — fidelity levels and the M1–M6 contract;
+: fidelity levels and the M1–M6 contract;
 * [`debug/risc-v-gsp-rm-vm/docs/07-PORTABILITY-PLAYBOOKS.md`](../debug/risc-v-gsp-rm-vm/docs/07-PORTABILITY-PLAYBOOKS.md)
-  — P1–P4 porting playbooks;
+: P1–P4 porting playbooks;
 * [`debug/risc-v-gsp-rm-vm/docs/14-ADVERSARIAL-INTEROP-GUIDE.md`](../debug/risc-v-gsp-rm-vm/docs/14-ADVERSARIAL-INTEROP-GUIDE.md)
-  — adversarial navigation and the evidence pack;
+: adversarial navigation and the evidence pack;
 * [`debug/risc-v-gsp-rm-vm/docs/21-CI-RELEASE-PIPELINE.md`](../debug/risc-v-gsp-rm-vm/docs/21-CI-RELEASE-PIPELINE.md)
-  — release triage and bundles;
+: release triage and bundles;
 * [`debug/risc-v-gsp-rm-vm/docs/23-RM610-READINESS.md`](../debug/risc-v-gsp-rm-vm/docs/23-RM610-READINESS.md)
-  — the 610 gate and approval format;
+: the 610 gate and approval format;
 * [`debug/risc-v-gsp-rm-vm/docs/27-TOOL-AUDIT.md`](../debug/risc-v-gsp-rm-vm/docs/27-TOOL-AUDIT.md)
-  — tool audit, symptom-to-fix table and provenance rule;
+: tool audit, symptom-to-fix table and provenance rule;
 * [`debug/risc-v-gsp-rm-vm/docs/28-PORTING-AUTOMATION.md`](../debug/risc-v-gsp-rm-vm/docs/28-PORTING-AUTOMATION.md)
-  — sweep/device-port scaffolds (unadmitted pilots, dry-run default);
+: sweep/device-port scaffolds (unadmitted pilots, dry-run default);
 * [`debug/risc-v-gsp-rm-vm/docs/29-PACKAGING-AND-TRIALING.md`](../debug/risc-v-gsp-rm-vm/docs/29-PACKAGING-AND-TRIALING.md)
-  — trial simulation packages (unadmitted pilot).
+: trial simulation packages (unadmitted pilot).
 
 Project documentation:
 
 * [Debugging and maintenance workflows](05-operations/02-debugging-and-maintenance-workflows.md)
-  — captures, failure taxonomy, version discipline;
+: captures, failure taxonomy, version discipline;
 * [Performance, correctness, security](05-operations/01-performance-correctness-security.md)
-  — the evaluation ladder;
+: the evaluation ladder;
 * [Hardware and software matrix](06-portability/hardware-software-matrix.md)
-  — support definitions and the portability pipeline;
+: support definitions and the portability pipeline;
 * [Practical challenges and adversarial interoperability](04-implementation/02-practical-challenges-and-adversarial-interop.md)
-  — the no-patch rule;
+: the no-patch rule;
 * [Developer onboarding and standards](07-developers/onboarding-and-standards.md)
-  — coding rules and the landing checklist;
-* [Documentation front door](README.md) — the full reading order;
-* [Engineering operations](eng-ops.md) — tool admission, workflows and
+: coding rules and the landing checklist;
+* [Documentation front door](README.md): the full reading order;
+* [Engineering operations](eng-ops.md): tool admission, workflows and
   retirement (the cross-cutting engineering-operations document);
 * CUDA playbook:
   [`userspace/cuda/docs/07-version-upgrade-playbook.md`](../userspace/cuda/docs/07-version-upgrade-playbook.md)

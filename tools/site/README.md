@@ -1,4 +1,4 @@
-# tools/site — open-iov.org publishing toolchain
+# tools/site: open-iov.org publishing toolchain
 
 Converts the tracked `wiki/*.md` sources to MediaWiki wikitext and publishes
 them to https://open-iov.org. No secrets live in this directory.
@@ -7,7 +7,7 @@ them to https://open-iov.org. No secrets live in this directory.
 
 | Tool | Purpose |
 |---|---|
-| `md2wiki.py` | Markdown → MediaWiki converter. Maps `../docs/...` links to the public repository (tracked files only — untracked/private paths abort), maps intra-wiki `*.md` links to page titles via `titles.json`, renders diagram image references, strips non-public-provenance sentences, and refuses output containing forbidden markers. |
+| `md2wiki.py` | Markdown → MediaWiki converter. Maps `../docs/...` links to the public repository (tracked files only: untracked/private paths abort), maps intra-wiki `*.md` links to page titles via `titles.json`, renders diagram image references, strips non-public-provenance sentences, and refuses output containing forbidden markers. |
 | `publish.py` | WikiBot client: `login`, `check --all`, `diff`, `publish`, `publish-all`, `delete`, `move`. Scans before writing; records every revision in `wiki/.publish-manifest.json`. |
 | `check_site.py` | Live audit: forbidden markers, raw links, unresolved internal links across every page. |
 | `upload_file.py` | Upload an image (e.g. a rendered diagram) as WikiBot. |

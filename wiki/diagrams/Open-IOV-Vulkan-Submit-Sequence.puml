@@ -1,0 +1,43 @@
+@startuml Open-IOV-Vulkan-Submit-Sequence
+!include theme.iuml
+
+title Verbatim Vulkan 1.4 / DXVK Queue Submit & Fence Completion Sequence
+
+box "Guest VM (Unmodified Stock NVIDIA Driver)" #EFF6FF
+  participant "Vulkan / DXVK App\n(e.g. Half-Life 2)" as APP
+  participant "NVIDIA Vulkan ICD\n(nvidia_icd.json)" as ICD
+  participant "Guest nvidia.ko\n(GPFIFO + GMMU PT)" as KMD
+end box
+
+box "Host vgsp.ko (Verbatim Execution Plane)" #F0FDFA
+  participant "gsp-verbatim kthread\n(Pinned Fast Path)" as VERB
+  participant "VAS Mirror &\nSanitizer" as VAS
+end box
+
+box "Physical GPU" #FFFBEB
+  participant "Physical GR0 / CE\n(GDDR6 / 0FB)" as GPU
+end box
+
+APP -> ICD : vkQueueSubmit(cmdBuf, fence)
+ICD -> KMD : Write method stream to pushbuffer +\nappend GPFIFO entry + update USERD GP_PUT
+KMD -> VERB : Ring BAR0 channel doorbell (MMIO)
+activate VERB
+
+VERB -> KMD : Read pinned USERD GP_PUT (0.22 us)\n& pinned GPFIFO ring entries (0.62 us)
+VERB -> VAS : Fast-skip sync guest GMMU VAS\n(2M/64K/PT-cache memcmp, sparse PTEs preserved)
+VAS -> VAS : TU104 Z-kind VAS: splice NV902D 0x02b8 guard\nif unguarded depth-pool clear detected
+VAS -> GPU : Mirror PTEs (GDDR6 PMA or 2 MiB SMMUv3 sg_table)\n+ submit verbatim GPFIFO batch + tail semaphore
+
+activate GPU
+GPU -> GPU : PBDMA fetches guest pushbuffer verbatim\nGR0 / CE executes shaders, draws & copies
+GPU -> GPU : Engine writes guest fence semaphore &\nhost tail semaphore in hardware
+GPU --> VERB : Tail sem observed (11–20 us) +\nGB10B non-stall IRQ (CPU_INTR)
+deactivate GPU
+
+VERB -> KMD : Advance guest USERD GP_GET / CA6F cursor\n+ inject MSI-X (non-stall IRQ or coalesced RM event)
+deactivate VERB
+KMD --> ICD : Wake fence waiter (no 100 ms poll stall)
+ICD --> APP : vkWaitForFences() returns VK_SUCCESS
+APP -> APP : Present swapchain / reuse command buffers
+
+@enduml

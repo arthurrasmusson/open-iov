@@ -1,6 +1,18 @@
 # Physical Backend Guest Wiring: Driving the Guest-Facing Emulation from the Live GSP-RM Session
 
-> **Status: P0-P5(w1) implemented; P6a guest-page reachability (trigger
+> **2026-12-08 Architectural Update (`master @ a224386c`):** The historical
+> P0–P6 bring-up ladder below has graduated to the live **Verbatim Execution
+> Plane** (`kernel/gsp_phys_verbatim.c`), **Demand-Paged BAR1 GMMU**
+> (`kernel/bar1_mmu.c`), **Turing Host PMA GDDR6**, and **Blackwell GB10
+> 5-level GMMU / SEC2 COT v2** backend, running unmodified Linux CUDA,
+> PyTorch, vLLM, OpenGL 4.6, Vulkan 1.4, and DXVK-Native at bare-metal parity
+> with zero faults. See [`08-physical-gpu-integration.md`](08-physical-gpu-integration.md),
+> [`13-vexecution-plane.md`](13-vexecution-plane.md), and
+> [`../../wiki/Physical-GPU-Backend.md`](../../wiki/Physical-GPU-Backend.md)
+> for the current production wiring; the historical P0–P6 ledger below is
+> preserved for engineering provenance.
+>
+> **Historical Status (2026-10-06): P0-P5(w1) implemented; P6a guest-page reachability (trigger
 > residual fixed) and P6b waves
 > 1/1.5/2 (guest-copy forwarding, deferred release, hardware-primary copies)
 > proven live (2026-10-02); P6c C0/C1 (engine-authored guest CE semaphore
@@ -20,7 +32,7 @@
 > verified live: copy_skipped=119, queued req=100 ok=100 verify_ok=100
 > verify_fail=0 fallback=0 timeouts=0, smoke `matched=64/64` `ALL OK`, with
 > the software fallback for unqueued/failed copies) are in the tree. The P6c
-> relay is live-verified default-off — the physical engine authored the
+> relay is live-verified default-off: the physical engine authored the
 > guest CE copy's semaphore release (`relays=64`), failed/refused copies fall
 > back to the software apply exactly once, and one relayed-copy data mismatch
 > is under triage (mismatch logging plus software fallback in charge); the C3
@@ -32,7 +44,7 @@
 > launch now reaches the front-end (ring entry fetched, methods executed) but
 > the inline launch-descriptor (QMD) install has not been observed and no grid
 > has dispatched; context validity at dispatch is ruled out. The current wall
-> is the form of the forwarded launch method stream — the chain, evidence and
+> is the form of the forwarded launch method stream: the chain, evidence and
 > live investigation lines are in
 > [`../04-implementation/03-execution-frontier.md`](../04-implementation/03-execution-frontier.md).
 > The physical backend itself is live: the module-owned
@@ -40,7 +52,7 @@
 > static-config reply, and shuts down gracefully. The host resource-manager
 > client ladder has since allocated memory, a virtual-address-space object with
 > a committed page directory, a channel group and a real copy-engine channel,
-> and has executed the **first real work on the physical engine** — a 4 KiB
+> and has executed the **first real work on the physical engine**: a 4 KiB
 > copy in virtual-address mode with the semaphore released and destination
 > equal to source (cycle 25). The H1 host GR ladder then allocated a GR0
 > channel with a compute-class object, but its first semaphore push faulted
@@ -56,7 +68,7 @@
 > which describes the emulation plane it must not disturb.
 >
 > The design was written against the tree at commit `f8e5d3b`; line numbers are
-> advisory and have moved with later commits — anchor by function name when
+> advisory and have moved with later commits: anchor by function name when
 > re-grepping. Behaviour claims below are grounded in live evidence from the
 > 2026-10-01 and 2026-10-02 cycles; anything not yet exercised is labelled
 > "not yet run".
@@ -702,7 +714,7 @@ go-ahead, recovery plan, pstore, never unattended
   with the guest-RAM ranges unregistered proved that fallback again
   (`copy_skipped=121`, recovered once each by the software copy,
   `copy_fail=0`, smoke still green), so the software fallback remains for any
-  unqueued or failed copy. **P6a trigger residual — fixed (2026-10-02):**
+  unqueued or failed copy. **P6a trigger residual - fixed (2026-10-02):**
   the debug triggers now re-translate the guest page's host physical address
   at trigger time through the fresh-scratch-line path (triggers 6/7), retiring
   the stale-PTE data-check failure; live `GUEST G2H COPY OK` and

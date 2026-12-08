@@ -1,40 +1,54 @@
 * navigation
 ** mainpage|mainpage-description
-** Project Goals
-** Project Plan
 ** Project Status
+** Install and First Run
 ** Documentation
+** Performance
 ** FAQ
 ** recentchanges-url|recentchanges
-* Deep dives
+* Fundamentals
+** Virtualization Fundamentals
+** Virtual I/O Internals
 ** System Overview
+** Interfaces and Stability
+* Architecture
 ** GSP and GSP-RM
 ** The vGSP Execution Plane (vEP)
 ** The Host Module (vgsp.ko)
+** Introduction to GMMU
+** GMMU Multi-Tenant Protection
+** Physical GPU Backend and Guest Wiring
+** UVM in the Guest
 ** The Guest Stack and CUDASW
 ** CUDA Userspace Driver
-** Introduction to GMMU
-** UVM in the Guest
-** Physical GPU Backend and Guest Wiring
+** Guest Driver Lifecycle: A Field Guide
 ** The Execution Frontier
-** Performance
-** Interfaces and Stability
+* Multi-Node &amp; I/O
+** P2PDMA and RoCE RDMA
+** vhost-blk-uring Virtual Storage
 * Graphics
 ** Graphics Execution
 ** OpenGL
 ** Vulkan
 ** DirectX
 ** Virtual Display
-* Project
-** Open-IOV:About|About Open-IOV
-** Install and First Run
+** Looking Glass KVMFR
+* Ecosystem &amp; Project
+** Projects
 ** Hardware and Software Matrix
-** HAAEEP and Collaboration
+** High Assurance Platform + AI and Collaboration
+** LIME Is Mediated Emulation
+** Developer Onboarding and Contributing
+** Project Goals
+** Project Plan
 ** risc-v-gsp-rm-debugger
 ** Glossary
+** Open-IOV:About|About Open-IOV
 * Community
 ** Community
-** https://git.vgpu.io/open-iov.git/|Source repository
+** https://github.com/arthurrasmusson/open-iov|GitHub
+** https://git.vgpu.io/open-iov.git/|Git Mirror
+** https://vgpu.io/blog/open-iov-vgsp/|Launch Blog
 ** https://discord.gg/Rb9K9DYxKK|Discord
 * SEARCH
 * TOOLBOX

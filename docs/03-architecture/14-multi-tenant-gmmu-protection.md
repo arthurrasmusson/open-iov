@@ -1,8 +1,8 @@
 # Multi-Tenant GMMU Protection: Isolation Design and Paged-Attention Controls
 
 > **Status: design (2026-10-08, master `1f571dda`).** This document specifies
-> how Open-IOV isolates multiple tenants — multiple mdevs *and* multiple
-> tenants inside one guest — at the GPU memory-management unit (GMMU), and how
+> how Open-IOV isolates multiple tenants: multiple mdevs *and* multiple
+> tenants inside one guest, at the GPU memory-management unit (GMMU), and how
 > a paged-attention inference stack (vLLM-style) can use those protections.
 > Sections 1–3 are **baseline 1.0 design**; sections 4.5+ and roadmap stages
 > M6–M8 are **post-1.0 research**, explicitly gated (see §7.4 and
@@ -120,7 +120,7 @@ global `static struct sema_svc svc;` (`kernel/gsp_sema_service.c:676`), and:
 
 * the service thread pumps **the first open mdev it finds**
   (`kernel/gsp_sema_service.c:13352-13364`);
-* the work-submission doorbell carries no owner — `gsp_sema_service_doorbell(u32 token)`
+* the work-submission doorbell carries no owner: `gsp_sema_service_doorbell(u32 token)`
   (`kernel/gsp_sema_service.c:13512`), called from the VFIO write path with
   no mdev argument (`kernel/main.c:865`);
 * channel registrations are keyed by the guest-chosen `h_object` alone
@@ -136,21 +136,21 @@ global `static struct sema_svc svc;` (`kernel/gsp_sema_service.c:676`), and:
 
 Two guests can trivially choose the *same* handles and GPU VAs (live:
 channel `0xcaf000d4`, `../../debug/issue/issue-number-2.md` §Evidence); keyed by
-value alone, those registrations and translations collide — the exact class
+value alone, those registrations and translations collide: the exact class
 that already breaks the second client in one guest. **Multi-mdev isolation
 is therefore first a service-state-ownership problem, and only second a GMMU
 problem.** §2 fixes the ownership; §4 builds the GMMU policy on it.
 
 ### 1.5 Vocabulary
 
-**Tenant** — isolation principal (`tenantId`): a VM/mdev at L0–L2, a logical
-serving principal inside a guest in §4. **Agent** — finest principal inside
+**Tenant**; isolation principal (`tenantId`): a VM/mdev at L0–L2, a logical
+serving principal inside a guest in §4. **Agent**: finest principal inside
 a tenant (`agentId`): a vLLM engine/worker, a CUDA context, a process.
-**vEP** — the vGSP Execution Plane: the execution half of vGSP (guest work →
+**vEP**; the vGSP Execution Plane: the execution half of vGSP (guest work →
 physical execution → guest-visible completion), as defined in
 [`13-vexecution-plane.md`](13-vexecution-plane.md). This document's problem
 is that the vEP's work-service state is currently one global context rather
-than per-mdev. **KV block** —
+than per-mdev. **KV block**: 
 paged-attention cache page (vLLM `paged_attention_v2`: fixed-size blocks,
 one `block_tables` entry per logical block per sequence); a GPU allocation
 range, not a hardware object.
@@ -162,7 +162,7 @@ range, not a hardware object.
 ### 2.1 Address-space separation
 
 **Rule S1.** Every host-side table that describes guest state is keyed by
-`(mdev, guest-name)` — handle, GPU VA, doorbell token, counter slot — never
+`(mdev, guest-name)` (handle, GPU VA, doorbell token, counter slot) never
 by the guest-chosen value alone.
 
 What exists and what changes:
@@ -193,7 +193,7 @@ resolved through the owner only.
 The channel descriptor today carries GPFIFO VA, USERD, instance and
 notifier pages (`kernel/gsp_sema_service.h:22-33`); the registration arrives
 from the guest's `GSP_RM_ALLOC` handling while the emulation context is
-known (`ctx->vgpu`), so the owner is available at registration time — it is
+known (`ctx->vgpu`), so the owner is available at registration time: it is
 simply not stored. The fix is structural (add the owner to `svc_channel`
 and to every lookup), not algorithmic.
 
@@ -202,7 +202,7 @@ engine from different mdevs must be scheduled by our policy on top of the
 real GSP scheduler ([`10-interaction-and-scheduling.md` §7](10-interaction-and-scheduling.md)).
 Today the single real GSP session and its global `gsp_phys_rm_lock` serialize
 all real firmware traffic (`11-physical-backend-guest-wiring.md` §1.3), so
-one tenant's slow RPC blocks every other tenant's work — head-of-line
+one tenant's slow RPC blocks every other tenant's work: head-of-line
 blocking, addressed in §2.7.
 
 ### 2.3 DMA / IOMMU interplay
@@ -212,7 +212,7 @@ Ground rules, unchanged by multi-tenancy:
 * Guest memory is reached only through `vfio_dma_rw(&vgpu->vfio_dev, ...)`
   (`kernel/gsp_sema_service.c:754-762`, `kernel/gsp_rm_emulation.c:27-55`),
   i.e. through the hypervisor's mapping for **that** mdev's VFIO container.
-  A GPA from guest A cannot be resolved through guest B's device — the
+  A GPA from guest A cannot be resolved through guest B's device: the
   boundary is enforced below us, and we never weaken it
   ([`../05-operations/01-performance-correctness-security.md` §4.2](../05-operations/01-performance-correctness-security.md)).
 * The emulated vidmem (BAR1) is a private host-RAM buffer per mdev
@@ -248,10 +248,10 @@ Ground rules, unchanged by multi-tenancy:
   16 PTEs/line in the current design) and shares a hardware resource with
   every tenant.
 * Guest page tables are **guest-owned** (the driver builds them; we walk
-  them — `kernel/gsp_sema_service.c:1052-1072`), so a malicious guest can
+  them - `kernel/gsp_sema_service.c:1052-1072`), so a malicious guest can
   retarget its own PTEs at any time: fine for guest↔host (the IOMMU caps the
   damage to the guest's own memory), but the fundamental limit of intra-guest
-  enforcement in §4 — *policy can be only as strong as page-table ownership*.
+  enforcement in §4: *policy can be only as strong as page-table ownership*.
 
 ### 2.5 Completion isolation
 
@@ -266,7 +266,7 @@ and posts through `gsp_rm_post_channel_event()` on the emulation context
 release record decoded from guest A's push buffer could resolve through a
 pin learned from guest B if the VA collides. The exactly-once rules must be
 preserved per owner (a copy runs at most once per GPFIFO entry; a virtual
-operand is translated per 4 KB page; a consumed slot never runs later —
+operand is translated per 4 KB page; a consumed slot never runs later: 
 [`06-host-module-and-hybrid-model.md` §4.4](06-host-module-and-hybrid-model.md)).
 
 ### 2.6 Fault containment
@@ -372,17 +372,17 @@ host driver registers (`kernel/include/ioctl.h:39-46`,
 
 Two consequences: **presenting a size is solved** (two mdevs can present
 512 MiB and 2 GiB simultaneously; nothing in the guest path forces them to
-match the physical framebuffer), but **backing that size is not** — in
+match the physical framebuffer), but **backing that size is not**: in
 emulation mode each mdev's "VRAM" is a private host-RAM `vzalloc`
 (`kernel/bar_init.c:70-77`), so the aggregate is bounded by host RAM; with
 real VRAM backing (`08-physical-gpu-integration.md` §4.6) it is bounded by
-physical VRAM. Either way `sum(vram_mb)` may exceed capacity — the
+physical VRAM. Either way `sum(vram_mb)` may exceed capacity: the
 oversubscription problem.
 
 ### 3.2 Design: present size independent of physical size
 
 **Principle.** Guest-visible VRAM size is a *contract*; the resident set is
-an *implementation detail* — decouple them with tiered, revocable backing:
+an *implementation detail*; decouple them with tiered, revocable backing:
 
 ```
             guest-visible VRAM (mdev A, e.g. 2 GiB)      guest-visible (mdev B, 1 GiB)
@@ -432,7 +432,7 @@ Techniques, each with its current status:
    replay the access. The guest-visible mechanism is the channel
    event/notifier path (`gsp_rm_post_channel_event`,
    `kernel/gsp_rm_emulation.c:602`); whether every access class can be
-   replayed this way is `[hypothesis]` — it needs a live experiment.
+   replayed this way is `[hypothesis]`: it needs a live experiment.
 6. **Migration hooks.** The module already has save/restore state sections
    (`kernel/migration.c:85+`); residency metadata (which blocks are
    resident, tags, ownership) must be part of the migrated state for
@@ -462,27 +462,27 @@ scrubbed before reuse).
 
 **Invariants (must hold for any paging implementation).**
 
-* **I1 — No live PTE to reclaimed memory.** A block may be reallocated only
+* **I1: No live PTE to reclaimed memory.** A block may be reallocated only
   after every PTE that references it has been revoked and the revocation is
   visible to all engines.
-* **I2 — Revoke implies quiesce.** No engine work may be in flight on a
+* **I2: Revoke implies quiesce.** No engine work may be in flight on a
   block at revoke; the deferred-release hold + channel drain is the
   primitive (`11-physical-backend-guest-wiring.md` §P6b).
-* **I3 — Exactly-once completion.** Paging must not duplicate or lose a
+* **I3: Exactly-once completion.** Paging must not duplicate or lose a
   release; the existing replay-suppression rules apply per owner
   ([`06-host-module-and-hybrid-model.md` §4.4](06-host-module-and-hybrid-model.md)).
-* **I4 — Owner-stable residency.** A block's backing is owned by one mdev
+* **I4: Owner-stable residency.** A block's backing is owned by one mdev
   (or one intra-guest tenant, under §4); no shared physical page between
   owners without an explicit, tagged share record.
-* **I5 — Scrub before reuse.** Reclaimed memory is zeroed (or poison-filled)
+* **I5: Scrub before reuse.** Reclaimed memory is zeroed (or poison-filled)
   before it can be mapped into any other owner.
-* **I6 — Migration carries residency.** Save/restore includes the residency
+* **I6: Migration carries residency.** Save/restore includes the residency
   map and tags, or the restored device must cold-start the cache.
 
 ### 3.5 What vEP must add
 
 * **Per-mdev accounting:** resident/pinned bytes, fault-in counts, hold
-  timeouts — the counters in `struct sema_svc`
+  timeouts: the counters in `struct sema_svc`
   (`kernel/gsp_sema_service.c:439-676`) made per owner.
 * **Reclaim signal:** a guest→vEP hint that a range is evictable (vLLM knows
   when a KV block is freed): an allocation/free observed at RM-object level
@@ -581,10 +581,10 @@ The requested chain, end to end:
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### 4.4 Design A — VA-subtree partitioning (no guest KMD change)
+### 4.4 Design A: VA-subtree partitioning (no guest KMD change)
 
 This is the **stock-compatible** design and the research entry point: it is
-the only design that needs no guest KMD change, but its prototype is M6 —
+the only design that needs no guest KMD change, but its prototype is M6: 
 post-1.0, dual-gated, and it does not shape baseline 1.0 code (§7.4). It
 relies on one idea: **the VA space is the
 security domain, and a VA is self-describing because its prefix encodes its
@@ -615,7 +615,7 @@ owner.**
   4. violations are refused and attributed to the owning channel.
 * Sharing for prefix caching: a shared block lives in the *owner's* range
   and is exposed to the borrower through a new PTE in the borrower's
-  directory with `read_only` set (proven format field) — or, until M7
+  directory with `read_only` set (proven format field): or, until M7
   proves RO enforcement, not exposed at all and prefix sharing is
   downgraded to per-agent copies.
 
@@ -627,10 +627,10 @@ Limits, stated honestly:
 * Emulation-mode mailbox discovery does not survive real VRAM backing
   (the host cannot read real VRAM as RAM); the real-VRAM version needs a
   protocol path (Design B) or a host-readable staging mailbox.
-* It requires extended vLLM (not stock vLLM) — an application change, not
+* It requires extended vLLM (not stock vLLM): an application change, not
   a driver change.
 
-### 4.5 Design B — explicit tenant/agent RM controls `[research]`
+### 4.5 Design B: explicit tenant/agent RM controls `[research]`
 
 The explicit design: new vGPU-private RM controls flow through the guest
 KMD to the vEP; the vEP stores tags, enforces policy, and can build real
@@ -715,7 +715,7 @@ Message-semantics rules: controls are synchronous (reply = status/params);
 tag records are monotonic (later record for a range wins; untag terminal);
 shares are revocable, revocation delivered to the borrower's event object;
 every mutating control is forwarded to the vEP, whose reply is authoritative
-— not the echo/zeroed-success fallback used for unknown IDs today
+, not the echo/zeroed-success fallback used for unknown IDs today
 (`kernel/gsp_rm_emulation.c:2829`; `11-physical-backend-guest-wiring.md`
 §2.1 #7, #13).
 
@@ -741,8 +741,8 @@ allows.*
 | Aspect | Assessment |
 |---|---|
 | Benefits | finest sharing (prefix cache reuse across agents); per-block revoke for eviction; fault granularity is the block |
-| Drawbacks | per-block metadata and per-map validation cost; vLLM allocates blocks in bursts — validation must be batched or the map path becomes the bottleneck; sharing needs RO enforcement (M7) or degrades to copies |
-| Performance | map-time cost per block (currently an emulated RPC is tens of µs — `10-interaction-and-scheduling.md` §6 — and tagging must not add a round trip per block); no extra TLB misses if topology is unchanged, but per-block VA fragmentation reduces big-page opportunities, which *does* cost TLB reach |
+| Drawbacks | per-block metadata and per-map validation cost; vLLM allocates blocks in bursts: validation must be batched or the map path becomes the bottleneck; sharing needs RO enforcement (M7) or degrades to copies |
+| Performance | map-time cost per block (currently an emulated RPC is tens of µs (`10-interaction-and-scheduling.md` §6) and tagging must not add a round trip per block); no extra TLB misses if topology is unchanged, but per-block VA fragmentation reduces big-page opportunities, which *does* cost TLB reach |
 | Implementation cost | high: vLLM allocator change, agentd, mailbox/controls, vEP registry, audit |
 | Portability | the *concept* is portable; the enforcement is software+topology, because no PTE tenant field exists (proven absence, §4.2); `read_only` mapping must be re-derived per generation |
 | Failure modes | stale tag after reallocation (block freed, VA reused); share revoked but a borrower PTE survives (no invalidate, I1 violation); tag/PTE divergence after migration; audit misses a crafted PTE |
@@ -807,7 +807,7 @@ per-mdev (1.0 baseline)    real VM isolation; intra-guest tenants are
 * **Stale-share escape.** Revoke without invalidate leaves a borrower PTE.
   Invariant I1/I2; until invalidate exists, shares must be configured as
   copy-on-write or non-revocable-at-runtime (drained between batches).
-* **Handle collision.** Two guests/agents pick the same RM handles —
+* **Handle collision.** Two guests/agents pick the same RM handles: 
   observed. Owner-keyed tables + per-client reset (issue-number-2).
 * **Migration inconsistency.** Saved state without tags/residency can
   reattach pages to the wrong owner. Invariant I6.
@@ -872,7 +872,7 @@ sequenceDiagram
 Scenario: tenant T1 crafts a decode kernel whose block table contains a VA
 inside R2, or directly dereferences an R2 VA.
 
-1. **Application layer (none).** vLLM's own bookkeeping does not stop it —
+1. **Application layer (none).** vLLM's own bookkeeping does not stop it: 
    this is the gap being fixed.
 2. **GMMU topology.** In T1's page directory there is **no PTE** for an R2
    VA. The engine's access faults (invalid leaf / unmapped). Under
@@ -918,7 +918,7 @@ only per-tenant directories plus owner-keyed software:
 * Prefix-cache sharing across agents degrades to copies (no proven RO
   enforcement), costing VRAM and copy bandwidth.
 * Honest recommendation for the degraded mode: **one agent per tenant, one
-  tenant per context** (vLLM tenant count = context count) — a
+  tenant per context** (vLLM tenant count = context count): a
   configuration contract, not a hardware guarantee.
 
 ---
@@ -1009,7 +1009,7 @@ sessions and M1–M6-style tables per the portability discipline
    beyond decode-and-eyeball.
 5. **No two-guest harness.** Tools assume one VM/one mdev
    (`../../scripts/vgpu_vm.py`); the 1.0 gate needs a two-VM driver.
-6. **No side-channel measurement** — no methodology, no data; explicitly
+6. **No side-channel measurement**: no methodology, no data; explicitly
    deferred to measurement by
    [`../05-operations/01-performance-correctness-security.md` §4](../05-operations/01-performance-correctness-security.md).
 7. **Real VRAM backing is not implemented** (`06-host-module-and-hybrid-model.md`
@@ -1030,7 +1030,7 @@ sessions and M1–M6-style tables per the portability discipline
 | Validation predicate probe (`docs/47`) / surgical rehost (`docs/46`) | run one firmware validation branch offline with crafted state | firmware-side; not a GMMU permission probe (candidate substrate, needs a design) |
 | Control discovery (`docs/19`) / reach (`docs/19`) | hidden control IDs; symbol reachability | simulator surface only; not real-RM |
 | Host debug parameters (`06-host-module-and-hybrid-model.md` §6) | inspect/poke memory, channels, semaphores | single-device oriented; scans are device-selected by first-open |
-| Two-guest harness / tenant fault injector / side-channel harness | — | **none of the three exists** |
+| Two-guest harness / tenant fault injector / side-channel harness | - | **none of the three exists** |
 
 ### 7.3 Roadmap
 
@@ -1072,27 +1072,27 @@ starts after 1.0 goals are met, on an explicit human decision.
 
 ## 8. Cross-links
 
-* [`13-vexecution-plane.md`](13-vexecution-plane.md) — vEP vocabulary and
+* [`13-vexecution-plane.md`](13-vexecution-plane.md): vEP vocabulary and
   the execution plane this document polices (written in parallel).
-* [`05-gmmu-amap-hal-gr.md`](05-gmmu-amap-hal-gr.md) — GMMU, page tables,
+* [`05-gmmu-amap-hal-gr.md`](05-gmmu-amap-hal-gr.md): GMMU, page tables,
   channels, scheduling; the hardware background for §4.
-* [`08-physical-gpu-integration.md`](08-physical-gpu-integration.md) —
+* [`08-physical-gpu-integration.md`](08-physical-gpu-integration.md): 
   backend ownership, isolation target (§4.8), open questions;
-  [`11-physical-backend-guest-wiring.md`](11-physical-backend-guest-wiring.md) —
+  [`11-physical-backend-guest-wiring.md`](11-physical-backend-guest-wiring.md): 
   the guest-wiring seams (P6a/P6b/P6c) and risk guards this design needs.
-* [`10-interaction-and-scheduling.md`](10-interaction-and-scheduling.md) —
+* [`10-interaction-and-scheduling.md`](10-interaction-and-scheduling.md): 
   concurrency, ownership rules, multi-tenant scheduling model (§7);
-  [`06-host-module-and-hybrid-model.md`](06-host-module-and-hybrid-model.md) —
+  [`06-host-module-and-hybrid-model.md`](06-host-module-and-hybrid-model.md): 
   memory model, VA↔PA discovery, debug parameters, exactly-once rules.
-* [`../05-operations/01-performance-correctness-security.md`](../05-operations/01-performance-correctness-security.md) —
+* [`../05-operations/01-performance-correctness-security.md`](../05-operations/01-performance-correctness-security.md): 
   evaluation ladder (rung 5), threat model, measurement discipline;
-  [`../06-portability/hardware-software-matrix.md`](../06-portability/hardware-software-matrix.md) —
+  [`../06-portability/hardware-software-matrix.md`](../06-portability/hardware-software-matrix.md): 
   support ladder, new-device/version procedures, guest rule;
-  [`../01-orientation/01-purpose-and-scope.md` §5](../01-orientation/01-purpose-and-scope.md) —
+  [`../01-orientation/01-purpose-and-scope.md` §5](../01-orientation/01-purpose-and-scope.md): 
   multi-tenancy model.
-* `../../debug/issue/issue-number-1.md`, `../../debug/issue/issue-number-2.md` — the
+* `../../debug/issue/issue-number-1.md`, `../../debug/issue/issue-number-2.md`: the
   CUDA reproducibility and per-client state issues M1 resolves;
-  `../../debug/risc-v-gsp-rm-vm/docs/{43-GMMU-PTE-DECODER,44-GMMU-ORACLE-AND-WORKFLOW,23-RM610-READINESS}.md` —
+  `../../debug/risc-v-gsp-rm-vm/docs/{43-GMMU-PTE-DECODER,44-GMMU-ORACLE-AND-WORKFLOW,23-RM610-READINESS}.md`: 
   tooling and gates cited above.
 
 ## Change log

@@ -1,0 +1,60 @@
+@startuml Open-IOV-GSP-Dual-Mode-Protocol
+!include theme.iuml
+
+title Open-IOV Dual-Mode GSP-RM Control Plane: Emulated Server + Physical Client
+
+box "Guest VM (Unmodified)" #EFF6FF
+  participant "Stock nvidia.ko\n(Guest RM Client)" as GRM
+  participant "Guest Sysmem\ncmdq / statq" as GMQ
+end box
+
+box "Host vgsp.ko" #F0FDFA
+  participant "Emulated GSP-RM\n(gsp_emu_0 + gsp_rm_emu)" as EMU
+  participant "Physical Backend\n(gsp_phys_booter)" as PHY
+end box
+
+box "Physical GPU Silicon" #FFFBEB
+  participant "Real GSP RISC-V\n(Physical GSP-RM)" as HW
+end box
+
+== Phase 1: Physical Backend Claim & Real GSP Boot (Module Load / Claim) ==
+PHY -> HW : Hold platform D0 power lock; unbind host nvidia
+alt Turing TU104 (x86_64, 570.144)
+  PHY -> HW : FWSEC -> Booter Load -> WPR2 -> RISC-V Start
+else Blackwell GB10B (aarch64, 580.178.04)
+  PHY -> HW : SEC2 EMEM COT v2 (NVDM_TYPE_COT 0x14) -> 0FB WPR2 -> GSP-FMC
+end
+HW --> PHY : GSP_INIT_DONE + Static Config
+PHY -> HW : P0 Boost (PERF_BOOST_SET_2X / Tegra BPMP + 0x2080e0af)\nGB10B: Eager Golden GR0 Init (prevents GR-ELPG corruption)
+
+== Phase 2: Guest Boot Handshake & Emulated GSP-RM Session ==
+GRM -> EMU : BAR0 Boot Registers (FWSEC/Booter or SEC2 COT v2)
+EMU --> GRM : Stage Completion Mailboxes (no silicon touched)
+GRM -> GMQ : Allocate non-contiguous cmdq / statq + queue page table
+GRM -> EMU : Register queue PT + ring BAR0 doorbell
+EMU -> GMQ : Pin cmdq header page (zero-vfio_dma_rw fast path)
+GRM -> EMU : SET_GUEST_SYSTEM_INFO / GET_GSP_STATIC_INFO
+EMU --> GRM : Synthesized + Backend-Seeded Static Config (MSI-X)
+
+== Phase 3: Steady-State Control Plane (RM Alloc, Controls, VAS, Channels) ==
+GRM -> GMQ : Write RPC element (GSP_RM_ALLOC 103 / GSP_RM_CONTROL 76)
+GRM -> EMU : Ring BAR0 Doorbell
+EMU -> GMQ : Read RPC + handle CONTINUATION_RECORD (fn 71) if >64 KiB
+alt Local Emulated / Filtered Control (e.g. Carveout, Display, PMGR Block)
+  EMU -> EMU : Serve coherently from per-mdev virtual state
+else Backend-Forwarded Control / Resource Allocation
+  EMU -> PHY : Translate & issue physical GSP-RM RPC (sequence-checked)
+  PHY -> HW : Physical cmdq + doorbell
+  HW --> PHY : Physical statq reply (10 ms coalesced drain)
+  PHY --> EMU : Verified reply payload
+end
+EMU -> GMQ : Write reply into guest statq (24-slot reply headroom)
+EMU --> GRM : Signal eventfd -> KVM irqfd -> Guest MSI-X
+
+== Phase 4: Clean Teardown & Host Rebind (No Reboot) ==
+GRM -> EMU : VM shutdown / mdev remove -> quiesce verbatim lanes
+PHY -> HW : UNLOADING_GUEST_DRIVER (suspend GSP-RM)
+HW --> PHY : MAILBOX0 = 0x80000000 (11 ms GB10B / 229 ms TU104), WPR2 down
+PHY -> HW : Release PCI device & rebind stock host nvidia.ko
+
+@enduml

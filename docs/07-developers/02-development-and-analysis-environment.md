@@ -13,8 +13,8 @@ binary, GSP firmware, a host resource manager and a growing analysis toolchain.
 The pieces were built by different workstreams and each has its own manual; the
 cost of a new contributor (or a returning one) has been re-learning where to
 start for a given question. This document exists to remove that cost: it is the
-**one map** of the environment — what every tool is for, when to use it, where
-it lives, and which document explains it — plus the two reverse-engineering
+**one map** of the environment: what every tool is for, when to use it, where
+it lives, and which document explains it, plus the two reverse-engineering
 loops that tie static and dynamic analysis together.
 
 In scope: the developer-facing analysis environment. Out of scope: end-user
@@ -22,7 +22,7 @@ installation (see [`02-getting-started/01-install-and-first-run.md`](../02-getti
 the emulation architecture itself (see
 [`03-architecture/01-system-overview.md`](../03-architecture/01-system-overview.md))
 and product roadmaps. The risc-v-gsp-rm-debugger toolchain is
-**implemented, documented and tested** — the in-development notices were
+**implemented, documented and tested**: the in-development notices were
 removed on 2026-10-02 after the tool audit and end-to-end value demos; status,
 limits and open items are in
 [`05-operations/03-risc-v-gsp-rm-vm.md`](../05-operations/03-risc-v-gsp-rm-vm.md)
@@ -172,8 +172,8 @@ firmware analysis pipeline is driven from `tools/ghidra/`:
 | `firmware/57X-GSP/570.144/decompiled*`, `RPC_HANDLER_MAP.md`, `FINAL_REPORT.md` | per-version decompiled handlers and maps |
 | `kernel/firmware_analyzer.c` (`known_signatures[]`) | runtime firmware identification used by the module |
 
-The upgrade procedure — acquire, version, decompile, diff the RPC dispatcher,
-update the version surface, validate, roll back safely — is
+The upgrade procedure: acquire, version, decompile, diff the RPC dispatcher,
+update the version surface, validate, roll back safely: is
 [`05-operations/02` §4.1](../05-operations/02-debugging-and-maintenance-workflows.md);
 risc-v-gsp-rm-debugger adds a runtime layer on top in
 [`debug/risc-v-gsp-rm-vm/docs/22-PORTING-CUDA-AND-DEVICES.md`](../../debug/risc-v-gsp-rm-vm/docs/22-PORTING-CUDA-AND-DEVICES.md).
@@ -317,7 +317,7 @@ Detailed procedures are not duplicated here.
 | New GSP/RM firmware version | decompile + diff RPC dispatcher/controls; Ghidra symbol inventory | `./risc-v-gsp-rm-debugger.sh probe` first-touch, scripted/re-hosted `record`, `compare`, `version_diff.py` | [`05-operations/02` §4.1](../05-operations/02-debugging-and-maintenance-workflows.md) (upgrade runbook); risc-v-gsp-rm-debugger [`07 P1`](../../debug/risc-v-gsp-rm-vm/docs/07-PORTABILITY-PLAYBOOKS.md), [`21`](../../debug/risc-v-gsp-rm-vm/docs/21-CI-RELEASE-PIPELINE.md), [`22`](../../debug/risc-v-gsp-rm-vm/docs/22-PORTING-CUDA-AND-DEVICES.md) §3 |
 | New device / architecture | device profile data, ISA/image shape, PMU/SOE deltas | portability matrix, probe first-touch on the new image | [`06-portability/hardware-software-matrix.md`](../06-portability/hardware-software-matrix.md) and [`03-device-validation-and-porting-sequence.md`](../06-portability/03-device-validation-and-porting-sequence.md); risc-v-gsp-rm-debugger [`07 P2/P3`](../../debug/risc-v-gsp-rm-vm/docs/07-PORTABILITY-PLAYBOOKS.md), [`18`](../../debug/risc-v-gsp-rm-vm/docs/18-HARNESS-AUTOMATION.md) |
 | A/B accuracy ritual (real vs emulated) | M1–M6 metric definition | hardware/VFIO reference capture vs risc-v-gsp-rm-debugger session | [`05-operations/01`](../05-operations/01-performance-correctness-security.md); risc-v-gsp-rm-debugger [`06`](../../debug/risc-v-gsp-rm-vm/docs/06-ACCURACY.md), [`07 P4`](../../debug/risc-v-gsp-rm-vm/docs/07-PORTABILITY-PLAYBOOKS.md), [`25`](../../debug/risc-v-gsp-rm-vm/docs/25-VALUE-VALIDATION.md) |
-| RM 610 family | — | gate first; nothing opened before approval | risc-v-gsp-rm-debugger [`23`](../../debug/risc-v-gsp-rm-vm/docs/23-RM610-READINESS.md) (hard gate), [`21` §3](../../debug/risc-v-gsp-rm-vm/docs/21-CI-RELEASE-PIPELINE.md) |
+| RM 610 family | - | gate first; nothing opened before approval | risc-v-gsp-rm-debugger [`23`](../../debug/risc-v-gsp-rm-vm/docs/23-RM610-READINESS.md) (hard gate), [`21` §3](../../debug/risc-v-gsp-rm-vm/docs/21-CI-RELEASE-PIPELINE.md) |
 
 The fast pipeline for a GSP version is: `harness/version_diff.py` →
 `harness/portability_matrix.py` → `harness/mutation_harness.py`, wrapped by
@@ -363,7 +363,7 @@ dynamic session disposes, and physical confirmation gates any product change.
   plus risc-v-gsp-rm-debugger `docs/07` and `docs/22`.
 
 Every path in this document was verified at the time of writing; when a tool
-moves, update this table first — it is the front door.
+moves, update this table first: it is the front door.
 
 <!-- change (2026-10-02): fix the host-oracle capture command to run from the
 tool root and link the device-validation/porting sequence from the porting

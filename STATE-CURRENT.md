@@ -5,8 +5,8 @@
 > both `github` (`github.com/arthurrasmusson/open-iov`) and `vgpu`
 > (`git.vgpu.io/open-iov.git`); supersedes the 2026-12-03 entry below).**
 > **Open-IOV (`vgsp.ko`) now runs stock, unmodified NVIDIA Linux drivers across
-> two architectures — x86_64 Turing (`TU104`, `570.144`) and aarch64 Blackwell
-> (`DGX Spark GB10 / GB20B SM 12.1`, Linux `7.0`, `580.196.07`) — delivering
+> two architectures: x86_64 Turing (`TU104`, `570.144`) and aarch64 Blackwell
+> (`DGX Spark GB10 / GB20B SM 12.1`, Linux `7.0`, `580.196.07`): delivering
 > bare-metal-class compute, 1080p60 OpenGL 4.6 + Vulkan 1.4 / DXVK graphics,
 > and 2-node 128 GiB tensor-parallel LLM inference (`DeepSeek-V4.1-Flash-1017`,
 > `TP=2`) over dual-rail ConnectX-7 RoCE + zero-coroutine `io_uring` storage at
@@ -114,7 +114,7 @@
 >   `gsp_phys_verbatim_ce=1`) runs the guest's own GL and copies verbatim, no
 >   guest driver change. `/sys/kernel/debug/vgsp/gsp-phys-bar1` is exported for
 >   read-only `mmap()`; a host tool de-tiles the NVA080 surface (TU104 512 B
->   GOB) and encodes 1080p60 with Intel VA-API — no `glReadPixels`.
+>   GOB) and encodes 1080p60 with Intel VA-API, no `glReadPixels`.
 > - **Frame-rate recovery.** `3cad7fa5` skips idle async-CE BAR1 scans (which
 >   quantized `wait_us` 12–55 ms under `verbatim_lock`); `9268b57a` widens the
 >   verbatim-busy deferral 100→2000 ms for rebuild/sweep-slice/DDX-reprobe
@@ -130,7 +130,7 @@
 >     **94.23 fps mean** (3454 swaps), `p50=9 ms`, `p95=16 ms`, 98.2% <20 ms;
 >     capture 1800 frames / 29.998 s = **60.00 fps**, `mean_work=2.99 ms`,
 >     **0/1800 black frames**, 0 tears, 1736/1800 unique.
->   * `showcase2`: one boot — stock driver info, DOOM 1 E1M1 (75.2 fps active,
+>   * `showcase2`: one boot - stock driver info, DOOM 1 E1M1 (75.2 fps active,
 >     2280 frames), live post-Doom CUDA 12.8 (`victory_mail rc=0`, 61 s,
 >     `VADD n=32768 bad=0`, `STATUS OK`); capture 7380 frames / 123.011 s =
 >     59.99 fps, **0/7380 black frames**.
@@ -149,7 +149,7 @@
 >   `Driver "modesetting"`, `BusID "PCI:0:2:0"`). A live 4 s Intel-only Xorg
 >   check (`:9`) bound `card1`/`i915`, enabled glamor on the Intel UHD, logged
 >   `0` `(EE)`, and kept `nvidia-smi` at `0 MiB`. **The switch takes effect on
->   the next boot; reboot readiness is READY — awaiting explicit human
+>   the next boot; reboot readiness is READY: awaiting explicit human
 >   `yes/no`** (HardRule `reboot-approval`). No reboot has occurred (uptime
 >   ~5 d 6 h; `gdm` inactive; default target now `graphical.target`).
 > - **Wiki round.** `open-iov/wiki/` refreshed on 12 pages (Project-Status,
@@ -192,8 +192,8 @@
 >   Encoding) while the engine does dispatch client shaders. The EGL
 >   offscreen path gives a real NVIDIA EGL 4.6 context without SDL/GLX
 >   window creation, but the shim FBO readback is still black. The era stack
->   — guest kernel 6.8.0-149, the 3 GiB guest-RAM split and the
->   source-rebuilt vid76 module — reproduces the client pipeline:
+>: guest kernel 6.8.0-149, the 3 GiB guest-RAM split and the
+>   source-rebuilt vid76 module - reproduces the client pipeline:
 >   `MME-PACK-REARM` x5, `SHADOW-VTG` x14, zero FAULT-CAP/Class Error and
 >   209 `GUEST-WIT` guest-page stores. The EGL ring stayed black.
 > - **Host capture lane.** The era module source now exports read-only
@@ -217,7 +217,7 @@
 >   `systemctl set-default graphical.target`, `gpu-manager.service` masked,
 >   `/etc/X11/xorg.conf.d/10-intel-only.conf` written, and Intel-only Xorg
 >   verified live (NVIDIA 0 MiB). That switch takes effect only on the next
->   boot and is **READY — awaiting explicit human `yes/no`**; no reboot has
+>   boot and is **READY: awaiting explicit human `yes/no`**; no reboot has
 >   occurred (host uptime ~5 d 6 h at this check; `gdm` inactive).
 > - **Commits since the 11-25 snapshot:** `cbd9b48a`, `9e5c101d`
 >   (`campaign/r76`; 2 GiB/3 GiB cycle variants and the BAR1 capture
@@ -710,7 +710,7 @@
 > The graphics front crossed the **real GPU-GL gate**: the guest now renders
 > through the real NVIDIA driver without Xorg/DDX, and the host admits,
 > chunks and replays the **real client draw**. The remaining wall is one
-> missing input — the client's per-draw MME macro body.
+> missing input: the client's per-draw MME macro body.
 >
 > - **Real NVIDIA GL in the guest, no Xorg/DDX.** An offscreen SDL EGL/GBM
 >   shim (`GZ_EGL`, `tools/guest-diag/gz_es.c`) gives GZDoom a real NVIDIA
@@ -747,7 +747,7 @@
 >   pixel exists yet (`wrote=0`, no `px_nonblack`).
 > - **GZDoom software-GL video unchanged and verified** (Mesa llvmpipe; four
 >   files, 22 s flight + 18 s orbit, 640x480/1280x960, 30 fps) at
->   `https://files.vgpu.io/files/open-iov-gzdoom-20261116` — a
+>   `https://files.vgpu.io/files/open-iov-gzdoom-20261116`; a
 >   guaranteed-quality deliverable, not a vGPU rendering claim.
 > - Commits since the last snapshot: `9386fe4b` (`phys_gr_dump_push`),
 >   `10e03cd7` (eng89s: real `CALL(0)` `0x3800` draw + GZ_EGL harness),
@@ -788,12 +788,12 @@
 >   latch survives the per-fire channel recycle (`MME-LATCH-KEEP`) and every
 >   admitted-window chunk is forwarded in order.
 > - **The decisive finding is guest-side** (c990-c1019, 36 boots): the client
->   never submits a non-null `CALL(34)` draw macro — every `0x3910/0x3914`
+>   never submits a non-null `CALL(34)` draw macro: every `0x3910/0x3914`
 >   hit is an interior method write with `data=0x0`, no CALL header exists in
 >   the admitted windows (`DRAW-SCAN-PRE` found=0), and those cycles logged
 >   guest EGL/dri2 failures and OOM kills (six missions `frames=0`). The vGPU
 >   path still stores nothing (`wrote=0`, `0/1025`, `px0=0`); the next work
->   is guest-first — repair/verify the guest GL/EGL path and memory, then
+>   is guest-first: repair/verify the guest GL/EGL path and memory, then
 >   capture one real frame submission.
 > - **GZDoom video delivered** through the guest's **software GL** path (Mesa
 >   llvmpipe), not the emulated GPU: four byte-verified files (22 s flight +
@@ -840,7 +840,7 @@
 >   -> `MME-PACK-REARM gen=5` -> `MME-SA-REARM 7 slot(s)` ->
 >   `MME-DRAW-PLAN slot=34 src_off=0x334 dst_off=0x204 span=14` ->
 >   `MME-DRAW-MOVE` -> `MME-FAST ... macro-status=00122266(mpc=614 mac=0x22
->   run=1)` — the draw call runs. Stores still 0 (`NOWRITE-CONFIRMED
+>   run=1)`: the draw call runs. Stores still 0 (`NOWRITE-CONFIRMED
 >   wrote=0`; two operand pages changed).
 > - TCS-off (`45dbcdcd`, eng65) clears the DS latch entirely (the
 >   `0x84000420` was the synthesized TCS bind); c792 has no `DS-FAST` line.
@@ -856,8 +856,8 @@
 >   and prepend VS0 + the Turing size pair on release saves); `GUEST-WIT`
 >   widened to launch pages and the big-surface alias pages.
 > - c807/c811/c817/c819/c820/c822/c823: the replay is now **syntactically
->   complete** — call order, SA[34], DS (TCS-off clean), viewport 1920x1080,
->   RT0/RT1 alias, nonzero `VS0`/`SZ0`, `mac=0x22` — yet the render target
+>   complete**: call order, SA[34], DS (TCS-off clean), viewport 1920x1080,
+>   RT0/RT1 alias, nonzero `VS0`/`SZ0`, `mac=0x22`, yet the render target
 >   still receives nothing (`wrote=0`, `0/1025`) and `GUEST-WIT` shows only
 >   CB/GR-context/report pages written. The 151-word DRAW window carries no
 >   vertex format/location/size at all, and the client's captured pushes
@@ -896,7 +896,7 @@
 > path is deterministic; the blocker is the draw call's **order**". The
 > **held-call release path is now host-driven**: a saved-window release
 > carrier snapshots the held window at `MME-CALL-HOLD` and re-submits it with
-> the calls released once the pack is resident — proved end to end on c772
+> the calls released once the pack is resident: proved end to end on c772
 > (`MME-CARRY-SAVE win=240 held=68` -> `MME-CARRY-FIRE mode=release` ->
 > synthetic `GR LAUNCH push=0x6d6d6500` -> `MME-PACK-REARM` gen=5 ->
 > `DS-FAST 0x84000420` + `DS-IMAGE st0=st1=020a0481` ->
@@ -912,7 +912,7 @@
 > CALL(34). c716's 324-B DRAW window has CALL(34) first (off `0x1c0`) and ran
 > `mac=0x22`. A release-window reorder (`a03a68ea`: `[head binds][slot-34
 > run][rest]`, receipts `MME-DRAW-PLAN`/`MME-DRAW-MOVE`) is landed but **not
-> yet exercised** — the c781/c782 boots never completed the pack. Pack
+> yet exercised**: the c781/c782 boots never completed the pack. Pack
 > completion itself is still a per-boot lottery with three observed classes: a
 > poisoned pack-part (c777, `badf1201` / `CARRY-CANCEL ctx-wipe`), no pump pass
 > after `MME-CARRY-ARM` (c779), and carry-armed-never-fired (c781/c782; one
@@ -923,8 +923,8 @@
 > live and stable (`st0=st1=020a0481 code=ff007321`; DS `0x84000420` = TI +
 > SPH5/10/18), and the DS `0x84000420` bits are the raster gate after the
 > draw-issue call; stores are still 0 (`NOWRITE-CONFIRMED ... wrote=0`). The
-> latest batch (c783-c785) was shallow — X green, `gl_frames` 3/3 black,
-> GZDoom rc=255, no chain — i.e. the X/GL start lottery remains the run-rate
+> latest batch (c783-c785) was shallow: X green, `gl_frames` 3/3 black,
+> GZDoom rc=255, no chain, i.e. the X/GL start lottery remains the run-rate
 > limiter.
 >
 > CUDA front unchanged (backgrounded while graphics holds the device; its
@@ -958,7 +958,7 @@
 > `692a7eb0`). The DS latch now reads the authored image for both vertex
 > slots: `DS-IMAGE st0 w0=020a0481 code=ff007321 st1 w0=020a0481
 > code=ff007321`, and the DS value fell **`0x86040626 -> 0x84000420`**
-> (`M_PIPE_STAGE TI` + SPH5/SPH10/SPH18) — reproduced on two boots (c749,
+> (`M_PIPE_STAGE TI` + SPH5/SPH10/SPH18): reproduced on two boots (c749,
 > c754). A hostile second-family window (a 640-B candidate with `w6=0`, whose
 > range overlaps `+0x900`) is guarded: the candidate scan rejects `w6==0` and
 > falls back to the builtin image (c748's `badf1201` poison class).
@@ -970,14 +970,14 @@
 > calls had been released by a cross-lane `MME-PACK-REARM` before the launch;
 > the next levers are the 324-B window class or the window's own call/SA slot
 > census. Fixes along the way: the pump atomic-sleep hoist (the r707e VAS
-> verify moved out of `svc.chan_lock`, with `in_atomic()` guards — c741 showed
+> verify moved out of `svc.chan_lock`, with `in_atomic()` guards: c741 showed
 > the `BUG: scheduling while atomic`), the DDX ring-head tracker decode
 > (`sema_ddx_tracker_auth`) plus the `sema_gr_scan_top` raise to 12 GiB, the
 > default-off MME pack carrier, and `timeout -k` in the mission tooling.
 >
 > **X/GL start remains the run-rate limiter.** The per-boot first-generation
 > lottery is frequent: c756 reached authoring/pack-parts only, c757/c758 saw no
-> chain (and c753 none) — the follow-up A/B boots mostly did not survive X plus
+> chain (and c753 none): the follow-up A/B boots mostly did not survive X plus
 > the draw-synth window. Remaining named gates: the stage type/context bits
 > (SPH5/SPH10/SPH18), the `mac=0x22` call and stores, then the window/screen
 > present.
@@ -1002,7 +1002,7 @@
 > below).**
 > The graphics front crossed the **push-delivery wall** and moved to **MME
 > macro completion**. The direct-GL client's submission is now fully decoded:
-> no client push carries a method-grammar draw header — its nine NV906F GPFIFO
+> no client push carries a method-grammar draw header: its nine NV906F GPFIFO
 > entries tile one contiguous buffer, and the per-frame work is carried as
 > rewritten data-block blobs plus small real state pushes (324/476/728 B, head
 > `90110087 80000800`) that invoke **MME macros** (the QMD-carrier hypothesis
@@ -1077,7 +1077,7 @@
 > store wall**: the replayed 221-word window contains no draw, the front end
 > was parking on a pre-poisoned CWD only as a consequence, and the CWD-clear /
 > CB-parser fixes (`ac741b2a`, `6668e2d0`) landed as hygiene rather than as
-> the cause — the store wall is **upstream in the direct-GL client's push
+> the cause: the store wall is **upstream in the direct-GL client's push
 > delivery**.
 >
 > **The push-delivery wall is now precisely measured.** The dense-lookalike
@@ -1085,11 +1085,11 @@
 > raised from a compile-time 10 GiB to the registered guest-RAM top (14 GiB,
 > `436cbf9d`), so the direct-GL client's 13+ GiB page directory walks and its
 > push bodies decode as **real GR method streams** (`src=4 plausible=1`; e.g.
-> `SET_SUBDEVICE_MASK` + `LAUNCH_DMA`) — reads that were impossible before.
+> `SET_SUBDEVICE_MASK` + `LAUNCH_DMA`): reads that were impossible before.
 > The exact remaining gap is registration: the GL setup push (59,556 bytes at
 > VA `0x4001004`) and the draw pushes (`0x4250000`/`0x4250110`) still resolve
 > to zero/implausible PAs, and a walk probe during `gl_frames` shows **no
-> registered VAS maps them** — the payloads live in the client's user/UVM VAS,
+> registered VAS maps them**: the payloads live in the client's user/UVM VAS,
 > which the service never registers. Consequently `0 section captured` /
 > `0 CB-DIAG` for `0xbeef0100` on every eng19/eng20 cycle (the X channel
 > `0x1000013` still captures and launches), `gl_frames` remains 5/5 black
@@ -1810,12 +1810,12 @@
 > **Snapshot: 2026-11-06 ~01:00 (the guest's REAL Vulkan pipeline now
 > renders on the emulated vGPU: the first `VKFRAME seq=1..3` /
 > `VKFRAME_DONE frames=3 640x480 saved=3` / `VKFRAME_IDLE ok` runs
-> end-to-end — instance, device, allocation, image/view/buffer/shader/
+> end-to-end: instance, device, allocation, image/view/buffer/shader/
 > descriptor/pipeline/command-buffer/fence, queue submit, fence release
 > and frame readback all complete with a zero-touch service pipeline.
 > The chain of fixes behind it: the push-stream parser now accepts the
 > driver's real shapes (the `0x0001fff0` SET_SUBDEVICE_MASK bracket and
-> zero NOP gaps — the class that silently skipped every large push), the
+> zero NOP gaps: the class that silently skipped every large push), the
 > fence fold (`sema_gr_ahead`) sweeps the pre-built GPFIFO continuation
 > beyond GP_PUT and applies the submit's INC-5 RELEASE groups
 > forward-only, the host-triggered VAS page-directory anchoring verifies
@@ -3440,13 +3440,13 @@ Cycle 09:53:27–09:54:59 on the supervised D0 harness (`--boot --keep`),
 `vgsp.ko` sha256 `7815dacc…`, srcversion `2993AF5C…`. The boot order
 observed on the physical TU104:
 
-1. **FWSEC** — WPR2 came up; FRTS error code 0; `WPR2_LO=0x01ffe000`,
+1. **FWSEC**: WPR2 came up; FRTS error code 0; `WPR2_LO=0x01ffe000`,
    `WPR2_HI=0x01ffee00`.
-2. **Booter Load** on SEC2 — halted with `M0=0x0` after 146 ms.
-3. **RISC-V active** — `RISCV_STATUS=0x00000035` (active bit 0),
+2. **Booter Load** on SEC2: halted with `M0=0x0` after 146 ms.
+3. **RISC-V active**: `RISCV_STATUS=0x00000035` (active bit 0),
    `FALCON_OS=0`; secure scratch14 raw `0x11000000` (booter-load handoff bit
    24 = 1, booter binary version 1).
-4. **First real GSP-RM message** — the staged status queue linked and the
+4. **First real GSP-RM message**: the staged status queue linked and the
    server's first event was `function=0x1002`
    (`NV_VGPU_MSG_EVENT_GSP_RUN_CPU_SEQUENCER`, `rpc_result=0`), carrying a
    command buffer the host must execute; `GSP_INIT_DONE` (0x1001) follows only
@@ -3674,15 +3674,15 @@ progress.**
 
 ## Deferred goals
 
-- Host NVIDIA driver (`nvidia.ko`) over a virtual function — host OS
-  acceleration / host display from the open-iov device model — is a
+- Host NVIDIA driver (`nvidia.ko`) over a virtual function: host OS
+  acceleration / host display from the open-iov device model: is a
   **post-1.0 stretch goal we are still only considering**. We may work on it at
   some point; we will probably take a crack at it because it is a great
   feature, but **do not block on it, pursue it, or design around it**. It is
   strictly lower priority than every baseline goal (guest CUDA execution,
   multi-VM, 3D, Windows, isolation, performance, portability). It is
   **never pursued automatically**; it requires a human decision once we are
-  certain there is no risk — which we are not certain of now — and it may be
+  certain there is no risk (which we are not certain of now) and it may be
   scrapped on architectural grounds. Treat it until further notice as
   **do not implement**.
   - First design (`13-host-vf-acceleration-design.md`) was written and then

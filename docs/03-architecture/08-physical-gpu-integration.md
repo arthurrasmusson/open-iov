@@ -1,22 +1,21 @@
 # Physical GPU Integration: How Work Reaches Real Hardware
 
-> **Status: backend live; init-done, static configuration and clean releases
-> proven; CE work forwarding with an engine-authored release and fault relay
-> implemented default-off; GR execution is the open wall. The device is
-> currently in the designed locked fail-safe awaiting a supervised reboot
-> after a GR context-promote attempt wedged GSP-RM.** The control plane works
-> today: the guest's driver initializes and the CUDA driver-API baseline
-> passes end to end
-> (context creation, allocation, copies, 64/64 payload round-trip), and the
-> guest's decoded work is executed in software as a development bridge. This
-> document records the interfaces that actually exist, the mechanism options,
-> the chosen path, the platform power-domain hazard the ownership path
-> exposes on the development host (§4.2), and what has to be built. It fills
-> the gap left open by
-> [`06-host-module-and-hybrid-model.md`](06-host-module-and-hybrid-model.md) §5
-> and [`../04-implementation/02-practical-challenges-and-adversarial-interop.md`](../04-implementation/02-practical-challenges-and-adversarial-interop.md) §3,
-> which named "the host driver's RM API" as an option without a concrete call
-> path from kernel context.
+> **Status (2026-12-08, `master @ a224386c`): LIVE across two architectures - 
+> x86_64 Turing (`TU104`, `570.144`) and aarch64 Blackwell (`DGX Spark GB10 /
+> GB20B`, Linux `7.0`, `580.178.04`/`580.196.07`).** The module owns the
+> physical GPU via its own real GSP-RM session, enables P0 boost clocks
+> (`PERF_BOOST_SET_2X` on Turing; Tegra BPMP + `0x2080e0af` GPC lock on GB10B),
+> backs guest allocations from physical host PMA **GDDR6 VRAM** (TU104,
+> `300.6 GB/s`) or **0FB coherent unified memory** (GB10, 2 MiB `PD0.big`
+> huge-leaf PTEs up to 128 GiB), executes guest CUDA, PyTorch, vLLM, OpenGL
+> 4.6, Vulkan 1.4, and DXVK-Native workloads verbatim on 28 GR0 / 32 CE
+> physical lanes with zero GPU/MMU faults, and cleanly suspends GSP-RM back to
+> the stock host `nvidia` driver on unload (`11 ms` GB10 / `229 ms` TU104, no
+> reboot required).
+>
+> This document records the interface analysis, mechanism options (A–E), the
+> chosen architecture (**Option D**), the platform power-domain lock discipline
+> (§4.2), and both Turing and Blackwell physical bring-up flows.
 
 ## 1. The problem and its constraints
 
@@ -26,7 +25,7 @@ on the physical GPU. The project constraints are:
 * one DKMS kernel module on the host; no daemon, coprocess or script is
   required for the guest to run;
 * host and guest drivers unmodified; no paravirtual enlightenment in the
-  guest — it believes it owns a physical GPU;
+  guest: it believes it owns a physical GPU;
 * all emulation and translation logic inside the module;
 * real execution: compute must not be emulated in software.
 
@@ -39,8 +38,8 @@ host userspace, and without editing the host driver.
 |---|---|---|
 | Host driver (distribution build) | full resource management, scheduling, memory | **No.** It exports no general RM entry points to third-party modules, has no kernel-client programming interface, and its device ioctl surface is user-pointer based. Intercepting its internal functions is unsupported (and function tracing on its text is not available). |
 | Host driver peer-memory exports | pin/map memory for peer devices | Partially: **memory only, no submission**. |
-| Open-kernel-module build | source linkage | Only when the host driver is built from source and extended — i.e. a modified host driver; excluded by the constraints. |
-| Vendor vGPU host stack | mediated work submission and scheduling | Exists, but requires the licensed vGPU host branch and a vGPU-aware guest — excluded by "no enlightenment / no GRID licensing". |
+| Open-kernel-module build | source linkage | Only when the host driver is built from source and extended, i.e. a modified host driver; excluded by the constraints. |
+| Vendor vGPU host stack | mediated work submission and scheduling | Exists, but requires the licensed vGPU host branch and a vGPU-aware guest: excluded by "no enlightenment / no GRID licensing". |
 | SR-IOV virtual functions | hardware-partitioned device | Not available on this GPU generation. |
 | The GPU's own GSP firmware | the resource manager server itself | **Yes**, once the module owns the device: this is the path used. |
 
@@ -88,7 +87,7 @@ unmodified and is unbound from that device while the vGPU service is active;
 host display continues on another GPU (integrated graphics on the development
 system). This is the dedicated-GPU deployment model; see section 5. An earlier
 host-side GSP boot path existed in early versions and was disabled precisely
-because it conflicted with the distribution driver owning the card — under
+because it conflicted with the distribution driver owning the card: under
 exclusive ownership that conflict disappears.
 
 Releasing the distribution driver is not a neutral operation on every
@@ -110,7 +109,7 @@ the last driver is released, the now-driverless GPU is allowed to suspend, the
 root port autosuspends into D3, and the platform runs the power-resource *off*
 sequence: the embedded controller is commanded to cut the board rail. The
 companion USB controller witnesses this on its next resume by reporting that
-its root hub lost power — that signature appears on every unbind, including
+its root hub lost power: that signature appears on every unbind, including
 the clean cycles.
 
 Re-binding must run the matching *on* sequence, and that sequence
@@ -133,7 +132,7 @@ threshold and is not relied on.
 must put the board's whole power domain into a held-D0 state:
 
 * forbid runtime power management on the GPU, on each of its board companion
-  functions, and on the root port — the platform must not be allowed to
+  functions, and on the root port: the platform must not be allowed to
   autosuspend any of them;
 * disallow D3cold on the same set of devices, so the PCI core cannot route the
   bridge into the platform's D3 power-resource sequence even if runtime power
@@ -162,13 +161,13 @@ unless both the claim parameter and the hazard acknowledgement are set (§8).
 ### 4.3 Device bring-up
 
 PCI enable, BAR mapping, firmware load (secure boot stage, booter, RISC-V GSP),
-WPR2 setup, message queues in host system memory, doorbell, version exchange —
+WPR2 setup, message queues in host system memory, doorbell, version exchange: 
 the same observable stages the guest emulation already models, with the module
 now on the client side.
 
 The bring-up is staged so each step is reversible and independently verified:
 
-1. **Ownership** — the board power domain is locked in D0 and verified active
+1. **Ownership**: the board power domain is locked in D0 and verified active
    (§4.2); the distribution driver is then released and the module binds the
    device, maps BAR0/1/3 and samples the falcon state, with the power-loss
    checks staying armed while the module owns the device. On release the
@@ -176,17 +175,17 @@ The bring-up is staged so each step is reversible and independently verified:
    held, and runtime power management is restored only after its probe
    completes. Recovery to the normal driver has completed on every clean
    cycle but is conditional on the lock, never assumed.
-2. **Firmware staging** — the matching GSP image (the same file the
+2. **Firmware staging**: the matching GSP image (the same file the
    distribution driver would load) is fetched and validated (ELF64 RISC-V;
    the loadable image section, firmware version and hardware signature blob
    are identified and held for the boot stage). No device state is touched.
-3. **Boot** — a protected region is laid out in video memory (firmware heap,
+3. **Boot**: a protected region is laid out in video memory (firmware heap,
    image, boot binary, reserved areas), the secure-verification stage runs on
    the security falcon to authorize it, the booter is then run on the
    security falcon with the address of the boot metadata, and the GSP RISC-V
    core is started; success is observed as an active RISC-V core plus the
    firmware's resource manager completing initialization.
-4. **Client** — the module speaks the already-mapped RPC protocol to the real
+4. **Client**: the module speaks the already-mapped RPC protocol to the real
    firmware as the client (section 4.4).
 
 Stages 1 and 2 are implemented in the module and verified live (a claim/release
@@ -216,7 +215,7 @@ ACPI/AML calls and every consumer tolerates the no-data encoding. The server
 waits for the host to execute the sequencer command buffer carried in that
 event before it raises `GSP_INIT_DONE` (0x1001). **Clean release is
 proven:** since 2026-10-01 the unload RPC path delivers a clean release with
-no reboot on every cycle — the
+no reboot on every cycle: the
 Booter Unload gate requires all four secure scratch14 handoff bits (24–27); a
 host-driven boot sets bit 24, and the server's shutdown path (host RPC
 `UNLOADING_GUEST_DRIVER`, rung 4b, §8) sets the rest, while the host-side
@@ -281,15 +280,15 @@ per-context scheduling. Tenant policy and fairness are a later layer on top.
 | Step | Status |
 |---|---|
 | Control plane (GSP boot emulation, RPC, BAR/PCI/MSI-X) | done |
-| Driver-API baseline (init, devices, context, allocation, copies, free, destroy) | done — re-verified 64/64 payload round-trip on the current build |
+| Driver-API baseline (init, devices, context, allocation, copies, free, destroy) | done: re-verified 64/64 payload round-trip on the current build |
 | Software-executed bridge for decoded memory/state operations | in progress (memsets, copies, releases) |
-| Device ownership + firmware staging | verified — claim/release and staged-image parse both verified live; the claim path is hazard-gated (§4.2) |
-| Power-domain lock across the claim window | verified — 3/3 supervised claim/release cycles (2026-10-01; §4.2, §8); latched by default since the G0 bundle (`gsp_phys_repower=0`) |
-| Real GSP boot by the module | done — full boot through init-done (`0x1001`, `rpc_result=0`) and a clean release with no reboot on every supervised cycle since 2026-10-01 |
-| Host-side resource-manager client for real objects/channels | done — full static-config reply served; real memory, vaspace, channel-group and channel objects allocated; real CE copies executed on the physical engine |
+| Device ownership + firmware staging | verified: claim/release and staged-image parse both verified live; the claim path is hazard-gated (§4.2) |
+| Power-domain lock across the claim window | verified: 3/3 supervised claim/release cycles (2026-10-01; §4.2, §8); latched by default since the G0 bundle (`gsp_phys_repower=0`) |
+| Real GSP boot by the module | done: full boot through init-done (`0x1001`, `rpc_result=0`) and a clean release with no reboot on every supervised cycle since 2026-10-01 |
+| Host-side resource-manager client for real objects/channels | done: full static-config reply served; real memory, vaspace, channel-group and channel objects allocated; real CE copies executed on the physical engine |
 | Work translation and real submission | CE forwarding and engine-authored release relay implemented default-off and verified live; for GR, a forwarded guest launch reaches the front-end but the inline launch-descriptor install has not been observed (see [`../04-implementation/03-execution-frontier.md`](../04-implementation/03-execution-frontier.md)) |
-| Completion relay through real hardware | implemented default-off — engine-authored release verified live and forwarded-engine fault observation/relay behind `gsp_phys_fault_relay`, fail-closed to software on any miss; one relay data mismatch under triage |
-| CUDA kernel execution (`vectorAdd`) | open — context validity at dispatch is ruled out; the frontier is the launch descriptor install path (stage 6–7 of [`../04-implementation/03-execution-frontier.md`](../04-implementation/03-execution-frontier.md)) |
+| Completion relay through real hardware | implemented default-off: engine-authored release verified live and forwarded-engine fault observation/relay behind `gsp_phys_fault_relay`, fail-closed to software on any miss; one relay data mismatch under triage |
+| CUDA kernel execution (`vectorAdd`) | open: context validity at dispatch is ruled out; the frontier is the launch descriptor install path (stage 6–7 of [`../04-implementation/03-execution-frontier.md`](../04-implementation/03-execution-frontier.md)) |
 
 ## 7. Open questions
 
@@ -300,8 +299,8 @@ per-context scheduling. Tenant policy and fairness are a later layer on top.
 * Fault semantics when work runs on the real firmware.
 * Per-tenant scheduling policy once multiple mdevs share the service GPU.
 * **Residual platform risk:** the D0 lock covers the PCI/runtime-PM route to
-  the board's power resource. An out-of-band power cut — a platform or
-  controller action that does not go through the root port's D3 path — would
+  the board's power resource. An out-of-band power cut: a platform or
+  controller action that does not go through the root port's D3 path: would
   produce the identical power-loss signature; the claim must abort on that
   signature and must not be retried in the same boot.
 * **Wedged server / protected-region fail-safe:** if a live session wedges the
@@ -319,7 +318,7 @@ per-context scheduling. Tenant policy and fairness are a later layer on top.
 ## 8. Decision record
 
 * **Date:** 2026-09-29.
-* **Decision:** adopt option (D) — a module-owned GPU with a direct real-GSP
+* **Decision:** adopt option (D); a module-owned GPU with a direct real-GSP
   session as the execution backend. (A) is recorded as not implementable under
   the constraints; (B) remains a fallback only if (D) proves unworkable;
   (E) is deployment-gated and out of scope.
@@ -328,20 +327,20 @@ per-context scheduling. Tenant policy and fairness are a later layer on top.
 * **Consequences:** the module grows a host-side resource-manager client and a
   device-ownership lifecycle; the emulation path remains the control plane and
   is reused.
-* **Update (2026-10-01) — operating constraint:** never claim the physical GPU
+* **Update (2026-10-01); operating constraint:** never claim the physical GPU
   unless `gsp_phys_gpu=1` **and** `gsp_phys_hazard_ack=1`, the power-domain
   lock (§4.2) is active, and the test is supervised under a written recovery
   plan. The claim path refuses without the acknowledgement. At the first
   power-loss signature: abort and do not retry in that boot; a host reboot
   requires explicit human approval and a written recovery plan updated first.
-* **Update (2026-10-01) — FWSEC-only retired:** stopping after the
+* **Update (2026-10-01) - FWSEC-only retired:** stopping after the
   secure-verification carve alone is a one-way door on this fused part (the
   protected region is left up and is not host-recoverable). The supervised
   claim harness therefore refuses `--fwsec` before any module load. The only
   device-write mode is `--boot` (`gsp_phys_boot=1`, the full boot lifecycle
   through resource-manager init); the zero-write rehearsal is `--boot-dryrun`.
   Never stop after FWSEC alone on this host.
-* **Update (2026-10-01) — first live boot; clean release gated:** the
+* **Update (2026-10-01); first live boot; clean release gated:** the
   supervised `--boot --keep` cycle completed the first real boot (FWSEC →
   Booter Load → RISC-V active) and received the first real GSP-RM event
   (0x1002, run-CPU-sequencer); `GSP_INIT_DONE` (0x1001) awaits the host
@@ -353,7 +352,7 @@ per-context scheduling. Tenant policy and fairness are a later layer on top.
   therefore left claimed (`--keep`) and a fresh cycle needs a power cycle.
   See §4.3. *(Historical: superseded by the clean-release result in the
   unload-RPC update below.)*
-* **Update (2026-10-01) — rung 4b implemented (build-only):** the module now
+* **Update (2026-10-01); rung 4b implemented (build-only):** the module now
   produces real command-queue records to GSP-RM and attempts a clean shutdown
   on release. The producer writes the 48-byte transport element header plus
   the 32-byte rpc header (signature `0x43505256`, header version `0x03000000`,
@@ -373,7 +372,7 @@ per-context scheduling. Tenant policy and fairness are a later layer on top.
   shuts the server down (GSP-RM processor suspended in ~220 ms, handoff bits
   complete), so WPR2 goes down and the distribution driver is rebound with no
   reboot on every clean cycle.
-* **Update (2026-10-01) — rung 4c slice 1 implemented (build-only):** for the
+* **Update (2026-10-01); rung 4c slice 1 implemented (build-only):** for the
   next cycle a host resource-manager static-info probe is available: the
   write-only debugfs file `vgsp/gsp-phys-rm-probe` (write "1", only
   when GSP-RM init-done was observed) sends `GET_GSP_STATIC_INFO` over the
@@ -386,7 +385,7 @@ per-context scheduling. Tenant policy and fairness are a later layer on top.
   physical server, and the probe decodes its static configuration (internal
   handles, BAR PDE bases and engine caps); the multi-element producer and
   status-walk coalescing also run live.
-* **Update (2026-10-02) — GR execution is the wall; device in locked
+* **Update (2026-10-02): GR execution is the wall; device in locked
   fail-safe:** the resource-manager client ladder reaches the compute engine
   (GR0 channel plus a compute-class object), but the first GR semaphore push
   faulted with an uncommitted context (`CTXNOTVALID`), and the follow-up

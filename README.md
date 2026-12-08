@@ -1,95 +1,150 @@
-# Open-IOV
+# Open-IOV (`vgsp.ko`)
 
-**Open-IOV** is an open source virtualization layer for NVIDIA GPUs. It lets an
-**unmodified NVIDIA guest driver** run inside a VM with full GPU functionality —
-CUDA first, then 3D and video — without a proprietary vGPU license, without
-patching any driver or firmware, and without forking any hypervisor.
+**Open-IOV** is an open-source, clean-room virtualization layer for NVIDIA GPUs.
+It runs **completely unmodified, stock NVIDIA drivers inside virtual machines**
+with hardware-accelerated **CUDA, PyTorch, vLLM, OpenGL 4.6, Vulkan 1.4, and
+DXVK**, on hardware you already own, **without proprietary vGPU licenses,
+without guest driver patches, without host driver patches, without firmware
+patches, and without hypervisor forks**.
 
 > **Emulate the interface. Pass through the work. Never patch anyone.**
 
-## Start here
+Instead of emulating a GPU in software or modifying vendor drivers, Open-IOV
+adds a single standalone Linux host kernel module (**`vgsp.ko`**) implementing
+NVIDIA's **GPU System Processor (GSP)** and **GSP-RM** firmware interface over
+VFIO mediated devices (`mdev`), while mediating memory translation and
+executing guest command streams verbatim on physical host silicon at full P0
+boost clocks.
 
-* **New to the project?** Read the documentation front door:
-  **[docs/README.md](docs/README.md)** — it explains what Open-IOV is, why it
-  exists, the honest current status, and how to navigate the docs from first
-  read to deep developer material.
-* **Just want it running?** [Install and first run](docs/02-getting-started/01-install-and-first-run.md).
-* **Want to know how it works?** [System overview](docs/03-architecture/01-system-overview.md).
-* **Want to help?** Read [CONTRIBUTING.md](CONTRIBUTING.md) (feature-branch,
-  stabilization, and testing workflow),
-  [Developer onboarding](docs/07-developers/onboarding-and-standards.md),
-  and [known-knowns/known-unknowns](docs/04-implementation/01-known-knowns-and-unknowns.md).
+---
 
-## What is in this repository
+## Current Status (2026-12-08, `master @ a224386c`)
+
+Open-IOV is end-to-end validated on **two architectures** with unmodified stock
+Linux guests and pure `-vga none` (zero VirtIO/QXL/software-rendering fallback):
+
+| Platform | Host / Guest Stack | Validated Workloads & Headline Results |
+|---|---|---|
+| **x86_64 Turing (`TU104`)**<br/>RTX 2080 SUPER Max-Q (`Reference`) | Linux `6.8`, native `mdev.ko`<br/>Stock guest NVIDIA `570.144` (CUDA `12.8`) | **300.6 GB/s** physical GDDR6 D2D · **21.79 TFLOPS** FP16 GEMM · **104 / 439 tok/s** vLLM Qwen2.5-0.5B (B=1/B=4 CUDA Graphs) · **15/15 PASS** CUDA battery · **~244 FPS** DOOM OpenGL 4.6 · **~89 FPS** DOOM Vulkan 1.4 · **93–114 FPS** Half-Life 2 (DXVK-Native, 1080p) · 0 faults · 229 ms clean host rebind |
+| **aarch64 Blackwell (`GB10 / GB20B`)**<br/>NVIDIA DGX Spark SM 12.1 (`Supported`) | Linux `7.0`, in-module `mdev_compat.c`, Secure Boot MOK-signed<br/>Stock guest NVIDIA `580.196.07` (CUDA `13.0`) | **glmark2 1,556** (3,139 FPS phong) · **vkmark 1,204** (1,276 FPS effect2d) · Geometry & Mesh Shaders · **64.65–67.28 TFLOPS** FP8 GEMM (101% BM) · **385 FPS** simultaneous OpenGL + Vulkan + PyTorch · **11 ms** clean host rebind |
+| **Multi-Node 2× DGX Spark (`TP=2`)**<br/>Dual-Rail ConnectX-7 RoCE + `vhost-blk-uring` | 117 GiB 2 MiB THP guest RAM · `nvidia-vgpu-gb10-128g` · VFIO ConnectX-7 (`216.85 Gb/s`) | **DeepSeek-V4.1-Flash-1017 (`TP=2`):** 8k/32k prefill **96%–103%** of bare metal (`596–737` / `674–706 tok/s`, peak `772.8`) · C=1/C=2 decode **113%–144%** BM (`12.77` / `11.73` / `18.54 tok/s`) · `vhost-blk-uring` **179k–351k** random 4 KiB IOPS · `smoke.py` **3/3 PASS** · 0 faults / 0 XIDs |
+| **Community Fork: RTX 3090 (`GA102`)** | Rust implementation by Luke Hubbard | [`luke/open-iov-3090-rs`](https://github.com/luke/open-iov-3090-rs); community Rust fork adding Ampere RTX 3090 support |
+
+**Honest limitations today:** `vgsp.ko` is an active engineering milestone and
+**requires further security hardening** (adversarial RPC/pushbuffer/GMMU
+fuzzing, strict fault containment, formal security auditing) before untrusted
+multi-tenant production deployment. Multi-mdev coexistence works, while hard
+concurrent VRAM quotas and fair-share scheduling remain active work; guest
+`CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED` is currently `0` (not needed for 0FB
+unified-memory RoCE); Windows WDDM/DirectX guests and Xen/Qubes transports are
+roadmap targets. See [`STATE-CURRENT.md`](STATE-CURRENT.md) and
+[`docs/04-implementation/01-known-knowns-and-unknowns.md`](docs/04-implementation/01-known-knowns-and-unknowns.md).
+
+---
+
+## Start Here (Progressive Disclosure)
+
+Jump directly to the entry point built for your role:
+
+* **New to Open-IOV or evaluating it?** Start at the documentation front door:
+  **[docs/README.md](docs/README.md)** or browse the live wiki at
+  **[open-iov.org](https://open-iov.org/)** and the technical launch article at
+  **[vgpu.io/blog/open-iov-vgsp](https://vgpu.io/blog/open-iov-vgsp/)**.
+* **Want first-principles theory first?** Read
+  [Virtualization Fundamentals](docs/01-orientation/03-virtualization-fundamentals.md)
+  and [Virtual I/O Internals](wiki/Virtual-IO-Internals.md).
+* **Want it running on your machine?** Follow
+  [Install and First Run](docs/02-getting-started/01-install-and-first-run.md)
+  and the live hardware safety checklist in
+  [Engineering Operations (Part II)](docs/eng-ops.md).
+* **Kernel / hypervisor / MMU engineer?** Read
+  [System Overview](docs/03-architecture/01-system-overview.md),
+  [Host Module (`vgsp.ko`)](docs/03-architecture/06-host-module-and-hybrid-model.md),
+  [GMMU, AMAPlib, HALs, Runlists & GR](docs/03-architecture/05-gmmu-amap-hal-gr.md),
+  and [The vGSP Execution Plane](docs/03-architecture/13-vexecution-plane.md).
+* **AI / vLLM / RDMA / storage infrastructure engineer?** Read
+  [P2PDMA, DMA-BUF, and RoCE RDMA](docs/03-architecture/15-p2pdma-and-roce-rdma.md),
+  [High-IOPS Virtual Storage (`vhost-blk-uring`)](docs/03-architecture/16-vhost-blk-uring-storage.md),
+  [`tools/vhost-blk-uring/README.md`](tools/vhost-blk-uring/README.md), and
+  [Multi-Tenant GMMU Protection](docs/03-architecture/14-multi-tenant-gmmu-protection.md).
+* **Firmware / reverse-engineering specialist?** Read
+  [GSP and GSP-RM](docs/03-architecture/03-gsp-and-gsp-rm.md) and
+  [risc-v-gsp-rm-debugger User Guide](docs/05-operations/04-risc-v-gsp-rm-debugger-user-guide.md).
+* **Want to contribute code, tests, or a new GPU port?** Read
+  [CONTRIBUTING.md](CONTRIBUTING.md),
+  [Developer Onboarding and Standards](docs/07-developers/onboarding-and-standards.md),
+  and the [Hardware and Software Matrix](docs/06-portability/hardware-software-matrix.md).
+
+---
+
+## Quick Start (Build & Host Verification)
+
+```bash
+# Clone from GitHub or the self-hosted mirror:
+git clone https://github.com/arthurrasmusson/open-iov.git
+# Mirror: git clone https://git.vgpu.io/open-iov.git
+cd open-iov
+
+# Build host kernel module (works on x86_64 Linux 6.8 and aarch64 Linux 7.0)
+make kernel
+
+# Run fast rootless static & regression tests (32/32 assertions)
+make test-fast
+
+# Optional: build zero-coroutine io_uring vhost-user-blk daemon
+make -C tools/vhost-blk-uring
+```
+
+For supervised physical-GPU claim, mdev creation, QEMU launch (`-vga none`),
+stock guest NVIDIA driver setup (`570.144` on Turing / `580.196.07` on DGX
+Spark GB10), Secure Boot MOK signing on Linux 7.0, and clean host driver
+hand-back, follow
+[docs/02-getting-started/01-install-and-first-run.md](docs/02-getting-started/01-install-and-first-run.md)
+and [docs/eng-ops.md](docs/eng-ops.md) (Part II).
+
+---
+
+## Repository Layout
 
 | Path | Contents |
 |---|---|
-| `kernel/` | `vgsp.ko` — host VFIO mdev driver: virtual GPU device, GSP/GSP-RM emulation, memory model, work forwarding (in progress) |
-| `userspace/` | `libiov.so` management library, examples, tests |
-| `tools/` | diagnostics, guest-side probes, firmware analysis wrappers |
-| `scripts/` | `stack_manager.sh`, VM harness, build/load/test automation |
-| `config/` | hardware, driver-version and profile configuration (the portability surface) |
-| `firmware/` | versioned GSP firmware analysis artifacts (images fetched by `install.sh`) |
-| `docs/` | **the documentation tree** (entry point: `docs/README.md`) |
-| `wiki/` | long-form firmware/protocol deep dives |
-| `SBOM.md`, `sbom/` | software bill of materials: human-readable page + machine-readable CycloneDX 1.6 |
+| `kernel/` | `vgsp.ko`; standalone host VFIO mdev driver: virtual PCIe device, BAR0/1/3 & demand-paged BAR1 GMMU (`bar1_mmu.c`), GSP/GSP-RM control plane (`gsp_emulation.c`, `gsp_rm_emulation.c`), verbatim execution plane (`gsp_phys_verbatim.c`, `gsp_sema_service.c`), physical Turing & Blackwell backend (`gsp_phys_gpu.c`, `gsp_phys_booter.c`), Linux 7.0 mdev shim (`mdev_compat.c`) |
+| `tools/vhost-blk-uring/` | Zero-dependency, multi-queue Linux `io_uring` `vhost-user-blk` daemon bypassing QEMU's coroutine block layer (up to 351k random 4 KiB IOPS) |
+| `tools/` | Guest diagnostics, acceptance harnesses, site publisher (`tools/site/`), firmware analysis helpers |
+| `userspace/` | `libiov.so` management library, examples, host regression tests (`userspace/tests/`) |
+| `tests/acceptance/` | Fast, live, and nightly TAP acceptance suites |
+| `debug/risc-v-gsp-rm-vm/` | `risc-v-gsp-rm-debugger`: host-side RISC-V firmware runtime workbench (dev-only) |
+| `docs/` | **Canonical documentation tree** (front door: [`docs/README.md`](docs/README.md)) |
+| `wiki/` | Curated public wiki sources + PlantUML architecture diagrams (`wiki/diagrams/`) published to [open-iov.org](https://open-iov.org/) |
+| `scripts/` | Build, stack management, GB20B firmware bundle extraction, link checking |
+| `config/` | Hardware, driver-version, and profile configuration schemas |
+| `SBOM.md`, `sbom/` | Human-readable and CycloneDX 1.6 software bill of materials |
 
-Not tracked in git by design: GSP firmware blobs, decompiled firmware output,
-local analysis material, VM disks/ISOs and Ghidra databases.
+Not tracked in git by design: proprietary NVIDIA firmware blobs, decompiled
+firmware output, VM disk images/ISOs, Ghidra databases, and local analysis
+material.
 
-## Quick start
+---
 
-```bash
-git clone https://git.vgpu.io/open-iov.git
-cd open-iov
-./install.sh deps nvidia firmware build   # build/runtime deps, NVIDIA modules, firmware, build
-./scripts/stack_manager.sh up             # load stack + create a virtual GPU (mdev)
-./scripts/stack_manager.sh qemu           # launch the reference guest
-```
+## Ecosystem & Related Projects
 
-`stack_manager.sh` enforces the required build and load order; see
-[Install and first run](docs/02-getting-started/01-install-and-first-run.md)
-for the manual equivalents, the guest driver install, and troubleshooting.
+Open-IOV is built as an independent IP block designed to compose cleanly with
+KVM/QEMU, Xen, Qubes OS / Qubes Air, OpenXT / Argo, TrenchBoot, Looking Glass
+KVMFR, vLLM, SGLang, TensorRT-LLM, and **High Assurance Platform + AI**
+architectures where untrusted AI-agent harnesses and local inference servers
+share physical silicon across hardware-enforced VM boundaries.
 
-Requirements: Ubuntu 22.04/24.04 x86_64, IOMMU enabled, a supported NVIDIA GPU
-(see the [hardware matrix](docs/06-portability/hardware-software-matrix.md)), a
-working host NVIDIA driver, kernel headers, QEMU.
+* **Live Wiki & Architecture Portal:** [open-iov.org](https://open-iov.org/)
+* **Ecosystem & Community Projects:** [open-iov.org/index.php/Projects](https://open-iov.org/index.php/Projects)
+* **GitHub Repository:** [github.com/arthurrasmusson/open-iov](https://github.com/arthurrasmusson/open-iov)
+* **Self-Hosted Git Mirror:** [git.vgpu.io/open-iov.git](https://git.vgpu.io/open-iov.git/)
+* **Discord Community:** [discord.gg/Rb9K9DYxKK](https://discord.gg/Rb9K9DYxKK)
 
-## Status
-
-Initialization works end to end for a stock 570.144 Linux guest on TU104:
-driver probe, `nvidia-smi`, the full GSP-RM control battery, object creation,
-and the early CUDA/UVM start-up path. GPU **work forwarding** — the step that
-makes CUDA kernels actually execute on real hardware — is the active work item.
-The honest, detailed state is maintained in
-[docs/04-implementation/01-known-knowns-and-unknowns.md](docs/04-implementation/01-known-knowns-and-unknowns.md).
-
-## How this differs from what exists
-
-* **No licenses.** BSD-3-Clause for the reusable project (GPL-2.0 for kernel
-  modules that link GPL-only kernel interfaces).
-* **No patches** to guest drivers, host drivers, firmware, hypervisors or
-  device models — that is the project's rule, not an aspiration.
-* **Multi-tenant by design**: several VMs per GPU, IOMMU-isolated, with
-  explicit scheduling.
-* **Independent IP block**: designed to attach to KVM, Xen, Argo, OpenXT,
-  Qubes OS Air and future hypervisors, on x86_64 and aarch64 hosts, Turing
-  through Grace-Blackwell/GB10, without changes to the emulation core.
-
-## Ecosystem
-
-Open-IOV is the GPU component of **HAAEEP** — a High Assurance Agent Edge
-Environment Platform where agents, model servers and infrastructure VMs each
-live in their own VM on one GPU, with local inference and no cloud dependency.
-See [HAAEEP and collaboration](docs/08-ecosystem/haaeep-and-collaboration.md).
-
-We explicitly do **not** replace bare-metal vLLM continuous batching for
-centralized inference; that remains the right answer at datacenter scale.
-Open-IOV serves the cases that need compute *inside* guests: Windows and Linux
-CUDA, 3D graphics, and secure edge isolation.
+---
 
 ## License
 
-BSD-3-Clause for the project; GPL-2.0 for kernel modules.
-See [LICENSE](LICENSE) and
-[docs/09-reference/legal-and-licensing.md](docs/09-reference/legal-and-licensing.md).
+* **BSD 3-Clause** ([`LICENSE`](LICENSE)) for userspace libraries, tools (including `tools/vhost-blk-uring/`), scripts, configuration, and tooling.
+* **GPL-2.0** for Linux kernel modules (`kernel/**`) linking GPL-only kernel exports (`VFIO`, `mdev`, `IOMMU`). Per-file SPDX identifiers govern.
+* **CC-BY-4.0** for published documentation on [open-iov.org](https://open-iov.org/).
+* Unmodified NVIDIA software and firmware are never redistributed. See [`docs/09-reference/legal-and-licensing.md`](docs/09-reference/legal-and-licensing.md).

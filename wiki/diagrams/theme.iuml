@@ -1,0 +1,100 @@
+' Shared publication-grade architectural theme for Open-IOV PlantUML diagrams
+' Compatible with PlantUML 1.2020.02+ and Graphviz dot
+
+skinparam dpi 180
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam roundcorner 10
+skinparam defaultFontName "DejaVu Sans"
+skinparam defaultFontSize 12
+skinparam defaultFontColor #1E293B
+skinparam padding 6
+skinparam nodesep 42
+skinparam ranksep 46
+skinparam linetype polyline
+skinparam packageStyle rectangle
+
+skinparam title {
+  FontSize 16
+  FontStyle bold
+  FontColor #0F172A
+  BorderThickness 0
+  BackgroundColor #FFFFFF
+}
+
+skinparam arrow {
+  Color #334155
+  FontColor #1E293B
+  FontSize 11
+  Thickness 1.6
+}
+
+skinparam rectangle {
+  BackgroundColor #F8FAFC
+  BorderColor #64748B
+  BorderThickness 1.4
+  FontColor #0F172A
+}
+
+skinparam package {
+  BackgroundColor #F8FAFC
+  BorderColor #475569
+  BorderThickness 1.5
+  FontStyle bold
+  FontColor #0F172A
+}
+
+skinparam component {
+  BackgroundColor #FFFFFF
+  BorderColor #475569
+  BorderThickness 1.3
+  FontColor #0F172A
+}
+
+skinparam database {
+  BackgroundColor #FFFBEB
+  BorderColor #B45309
+  BorderThickness 1.4
+  FontColor #78350F
+}
+
+skinparam queue {
+  BackgroundColor #F0FDFA
+  BorderColor #0F766E
+  BorderThickness 1.4
+  FontColor #134E4A
+}
+
+skinparam note {
+  BackgroundColor #FEF9C3
+  BorderColor #CA8A04
+  FontColor #422006
+  FontSize 11
+}
+
+skinparam legend {
+  BackgroundColor #F8FAFC
+  BorderColor #CBD5E1
+  FontSize 10
+  FontColor #334155
+}
+
+' Sequence diagram styling
+skinparam sequence {
+  ArrowColor #334155
+  ArrowThickness 1.5
+  LifeLineBorderColor #64748B
+  LifeLineBackgroundColor #F1F5F9
+  ParticipantBorderColor #1E3A8A
+  ParticipantBackgroundColor #EFF6FF
+  ParticipantFontColor #0F172A
+  ParticipantFontStyle bold
+  BoxBorderColor #94A3B8
+  BoxBackgroundColor #F8FAFC
+  DividerBackgroundColor #E2E8F0
+  DividerBorderColor #64748B
+  DividerFontColor #0F172A
+  GroupBorderColor #0F766E
+  GroupBackgroundColor #F0FDFA
+  GroupHeaderFontColor #0F766E
+}

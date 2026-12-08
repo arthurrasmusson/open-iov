@@ -7,7 +7,7 @@ working graphics and compute functionality while pushing performance toward
 native hardware capability requires disciplined branching, testing, and review.
 
 > **Core rule:** All feature, performance, and bug-fix development happens in
-> **feature branches** — never directly on `master` or an `rc/*` branch. Every
+> **feature branches**: never directly on `master` or an `rc/*` branch. Every
 > change must add or update automated tests and pass **both** graphics and
 > compute regression gates before merging.
 
@@ -118,57 +118,57 @@ Read these documents to understand the architecture, engineering practices,
 debugging tools, and operational discipline before making substantial changes:
 
 ### Orientation & Getting Started
-- [docs/README.md](docs/README.md) — Documentation front door, current status,
+- [docs/README.md](docs/README.md): Documentation front door, current status,
   and progressive-disclosure reading order.
-- [docs/01-orientation/01-purpose-and-scope.md](docs/01-orientation/01-purpose-and-scope.md) —
+- [docs/01-orientation/01-purpose-and-scope.md](docs/01-orientation/01-purpose-and-scope.md): 
   Mission, scope, non-goals, multi-tenancy model, and success criteria.
-- [docs/02-getting-started/01-install-and-first-run.md](docs/02-getting-started/01-install-and-first-run.md) —
+- [docs/02-getting-started/01-install-and-first-run.md](docs/02-getting-started/01-install-and-first-run.md): 
   Build order, load order, guest driver setup, and troubleshooting index.
 
 ### Architecture & Implementation
-- [docs/03-architecture/01-system-overview.md](docs/03-architecture/01-system-overview.md) —
+- [docs/03-architecture/01-system-overview.md](docs/03-architecture/01-system-overview.md): 
   System layers and the "emulate the interface, pass through the work" model.
-- [docs/03-architecture/03-gsp-and-gsp-rm.md](docs/03-architecture/03-gsp-and-gsp-rm.md) —
+- [docs/03-architecture/03-gsp-and-gsp-rm.md](docs/03-architecture/03-gsp-and-gsp-rm.md): 
   GSP boot handshake, msgq transport, RPC protocol, and client/server split.
-- [docs/03-architecture/04-uvm.md](docs/03-architecture/04-uvm.md) —
+- [docs/03-architecture/04-uvm.md](docs/03-architecture/04-uvm.md): 
   UVM registration, channels, semaphores, trackers, and page trees.
-- [docs/03-architecture/05-gmmu-amap-hal-gr.md](docs/03-architecture/05-gmmu-amap-hal-gr.md) —
+- [docs/03-architecture/05-gmmu-amap-hal-gr.md](docs/03-architecture/05-gmmu-amap-hal-gr.md): 
   GMMU page tables/PTE encoding, channels, GPFIFO, USERD, GR, and CE engines.
-- [docs/03-architecture/06-host-module-and-hybrid-model.md](docs/03-architecture/06-host-module-and-hybrid-model.md) —
+- [docs/03-architecture/06-host-module-and-hybrid-model.md](docs/03-architecture/06-host-module-and-hybrid-model.md): 
   `vgsp.ko` subsystems, BAR shadows, memory model, and module parameters.
-- [docs/03-architecture/07-driver-lifecycle-field-guide.md](docs/03-architecture/07-driver-lifecycle-field-guide.md) —
+- [docs/03-architecture/07-driver-lifecycle-field-guide.md](docs/03-architecture/07-driver-lifecycle-field-guide.md): 
   Observed guest driver init sequence, RPC/control IDs, and log signatures.
 - [docs/03-architecture/08-physical-gpu-integration.md](docs/03-architecture/08-physical-gpu-integration.md)
-  and [docs/03-architecture/11-physical-backend-guest-wiring.md](docs/03-architecture/11-physical-backend-guest-wiring.md) —
+  and [docs/03-architecture/11-physical-backend-guest-wiring.md](docs/03-architecture/11-physical-backend-guest-wiring.md): 
   Physical GPU claim/boot lifecycle and guest-to-physical execution wiring.
 - [docs/03-architecture/13-vexecution-plane.md](docs/03-architecture/13-vexecution-plane.md)
-  and [docs/03-architecture/14-multi-tenant-gmmu-protection.md](docs/03-architecture/14-multi-tenant-gmmu-protection.md) —
+  and [docs/03-architecture/14-multi-tenant-gmmu-protection.md](docs/03-architecture/14-multi-tenant-gmmu-protection.md): 
   Verbatim execution plane and multi-tenant GMMU isolation design.
 - [docs/04-implementation/01-known-knowns-and-unknowns.md](docs/04-implementation/01-known-knowns-and-unknowns.md)
-  and [docs/04-implementation/05-graphics-execution-plan.md](docs/04-implementation/05-graphics-execution-plan.md) —
+  and [docs/04-implementation/05-graphics-execution-plan.md](docs/04-implementation/05-graphics-execution-plan.md): 
   Current implementation reality, open unknowns, and graphics milestones.
 
 ### Development Practices, Operations & Tooling
-- [docs/07-developers/onboarding-and-standards.md](docs/07-developers/onboarding-and-standards.md) —
+- [docs/07-developers/onboarding-and-standards.md](docs/07-developers/onboarding-and-standards.md): 
   Repo map, coding standards, style, and landing changes.
-- [docs/07-developers/02-development-and-analysis-environment.md](docs/07-developers/02-development-and-analysis-environment.md) —
+- [docs/07-developers/02-development-and-analysis-environment.md](docs/07-developers/02-development-and-analysis-environment.md): 
   Full development, analysis, and reverse-engineering toolchain map.
-- [docs/07-developers/04-testing-and-ci.md](docs/07-developers/04-testing-and-ci.md) —
+- [docs/07-developers/04-testing-and-ci.md](docs/07-developers/04-testing-and-ci.md): 
   Automated test suites, CI workflows, and regression requirements.
-- [docs/eng-ops.md](docs/eng-ops.md) —
+- [docs/eng-ops.md](docs/eng-ops.md): 
   Engineering operations framework (tooling admission, value measurement, and
   Part II live physical-backend hard rules).
-- [docs/RUNBOOK.md](docs/RUNBOOK.md) —
+- [docs/RUNBOOK.md](docs/RUNBOOK.md): 
   Defensive operations, incident triage, and version/device change playbooks.
 - [docs/05-operations/01-performance-correctness-security.md](docs/05-operations/01-performance-correctness-security.md)
-  and [docs/05-operations/02-debugging-and-maintenance-workflows.md](docs/05-operations/02-debugging-and-maintenance-workflows.md) —
+  and [docs/05-operations/02-debugging-and-maintenance-workflows.md](docs/05-operations/02-debugging-and-maintenance-workflows.md): 
   Evaluation ladder, metrics, security model, and live debugging workflows.
 - [docs/05-operations/03-risc-v-gsp-rm-vm.md](docs/05-operations/03-risc-v-gsp-rm-vm.md)
-  and [docs/05-operations/04-risc-v-gsp-rm-debugger-user-guide.md](docs/05-operations/04-risc-v-gsp-rm-debugger-user-guide.md) —
+  and [docs/05-operations/04-risc-v-gsp-rm-debugger-user-guide.md](docs/05-operations/04-risc-v-gsp-rm-debugger-user-guide.md): 
   RISC-V GSP-RM firmware runtime debugger for dynamic firmware verification.
 - [docs/06-portability/hardware-software-matrix.md](docs/06-portability/hardware-software-matrix.md)
-  and [docs/06-portability/03-device-validation-and-porting-sequence.md](docs/06-portability/03-device-validation-and-porting-sequence.md) —
+  and [docs/06-portability/03-device-validation-and-porting-sequence.md](docs/06-portability/03-device-validation-and-porting-sequence.md): 
   Supported host/guest/GPU matrix and device validation sequence.
 - [docs/09-reference/glossary-and-faq.md](docs/09-reference/glossary-and-faq.md)
-  and [docs/09-reference/legal-and-licensing.md](docs/09-reference/legal-and-licensing.md) —
+  and [docs/09-reference/legal-and-licensing.md](docs/09-reference/legal-and-licensing.md): 
   Terminology, FAQ, and licensing / clean-room boundaries.

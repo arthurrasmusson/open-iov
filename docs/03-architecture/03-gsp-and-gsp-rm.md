@@ -10,7 +10,7 @@
 The **GSP** is a small embedded RISC-V processor (RV64IMAC) inside NVIDIA GPUs.
 It runs a firmware image (for the 570.144 generation, a ~28 MB ELF) that
 contains, among other things, a full port of NVIDIA's **Resource Manager (RM)**
-— the component that owns GPU initialization, memory, engines, interrupts and
+: the component that owns GPU initialization, memory, engines, interrupts and
 scheduling.
 
 Why this matters: a GPU driver as complex as NVIDIA's is not written to
@@ -35,58 +35,50 @@ well-defined protocol.
    └───────────────────────────────────────────────────────────────┘
 ```
 
-## 2. GSP boot: the handshake we emulate
+## 2. GSP Boot: Turing FWSEC/Booter vs. Blackwell SEC2 EMEM COT v2
 
-The guest driver boots the GSP exactly as it would on bare metal:
+Open-IOV supports **two distinct physical and emulated GSP boot architectures**,
+both observed on stock NVIDIA driver/firmware stacks (vendor-internal boot
+protocols; no forward/backward compatibility guarantee across major GPU
+generations):
 
-1. **WPR (Write-Protected Region) setup** — carve a protected region of VRAM
-   for firmware, write descriptors into BAR0 registers.
-2. **FWSEC** — the driver verifies firmware signatures (our emulation answers
-   the microcode/falcon handshake plausibly).
-3. **Booter** — the boot ROM/booter is released and consumes the firmware
-   image (we emulate completion).
-4. **RISCV start** — the RISC-V core starts executing the firmware; on real
-   hardware the firmware then initializes.
-5. **GSP init done** — the firmware signals readiness through a status mailbox;
-   the driver proceeds to initialization RPCs.
+### 2.1 Turing (`TU104`, observed on `570.144`, `x86_64`)
+1. **WPR2 setup**: carve a firmware-protected region of VRAM and write
+   descriptors into BAR0 registers (`wiki/WPR-Management.md`).
+2. **FWSEC**: verify firmware signatures and program FRTS (`errorCode = 0`).
+3. **SEC2 Booter Load**: boot ROM loads the signed RISC-V image into WPR2 and
+   halts with `MAILBOX0 = 0`.
+4. **RISC-V Start & CPU Sequencer**: RISC-V reports active
+   (`RISCV_STATUS = 0x00000035`), sends event `0x1002`
+   (`NV_VGPU_MSG_EVENT_GSP_RUN_CPU_SEQUENCER`), then `GSP_INIT_DONE` (`0x1001`).
 
-Our emulation implements stage completion rather than the stages themselves —
-which is legitimate because the *only observable* to the driver is the state
-machine it polls.
+### 2.2 Blackwell SoC (`GB10 / GB20B`, observed on `580.178.04` / `580.196.07`, `aarch64`)
+Blackwell GB10B (`0FB` coherent unified LPDDR5X, no discrete GDDR VRAM) replaces
+the Turing FWSEC/Booter sequence with **SEC2 EMEM Chain-of-Trust v2 (COT v2)**:
+1. **Sysmem WPR & Boot Args:** `GspFwWprMeta` (`gsp_fw_heap_size = 0x08500000`,
+   133 MiB; `vgaWorkspaceSize = pmuReservedSize = nonWprHeapSize = 0`) and
+   `GSP_FMC_BOOT_PARAMS` live in coherent host/guest sysmem alongside the
+   `.fwsignature_gb20y` signature extracted from `580.178.04/gsp_ga10x.bin`.
+2. **SEC2 EMEM MCTP+NVDM Packet:** The driver writes a single `NVDM_TYPE_COT`
+   (`0x14`) payload (`version=1`, 384 B signature, 384 B public key, 48 B
+   SHA-384 hash, FMC sysmem offset, boot args offset) into SEC2 EMEM
+   (`NV_PSEC_EMEMC(0) = 0x840ac0`, `EMEMD(0) = 0x840ac4`, `QUEUE_HEAD/TAIL =
+   0x840c00/0x840c04`).
+3. **GSP-FMC → GSP-RM & Eager Golden GR0:** SEC2 verifies COT v2 and boots
+   GSP-FMC → GSP-RM (`GSP_INIT_DONE`). On physical GB10, `vgsp.ko` immediately
+   builds the golden GR0 context image inside `gsp_phys_backend_static_probe()`
+   before GR-ELPG power-gating can fire (~10–15 s idle), keeping ELPG enabled
+   with zero register corruption (`fe1b99cd`).
+4. **Clean Suspend & Rebind:** `UNLOADING_GUEST_DRIVER` (fn `47`) suspends the
+   real GSP-RM (`MAILBOX0 = 0x80000000`) in **~11 ms** on GB10B (**~229 ms** on
+   TU104), tearing down WPR2 so the stock host `nvidia` driver rebinds without
+   rebooting.
 
-On the physical path (2026-10-01), the same handshake ran against real
-firmware: FWSEC raised WPR2 with a zero FRTS error code, the SEC2 booter halted
-with mailbox0 = 0, the RISC-V core reported active (`RISCV_STATUS=0x00000035`,
-active bit 0) and `FALCON_OS` read 0. The server's first message was then a
-status-queue event, function `0x1002` (`NV_VGPU_MSG_EVENT_GSP_RUN_CPU_SEQUENCER`,
-`rpc_result=0`), carrying a command buffer the host must execute. Once that
-sequencer runs, `GSP_INIT_DONE` (`0x1001`) is delivered with `rpc_result=0`,
-the static-configuration reply is served from the observed device tables, and
-the session remains live until the unload RPC releases it at teardown. The
-host-side queue pair behind the exchange is one shared page table plus a 256 KB
-command queue and a 256 KB status queue of 4 KB elements.
+![Open-IOV Dual-Mode GSP-RM Control Plane](../../wiki/diagrams/rendered/Open-IOV-GSP-Dual-Mode-Protocol.png)
 
-```mermaid
-sequenceDiagram
-  autonumber
-  participant GD as Guest driver
-  participant R0 as BAR0 shadow
-  participant GE as GSP emulation thread
-  participant MQ as Message queues in guest sysmem
-  participant GRM as GSP-RM emulation
-
-  GD->>R0: WPR descriptors and boot kicks
-  GE-->>R0: stage status transitions
-  GD->>R0: poll for boot complete
-  R0-->>GD: firmware running
-  GD->>MQ: set up queues and ring the doorbell
-  GE->>MQ: read and dispatch elements
-  GRM-->>MQ: write replies
-  GE-->>GD: MSI-X completion
-```
-
-The cross-component detail (doorbells, queues, interrupts, latency classes) is
-in [`09-full-system-picture.md`](09-full-system-picture.md) and
+The cross-component concurrency detail (pinned `cmdq` header, 10 ms coalesced
+status drain, 24-slot reply headroom, lock DAG) is in
+[`09-full-system-picture.md`](09-full-system-picture.md) and
 [`10-interaction-and-scheduling.md`](10-interaction-and-scheduling.md).
 
 ## 3. The transport: message queues and RPC
@@ -117,7 +109,7 @@ struct rpc_message_header_v {
 
 Observations worth knowing (all verified on live hardware):
 
-* `length` is `sizeof(header) + sizeof(fixed message struct)` — for messages
+* `length` is `sizeof(header) + sizeof(fixed message struct)`, for messages
   with variable payloads (e.g. `GSP_RM_ALLOC` with parameters) it does **not**
   include the parameters. Do not use it to bound a payload.
 * Function numbers are a flat enum shared by several protocols
@@ -152,8 +144,8 @@ of `GSP_RM_CONTROL` are method calls on those objects.
 The **RM API** is how in-kernel components (and user space via ioctls) allocate
 objects and call controls. Two important variants exist in the client:
 
-* `Alloc` — allocates an object with an implicit handle,
-* `AllocWithHandle` — the caller chooses the handle.
+* `Alloc`: allocates an object with an implicit handle,
+* `AllocWithHandle`: the caller chooses the handle.
 
 For a GSP client, the *kernel-internal* API table is overridden so that some
 calls become RPCs while others are handled locally. Knowing which is which is
@@ -214,40 +206,25 @@ Our MSI-X path is: emulation thread → `eventfd` → KVM → guest interrupt
 vector. The PBA (pending bit array) is emulated so a masked vector's interrupt
 is not lost.
 
-## 7. What we emulate today, precisely
+## 7. What We Emulate & Forward Today (2026-12-08, `master @ a224386c`)
 
-| Layer | Emulated | Notes |
+| Layer | Status | Notes & Observed Version Basis |
 |---|---|---|
-| GSP boot state machine | ✅ | stages complete; the driver's poll loop is satisfied |
-| Message queue transport | ✅ | including the non-contiguous page table for the queue buffer |
-| RPC request/reply | ✅ | all functions the driver uses during init are answered; unknown functions get a success reply with no payload |
-| Static info tables | 🟡 | device/FB/BUS/INTR/GMMU tables carry plausible TU104 values; the engine inventory is now complete (the async copy engine is included) and agrees with the class list |
-| Controls during init | 🟡 | ~160 distinct control IDs observed per CUDA run; 23 are special-cased with real values, the rest fall through to a success reply with zeroed parameters - consumed fields of those are still being corrected |
-| Object creation | 🟡 | handles/parameters are echoed consistently (the request parameters must be echoed back - zeroing them corrupts the caller), but there is no server-side object model: allocation is acknowledged, not tracked |
-| Page tables for server-owned ranges | 🟡 | contract received and recorded; leaf population is the forwarding work |
-| Event/notification delivery | 🟡 | MSI-X works; richer event semantics as forwarding lands |
-| Firmware *behaviour* (routing, scheduling, real execution) | 🔴 | the forwarding work; see the implementation docs |
-
-The engine-inventory row was the CUDA blocker at the time of writing:
-`libcuda` filters the engine list it receives against the class list and
-expects the async copy engine to be present, because the secondary (async)
-engine record is otherwise zeroed. That inventory is now complete and context
-creation passes; the current frontier is engine execution: CE-class copies are
-forwarded to the physical copy engine (default off), and for GR a forwarded
-guest launch reaches the front-end but the inline launch-descriptor install has
-not been observed (context validity at dispatch is ruled out; see
-[`../04-implementation/03-execution-frontier.md`](../04-implementation/03-execution-frontier.md)). See
-[`../../userspace/cuda/docs/05-570.144-decompilation.md`](../../userspace/cuda/docs/05-570.144-decompilation.md)
-section 3.7 for the offsets and the consumed fields, and
-[`../../userspace/cuda/docs/03-driver-and-gpu-interface.md`](../../userspace/cuda/docs/03-driver-and-gpu-interface.md)
-section 9 for the emulation checklist.
+| GSP boot state machine (emulated + physical) | ✅ Live | Turing FWSEC/Booter (`570.144`) & Blackwell SEC2 EMEM COT v2 (`580.178.04`/`580.196.07`); clean 11–229 ms unload & host rebind |
+| Message queue transport & pinned `cmdq` | ✅ Live | Non-contiguous queue PT, pinned `cmdq` header (`51,257 -> 0` `vfio_dma_rw` reads during prefill), 24-slot reply headroom in 63-slot `statq` |
+| Multi-frame `CONTINUATION_RECORD` (fn `71`) | ✅ Live | Sequence-checked TX/RX (`rpc_sequence = tx_seq_num` on 580+ host RPCs; `sequence++` per guest continuation frame) for >64 KiB controls (e.g., `0x2080e0af` GPC lock, `0x2080a637`) |
+| Static info & controls (`GSP_RM_CONTROL` 76) | ✅ Live | Backend-seeded static config + filtered forwarding (blocks slow `0x2080a6xx` PMGR polls & host-only `0x20801360` carveout queries on GB10B; sets `bDisableCompbitBacking=1` on TU104) |
+| Object allocation (`GSP_RM_ALLOC` 103) | ✅ Live | Tracks clients, devices, VASpaces, TSGs, ContextShares, channels (`0xc46f`/`0xca6f`), GR/Compute/CE classes (`0xc597`/`0xc5c0`/`0xc5b5` and `0xce97`/`0xcec0`/`0xcab5`), and returns `NV_ERR_NOT_SUPPORTED` for `GF100_DISP_SW` (`0x9072`) |
+| Event / notification delivery & non-stall IRQs | ✅ Live | Emulated MSI-X via `eventfd`/`irqfd`, 10 ms coalesced RM wake events, plus GB10B hardware non-stall IRQ wakeup (`CPU_INTR` W1C/W1S) |
+| Real execution & page-table mirroring | ✅ Live | Verbatim execution on 28 GR0 / 32 CE physical lanes via 4-level Turing / 5-level Blackwell VAS mirrors ([`13-vexecution-plane.md`](13-vexecution-plane.md)) |
+| Adversarial RPC fuzzing & strict quota enforcement | 🟡 Active | Required hardening milestone before untrusted multi-tenant production |
 
 ## 8. Where the firmware analysis lives
 
-* `wiki/GSP-570.144W-Firmware-Analysis.md` — how the 28.5 MB image was
+* `wiki/GSP-570.144W-Firmware-Analysis.md`: how the 28.5 MB image was
   decompiled, RPC dispatchers located, jump tables mapped.
-* `wiki/Address-Reference.md` — firmware addresses for structures, functions
+* `wiki/Address-Reference.md`: firmware addresses for structures, functions
   and tables.
-* `wiki/RPC-Message-Format.md`, `wiki/GSP-RPC-Emulation.md` — protocol details.
-* `wiki/WPR-Management.md` — write-protected region semantics during boot.
-* `kernel/gsp_rpc_client.c` — the firmware-derived handlers expressed as C.
+* `wiki/RPC-Message-Format.md`, `wiki/GSP-RPC-Emulation.md`: protocol details.
+* `wiki/WPR-Management.md`: write-protected region semantics during boot.
+* `kernel/gsp_rpc_client.c`: the firmware-derived handlers expressed as C.

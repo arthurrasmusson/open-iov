@@ -53,18 +53,12 @@ drivers, no license.**
   a way that is correct, isolated and fast.
 * **Graphics and video forwarding** (later phase, same architecture).
 * **Guest support**: Linux (x86_64 and aarch64) and Windows (x86_64).
-* **Host support**: Linux (x86_64 now, aarch64 later), KVM today, Xen/Argo/
-  OpenXT/Qubes OS Air on the roadmap.
-* **Hardware portability**: Turing (TU104) today; Ampere, Hopper,
-  Grace-Hopper, Grace-Blackwell and GB10 targets; a configuration-driven
-  adaptation layer for new GPUs.
+* **Host support**: Linux (`x86_64` Turing and `aarch64` Blackwell GB10 live today), KVM/VFIO today, Xen/Argo/OpenXT/Qubes OS Air on the roadmap.
+* **Hardware portability**: Turing (`TU104`, Reference) and Blackwell SoC (`GB10 / GB20B`, Supported) today; community RTX 3090 Ampere fork (`luke/open-iov-3090-rs`); Ampere, Ada Lovelace, Hopper, and Grace-Blackwell targets via an evolving profile/adaptation layer.
 
 ### Out of scope (non-goals)
 
-* **Replacing bare-metal inference serving.** vLLM's continuous batching on
-  bare-metal hosts is how the industry scales multi-tenant inference in
-  datacenters, and it is better at that than any virtualization layer will be.
-  Open-IOV is for the cases where compute must live *inside* a guest.
+* **Replacing bare-metal datacenter continuous batching where VM boundaries are unnecessary.** Bare-metal vLLM/SGLang continuous batching remains the default for single-trust-domain centralized clusters. Open-IOV serves workloads that require **hardware-enforced VM isolation** alongside near-native GPU acceleration: AI-agent compartments, multi-tenant inference isolation, Linux/Windows desktop and workstation compute, and multi-node virtualized serving (where 2× DGX Spark DeepSeek-V4.1-Flash `TP=2` now runs at 96%–103% of bare-metal prefill and 113%–144% of bare-metal decode).
 * **Forking or patching the NVIDIA driver**, in guest or host.
 * **Forking or patching GPU firmware.**
 * **Forking or patching hypervisors** (QEMU, KVM, Xen, Argo, OpenXT, ...) to
@@ -83,12 +77,12 @@ on Windows and Linux, across generations of GPUs.
 
 For **integrators and hypervisor projects**: a GPU component that behaves like
 any other virtual device, enabling security models that were previously
-impossible (see HAAEEP in
-[`../08-ecosystem/haaeep-and-collaboration.md`](../08-ecosystem/haaeep-and-collaboration.md)).
+impossible (see **High Assurance Platform + AI** in
+[`../08-ecosystem/high-assurance-platform-ai-and-collaboration.md`](../08-ecosystem/high-assurance-platform-ai-and-collaboration.md)).
 
 For **the wider ecosystem**: an independent, permissively licensed
 implementation of a previously single-vendor interface, with public
-documentation of the protocol, the firmware and the architecture — a public
+documentation of the protocol, the firmware and the architecture: a public
 good that outlives any one vendor's product decisions.
 
 ## 5. Model of multi-tenancy
@@ -114,45 +108,59 @@ How this is enforced and audited is documented in
 We evaluate the project on five axes; each has a dedicated methodology
 document:
 
-1. **Initialization** — the guest driver loads, probes, and initializes to the
+1. **Initialization**: the guest driver loads, probes, and initializes to the
    same point it does on bare metal: `nvidia-smi`, CUDA runtime, `cuInit`,
    context creation, module load.
-2. **Runtime** — the guest *runs* real work: CUDA kernels with correct results,
+2. **Runtime** - the guest *runs* real work: CUDA kernels with correct results,
    OpenGL/Vulkan rendering, encode/decode; repeated, sustained, resilient.
-3. **Interoperability** — no changes required anywhere: guest driver builds,
+3. **Interoperability** - no changes required anywhere: guest driver builds,
    host driver builds, firmware, hypervisor, device model software. Both host
    and guest firmware interfaces are honored.
-4. **Stability** — crash-free under stress: start/stop cycles, VM kill, guest
+4. **Stability** - crash-free under stress: start/stop cycles, VM kill, guest
    driver reload, host driver reload, suspend/resume, migration.
-5. **Performance and security** — within an agreed factor of native for the
+5. **Performance and security**: within an agreed factor of native for the
    supported cases, with isolation that survives adversarial review.
 
-## 7. Where we are, and where we need improvement
+## 7. Where we are, and where we need improvement (2026-12-08)
 
-* **Working today**: the virtual device, the GSP boot handshake, the RPC
-  transport, the resource-manager emulation surface the guest driver needs to
-  probe and enumerate, guest `nvidia.ko` and `nvidia-smi`, the full CUDA
-  driver-API path, and **CUDA kernel execution on the physical GPU** —
-  verified guest clients (vector-add, matrix-multiply, transformer) execute on
-  the engine with engine-authored completions relayed to the guest. On the
-  graphics side, the X server and GLX run on the emulated vGPU, the engine
-  executes GL method streams (verbatim 3D replay and synthesized launches),
-  and the guest Vulkan pipeline runs end to end.
-* **Needs improvement**: the staged-transfer class (some large multi-chunk
-  CUDA clients still mis-verify; failure modes proven), the every-boot
-  acceptance campaign, per-guest execution isolation for simultaneous guests,
-  the rendered-pixel frontier for OpenGL/Vulkan (program delivery plus
-  program-VA mapping), the remaining reply fidelity (some consumed fields are
-  still generic fallbacks), Windows guest support, non-KVM hypervisors, and
-  performance instrumentation. Each of these is tracked with explicit
-  "known-unknowns" in
-  [`../04-implementation/01-known-knowns-and-unknowns.md`](../04-implementation/01-known-knowns-and-unknowns.md);
-  execution detail:
-  [`../04-implementation/03-execution-frontier.md`](../04-implementation/03-execution-frontier.md)
-  and
-  [`../04-implementation/05-graphics-execution-plan.md`](../04-implementation/05-graphics-execution-plan.md);
-  for the CUDA analysis area, start at
-  [`../../userspace/cuda/READ-ME-FIRST.md`](../../userspace/cuda/READ-ME-FIRST.md).
+* **Working today (`master @ a224386c`)**:
+  * **Dual-architecture host & guest support:** Reference `x86_64` Turing TU104
+    (Linux `6.8`, stock guest `570.144`) and Supported `aarch64` Blackwell GB10
+    / DGX Spark SM 12.1 (Linux `7.0` via in-module `mdev_compat.c`, MOK-signed,
+    stock guest `580.196.07`).
+  * **Real physical memory & clocks:** Host demand-paged BAR1 GMMU
+    (`kernel/bar1_mmu.c`), coherent host PMA physical **GDDR6 VRAM** on Turing
+    (`300.6 GB/s`), 5-level 57-bit Blackwell **GMMU v3** with 2 MiB `PD0.big`
+    huge-leaf PTEs and ARM SMMUv3 `sg_table` up to 128 GiB on GB10, P0 boost
+    clocks (`PERF_BOOST_SET_2X` / Tegra BPMP), and clean 11–229 ms GSP-RM
+    suspend/hand-back to the stock host `nvidia` driver.
+  * **Verbatim compute & 3D graphics:** 28 GR0 / 32 CE hardware lanes, shared
+    host TSGs, 64-deep GB10B pipelining, and zero-`vfio_dma_rw` pinned hot
+    paths delivering 15/15 CUDA 12.8 PASS, PyTorch (`21.79 TFLOPS` TU104 /
+    `67.3 TFLOPS` FP8 GB10), vLLM CUDA Graphs (`104/439 tok/s` TU104), OpenGL
+    4.6 (`~244 FPS` DOOM TU104 / `glmark2` 1,556 GB10), Vulkan 1.4 (`~89 FPS`
+    DOOM TU104 / `vkmark` 1,204 GB10), Half-Life 2 DXVK-Native (`93–114 FPS`),
+    zero-copy 1080p60 virtual display capture, and simultaneous 3D + compute
+    coexistence with zero faults.
+  * **Multi-node inference & high-IOPS virtual storage:** 2× DGX Spark
+    `DeepSeek-V4.1-Flash-1017` (`TP=2`) over VFIO dual-rail ConnectX-7 RoCE
+    (`216.85 Gb/s`) + `tools/vhost-blk-uring` (`179k–351k` random 4 KiB IOPS)
+    achieving 96%–103% of bare-metal prefill and 113%–144% of bare-metal decode.
+* **Needs improvement (active frontiers)**:
+  * **Security & adversarial hardening** before untrusted multi-tenant
+    production (RPC/pushbuffer/GMMU fuzzing, strict fault containment and
+    channel-reset recovery, formal security audit).
+  * **Strict multi-tenant enforcement** (hard concurrent VRAM quotas, fair-share
+    GPU scheduling, and complete multi-tenant GMMU policy enforcement across
+    simultaneous VMs).
+  * **Discrete-VRAM `dma-buf` / PCI P2PDMA export** (`CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED`
+    is currently `0`; unified-memory RoCE already runs at 100% bare metal).
+  * **Windows WDDM / DirectX guests**, **non-KVM hypervisor transports**
+    (Xen, Qubes OS Air, OpenXT/Argo), **NVENC/NVDEC video**, and **broader GPU
+    profiles** (Ampere, Ada, Hopper, Blackwell).
+  Each gap is tracked in
+  [`../04-implementation/01-known-knowns-and-unknowns.md`](../04-implementation/01-known-knowns-and-unknowns.md)
+  and [`../04-implementation/03-execution-frontier.md`](../04-implementation/03-execution-frontier.md).
 
 ## 8. Guiding principles
 

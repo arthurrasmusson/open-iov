@@ -1,0 +1,38 @@
+@startuml Open-IOV-Graphics-and-Virtual-Display
+!include theme.iuml
+top to bottom direction
+
+title Open-IOV Graphics Execution & Zero-Copy Virtual Display Pipeline (OpenGL 4.6 · Vulkan 1.4 · DXVK)
+
+rectangle "Guest VM: Pure vgsp (-vga none, Zero Software/VirtIO Fallback)" as G_GUEST #EFF6FF {
+  rectangle "OpenGL 4.6 / GLX Apps\nGZDoom · glmark2 · XFCE\nlibGLX_nvidia + libnvidia-glcore" as GL #DBEAFE
+  rectangle "Vulkan 1.4 / DXVK-Native Apps\nHalf-Life 2 · GZDoom VK · vkmark\nnvidia_icd.json (Discrete GPU)" as VK #DBEAFE
+  rectangle "Coexisting Compute Apps\nCUDA 12.8/13.0 · PyTorch · vLLM\nlibcuda.so + nvidia-uvm" as CU #DBEAFE
+  rectangle "Unmodified Guest Kernel & Display Stack\nnvidia.ko · nvidia-modeset.ko (NvKms) · Xorg NVIDIA DDX" as GK #BFDBFE
+
+  GL -down-> GK
+  VK -down-> GK
+  CU -down-> GK
+}
+
+rectangle "vgsp.ko: Verbatim Graphics, Memory & Display Plane" as G_VGSP #F0FDFA {
+  rectangle "Emulated Display & KMS Engine\ngsp_display_engine.c\nModeset Pushbuffers · Notifier UPDATE->FINISHED\nNVA083 Head Queries · NVA080 Surface Controls" as VDISP #CCFBF1
+  rectangle "Host Demand-Paged BAR1 GMMU (TU104)\nbar1_mmu.c (bar1_mmu=1)\nWalks Guest BAR1 PDB3 · MMU_INVALIDATE Zap\nExports /sys/kernel/debug/vgsp/gsp-phys-bar1" as B1 #CCFBF1
+  rectangle "Verbatim 3D / Compute / CE Dispatcher\ngsp_phys_verbatim.c (28 GR0 + 32 CE Lanes)\n• Turing: GDDR6 PMA (bDisableCompbitBacking=1)\n  NV902D Z-Clear Guard · Sparse PTEs (VOL=1)\n• Blackwell GB10: Eager Golden GR0 (ELPG Safe)\n  CA6F Tail-Sem Wrap · Carveout & VAS Isolation" as VGR #99F6E4
+
+  VDISP -[dashed]right-> B1 : NVA080 Surface\nOffset & Geometry
+  B1 -[dashed]right-> VGR : bar1_epoch\nGDDR6 Coherence
+}
+
+rectangle "Physical GPU Hardware & Host Presentation" as G_HW #FFFBEB {
+  rectangle "Physical GR0 (3D/Compute) & CE Engines\nTuring TU104: ~244 FPS GL · ~89 FPS VK · 93–114 FPS HL2\nBlackwell GB10: glmark2 1,556 · vkmark 1,204 · 385 FPS Triple" as HW #FDE68A
+  rectangle "Zero-Copy Host Capture & Presentation\nRead-Only mmap(gsp-phys-bar1) -> Zero glReadPixels\nTU104 512 B GOB De-Tiler -> Intel VA-API 1080p60\nor Looking Glass KVMFR Shared Framebuffer" as CAP #FEF3C7
+}
+
+GK -down-> VDISP : KMS / Modeset\n& NVA080
+GK -down-> VGR : Verbatim GPFIFO\n& Pushbuffers
+VGR -down-> HW : Physical GR0/CE\nHardware Lanes
+HW -up-> B1 : Rendered Frame\nin Surface Memory
+B1 -down-> CAP : Zero-Copy Host\nRead-Only mmap
+
+@enduml

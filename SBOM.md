@@ -1,4 +1,4 @@
-# Open-IOV — Software Bill of Materials (SBOM)
+# Open-IOV: Software Bill of Materials (SBOM)
 
 > **Format:** CycloneDX 1.6 (machine-readable: [`sbom/open-iov-0.1.0.cdx.json`](sbom/open-iov-0.1.0.cdx.json)) +
 > this human-readable page. The document follows the NTIA *Minimum Elements for
@@ -31,7 +31,7 @@ Processor (GSP) and its resource-manager firmware interface (GSP-RM) in a host
 kernel module, and by arranging for guest work to execute on the physical GPU.
 
 * Supplier: The Open-IOV Project
-* Version: `0.1.0` — defined by `VGSP_VERSION` in
+* Version: `0.1.0`; defined by `VGSP_VERSION` in
   `kernel/include/nvidia-vgpu-vfio.h`
 * Unique ID: `pkg:generic/open-iov@0.1.0`
 * License: BSD-3-Clause (see `LICENSE`)
@@ -43,7 +43,7 @@ kernel module, and by arranging for guest work to execute on the physical GPU.
 * **Included:** every first-party component and every third-party file tracked
   in the repository (including vendored sources, generated analysis data and
   prebuilt tools that are tracked).
-* **Documented but not distributed:** external build/run dependencies (§6) —
+* **Documented but not distributed:** external build/run dependencies (§6); 
   NVIDIA drivers and GSP firmware, the Linux kernel, QEMU/KVM, GNU toolchain,
   Python, Ghidra, CUDA toolkit, guest operating systems, and so on.
 * **Third-party media in the historical wiki archive** (§5): the `wiki/` tree
@@ -76,7 +76,7 @@ The kernel module is **GPL-2.0** (see §8).
 | Ghidra analysis tooling | 0.1.0 | BSD-3-Clause | `tools/ghidra/**` | `pkg:generic/open-iov-ghidra-tools@0.1.0` | Scripts for firmware analysis under Ghidra (Ghidra itself is external, §6) |
 | Guest test agent | 0.1.0 | BSD-3-Clause | `tools/guest_agent/**` | `pkg:generic/open-iov-guest-agent@0.1.0` | Optional guest-side test agent (may use PyTorch) |
 | VM/module/debug tools | 0.1.0 | BSD-3-Clause | `tools/{vm,module_ops,debug,test}/**` | `pkg:generic/open-iov-tools-misc@0.1.0` | VM harness, module operations, debug and test helpers |
-| GSP firmware analysis artifacts | 570.144W | BSD-3-Clause | `firmware/57X-GSP/570.144/**` | `pkg:generic/open-iov-gsp-analysis@570.144W` | Python analysis scripts, function/prologue maps, RPC handler maps, reports — the project's own work product; no NVIDIA binaries |
+| GSP firmware analysis artifacts | 570.144W | BSD-3-Clause | `firmware/57X-GSP/570.144/**` | `pkg:generic/open-iov-gsp-analysis@570.144W` | Python analysis scripts, function/prologue maps, RPC handler maps, reports: the project's own work product; no NVIDIA binaries |
 | CUDA userspace driver analysis | 570.144 | BSD-3-Clause | `userspace/cuda/**` | `pkg:generic/open-iov-cuda-analysis@570.144` | Documentation, decompilation tooling wrappers, Ghidra scripts and annotation tables for `libcuda.so.570.144` |
 | Automation & build scripts | 0.1.0 | BSD-3-Clause | `scripts/**`, `install.sh`, `validate.sh`, `Makefile` | `pkg:generic/open-iov-scripts@0.1.0` | Install, build, VM harness, stack management and validation automation |
 | Portability configuration | 0.1.0 | BSD-3-Clause | `config/**` | `pkg:generic/open-iov-config@0.1.0` | Hardware (Turing/Ampere/Blackwell) and driver-version (550/560/570/580) matrices |
@@ -107,7 +107,7 @@ Hashes are SHA-256.
 | NVIDIA vGPU/VFIO interface headers | NVIDIA (public headers) | MIT | `kernel/include/nv-vgpu-vfio-interface.h` | `83908a89a7f6df2631d24bb2518bbb5643c4f1fb270300d20b76a04a0af735b6` |
 | NVIDIA vGPU/VFIO interface headers | NVIDIA (public headers) | MIT | `kernel/include/nvstatus.h` | `e8267172a1f7a56420d612c6734b3554b9ff6a3d33fdda21b1371ff4ce4b8675` |
 | NVIDIA vGPU/VFIO interface headers | NVIDIA (public headers) | MIT | `kernel/include/nvtypes.h` | `e647e23504fe4b6cc2337836b2155c49918ed174bd9a3d806125e7c12e894f2a` |
-| GPL-2.0 license text | FSF | License text (not software) | `userspace/LICENSE` | — |
+| GPL-2.0 license text | FSF | License text (not software) | `userspace/LICENSE` | - |
 
 No NVIDIA source code, firmware image or binary driver is bundled: only
 independently written code and public MIT-licensed interface headers.
@@ -133,7 +133,7 @@ These components are **not distributed** in this repository. Versions are those
 the project develops and tests against; see `config/versions/*.yaml` and
 `.github/workflows/ci.yml` for the supported matrix.
 
-### Runtime — virtualization platform
+### Runtime: virtualization platform
 
 | Component | Version | License | Role |
 |---|---|---|---|
@@ -144,7 +144,7 @@ the project develops and tests against; see `config/versions/*.yaml` and
 | libvirt | distribution version | LGPL-2.1 | Optional management layer |
 | OVMF | distribution version | BSD-2-Clause-Patent | UEFI firmware for guests (optional) |
 
-### Runtime — NVIDIA (proprietary, user-supplied; not distributed)
+### Runtime: NVIDIA (proprietary, user-supplied; not distributed)
 
 | Component | Version | License | Role |
 |---|---|---|---|

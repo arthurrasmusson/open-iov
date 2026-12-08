@@ -1,254 +1,113 @@
-# The Host Module (vgsp.ko)
+# The Host Module (`vgsp.ko`)
 
-> **Scope.** The host-side kernel module that presents one virtual
-> Turing-class GPU per `mdev` instance: the virtual device, the emulation
-> engine, the guest-memory model and the work-forwarding design. Canonical
-> source: [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md);
-> the docs tree wins on disagreement with this page.
->
-> Status: 2026-12-03, tree `vgpu/master @ 3cc887ac` (the 2026-12-03
-master tip: host demand-paged BAR1 GMMU, verbatim GL/CE execution, the
-60 FPS virtual display and same-boot OpenGL+CUDA coexistence). Tags: `[live]` observed with
-> the stock guest driver; `[wip]` demonstrated live, being productized;
-> `[gated]` implemented default-off behind supervised gates; `[wall]` known
-> blocking limit; `[target]` designed, not built; `[planned]` roadmap.
+> **Inside the single standalone Linux kernel module that implements Open-IOV.**
+> Covers the source map, virtual PCIe device, demand-paged BAR1 GMMU, coherent
+> Host PMA GDDR6 / 0FB unified memory, internal kernel threads and scheduling
+> cadences, strict acyclic lock DAG, Linux `7.0` `mdev_compat.c`, and debug
+> controls. Canonical sources:
+> [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md)
+> and [`../docs/03-architecture/10-interaction-and-scheduling.md`](../docs/03-architecture/10-interaction-and-scheduling.md).
 
-## 1. Role and position
+Status: **2026-12-08 (`master @ a224386c`)**.
 
-```text
-guest VM ── PCIe MMIO / DMA / MSI-X through the hypervisor
-   (KVM/QEMU or Xen: VFIO mdev transport, IOMMU)
-   │
-vgsp.ko: virtual device · emulation core · memory model · work path
-   │
-physical GPU + GSP firmware, driven by this module (host driver unmodified)
-```
+![vgsp.ko Internal Concurrency, Scheduling Cadences and Acyclic Lock Architecture](diagrams/rendered/Open-IOV-Internal-Scheduling-and-Threads.png)
 
-The module registers as an **mdev parent** on the physical GPU, exposing one
-device type per supported profile; each `mdev` is an independent virtual GPU
-([`System-Overview.md`](System-Overview.md), [`Execution-Plane.md`](Execution-Plane.md)).
+---
 
-## 2. The virtual device
+## 1. Source Code Map (`kernel/`)
 
-The guest sees a plausible Turing-class GPU (IDs, class code, BARs, capability
-list). Some fields exist only for validation: PCIe link capabilities (the
-hypervisor can rewrite them), MSI-X masking state, and non-SR-IOV VF windows.
+| Module File(s) | Subsystem | Key Responsibilities |
+|---|---|---|
+| `main.c`, `ioctl.c`, `bar_init.c` | VFIO / mdev parent & PCI config | Registers mdev types (`nvidia-vgpu-turing-{2g,4g}`, `nvidia-vgpu-gb10-{4g,8g,16g,128g}`), PCI config space (TU104 & GB10B capabilities), VFIO region/IRQ UAPI |
+| `mdev_compat.c`, `include/mdev_compat.h`, `include/vgsp_compat.h` | Linux 7.0 & `aarch64` compatibility | Self-contained `mdev` bus/sysfs shim compiled automatically when `!IS_ENABLED(CONFIG_VFIO_MDEV)` (DGX Spark Linux 7.0), with `-EBUSY` guard on active VFIO fds |
+| `bar_emulation.c`, `irq.c` | Virtual BAR0/3 & MSI-X | Trapped BAR0 registers, doorbells, GB10B `CPU_INTR` W1C/W1S non-stall IRQs, lockless `eventfd_signal()` MSI-X injection |
+| `bar1_mmu.c` | Demand-paged BAR1 GMMU (Turing) | `VM_PFNMAP` `.fault` walker for Turing VER2 BAR1 `PDB3`, `MMU_INVALIDATE` VMA zap, `bar1_epoch` GDDR6 coherence, read-only `/sys/kernel/debug/vgsp/gsp-phys-bar1` `mmap()` |
+| `gsp_emulation.c`, `gsp_rm_emulation.c`, `gsp_display_engine.c` | Emulated GSP-RM control plane | Per-mdev `gsp_emu_N` thread, FWSEC/Booter & SEC2 COT v2 boot emulation, pinned `cmdq` header, `CONTINUATION_RECORD` (fn 71), RM controls/objects, `NVA083`/`NVA080` display & KMS |
+| `gsp_phys_verbatim.c`, `gsp_sema_service.c` | Verbatim Execution Plane (vEP) | Dedicated `gsp-verbatim` kthread, pinned USERD/GPFIFO/PT caches, 4-level/5-level VAS mirror, 28 GR0 + 32 CE lanes, 64-deep GB10B pipelining, `NV902D` Z-clear guard, `CA6F` wrap, UVM CE bootstrap pump |
+| `gsp_phys_gpu.c`, `gsp_phys_boot.c`, `gsp_phys_booter.c`, `gsp_phys_fwsec.c`, `gsp_phys_vbios.c` | Physical GPU backend | Platform D0 power lock, real Turing/Blackwell GSP boot, P0 boost (`PERF_BOOST_SET_2X` / Tegra BPMP + `0x2080e0af`), Host PMA GDDR6 arena, eager GB10B golden GR0, clean suspend/rebind |
 
-| BAR | Size | Backing | Contents |
-|---|---|---|---|
-| BAR0 | 16 MB | host `vzalloc` shadow | boot, doorbells, VF registers, PRAMIN window, VBIOS |
-| BAR1 | 256 MB | host `vzalloc` vidmem buffer | guest-visible VRAM aperture |
-| BAR3 | — | instance window | instance/PRAMIN behaviour |
+---
 
-MMIO is served by VFIO region callbacks or directly from the shadow when
-mapped into the guest. BAR1 is host RAM today — correctness first: the real
-GPU cannot read it, so forwarding must later migrate objects to real VRAM or
-expose DMA-mapped system memory [target] ([`Physical-GPU-Backend.md`](Physical-GPU-Backend.md)).
+## 2. Virtual PCIe Device & Memory Architecture
 
-## 3. The emulation core
+| BAR | Turing TU104 (`x86_64`) | Blackwell GB10B (`aarch64`) |
+|---|---|---|
+| **BAR0** | `16 MiB` 32-bit trapped MMIO shadow (boot, doorbells, PRAMIN, VBIOS) | `64 MiB` 64-bit prefetchable trapped MMIO (SEC2 EMEM COT v2, bit-30 doorbell, `CPU_INTR` W1C/W1S) |
+| **BAR1** | `256 MiB` `VM_PFNMAP` demand-paged BAR1 GMMU (`bar1_mmu.c`) + coherent Host PMA **GDDR6 VRAM** (64 KiB residency blocks, `300.6 GB/s`) | `0FB` unified coherent LPDDR5X (no discrete BAR1 framebuffer; 2 MiB THP guest RAM mapped via ARM SMMUv3 `sg_table` + `PD0.big` huge-leaf PTEs) |
+| **MSI-X** | PCIe cap `@ 0x68`, emulated PBA, KVM `irqfd`/`eventfd` | PCIe cap `@ 0xb0`, hardware non-stall IRQ wakeup (`CPU_INTR`) + coalesced RM events |
 
-A kernel thread drives the device's "firmware" behaviour [live]:
+---
 
-```text
-BAR0 doorbell / VF-register write → read msgq element from guest memory
-   → dispatch RPC → write reply → inject MSI-X (eventfd → irqfd)
-```
+## 3. Internal Threads, Adaptive Scheduling & Lock DAG
 
-Guest memory is reached via `vfio_dma_rw()` from kernel-thread context. The
-RPC philosophy: correct shape first (or the driver walks off into
-uninitialized memory), plausible values second (values must be
-self-consistent), never invent input (in/out parameter blocks are echoed;
-zeroing the `GSP_RM_ALLOC` reply once faulted `libcuda`). Handlers cover
-boot/static-info exchanges, device/FB/BUS/INTR tables, CE and GMMU queries,
-reserved-PDE contracts, channel/CE allocation and an unknown-control fallback.
-Push buffers are decoded as method streams and executed in software —
-memsets, copies, semaphore releases — a **correctness bridge, not the data
-plane** [wip]; emulation-mode CUDA is verified end to end (`vectorAdd` over
-1M elements, `bad=0`) [live]. Physical-GSP boot is default-off [gated]; the
-firmware analyzer, version tables, HAL tables and dynamic RPC dispatcher are
-not yet on the live path [target].
+Preventing CPU burn, shared SoC TDP starvation, and lock inversions requires
+explicit thread separation and strict lock ordering (`kernel/bar1_mmu.c`,
+`kernel/gsp_phys_verbatim.c`, commit `a224386c`):
 
-## 4. The guest-memory model
+### 3.1 Thread Responsibilities & Backoff Schedules
 
-**What the client gives us:** channel memory descriptors
-(`NV_MEMORY_DESC_PARAMS`) with *physical* addresses (instance memory, method
-buffer, userd, ramfc, error notifiers) and the page-table contract for
-server-owned VA ranges (`COPY_SERVER_RESERVED_PDES` — table-level PAs, page
-shifts, VA range, *empty* leaves). It gives us none of its own sysmem maps.
+1. **`gsp_emu_N` (`gsp_emulation.c`, per-mdev control plane):**
+   * Polls pinned `cmd_hdr_page` (zero `vfio_dma_rw()` when idle; dropped
+     `51,257 -> 0` reads during prefill).
+   * Adaptive backoff: tight busy-wait during bursts → `50–150 µs` →
+     **`500–1000 µs`** on GB10B after 50 ms idle (`5.3% -> 0.9%` CPU).
+   * Calls `gsp_phys_verbatim_*` VAS/channel lifecycle hooks with zero locks
+     held; reserves `24` of `63` `statq` slots strictly for synchronous RPC
+     replies (`GSPRM_STAT_REPLY_RESERVE=24`).
+2. **`gsp-verbatim` (`gsp_phys_verbatim.c`, dedicated data-plane kthread):**
+   * Woken locklessly by BAR0 doorbell writes (`verbatim_doorbell_pokes`).
+   * Arms a **`100 µs`** busy-spin **only** when a doorbell poke or pumped
+     batch occurred (never on idle wakeup); backs off to `25–50 µs` while
+     inflight, `40–80 µs` when busy, and **`20 ms`** interruptible wait when
+     idle (eliminating a prior 33.5% idle host CPU burn).
+   * Coalesces `gsp_phys_status_drain_tick()` and non-3D RM wake events to
+     **`10 ms`** on GB10B.
+3. **`gsp-sema-svc` (`gsp_sema_service.c`, UVM & bootstrap service):**
+   * Drives UVM init CE channels and tracking semaphores (`cond_resched()` while
+     actively pumping).
+   * Skips legacy linear guest-RAM push scans (`svc_pb_discover` /
+     `svc_apply_pushes`) once GB10B verbatim lanes are active (`msleep(10)` idle).
+4. **BAR1 Fault Context (`bar1_mmu.c`, guest vCPU trap):**
+   * Runs directly in the faulting QEMU/KVM vCPU thread, walks guest Turing
+     BAR1 `PDB3`, triggers `gsp_phys_verbatim_fb_require_sysmem_epoch()` if a
+     64 KiB block is resident in GDDR6, and inserts the host PFN via
+     `vmf_insert_pfn()`.
 
-**What we derive instead** [live] — the module rebuilds the missing mappings
-from the guest's own bookkeeping, with no cooperation from the guest driver:
-
-1. **VA↔PA pairs live in guest memory**: UVM and RM record both the GPU VA and
-   the kernel CPU VA per object (`uvm_rm_mem_t.vas[CPU]/vas[GPU]` +0x30/+0x38).
-2. **CPU VAs are direct-map addresses**: `PA = cpu_va - page_offset_base`, the
-   base recovered from guest memory or `/proc/kallsyms` during development.
-3. **Exception:** control-device `mmap()` pages have no leaf PTEs; verified
-   pairs arrive via `sema_map_add` until a durable join exists. The page-granular
-   cache is fed by a trusted GMMU walk ([`Introduction-to-GMMU.md`](Introduction-to-GMMU.md)).
-
-**Load-bearing copy invariants:** (1) a copy runs at most once per GPFIFO
-entry — replays are suppressed by entry-word identity plus an executed-operation
-bitmap; (2) a virtual operand translates per 4 KB page (195 of 256 pages were
-contiguous in one observed 1 MB range); (3) a consumed slot's work never runs
-later — the per-put-epoch mark is authoritative until a put wrap.
-
-## 5. The forwarding path (design)
+### 3.2 Strict Acyclic Lock Hierarchy
 
 ```text
-guest push submitted
-   → detect (doorbell / GPPUT / push-buffer scan), decode the method stream
-   → EMULATE state/notification (release, membar, fence) or
-     FORWARD real engine work (GR launch, CE copy, memop)
-   → FORWARD: submit equivalent work on a real channel bound to the physical GPU
-   → relay completions (semaphore / fault / interrupt) back into guest memory
+vfio_iommu_type1.lock  (VFIO DMA: NEVER acquired inside vm_ops->fault or BAR1 locks)
+  -> mm->mmap_lock     (Linux mm / pin_user_pages_remote)
+       -> vgpu->bar1_mmu_sem (rwsem)
+            -> vgpu->bar1_sys_pin_lock / guest_ram_lock / ptl (leaf)
+       -> vgpu->bar1_mapping_lock (never nested with bar1_mmu_sem)
+            -> mapping->i_mmap_rwsem -> ptl / kvm mmu_lock
+
+Independent Execution Path:
+  verbatim_vgpu_rwsem -> verbatim_lock (mutex) -> gsp_phys_booter mutex (10 ms coalesced)
 ```
 
-Proxying through the distribution host driver has **no callable entry point
-from kernel context**, so the module **owns the device and runs its real GSP
-firmware as the resource-manager server**, with emulation as the control
-plane. CE copies, release and fault relay are implemented default-off and
-verified live [gated]; forwarded guest CUDA launches execute on the engine
-with engine-authored completions relayed to the guest; the guest's real GL
-draws now forward and execute on the physical GR engine (`work_gr
-backend_ok=5-7`, `backend_timeout=0`), the DDX 3D replay reads back a real
-pixel, and graphics method streams execute in three shapes,
-including the direct GL client's own GR/CE channels
-([`Execution-Frontier.md`](Execution-Frontier.md),
-[`Graphics-Execution.md`](Graphics-Execution.md)).
+---
 
-The same plane carries the display/modeset path [live in the campaign
-configuration]: the module serves the guest display engine's push-buffer
-channels (core `0xc57d`, window `0xc57e`, immediate/window `0xc57b`), authors
-the notifier/`UPDATE` completion with a class-aware arm (the window class has
-no NOTIFY bit; a bound notifier is the arm) and a force-retry for a deferred
-event, completes the X DDX's `0x8000 -> 0` notifications, and lets
-nvidia-modeset/NvKms register (`/dev/dri`), X settle and GLX clients obtain a
-real GL context. The display-capability seam is parameterised. For the DDX's
-own 2D push buffers the remaining host levers are publishing/advancing the
-GPU-written engine get word and recycling the notifier to `0xffff` after
-completion. The DDX 3D replay renders and reads back a pbuffer pixel
-(`pixel=ff0000ff`), the off-screen frame path produced 500/500 non-black
-animated frames per run and captured videos (45.4 s and 50 s), the RM
-write-lock holder (Xorg in the DDX vidheap scrub wait) is fixed
-(`df6e71bb`), X and the stock GLX path bring up on a good boot (`glxinfo -B`
-returns OpenGL 4.6.0 direct rendering; the old direct-GL stack measured
-0.255 FPS in `glxgears`, r64-r72 — now history), the X
-DDX/ScreenInit stability walls are closed (X green >10 minutes), and the
-direct-GL ring/VAS and USERD machinery is
-hardened (verified page-directory discovery, eager push pins,
-client-allocated USERD resolution, foreign-USERD skip). The direct-GL
-submission is fully decoded (macro-driven; no classic draw header), the
-recycled pushes are recovered by the content-gated FB-shadow and LOW-band
-rescues, and the client's draw-state push opens, captures and reaches the
-engine with the golden MME overlay. The 11-16 wave then proved the **host-side draw chain deterministic end to
-end**: the real frame pushes are admitted (a persisted colour-target bind
-carried from an earlier trusted push, draw markers accepted inside counted
-method runs, the 14.8-thousand-word window replayed as 40 chunks, a
-data-led start snap and a 128-slot candidate ring), the beef draw lane
-latches a **clean DS** (`DS-FAST2 ... ds_after=80000000`, c963) at the
-live-derived GS attribute map, capture-less boots get a **golden 2799-word
-MME pack** built from the golden library, and `MME-CALL-HOLD ->
-MME-CARRY-SAVE -> MME-CARRY-FIRE -> MME-PACK-REARM -> MME-SA-REARM` fires
-with the prelude latch kept across the per-fire channel recycle
-(`MME-LATCH-KEEP`); admitted-window chunks are forwarded in order. At that point the decisive finding was
-guest-side: across 36 boots (c990-c1019) the client never submitted a
-non-null `CALL(34)` draw macro — every `0x3910/0x3914` hit
-is an interior method write with `data=0x0`, no CALL header exists in the
-admitted windows, and those cycles logged guest EGL/dri2 failures and OOM
-kills. The **late-11-16 wave crossed the guest submission gap**: an
-offscreen EGL/GBM shim gives GZDoom a real NVIDIA GL context without
-Xorg/DDX, the real op=4 `CALL(0)` `0x3800` draw is admitted and replayed,
-`CALL(0)` executes its captured macro without trapping (the immediate
-resolves through client SA[0] then golden; not-resident calls are elided),
-and the first DS with real stage data is reached. The **GL pixel gate then
-closed on 2026-11-18** (`b5a68b9a`) without the per-draw MME macro body: the
-first clear/CALL(0)-bearing window is archived and replayed, the engine clear
-stores red on the guest surface, and the CE readback follows the copy's
-source VA with a generation-pinned snapshot (two consecutive boots
-`GL_FRAME nonblack=291840`; live `t/04` was green on that proof, red on the
-readback pin/copy race in the latest full run). The 2026-11-24/25 wave then
-closed the partial-MME/DS-poison class on the measured lane: the client's
-captured macro body executes from a resident pack (`cb95d43a`), the V_Init
-4 GiB wave was fixed by serving the TU104 MEMSYS static config, the guest-RAM
-file layout was corrected to its real 2 GiB base, state-window admission plus
-the window's own `SET_REPORT_SEMAPHORE` apply makes the real draw windows admit
-and retire, and the synthetic `DRAW_IAB` executes with zero DS fault (vid169;
-the prior poison was a DS fault `EN+VSA+SPH18_ERR` from a missing slot-j1
-bind, not an MME data fault). The 2026-11-26 → 11-29 wave then narrowed the
-frontier: the synthetic store hunt was closed by elimination (constant banks,
-VTG body, position-only shader, vertex bind, GS/TCS; 0/900 FBO pages), the
-white-colour store was falsified, the client's own draw path was shown to
-fault in its program page (`fault_et=0xd`), and the era stack (guest
-6.8.0-149, 3 GiB map, source-rebuilt vid76 module) reproduced 209 guest-page
-stores while a host dump of the resolved 1552x991 scene surface was noise
-only. The module now also exports read-only `gsp-phys-surf-map` /
-`gsp-phys-surf` debugfs files for the resolved big-surface alias pages, so
-the host can sample the scene surface without a guest readback. **The
-2026-12-03 pivot closed the present wall** with two new module pieces: a host
-**demand-paged BAR1 GMMU** (`kernel/bar1_mmu.c`, `bar1_mmu=1`: `BAR3`/`PDB3`
-latch, Turing `VER2` walk, `MMU_INVALIDATE` zap, `DUAL_PDE_BIG` shift-8 fix)
-and the **verbatim GL/CE execution plane** (`kernel/gsp_phys_verbatim.c`,
-`gsp_phys_verbatim_gl=2`, `gsp_phys_verbatim_ce=1`) that runs the guest's GL
-and copies as submitted. The module also exports `/sys/kernel/debug/vgsp/
-gsp-phys-bar1` for **read-only `mmap()`** (`e8a2fa52`, `75503a65`), so a host
-tool captures the NVA080 surface zero-copy and encodes 1080p60 with Intel
-VA-API — no `glReadPixels`, no guest readback. Same-boot OpenGL + CUDA 12.8
-coexistence is live (UVM SYSMEM/CE-pool isolation, CUDA USERD/autopin/CE
-stride under `bar1_mmu`, licensed-state BINAPI `0x20810109`, dirty recycled
-`GP_GET` handling). Measured: GZDoom MAP01 94.23 fps mean, capture 60.00 fps,
-0/1800 black frames ([`Virtual-Display.md`](Virtual-Display.md),
-[`Graphics-Execution.md`](Graphics-Execution.md) §71).
+## 4. Key Runtime Parameters & Observability
 
-## 6. Debug parameters
+Module parameters under `/sys/module/vgsp/parameters/*` and debugfs files under
+`/sys/kernel/debug/vgsp/` are **explicitly non-stable bring-up / tuning
+surfaces** ([`Interfaces-and-Stability.md`](Interfaces-and-Stability.md)):
 
-`/sys/module/vgsp/parameters/*` makes guest memory and the emulated device
-inspectable without rebuilding:
-
-| Parameter | Purpose |
+| Surface | Role |
 |---|---|
-| `scan_guest_ram=<v>` / `scan_vidmem=<v>` | find a 64-bit value in guest RAM (0–8 GB) or the VRAM shadow |
-| `scan_seq=<v1,...>` / `scan_pt=<pa>` / `scan_masked=<v>,<mask>` | find a 32-bit sequence, entries pointing at a PA, or `(x & mask) == v` |
-| `dump_vidmem=<off>,<len>` / `fill_vidmem=<v>` | dump/scan or fill the VRAM shadow |
-| `poke_guest=<gpa>,<v>` / `poke_fill=<gpa>,<v>,<n>` | write a 32-bit value / fill a range in guest physical memory |
-| `sema_probe=<gpu_va>[,count]` / `sema_map_add=<va>,<pa>` | probe a semaphore VA / teach one verified VA→PA pair |
-| `dump_guest=<gpa>,<len>` | dump guest physical memory (capped) |
+| `gsp_phys_gpu`, `gsp_phys_hazard_ack`, `gsp_phys_boot`, `gsp_phys_fw` | Supervised physical GPU claim & firmware selection (`570.144` TU104 / `580.178.04` GB10B) |
+| `bar1_mmu` (default `1`), `gsp_phys_gddr6_vram`, `gsp_phys_perf_boost` | Turing demand-paged BAR1 GMMU, Host PMA GDDR6 backing, and P0 boost clocks |
+| `gsp_phys_verbatim_gl`, `_ce`, `_cuda`, `_thread`, `_pipeline` | Verbatim GR0/CE/CUDA lane routing, dedicated kthread, and 64-deep GB10B pipelining |
+| `gsp_phys_verb_gb10b_huge`, `_pte_mode`, `_l2flush`, `gsp_phys_verb_pte_smart` | GB10B 2 MiB `PD0.big` huge leaves, PTE cache attributes, L2-flush skip, and smart PT sync |
+| `/sys/kernel/debug/vgsp/gsp-phys-bar1` | Read-only `mmap()` window for zero-copy 1080p60 virtual-display capture |
 
-The physical-backend path adds a default-off set of backend controls
-(documented in the repository; workflows in
-[`../docs/05-operations/02-debugging-and-maintenance-workflows.md`](../docs/05-operations/02-debugging-and-maintenance-workflows.md)).
+---
 
-## 7. Build and symbol contracts
+## 5. Related Pages
 
-* `vgsp.ko` exports the `nvidia_vgpu_vfio_*` interface (`probe`/`remove`, ops
-  get/set, mdev parent registration) to pair the device with OpenRM host
-  modules.
-* OpenRM modules built from source need
-  `KBUILD_EXTRA_SYMBOLS=$(pwd)/kernel/Module.symvers` and must build **after**
-  this module (missing symbols and stale build caches are common otherwise).
-* On single-GPU developer systems the distribution driver owns the physical
-  GPU and the module runs standalone; the OpenRM path is only for native-vGPU
-  management, not QEMU.
-
-## 8. Implemented vs designed
-
-| Area | Status |
-|---|---|
-| mdev/VFIO device, config space, BARs, MSI-X; BAR0 state machine; boot handshake [live] | implemented |
-| Message queues + RPC + init controls (stock 570.144) [live] | implemented |
-| Guest sysmem access + VA↔PA discovery [wip] | debug-grade, to be productized |
-| Push decoding + semaphore completion [wip] | demonstrated live, being productized |
-| Emulation-mode CUDA end-to-end [live] | repeatable 1M-element `vectorAdd`, `bad=0` |
-| Guest-RAM physical path + server-owned page-table population [gated] | default-off; GPA→HPA via shared-file page cache verified live on the CE |
-| GPU work forwarding: CE copy, release and fault relay [gated] | default-off, verified live; GR execution live for forwarded CUDA launches |
-| Execution backend (module-owned GPU, direct real-GSP session) [live] | boot, static configuration, CE copies and GR execution proven; failed mutating attempts park the device in a locked fail-safe, never auto-retried |
-| Host demand-paged BAR1 GMMU (`kernel/bar1_mmu.c`, `bar1_mmu=1`) [live] | implemented; Turing VER2 walk, `MMU_INVALIDATE` zap, `DUAL_PDE_BIG` fix; zero SPH errors, zero GPU faults |
-| Verbatim GL/CE execution plane (`gsp_phys_verbatim_gl=2`, `gsp_phys_verbatim_ce=1`) [live] | implemented; the guest's own GL draws and copies execute on the physical engines |
-| Zero-copy BAR1 virtual-display capture (`gsp-phys-bar1` read-only `mmap()`) [live] | implemented; TU104 GOB de-tile + Intel VA-API 1080p60, no `glReadPixels` |
-| Same-boot OpenGL + CUDA 12.8 coexistence [live] | implemented; UVM SYSMEM/CE-pool isolation, CUDA USERD/autopin/CE stride, licensed-state BINAPI, dirty recycled `GP_GET` |
-| Real VRAM backing [target]; Windows, Xen, aarch64 [planned] | designed, not implemented |
-
-## 9. Related documentation
-
-* Canonical chapter: [`../docs/03-architecture/06-host-module-and-hybrid-model.md`](../docs/03-architecture/06-host-module-and-hybrid-model.md) — the source of this condensation.
-* [`GSP-RPC-Emulation.md`](GSP-RPC-Emulation.md), [`BAR-Emulation-Specification.md`](BAR-Emulation-Specification.md), [`WPR-Management.md`](WPR-Management.md); [`Physical-GPU-Backend.md`](Physical-GPU-Backend.md), [`Execution-Frontier.md`](Execution-Frontier.md), [`Guest-Stack-and-CUDASW.md`](Guest-Stack-and-CUDASW.md).
+* [`Virtual-IO-Internals.md`](Virtual-IO-Internals.md): Linux VFIO / `mdev` / IOMMUFD UAPI underlying `vgsp.ko`.
+* [`Execution-Plane.md`](Execution-Plane.md): deep dive into `gsp_phys_verbatim.c`.
+* [`Physical-GPU-Backend.md`](Physical-GPU-Backend.md): physical GPU claim, boot, clocks, and clean hand-back.
+* [`Developer-Onboarding.md`](Developer-Onboarding.md): kernel coding invariants and build/test commands.

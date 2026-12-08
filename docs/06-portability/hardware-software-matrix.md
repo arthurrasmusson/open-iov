@@ -14,45 +14,45 @@
 | **Target** | architecture designed for it; bring-up in progress |
 | **Out of scope** | not planned |
 
-## 2. Host platforms
+## 2. Host platforms (2026-12-08, `master @ a224386c`)
 
 | Platform | Status | Notes |
 |---|---|---|
-| x86_64 + NVIDIA Turing (TU104) | **Reference** | the current development hardware (RTX 2080-class) |
-| x86_64 + Ampere / Ada consumer | **Target** | profile work; expected to be configuration + measurement |
-| x86_64 + Hopper / datacenter | **Target** | requires MIG-aware policy for multi-tenancy |
-| aarch64 + Grace-Hopper (GH200) | **Target** | host-architecture work in the memory model |
-| aarch64 + Grace-Blackwell | **Target** | as above, newer firmware/driver family |
-| GB10 (DGX Spark, Surface-class RTX laptops) | **Target** | same architecture; firmware/ROM quirks to be measured |
-| Other NVIDIA generations | **Experimental** | bring-up path documented in §5 |
+| x86_64 + NVIDIA Turing (`TU104`, RTX 2080 / 2080 SUPER / 2080 Ti) | **Reference** | Linux `6.8` (native `mdev.ko`), stock guest `570.144` (CUDA `12.8`), Host PMA GDDR6 VRAM (`300.6 GB/s`), P0 boost, OpenGL 4.6, Vulkan 1.4, DXVK-Native, PyTorch, vLLM CUDA Graphs, 1080p60 virtual display |
+| aarch64 + NVIDIA Blackwell `GB10` (`GB20B` / DGX Spark, `10de:2e12`, SM 12.1) | **Supported** | Linux `7.0.0-1019-nvidia` (in-module `kernel/mdev_compat.c`, Secure Boot MOK-signed), SEC2 EMEM COT v2 + `580.178.04/gsp_ga10x.bin`, 0FB unified memory, 5-level 57-bit GMMU v3 + 2 MiB `PD0.big` + ARM SMMUv3 up to 128 GiB, stock guest `580.196.07` (CUDA `13.0`), OpenGL 4.6 + Vulkan 1.4 + PyTorch + 2× DGX Spark `DeepSeek-V4.1-Flash` `TP=2` RoCE/`vhost-blk-uring` bare-metal parity |
+| x86_64 + NVIDIA RTX 3090 (Ampere `GA102`) | **Community Fork** | Rust community implementation by Luke Hubbard ([`luke/open-iov-3090-rs`](https://github.com/luke/open-iov-3090-rs)) |
+| x86_64 + Ampere / Ada consumer (in-tree `vgsp.ko`) | **Target** | Profile + measured hardware bring-up |
+| x86_64 + Hopper / datacenter | **Target** | Requires MIG-aware policy for multi-tenancy |
+| aarch64 + Grace-Hopper (`GH200`) / Grace-Blackwell (`GB200`/`GB300`) | **Target** | Builds directly on the verified GB10 aarch64 / Linux 7.0 / 5-level GMMU v3 port |
+| Other NVIDIA generations | **Experimental** | Bring-up path documented in §5 |
 
-The defining property we are building toward: **each new host platform should
-require configuration + verification, not new code.** That is the design
-direction, not the current state — the profile files are not read by any code
-yet and selection is compile-time (see §6).
+The design direction is that **each new host platform should require
+configuration + verification, not new code.** Today `vgsp.ko` supports both
+Turing (`TU104`) and Blackwell (`GB10B`) from a single C codebase via runtime
+PCI device detection (`nv_vgpu_find_parent_gpu()` / `is_gb10b`), while external
+YAML profile loading (`config/`) remains a design target (see §6).
 
 ## 3. Guest operating systems
 
-| Guest | Status |
-|---|---|
-| Linux x86_64 (stock `nvidia.ko`, CUDA) | **Experimental** (bring-up; probe, `nvidia-smi` and the driver-API smoke pass, and CE copies are forwarded default-off; for GR, a forwarded guest launch reaches the front-end but the inline launch-descriptor install has not been observed — see [`../04-implementation/03-execution-frontier.md`](../04-implementation/03-execution-frontier.md); no continuous guest testing yet — see §6.1) |
-| Linux aarch64 | **Target** |
-| Windows x86_64 (WDDM driver, CUDA, 3D) | **Target** |
-| Other Unix (FreeBSD, ...) | Out of scope until demand |
+| Guest | Status | Verified Capabilities |
+|---|---|---|
+| Linux `x86_64` (stock `nvidia.ko` `570.144`, `-vga none`) | **Reference** | 15/15 CUDA 12.8 (`bad=0`), PyTorch (`21.79 TFLOPS` / `300.6 GB/s`), vLLM CUDA Graphs (`104/439 tok/s`), OpenGL 4.6 (`~244 FPS` DOOM), Vulkan 1.4 (`~89 FPS` DOOM), Half-Life 2 DXVK-Native (`93–114 FPS`), zero faults |
+| Linux `aarch64` (stock `nvidia.ko` `580.196.07`, `virtio-iommu-pci`) | **Supported** | OpenGL 4.6 (`glmark2` 1,556 / 3,139 FPS peak), Vulkan 1.4 (`vkmark` 1,204 / 1,276 FPS peak), Geometry & Mesh Shaders, PyTorch SM 12.1 (`67.3 TFLOPS` FP8, 101% BM), simultaneous triple coexistence, 2-node `DeepSeek-V4.1-Flash` `TP=2` at 96%–103% BM prefill & 113%–144% BM decode |
+| Windows `x86_64` (stock WDDM `nvlddmkm.sys`, CUDA, DirectX 11/12) | **Target (next)** | Architecture is OS-agnostic; Windows bring-up starts next |
+| Other Unix (FreeBSD, ...) | Out of scope until demand | |
 
 **Guest rule:** the guest never contains Open-IOV code. No guest agent, no
-driver patch, no kernel parameters beyond what the stock driver needs.
+driver patch, no VirtIO/software GPU fallback.
 
 ## 4. Hypervisors and transports
 
 | Hypervisor | Status | Transport |
 |---|---|---|
-| KVM + QEMU (VFIO mdev) | **Reference** | VFIO mdev + eventfd IRQ + DMA interface |
-| libvirt (mdev attach) | **Supported** | same, via libvirt XML |
-| Zen / KVM on other device models | **Experimental** | as above |
-| Xen (incl. Argo/OpenXT) | **Target** | Xen device model + event channels |
-| Qubes OS / Qubes OS Air | **Target** | compartmentalized VMs; GPU per compartment |
-| Cloud hypervisor / crosvm | **Experimental** | VFIO-based; needs testing |
+| [KVM](https://docs.kernel.org/virt/kvm/api.html) + [QEMU](https://www.qemu.org/docs/master/) ([VFIO `mdev`](https://docs.kernel.org/driver-api/vfio-mediated-device.html)) | **Reference** | VFIO `mdev` (native `mdev.ko` on 6.8; `mdev_compat.c` on 7.0) + `eventfd`/`irqfd` + DMA + optional `tools/vhost-blk-uring` |
+| libvirt (`mdev` attach) | **Supported** | Same VFIO `mdev` transport via libvirt `<hostdev type='mdev'>` XML |
+| [Xen](https://xenbits.xen.org/docs/) (incl. Argo / [OpenXT](https://openxt.org/)) | **Target** | Xen device model + [Grant Tables](https://wiki.xenproject.org/wiki/Grant_Table) + [Event Channels](https://wiki.xenproject.org/wiki/Event_Channel_Internals) |
+| [Qubes OS](https://www.qubes-os.org/doc/) / Qubes Air | **Target** | Compartmentalized VMs; GPU per compartment |
+| Cloud Hypervisor / crosvm | **Experimental** | Standard VFIO-based transport; needs validation |
 
 The transport boundary (how the device registers with the hypervisor, how
 guest memory is accessed, how interrupts are injected) is deliberately narrow
@@ -118,8 +118,8 @@ config/
 > **The `config/hardware/*.yaml` and `config/versions/*.yaml` files are
 > design targets, not live configuration.** No code currently reads them:
 > hardware/version selection is compile-time and the module is built for the
-> TU104 profile. Treating the YAML surface as authoritative — or claiming
-> "configuration-driven portability" — is aspirational until the profiles are
+> TU104 profile. Treating the YAML surface as authoritative, or claiming
+> "configuration-driven portability": is aspirational until the profiles are
 > wired into the module's load path. There is no `profiles/` directory today;
 > `config/` is the only profile surface.
 
@@ -138,7 +138,7 @@ config/
    "hardware X + driver family Y + firmware Z, tested at rung R on date D."
    Releases publish the table.
 
-A profile is the *unit of support* — what is missing is the code that reads
+A profile is the *unit of support*: what is missing is the code that reads
 the profile files, not the profile schema.
 
 **Evidence expectations for adding support.**
@@ -160,22 +160,26 @@ and fault tree are in the
 commands are in the
 [risc-v-gsp-rm-debugger user guide](../05-operations/04-risc-v-gsp-rm-debugger-user-guide.md).
 
-### 6.1 Userspace driver facts
+### 6.1 Observed Driver & Firmware Anchors (Vendor-Internal, Not Guaranteed Forward-Compatible)
 
-* **Guest CUDA driver** (`libcuda`) under test: **570.144** (md5
-  `ed5b2fc0044df6052df1d5113754c499`).
-* **Host oracle**: `libcuda` **570.211.01** with CUDA toolkit **12.0**, used
-  for A/B comparisons against the guest.
-* **Versioned surface**: the RM ioctl / class / control interface the userspace
-  driver issues — not a stable public API — see
+| Anchor Platform | Guest Driver (Observed) | Host Physical GSP Firmware (Observed) | Wire ABI Note |
+|---|---|---|---|
+| **Turing `TU104` (`x86_64`)** | Stock NVIDIA **`570.144`** (CUDA `12.8`, md5 `ed5b2fc0044df6052df1d5113754c499`) | `nvidia/570.144` (`gsp_tu10x.bin`); host oracle `570.211.01` | Observed `v03_00` GSP-RM RPC + Turing 4-level VER2 GMMU (2026-10..12) |
+| **Blackwell `GB10` (`aarch64`)** | Stock NVIDIA **`580.196.07`** open kernel modules (CUDA `13.0`) | `nvidia/580.178.04/gsp_ga10x.bin` (`.fwsignature_gb20y`) + `gb20b_boot_bundle.bin` | Observed `v03_00` GSP-RM RPC + SEC2 EMEM COT v2 + Blackwell 5-level VER3 GMMU + `CA6F` GPFIFO (2026-12) |
+
+* **Versioned vendor-internal surface:** The RM ioctl / class / control and
+  GMMU interfaces are internal to each driver/firmware family: **not**
+  vendor-documented stable ABIs. Every new driver series or silicon generation
+  must be verified against the evaluation ladder and recorded with its exact
+  date and version before claiming support. See
   [`../../userspace/cuda/docs/03-driver-and-gpu-interface.md`](../../userspace/cuda/docs/03-driver-and-gpu-interface.md).
 
 ### 6.2 Engine-list portability
 
 The engine inventory, and how it is filtered by the class list (classDB), are
-per-architecture and per-driver data. An earlier gap was concrete — a missing
+per-architecture and per-driver data. An earlier gap was concrete: a missing
 async copy engine (`COPY14`) blocked context creation until the inventory was
-completed — and it showed why the inventory belongs in the hardware
+completed, and it showed why the inventory belongs in the hardware
 profile, validated against the host oracle per combination. For the
 re-analysis workflow see
 [`../../userspace/cuda/docs/07-version-upgrade-playbook.md`](../../userspace/cuda/docs/07-version-upgrade-playbook.md);

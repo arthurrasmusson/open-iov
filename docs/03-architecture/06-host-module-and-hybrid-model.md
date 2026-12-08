@@ -62,34 +62,40 @@ BARs, capability list (PCIe, MSI-X, power management), and the subsystem
 identifiers the driver keys on. Several fields exist only because the driver
 reads them for validation:
 
-* **PCIe link capabilities** — the guest's driver derives bus width/speed and
+* **PCIe link capabilities**: the guest's driver derives bus width/speed and
   availability. The emulation must report them; the *hypervisor* can
   accidentally rewrite them (see the debugging doc's root-port note).
-* **MSI-X table/PBA** — emulated, with per-vector masking and pending bits.
-* **VF (virtual function) windows** — registers the SR-IOV-aware driver paths
+* **MSI-X table/PBA**: emulated, with per-vector masking and pending bits.
+* **VF (virtual function) windows**: registers the SR-IOV-aware driver paths
   read during initialization; the emulation fills them with values consistent
   with a non-SR-IOV or lightly-SR-IOV configuration as appropriate.
 
 ### 2.2 BAR layout
 
-| BAR | Size | Backing | Notes |
+| BAR | Size | Backing (2026-12-08) | Notes |
 |---|---|---|---|
-| BAR0 | 16 MB | host `vzalloc` shadow | register interface: boot, doorbells, VF registers, PRAMIN window, VBIOS |
-| BAR1 | 256 MB | host `vzalloc` vidmem buffer | guest-visible VRAM aperture; replaced by real VRAM backing in the forwarding phase |
-| BAR3 | — | instance window | instance/PRAMIN behaviour |
+| BAR0 | 16 MiB (32-bit, TU104) / 64 MiB (64-bit pref, GB10B) | host shadow + MMIO trap callbacks | register interface: boot, doorbells, VF/non-stall `CPU_INTR` W1C/W1S, PRAMIN window, VBIOS |
+| BAR1 | 256 MiB (TU104) | `VM_PFNMAP` demand-paged BAR1 GMMU (`kernel/bar1_mmu.c`) + coherent Host PMA **GDDR6 VRAM** (`gsp_phys_gddr6_vram=1`) | walks guest Turing VER2 BAR1 `PDB3`; zaps VMAs on `MMU_INVALIDATE` (`bar1_epoch`); exports read-only `/sys/kernel/debug/vgsp/gsp-phys-bar1` for zero-copy 1080p60 display capture |
+| BAR3 | instance window | instance / PRAMIN shadow (`BAR3`/`PDB3` latch) | instance memory & BAR1/BAR2 page-directory root discovery |
 
-MMIO reads and writes are served either by the module's VFIO region callbacks
-or directly from the shadow when the hypervisor has mapped it into the guest.
+### 2.3 Physical Memory Backing (Turing GDDR6 PMA & Blackwell 0FB Unified)
 
-### 2.3 VRAM backing
-
-Today BAR1 is host RAM. This is deliberate: correctness first, performance and
-real VRAM semantics later. Consequences and their mitigations:
-
-* Guest reads/writes of "VRAM" are cheap and coherent. ✅
-* The real GPU cannot read it. The forwarding phase must either migrate these
-  objects to real VRAM or expose a DMA-mapped system-memory region to the GPU
-  (see §5).
+* **Turing TU104 (`gsp_phys_gddr6_vram=1`):** Guest `VIDMEM` pages above
+  `gsp_phys_gddr6_min_off` (`32 MiB`) are backed by real physical **GDDR6**
+  from the host-owned lower PMA region (`[0x04000000, gsp_fw_rsvd_start)`),
+  managed in 64 KiB residency blocks (`SYSMEM` / `GDDR6` / `BAR1_PIN` /
+  `PT_PIN`) with L2-cacheable Turing GMMU v2 leaf PTEs (`300.6 GB/s` D2D) and
+  automatic demotion on guest CPU BAR1 faults (`bar1_epoch`). Pages below
+  `32 MiB` (RM bootstrap + 1080p scanout) stay coherent in SYSMEM for
+  zero-copy host capture.
+* **Blackwell GB10 (`0FB` Unified Memory):** GB10 has no discrete GDDR VRAM.
+  Guest RAM backed by 2 MiB THP shared `tmpfs` is pinned via VFIO and mapped
+  through ARM SMMUv3 `dma_map_sgtable()` into Blackwell 5-level `PD0.big`
+  2 MiB huge-leaf PTEs up to **128 GiB** (`nvidia-vgpu-gb10-128g`).
+* **Linux 7.0 `mdev_compat.c`:** On kernels built without `CONFIG_VFIO_MDEV`
+  (such as DGX Spark Linux `7.0.0-1019-nvidia`), `kernel/mdev_compat.c`
+  compiles an in-module `mdev` bus/sysfs shim automatically (empty translation
+  unit on Linux `6.8` where native `mdev.ko` is present).
 
 ## 3. Emulation core
 
@@ -105,7 +111,7 @@ A kernel thread drives the device's "firmware" behaviour:
 
 Guest memory is accessed through the hypervisor's DMA interface
 (`vfio_dma_rw()`), which requires calls to originate from a kernel thread
-context — a fact the debug tooling codifies.
+context: a fact the debug tooling codifies.
 
 ### 3.2 RPC handling
 
@@ -176,7 +182,7 @@ host module must translate them to memory it can touch.
   error notifiers. These are precise and trustworthy.
 * **The page-table contract** for server-owned VA ranges
   (`COPY_SERVER_RESERVED_PDES`): page-table level physical addresses, page
-  shifts, VA range — but with *empty* leaf levels, because the server owns the
+  shifts, VA range, but with *empty* leaf levels, because the server owns the
   leaves.
 * **No mapping RPCs for the client's own system-memory objects.** The client
   allocates sysmem locally and never tells the server its physical pages.
@@ -195,7 +201,7 @@ them from the guest's own in-memory bookkeeping:
    guest memory itself (structures that store their own address), from
    `/proc/kallsyms` during development, or from a debug poke session.
 3. Therefore a translation table can be built **without any cooperation from
-   the guest driver** — a crucial property for adversarial interoperability,
+   the guest driver**: a crucial property for adversarial interoperability,
    and a general technique applicable to future versions.
 
 ### 4.3 Acting on translations
@@ -382,7 +388,7 @@ If a distribution driver already owns the physical GPU, skip step 2 and the
 OpenRM part of step 3: the emulated QEMU path runs with the distribution
 driver. Common failures on this path: `Unknown symbol nvidia_vgpu_vfio_*`
 (`KBUILD_EXTRA_SYMBOLS` missing or wrong) and symbols present in
-`Module.symvers` but absent from `nvidia.ko` (stale build cache — `make clean`
+`Module.symvers` but absent from `nvidia.ko` (stale build cache: `make clean`
 in `kernel-open` first).
 
 ## 8. What is implemented vs. designed

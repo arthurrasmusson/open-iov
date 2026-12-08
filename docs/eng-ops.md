@@ -100,7 +100,7 @@ future, so its metric starts only when a peer model exists (§8).
 ([`05-operations/01`](05-operations/01-performance-correctness-security.md) §3.6):
 RPC dispatch → doorbell cadence → eventfd/MSI-X delivery → BAR0 shadows →
 memory-model gap. Method: (1) define the metric and A/B pair before code
-changes — same binary, inputs, governor, clocks and boot where possible, and
+changes: same binary, inputs, governor, clocks and boot where possible, and
 report B/A %, never absolutes; (2) run A via `tools/benchmark_infrastructure.sh`
 and B via `scripts/vgpu_vm.py exec`, logging versions and
 `nvidia-smi -q -d CLOCK`; (3) attribute with host counters
@@ -149,7 +149,7 @@ flowchart TD
 
 **When NOT to build (workflow risk).** Reject if any holds; the absence of a
 time-to-value process is the risk this document removes: (1) no scenario, unit
-or baseline — the pilot cannot fail; (2) the tool would become a shipped
+or baseline: the pilot cannot fail; (2) the tool would become a shipped
 dependency, guest component or firmware patch
 ([`04-implementation/02`](04-implementation/02-practical-challenges-and-adversarial-interop.md) §5.1);
 (3) it needs physical GPU, mdev or guest access for its primary value
@@ -157,7 +157,7 @@ dependency, guest component or firmware patch
 (4) it bypasses a security boundary or turns a study observation into a
 security claim; (5) it duplicates a tool without a measured improvement;
 (6) total cost is not plausibly below the replaced OODA cost; (7) its only
-evidence is prose — evidence must be a session, report or bundle.
+evidence is prose: evidence must be a session, report or bundle.
 
 **Redesign and retirement.** Redesign rather than patch when the failure
 signal repeats, a fidelity gap invalidates an accepted conclusion, a public
@@ -393,7 +393,7 @@ return `not_available`, so planning is safe.
 **Cron/agent safety.** Default to read/observe and `--dry-run`; write/inject
 flags are explicit and the recording is the audit trail. Physical GPU, mdev
 churn, module load/unload and guest access are never unattended. Budgets
-everywhere; a wedged target is left stopped. Product changes are proposals —
+everywhere; a wedged target is left stopped. Product changes are proposals: 
 only humans merge, after physical confirmation of behaviour changes. Local
 only: stdio MCP, loopback TCP at most; never expose it to a network.
 
@@ -487,9 +487,9 @@ signs the note with the evidence used.
 
 | Change class | Examples | Required review |
 |---|---|---|
-| A — editorial | wording, formatting, link fixes | `python3 scripts/check-docs-links.py` from the repo root; no design review |
-| B — decision | admission, threshold, register, retire changes | one adversarial reviewer + evidence named in the note |
-| C — scope/security | out-of-scope changes, gates, packaging caveats | maintainer sign-off + updated admission records |
+| A: editorial | wording, formatting, link fixes | `python3 scripts/check-docs-links.py` from the repo root; no design review |
+| B: decision | admission, threshold, register, retire changes | one adversarial reviewer + evidence named in the note |
+| C: scope/security | out-of-scope changes, gates, packaging caveats | maintainer sign-off + updated admission records |
 
 Cadence: review at each tool audit
 ([`27-TOOL-AUDIT.md`](../debug/risc-v-gsp-rm-vm/docs/27-TOOL-AUDIT.md)) and
@@ -512,7 +512,7 @@ cd debug/risc-v-gsp-rm-vm && make demo sdk && make test   # tool claims
 
 ---
 
-# Part II — Live physical-backend operations
+# Part II: Live physical-backend operations
 
 > **Scope.** This part is the operating manual for cycles against the **live
 > physical backend**: the module-owned physical GPU running its real GSP-RM
@@ -633,7 +633,7 @@ has not yet executed on the physical engine.
 One cycle is one attempt; there is no second attempt in the same boot after a
 hard signature.
 
-**Step 0 — pre-flight (before anything is loaded):**
+**Step 0 - pre-flight (before anything is loaded):**
 
 * Host clean: no QEMU process, no mdev under `/sys/bus/mdev/devices/`, the
   module not loaded, the physical GPU bound to the distribution driver.
@@ -642,22 +642,22 @@ hard signature.
 * Confirm supervision (present human), a written recovery plan, reboot
   readiness per rule 2, and that other host work is finished.
 
-**Step 1 — build and identity check.** Rebuild the reviewed source; record the
+**Step 1: build and identity check.** Rebuild the reviewed source; record the
 module hash; never run a cycle against a stale or unknown module.
 
-**Step 2 — load.** Prerequisites, then `vgsp.ko` with the reviewed
+**Step 2: load.** Prerequisites, then `vgsp.ko` with the reviewed
 parameters. Module-owned: the claim and requested stages run at load.
 Mdev-owned: load, then create the mdev (the async claim/boot starts) only when
 no VM is live.
 
-**Step 3 — claim/boot prerequisites.** In the cycle log confirm: `claimed`,
+**Step 3 - claim/boot prerequisites.** In the cycle log confirm: `claimed`,
 `PCI_COMMAND` bus-master on, BAR lengths, `BOOT0`/`BOOT1`, both falcons, WPR2
 down at entry; the D0 settle check passed (claim refuses otherwise); and after
 the boot: `stage: primed=1 kicked=1 ran=1 riscv_active=1 rm_init_done=1`, WPR2
 up, `scratch14` hand-off bits advancing. Any claim refusal (`refusing claim`,
 `board unresponsive`) ends the cycle (rule 5).
 
-**Step 4 — ladder (host-side real submission).** Write `gsp-phys-rm-call`
+**Step 4: ladder (host-side real submission).** Write `gsp-phys-rm-call`
 values 1..4 cumulatively; the ladder remembers the highest completed stage:
 
 | Write | Stage | Green signal |
@@ -676,19 +676,19 @@ values 1..4 cumulatively; the ladder remembers the highest completed stage:
 6/7 additionally require the GPA pinned via `gsp-phys-guest-gpa`. On the first
 failed stage: stop, drain the status queue, and end the ladder (rule 4).
 
-**Step 5 — guest attach (only if the rung needs it).** Start the VM with a
+**Step 5: guest attach (only if the rung needs it).** Start the VM with a
 file-backed shared guest RAM region (`share=yes, prealloc=on`), attach the
 mdev, configure `gsp-phys-guest-ram <path> <gpa_base> <offset> <size>`, pin
 the GPA, and run the driver-API smoke; the guest must stay green (`ALL OK`
 64/64) and any forwarded counters must be explained. Remove the mdev before
 `rmmod`; never unload with a live VM.
 
-**Step 6 — evidence capture.** Keep with the cycle: parameter set, module
+**Step 6 - evidence capture.** Keep with the cycle: parameter set, module
 identity, boot id, `gsp-phys-state`, ladder traces, `gsp-phys-status-drain`
 records, NOCAT/`0x1006` decodes, `gsp-phys-log-dump`, and the clean-release
 checklist below. Evidence is property of the change that follows.
 
-**Step 7 — teardown/unload.** Remove mdevs/stop the VM, then `rmmod`
+**Step 7: teardown/unload.** Remove mdevs/stop the VM, then `rmmod`
 (`scripts/stack_manager.sh unload`). The release sends
 `UNLOADING_GUEST_DRIVER` once (only after a boot), quiesces the falcon, runs
 the FWSEC teardown, frees staging, and rebinds the distribution driver only

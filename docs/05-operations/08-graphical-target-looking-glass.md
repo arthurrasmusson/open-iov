@@ -1,10 +1,10 @@
 # Host graphical.target and Looking Glass readiness (plan, 2026-11-29; prepared 2026-12-03)
 
-Status: **prepared and verified — the switch takes effect on the next boot,
+Status: **prepared and verified - the switch takes effect on the next boot,
 which requires explicit human approval.** The 2026-12-03 video gate is met
 (a 1080p60 virtual display; `wiki/Graphics-Execution.md` §71), so this page
 moves from plan to prepared state. The host preparation below is applied and
-verified; the reboot itself is **READY — awaiting explicit human `yes/no`**
+verified; the reboot itself is **READY: awaiting explicit human `yes/no`**
 per the `AGENTS.md` reboot-approval HardRule. Do not reboot or change the
 boot target without that approval.
 
@@ -28,7 +28,7 @@ boot target without that approval.
 * NVIDIA apt driver loaded for the physical GPU; `vgsp` unloaded; no mdev;
   no QEMU; GPU 0 MiB (~52 °C).
 * **Video gate met:** the 12-03 pivot (host demand-paged BAR1 GMMU + verbatim
-  GL/CE plane + zero-copy BAR1 capture) delivers a 1080p60 virtual display —
+  GL/CE plane + zero-copy BAR1 capture) delivers a 1080p60 virtual display: 
   GZDoom MAP01 94.23 fps mean, capture 60.00 fps, 0/1800 black frames; DOOM 1
   E1M1 + post-Doom CUDA 12.8 on one boot. See `wiki/Graphics-Execution.md`
   §71 and `wiki/Virtual-Display.md` §5.5.
@@ -40,7 +40,7 @@ boot target without that approval.
   `0` `(EE)`, and kept `nvidia-smi` at `0 MiB`.
 * **Remaining blockers:** the reboot to activate `graphical.target` (needs
   human approval), and the host `looking-glass-client` binary is broken on
-  Ubuntu 24.04 (`libbfd-2.38-system.so => not found`) — rebuild it before the
+  Ubuntu 24.04 (`libbfd-2.38-system.so => not found`): rebuild it before the
   Looking Glass step. `scripts/looking_glass_readiness.sh` reports
   `READINESS: not ready` only because KVMFR is absent while idle.
 

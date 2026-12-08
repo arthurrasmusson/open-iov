@@ -1,0 +1,45 @@
+@startuml Open-IOV-P2PDMA-and-RoCE-RDMA
+!include theme.iuml
+top to bottom direction
+
+title Open-IOV P2PDMA & Multi-Node RoCE RDMA Architecture (2x DGX Spark GB10, TP=2)
+
+rectangle "DGX Spark Node 0 (aarch64 Linux 7.0 · 121 GiB Unified LPDDR5X)" as G_N0 #F8FAFC {
+  rectangle "KVM Guest VM (117 GiB 2 MiB THP Shared tmpfs · Stock nvidia 580.196.07)" as G_VM0 #EFF6FF {
+    rectangle "Tensor-Parallel Inference (TP=2 Rank 0)\nDeepSeek-V4.1-Flash-1017 · vLLM · CUDA 13.0" as APP0 #DBEAFE
+    rectangle "GPU Execution Client\ncudaHostGetDevicePointer · CUDAGraphs\n(128 GiB Mirrored GPU VA Space)" as CU0 #BFDBFE
+    rectangle "Guest RDMA Verbs Stack\nB12X_ROCENANTE · NCCL 2.30.7\nibv_reg_mr (Zero-Copy Unified Memory)" as RDMA0 #BFDBFE
+    APP0 -down-> CU0
+    APP0 -down-> RDMA0
+  }
+
+  rectangle "Host Translation & Hardware Isolation (ARM SMMUv3)" as G_HOST0 #F0FDFA {
+    rectangle "vgsp.ko (nvidia-vgpu-gb10-128g)\n• 5-Level Blackwell GMMU v3 (128 GiB VAS)\n• 2 MiB PD0.big Huge-Leaf + SMMUv3 sg_table\n• Pinned USERD (0.22 us) / GPFIFO (0.62 us)\n• 64-Deep Pipelining + HW Non-Stall IRQ" as VGSP0 #99F6E4
+    rectangle "VFIO PCIe Passthrough (SR-IOV Capable)\nDirect ConnectX-7 MMIO & SMMUv3 Domain\nZero Hypervisor Data-Path Exits" as VFNIC0 #E0E7FF
+  }
+
+  rectangle "Node 0 Physical Silicon" as G_HW0 #FFFBEB {
+    rectangle "NVIDIA GB10 (SM 12.1 · 0FB)\n48 SMs · 24 MiB L2 · Coherent LPDDR5X\nFP8 67.3 TFLOPS (101% BM)" as GPU0 #FDE68A
+    rectangle "Dual ConnectX-7 QSFP HCAs\n0000:01:00.1 (rocep1s0f1)\n0002:01:00.1 (roceP2p1s0f1)" as CX0 #FEF3C7
+  }
+
+  CU0 -down-> VGSP0 : Verbatim CUDA /\nCUDAGraphs
+  RDMA0 -down-> VFNIC0 : RDMA WQE /\nDoorbells
+  VGSP0 -down-> GPU0 : 2 MiB SMMUv3\nDMA Mapping
+  VFNIC0 -down-> CX0 : Direct VFIO\nDMA to 2 MiB THP RAM
+}
+
+rectangle "DGX Spark Node 1 (TP=2 Rank 1: Identical vGSP + Dual ConnectX-7 RoCE Stack)" as G_N1 #EEF2FF {
+  rectangle "Node 1 KVM Guest VM + vgsp.ko (nvidia-vgpu-gb10-128g)\nNVIDIA GB10 (SM 12.1) + Dual ConnectX-7 QSFP" as NODE1 #E0E7FF
+}
+
+CX0 <=down=> NODE1 : Dual-Rail ConnectX-7 RoCE v2 - 216.85 Gb/s Aggregate (100.0% Bare Metal)\nNCCL 2.30.7 8 MB AllReduce: 17.92 GB/s  |  B12X_ROCENANTE 80-op CUDAGraph: 1.55 ms (19.4–100 us/op)
+
+legend bottom
+  **Unified Memory (0FB) vs. Discrete-VRAM P2PDMA (2026-12-08):**
+  • On 0FB unified-memory GB10, GPU and VFIO ConnectX-7 share 2 MiB THP LPDDR5X coherently at 100.0% bare-metal RoCE bandwidth.
+  • Guest CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED is currently 0 (not needed by B12X_ROCENANTE or NCCL 2.30.7 on 0FB);
+    discrete-VRAM GPUDirect RDMA via guest dma-buf export + host Linux PCI P2PDMA (CONFIG_PCI_P2PDMA) is on the roadmap.
+endlegend
+
+@enduml

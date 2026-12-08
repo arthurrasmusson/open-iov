@@ -8,13 +8,13 @@
 
 Three layers, in order of usefulness:
 
-1. **Guest diagnostics** — the guest driver is the best oracle. It prints
+1. **Guest diagnostics**: the guest driver is the best oracle. It prints
    precisely what it expected and what it got (e.g. UVM's "Tracker entry for
    value N … channel_init()"). Always start here.
-2. **Host module trace** — every RPC and every emulation decision is logged
+2. **Host module trace**: every RPC and every emulation decision is logged
    with the `vgsp:` prefix. A full CUDA run produces a few hundred
    lines that reconstruct the object tree and the control battery.
-3. **Memory observation** — when the problem is in memory state (mappings,
+3. **Memory observation**: when the problem is in memory state (mappings,
    semaphores, pushes), the module's debug parameters read and write guest
    physical memory directly.
 
@@ -69,7 +69,7 @@ all). This is not a bug.
 ### 3.3 QEMU gdbstub (guest virtual memory)
 
 The reference QEMU configuration exposes a gdbstub (`-gdb tcp::1234`). It can
-read guest *virtual* memory through the vCPU's page tables and write to it —
+read guest *virtual* memory through the vCPU's page tables and write to it: 
 the single most powerful trick we have when the guest's own kernel address
 matters:
 
@@ -98,7 +98,7 @@ Workflow that made the memory model tractable:
 ### 3.5 Failure decision trees
 
 When a failure is understood, write the decision tree into this document tree
-— the tree is what makes the next failure cheap. The field guide's tables are
+: the tree is what makes the next failure cheap. The field guide's tables are
 the result of that discipline so far.
 
 ### 3.6 Userspace driver (`libcuda`) crash workflow
@@ -152,11 +152,11 @@ and
 guest is wedged in kernel mode. Stop retrying `exec` and go straight to the
 gdbstub and host dmesg.** Triage order:
 
-1. `sudo dmesg -T | tail -50` — KVM warnings (e.g. `make_spte`, EPT), our
+1. `sudo dmesg -T | tail -50`: KVM warnings (e.g. `make_spte`, EPT), our
    driver's last messages.
-2. `tail -100 /tmp/vgpu-guest-serial.log` — the guest kernel's last words
+2. `tail -100 /tmp/vgpu-guest-serial.log`: the guest kernel's last words
    (works even when guest userspace is dead).
-3. gdbstub vCPU sampling (below) — *where* is each vCPU stuck?
+3. gdbstub vCPU sampling (below): *where* is each vCPU stuck?
 
 Attach without symbols for triage:
 
@@ -170,8 +170,8 @@ Reading the result:
 
 | Observation | Meaning |
 |-------------|---------|
-| vCPU RIP in kernel text, disassembly shows `hlt` | CPU idle — fine |
-| vCPU RIP in module range, **same RIP+RSP across samples** | hard spin in a kernel module (e.g. an `nvidia.ko` polling loop) — this is the hung driver |
+| vCPU RIP in kernel text, disassembly shows `hlt` | CPU idle: fine |
+| vCPU RIP in module range, **same RIP+RSP across samples** | hard spin in a kernel module (e.g. an `nvidia.ko` polling loop): this is the hung driver |
 | RIPs moving between samples | guest alive and progressing |
 
 Sample the stuck vCPU three times a few seconds apart. Identical `$rip` **and**
@@ -189,10 +189,10 @@ to recover real function names.
 ```
 
 Watch the serial log afterwards for backtraces. A truly hard-wedged vCPU
-(spinning on a faulting MMIO instruction) may print nothing — use the gdbstub
+(spinning on a faulting MMIO instruction) may print nothing: use the gdbstub
 instead.
 
-### 3.9 Firmware runtime analysis — risc-v-gsp-rm-debugger (experimental)
+### 3.9 Firmware runtime analysis: risc-v-gsp-rm-debugger (experimental)
 
 > Status: implemented, documented and tested (audit: [docs/27](../../debug/risc-v-gsp-rm-vm/docs/27-TOOL-AUDIT.md); value demos: [docs/25](../../debug/risc-v-gsp-rm-vm/docs/25-VALUE-VALIDATION.md)).
 
@@ -215,7 +215,7 @@ substitute for the physical backend when silicon truth is required.
 **guest driver ↔ emulation target** (the GSP firmware generation whose
 protocol the host emulates): a guest driver whose protocol differs from what
 the emulation implements produces failures indistinguishable from emulation
-bugs. The host's physical-GPU driver is *not* part of that lock-step — the
+bugs. The host's physical-GPU driver is *not* part of that lock-step: the
 reference host uses the distribution's driver, and the OpenRM host modules are
 optional (native vGPU-management workflows only; see
 [`../03-architecture/06-host-module-and-hybrid-model.md` §7](../03-architecture/06-host-module-and-hybrid-model.md)).
@@ -233,7 +233,7 @@ and the emulation, not the host distro driver.
   md5sum gsp-<VER>.fwimage.bin
   ```
 
-* Note the matching NVIDIA OpenRM tag (e.g. `570.144`) — it is the
+* Note the matching NVIDIA OpenRM tag (e.g. `570.144`): it is the
   version-exact reference for headers and wire structures.
 
 **2. Lay down versioned directories (never overwrite a working version).**
@@ -245,7 +245,7 @@ firmware/<SERIES>-GSP/<VER>/
 config/versions/<MAJOR>.yaml    # design target; see §6 of the portability doc
 ```
 
-Copy the analysis scripts from the previous version directory — they are
+Copy the analysis scripts from the previous version directory: they are
 script-relative.
 
 **3. Reverse-engineer the new firmware (Ghidra headless).**
@@ -272,7 +272,7 @@ Diff against the 570.144 record (`wiki/Address-Reference.md`). What to extract:
 
 Sanity checks: still RV64IMAC? still the same twelve top-level RPC types? new
 subcommands? confidential-computing/TEE additions? Never carry 570.144
-addresses into a new configuration — re-derive per firmware.
+addresses into a new configuration: re-derive per firmware.
 
 **4. Update the version surface (data first).**
 
@@ -314,12 +314,12 @@ attempt never destroys the working setup.
 * **Address drift per build**: kernel text addresses differ per firmware
   build; re-derive Ghidra addresses, never reuse them.
 * **Symbol renames across OpenRM tags**: renamed exports break the optional
-  OpenRM build with `Unknown symbol` — check the `kernel-open` diff when that
+  OpenRM build with `Unknown symbol`: check the `kernel-open` diff when that
   path is in use.
 
 **Multi-version testing matrix (target state).** For each supported anchor
 version × each hardware family, run the step-5 bring-up sequence. When adding
-a version, extend the matrix rather than replacing the old column —
+a version, extend the matrix rather than replacing the old column: 
 regressions across versions are the cheapest bugs to catch.
 
 ### 4.1.1 Risc-V GSP-RM debugger-assisted upgrade/porting workflow (experimental)
@@ -370,7 +370,7 @@ ordering; the quickstart and tool chooser are in the
 ### 4.4 New hypervisor
 
 1. Implement the transport boundary (device registration, guest-memory access,
-   interrupt injection) — the boundary is small by design.
+   interrupt injection): the boundary is small by design.
 2. Re-run the ladder; the emulation core must not need changes.
 3. Document any hypervisor-specific quirk in the debugging docs.
 
@@ -406,10 +406,10 @@ Symptoms: guest `modprobe nvidia` hangs; the guest agent dies; QEMU stays
 alive.
 
 1. **Host dmesg**: `WARNING: ... at arch/x86/kvm/mmu/spte.c:245 make_spte`
-   with `spte = 0x600404aa8001b07, rsvd bits = 0xfff8000000000` — a bogus PFN.
+   with `spte = 0x600404aa8001b07, rsvd bits = 0xfff8000000000`: a bogus PFN.
 2. **gdbstub**: one vCPU frozen at a single address in module text, identical
    RIP/RSP across samples; the other vCPUs in `hlt`. The faulting instruction
-   was `mov 0x4(%rax),%r13d` — a memory read that can never complete.
+   was `mov 0x4(%rax),%r13d`: a memory read that can never complete.
 3. **Root cause**: the VFIO `mmap` handler used `virt_to_phys()` on the
    `vzalloc`'d BAR0 shadow → garbage PFN in the EPT → every guest BAR0 read
    faulted → KVM retried forever.
@@ -422,7 +422,7 @@ anything that is not lowmem; the module rule is recorded in
 and the shadow mapping is described in
 [`../03-architecture/06-host-module-and-hybrid-model.md`](../03-architecture/06-host-module-and-hybrid-model.md).
 
-### 5.4 Case study: vGPU guest bring-up — three size/state traps
+### 5.4 Case study: vGPU guest bring-up - three size/state traps
 
 Three independent values can make a stock guest driver fail long before the
 GPU work starts.  They are worth checking in this order.

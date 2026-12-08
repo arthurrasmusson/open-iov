@@ -1,0 +1,45 @@
+@startuml Open-IOV-VFIO-Mdev-Lifecycle
+!include theme.iuml
+
+title VFIO Mediated Device (mdev) Lifecycle & Host/Guest Trap vs. Direct-Map Path
+
+box "Host Userspace / VMM" #EEF2FF
+  participant "Orchestrator /\nSysfs" as ORCH
+  participant "QEMU vfio-pci\n(MemoryListener)" as QEMU
+end box
+
+box "Host Linux Kernel" #F0FDFA
+  participant "VFIO Core +\nmdev / mdev_compat" as VFIO
+  participant "IOMMU / Type1 /\nIOMMUFD" as IOMMU
+  participant "vgsp.ko\n(Parent Driver)" as VGSP
+end box
+
+box "Guest VM (KVM)" #EFF6FF
+  participant "Guest vCPU &\nStock nvidia.ko" as GUEST
+end box
+
+== 1. Parent Registration & mdev Creation ==
+VGSP -> VFIO : mdev_register_parent() (native mdev.ko on 6.8\nor in-module mdev_compat.c on Linux 7.0)
+ORCH -> VFIO : echo <UUID> > mdev_supported_types/<profile>/create
+VFIO -> VGSP : probe(mdev) -> alloc per-VM vGPU state, BAR shadows, PCI config
+
+== 2. Container Binding, DMA Map & Region Discovery ==
+QEMU -> VFIO : open(/dev/vfio/vfio) + VFIO_GROUP_SET_CONTAINER + VFIO_SET_IOMMU
+QEMU -> IOMMU : VFIO_IOMMU_MAP_DMA (maps guest RAM HVA <-> GPA/IOVA)
+QEMU -> VFIO : VFIO_GROUP_GET_DEVICE_FD(<UUID>) -> open_device()
+QEMU -> VGSP : VFIO_DEVICE_GET_INFO & GET_REGION_INFO (BAR0/1/3, Config, IRQs)
+QEMU -> VGSP : VFIO_DEVICE_SET_IRQS (binds MSI-X vectors to KVM irqfd/eventfd)
+QEMU -> VGSP : mmap(BAR1) -> installs VM_PFNMAP demand-fault VMA (bar1_mmu.c)
+
+== 3. Runtime I/O: Trapped MMIO vs. Direct Pinned Fast Path ==
+GUEST -> QEMU : MMIO write to BAR0 doorbell (EPT / Stage-2 trap)
+QEMU -> VGSP : pread/pwrite(mdev_fd) -> bar_emulation.c
+VGSP -> VGSP : Doorbell wakes gsp-verbatim or gsp_emu_0 (zero-vfio_dma_rw pinned reads)
+VGSP -> GUEST : eventfd_signal() -> KVM irqfd -> Guest MSI-X vector
+
+== 4. Clean Teardown ==
+QEMU -> VFIO : close(device_fd) -> close_device() (quiesce lanes, unpin pages)
+ORCH -> VFIO : echo 1 > /sys/bus/mdev/devices/<UUID>/remove (-EBUSY if fd open)
+VFIO -> VGSP : remove(mdev) -> free per-VM resources; rmmod suspends physical GSP
+
+@enduml

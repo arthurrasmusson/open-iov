@@ -1,6 +1,6 @@
 # Host VF Acceleration: A Deferred Future Goal
 
-> **Status: deferred design goal (2026-10-02). Research and design only — nothing
+> **Status: deferred design goal (2026-10-02). Research and design only - nothing
 > from this document is planned for the current roadmap, and no implementation
 > is in the tree.** It records the goal, the feasibility verdict on the current
 > platform, the options evaluated, and the conditions under which the work would
@@ -32,7 +32,7 @@ This is deliberately different from what the project does today:
 
 Four independent blockers were verified. Each alone is sufficient.
 
-1. **Driver-model bus mismatch — decisive and structural.** A mediated device
+1. **Driver-model bus mismatch: decisive and structural.** A mediated device
    is a device on the `mdev` bus. The stock NVIDIA driver registers only a PCI
    driver, and the driver core offers a device only to drivers on that device's
    own bus. An mdev has no PCI identity; the mdev bus has no auto-match at all
@@ -67,24 +67,24 @@ Four independent blockers were verified. Each alone is sufficient.
 
 **Today's sound stock-CUDA route therefore remains a local VM/microVM on the
 mdev.** Everything a host-resident CUDA process would need from the virtual
-device — a bindable host driver instance, host-memory DMA reachability, host
-MSI-X delivery — does not exist and cannot be created without one of the
+device: a bindable host driver instance, host-memory DMA reachability, host
+MSI-X delivery: does not exist and cannot be created without one of the
 blockers above being overturned.
 
 ## 3. Options evaluated
 
 | Option | Stock CUDA on host? | Effort | Probability | Verdict |
 |---|---|---|---|---|
-| Local VM / microVM on the mdev | In guest (stock) | S–M | High — control plane already works | The sound path today; current critical path |
-| Module-owned host API (own RM client exposed to host userspace) | No — Open-IOV API only | L–XL | Medium | Viable as an Open-IOV interface, not `libcuda`; requires owning the GPU, so host PF acceleration is lost on a single-GPU host |
+| Local VM / microVM on the mdev | In guest (stock) | S–M | High: control plane already works | The sound path today; current critical path |
+| Module-owned host API (own RM client exposed to host userspace) | No, Open-IOV API only | L–XL | Medium | Viable as an Open-IOV interface, not `libcuda`; requires owning the GPU, so host PF acceleration is lost on a single-GPU host |
 | SR-IOV VF model | No | XL | ~0 here; hardware/vendor-gated elsewhere | Blocked by silicon and vendor semantics |
 | Synthetic PCI shim + host NVIDIA driver | Hypothetically | XL+ | Very low | Rejected (structurally unsound) |
 | Status quo: host NVIDIA driver on the PF | Yes | None | Works | Not a mediated-device path; the baseline this goal would replace |
 
 ## 4. Why it is deferred
 
-* The current critical path already delivers the user-visible capability — CUDA
-  running on the physical GPU through open-iov — via the guest path; this goal
+* The current critical path already delivers the user-visible capability: CUDA
+  running on the physical GPU through open-iov: via the guest path; this goal
   adds a second, much harder path to the same capability.
 * No sound implementation exists. Every non-VM option is either blocked by
   silicon/vendor semantics or requires months of low-probability work with a
@@ -99,7 +99,7 @@ blockers above being overturned.
 ## 5. Conditions that would make it worth starting
 
 * **SR-IOV-capable hardware** where the PF stack can create VFs and there is a
-  sanctioned way for the stock driver to bind a VF for host compute — the only
+  sanctioned way for the stock driver to bind a VF for host compute: the only
   option that keeps the NVIDIA driver inside its supported driver model.
 * **Driver-model work**: a kernel-supported virtual-device framework, or a
   sanctioned host-side mediated-device consumer in the stock driver. Without one
@@ -116,8 +116,8 @@ blockers above being overturned.
    SR-IOV capability, PF provider support for VFs, stock driver VF handling,
    host kernel device-model support. A negative answer anywhere ends the
    project before code is written.
-2. **Choose the device model** — VF-backed (preferred where possible) or a
-   host-bindable virtual device — and write a driver-model conformance note
+2. **Choose the device model**: VF-backed (preferred where possible) or a
+   host-bindable virtual device, and write a driver-model conformance note
    before writing any code.
 3. **Prototype only the identity and bind path**: present or configure the
    device and confirm the stock driver probes it; stop before GSP boot, DMA and
@@ -135,6 +135,6 @@ blockers above being overturned.
 
 ## See also
 
-* [`08-physical-gpu-integration.md`](08-physical-gpu-integration.md) — the chosen execution backend (module-owned GPU + real GSP-RM session)
-* [`11-physical-backend-guest-wiring.md`](11-physical-backend-guest-wiring.md) — the active critical path this goal ranks below
-* [`../04-implementation/02-practical-challenges-and-adversarial-interop.md`](../04-implementation/02-practical-challenges-and-adversarial-interop.md) — forwarding options and interoperability constraints
+* [`08-physical-gpu-integration.md`](08-physical-gpu-integration.md): the chosen execution backend (module-owned GPU + real GSP-RM session)
+* [`11-physical-backend-guest-wiring.md`](11-physical-backend-guest-wiring.md): the active critical path this goal ranks below
+* [`../04-implementation/02-practical-challenges-and-adversarial-interop.md`](../04-implementation/02-practical-challenges-and-adversarial-interop.md): forwarding options and interoperability constraints

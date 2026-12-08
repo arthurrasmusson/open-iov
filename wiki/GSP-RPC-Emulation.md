@@ -1,6 +1,6 @@
 # GSP vGPU RPC Emulation
 
-> **Historical document — superseded.** This page describes an earlier
+> **Historical document: superseded.** This page describes an earlier
 > emulation-mode design and is retained for reference only. The project does
 > **not** use NVIDIA's proprietary vGPU stack. Canonical documentation:
 > [`../docs/03-architecture/03-gsp-and-gsp-rm.md`](../docs/03-architecture/03-gsp-and-gsp-rm.md)

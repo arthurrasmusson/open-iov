@@ -1,0 +1,46 @@
+@startuml Open-IOV-P2PDMA-RoCE-and-Storage-Datapath
+!include theme.iuml
+top to bottom direction
+
+title Multi-Node AI Inference Datapath: 2x DGX Spark (GB10) with vGSP, ConnectX-7 RoCE & vhost-blk-uring
+
+rectangle "DGX Spark Node 0 (aarch64 Linux 7.0 · 121 GiB LPDDR5X · 2 MiB THP Shared tmpfs)" as G_N0 #F8FAFC {
+  rectangle "KVM Guest VM (117 GiB RAM · Unmodified Stock nvidia 580.196.07)" as G_VM0 #EFF6FF {
+    rectangle "DeepSeek-V4.1-Flash-1017 (TP=2 Rank 0)\nvLLM / EXL3 MoE · DSpark k=7 · Engram Tables\nCUDA 13.0 · B12X_ROCENANTE · NCCL 2.30.7" as APP0 #DBEAFE
+    rectangle "Guest RoCE Verbs\nibv_reg_mr + cudaHostGetDevicePointer\n(Direct VFIO ConnectX-7)" as ROCE0 #BFDBFE
+    rectangle "virtio-blk Guest Driver\n8 Multiqueue Virtqueues\n(queue-size=1024, O_DIRECT)" as VBLK0 #BFDBFE
+  }
+
+  rectangle "Host Data-Plane Services (Zero Extra Copies)" as G_HOST0 #F0FDFA {
+    rectangle "vhost-blk-uring Daemon\n(tools/vhost-blk-uring, a224386c)\n• 1 pthread + 1 io_uring ring / vq\n• IORING_SETUP_SINGLE_ISSUER\n• Zero Coroutines · Adaptive Busy-Poll\n• 179k–351k 4 KiB Random IOPS" as VHOST0 #CCFBF1
+    rectangle "vgsp.ko (nvidia-vgpu-gb10-128g)\n• 128 GiB VAS Mirror (65,536 windows)\n• 2 MiB PD0.big Huge-Leaf + SMMUv3 sg_table\n• 64-Deep GPFIFO Pipelining + Pinned Hot Paths\n• HW Non-Stall IRQ Wakeup" as VGSP0 #99F6E4
+  }
+
+  rectangle "Node 0 Physical Hardware" as G_HW0 #FFFBEB {
+    rectangle "Dual ConnectX-7 QSFP\n0000:01:00.1 & 0002:01:00.1\nVFIO PCIe Passthrough" as CX0 #FEF3C7
+    rectangle "Host NVMe (460 GiB\nmodel-disk.raw)\nDirect O_DIRECT DMA" as NVME0 #FEF3C7
+    rectangle "NVIDIA GB10 (SM 12.1)\n48 SMs · 24 MiB L2 · 0FB\nFP8 67.3 TFLOPS (101% BM)" as GPU0 #FDE68A
+  }
+
+  APP0 -down-> ROCE0 : TP=2 AllReduce\n(80-op Graph: 1.55 ms)
+  APP0 -down-> VBLK0 : 374k Random 4 KiB\nEngram Reads / 8k Prefill
+  APP0 -down-> VGSP0 : Verbatim CUDA /\nCUDAGraphs
+  ROCE0 -down-> CX0 : Zero-Exit VFIO\nMMIO & DMA
+  VBLK0 -down-> VHOST0 : Shared 2 MiB THP RAM\n(Kick-Suppressed Rings)
+  VHOST0 -down-> NVME0 : Raw io_uring\nO_DIRECT
+  VGSP0 -down-> GPU0 : ARM SMMUv3\n2 MiB DMA
+}
+
+rectangle "DGX Spark Node 1 (TP=2 Rank 1: Identical vGSP + vhost-blk-uring + Dual CX-7 Stack)" as G_N1 #EEF2FF {
+  rectangle "Node 1 KVM Guest VM + vgsp.ko + vhost-blk-uring\nNVIDIA GB10 (SM 12.1) + Dual ConnectX-7 QSFP + NVMe" as NODE1 #E0E7FF
+}
+
+CX0 <=down=> NODE1 : Dual-Rail ConnectX-7 RoCE v2 - 216.85 Gb/s Aggregate (100.0% Bare Metal) | NCCL 2.30.7 8 MB AllReduce: 17.92 GB/s
+
+legend bottom
+  **Verified 2026-12-08 Parity (master @ a224386c, 0 GPU/MMU faults, 0 XIDs):**
+  Prefill 8k: 596–737 tok/s (96%–101% BM)  |  Prefill 32k: 674–706 tok/s, peak 772.8 (98%–103% BM)  |  Decode C=1/C=2: 113%–144% BM  |  smoke.py: 3/3 PASS
+  //Note:// Guest CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED is 0 today (not needed on 0FB unified memory); discrete-VRAM PCI P2PDMA / dma-buf export is on the roadmap.
+endlegend
+
+@enduml

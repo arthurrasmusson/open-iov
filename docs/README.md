@@ -4,323 +4,176 @@
 > Unmodified host drivers. Unmodified guest drivers. No firmware patches.
 > No hypervisor forks. No licenses to buy.
 
-Welcome. This is the front door to the Open-IOV project. If you read only one
-page, read this one — it tells you what Open-IOV is, why it exists, where it is
-today, and exactly which document to read next for whatever you care about.
+Welcome to the authoritative documentation tree for **Open-IOV (`vgsp.ko`)**.
+This page is organized using **progressive disclosure**: start with the
+architecture and verified status below, then follow the curated reading track
+matched to your discipline, from first-principles virtualization theory to
+kernel lock DAGs, 5-level Blackwell GMMU page tables, multi-node ConnectX-7
+RoCE, and zero-coroutine `io_uring` virtual storage.
+
+> **Interface Stability Discipline.** Throughout this documentation tree, we
+> explicitly distinguish **vendor-documented / standardized stable interfaces**
+> (carrying compatibility guarantees, e.g., Linux VFIO/mdev UAPI, PCIe/MSI-X,
+> IOMMU/SMMUv3, VirtIO/`vhost-user`, `io_uring`, CUDA/OpenGL/Vulkan APIs) from
+> **observed-but-not-guaranteed vendor-internal behaviour** (e.g., GSP-RM RPC
+> wire formats, control IDs, GMMU encodings, and class methods observed on
+> specific dated driver builds such as `570.144` or `580.178.04`/`580.196.07`).
 
 ---
 
 ## 1. What is Open-IOV?
 
-Open-IOV is an open source virtualization layer for NVIDIA GPUs. It runs
-**stock, unmodified NVIDIA drivers inside virtual machines** — Linux and
-Windows — with GPU compute (CUDA), and eventually 3D graphics and video, on
-hardware you already own, without a proprietary vGPU license, without patching
-the guest driver, without patching the host driver, and without patching the
-GPU firmware.
+Open-IOV is an open-source virtualization layer for NVIDIA GPUs. It runs
+**completely unmodified, stock NVIDIA drivers inside virtual machines** with
+hardware-accelerated **CUDA, PyTorch, vLLM, OpenGL 4.6, Vulkan 1.4, and DXVK**
+on hardware you already own, without proprietary vGPU licenses, without
+patching the guest driver, host driver, or GPU firmware, and without forking
+QEMU, KVM, or Xen.
 
-It does this by implementing, in a host kernel module, the *interface* the
-guest driver expects to talk to — the GPU System Processor (GSP) and its
-resource manager firmware, GSP-RM — and by arranging for the *work* the guest
-submits to run on real GPU hardware.
+It achieves this through a single standalone host kernel module (**`vgsp.ko`**)
+built on one principle:
 
-Think of Open-IOV as a **virtualization IP block**: a self-contained component
-that can be attached to many ecosystems (KVM, Xen, Argo, OpenXT, Qubes OS
-Air, ...), many guest operating systems (Linux, Windows, ...), many hardware
-generations (Turing, Ampere, Hopper, Grace-Hopper, Grace-Blackwell, GB10, ...)
-and many driver versions — without any of those ecosystems, operating systems,
-drivers or devices having to change.
+> **Emulate the interface. Pass through the work. Never patch anyone.**
 
-```mermaid
-flowchart TB
-  subgraph VM["Guest VM - stock drivers, stock applications"]
-    A["CUDA / OpenGL / Vulkan applications"]
-    B["Userspace stack - libcuda, libcudart, libGLX, libvulkan"]
-    C["Stock nvidia.ko - RM core and UVM"]
-    A --> B --> C
-  end
-  subgraph HYP["Hypervisor - KVM and QEMU"]
-    D["VFIO mdev transport + IOMMU isolation"]
-  end
-  subgraph MOD["vgsp.ko - the only host component"]
-    E["Virtual device - BARs, config space, MSI-X"]
-    F["GSP boot + GSP-RM emulation"]
-    G["Memory model + work path"]
-    H["Execution backend - real GSP session"]
-    E --> F --> G --> H
-  end
-  C -->|"emulated PCIe"| D --> E
-  H --> I["Physical GPU - engines, GMMU, VRAM"]
-  classDef done fill:#d5f5d5,stroke:#1e7a1e
-  classDef wip fill:#fff3cd,stroke:#9a7b1a
-  classDef plan fill:#f8d7da,stroke:#9a1a1a
-  classDef hw fill:#e2e8f0,stroke:#4a5568
-  class E,F done
-  class G wip
-  class H wip
-  class I hw
-```
+* **Control Plane (Emulated + Dual-Mode GSP-RM):** Since Turing, NVIDIA's
+  driver manages the GPU by talking to RISC-V **GPU System Processor (GSP)**
+  firmware (`GSP-RM`) over shared-memory message queues. `vgsp.ko` emulates the
+  virtual PCIe device, BARs, MSI-X, and GSP-RM server interface toward the
+  guest, while independently booting and acting as a physical GSP-RM client on
+  host silicon.
+* **Execution Plane (Verbatim on Real Silicon):** `vgsp.ko` mirrors guest GMMU
+  page tables (4-level Turing VER2 or 5-level Blackwell VER3 with 2 MiB
+  huge-leaf PTEs) onto host hardware virtual address spaces, backs guest
+  allocations from coherent physical **GDDR6 VRAM** (Turing host PMA) or
+  **0FB unified LPDDR5X** (Blackwell GB10), and replays guest pushbuffers
+  verbatim on physical GR0 (28 lanes) and CE (32 lanes) hardware channels at
+  full P0 boost clocks.
 
-The full visual map — every component, status tag and interaction — is in
-[`03-architecture/09-full-system-picture.md`](03-architecture/09-full-system-picture.md)
-(end-to-end) and
-[`03-architecture/10-interaction-and-scheduling.md`](03-architecture/10-interaction-and-scheduling.md)
-(call paths, queues, interrupts, scheduling).
+![Open-IOV End-to-End Dual-Architecture System Map](../wiki/diagrams/rendered/Open-IOV-System-Architecture.png)
 
-## 2. Why does this need to exist?
-
-Three real needs converge:
-
-1. **Compute in guests, on hardware people have.** Multi-tenant AI systems are
-   moving toward *bare-metal* vLLM continuous batching inside NVIDIA
-   SuperPOD-style clusters — and that is the right answer for centralized
-   datacenter scale. But there is a large class of systems that still need
-   *compute runtimes inside guests*: Windows and Linux desktops and servers that
-   need CUDA, 3D, and video; edge devices that must run inference locally; and
-   fleets where several VMs must share the GPU without discrete device
-   assignment. Today, the only way to do that is a proprietary, licensed,
-   driver-version-locked vGPU stack.
-2. **Secure AI agents at the edge.** An agent runtime (Claude Code, OpenCode,
-   ...) should never share a trust boundary with the model server, with the
-   hypervisor's other tenants, or with your data. GPUs are the one resource
-   that makes this hard: they are big, stateful and not designed for
-   partitioning. Virtualizing them *without* a license and *without* closed
-   host components is what makes "local inference, full isolation, no cloud
-   dependency" practical.
-3. **Long-term durability.** Any GPU virtualization stack must survive new
-   driver versions, new firmware, new hardware and new hypervisors. The only
-   sustainable way to do that is to own the *interface*, not a snapshot of it —
-   and to make the project a durable, independent IP block with a permissive
-   license (BSD-3-Clause) so anyone can carry it forward.
-
-See [`01-orientation/01-purpose-and-scope.md`](01-orientation/01-purpose-and-scope.md)
-and [`01-orientation/02-the-ai-edge-and-ecosystem.md`](01-orientation/02-the-ai-edge-and-ecosystem.md).
-
-## 3. Where is the project today?
-
-**Honest status (2026-10-30):**
-
-A dated snapshot of this status, refreshed on every progress check, is kept at
-[`../STATE-CURRENT.md`](../STATE-CURRENT.md).
-
-| Area | State |
-|------|-------|
-| Emulated vGPU device (PCI, BARs, MSI-X, VFIO mdev) | ✅ Working |
-| GSP boot emulation (FWSEC/booter/RISCV handshake) | ✅ Working |
-| GSP-RM message queue + RPC transport | ✅ Working |
-| GSP-RM controls: device/fb/bus tables, CE caps, vaspace, GMMU static info | 🟡 Mostly — the engine inventory now includes the async copy engine and the CE capabilities match the device; reply fidelity for the remaining consumed fields is still being tightened |
-| Guest `nvidia.ko` probe, `nvidia-smi` | ✅ Working (TU104) |
-| Guest CUDA driver (`libcuda`) startup | ✅ Driver-API baseline — `cuInit`, device enumeration, `cuCtxCreate`, `cuMemAlloc`, copies, free and destroy complete end to end; the smoke test prints `ALL OK` and the 64-byte payload round-trips exactly (64/64, re-verified 2026-10-02 on the current build). See [`04-implementation/01-known-knowns-and-unknowns.md`](04-implementation/01-known-knowns-and-unknowns.md) and [`../userspace/cuda/READ-ME-FIRST.md`](../userspace/cuda/READ-ME-FIRST.md) |
-| CUDA kernel execution | ✅ Working — verified guest clients execute kernels on the physical GPU with engine-authored completions relayed to the guest: the vector-add (`VADD n=32768 bad=0`), matrix-multiply (`MATMUL n=256 bad=0`) and transformer (`dh=256 seq=64 bad=0`, `FFN4 layers=4 bad=0`) clients print `STATUS OK` on fresh boots, and `vecadd_loop` passes 100 launches. Remaining: the staged-transfer class (some large multi-chunk clients still mis-verify; failure modes proven), the every-boot acceptance campaign, and per-guest execution isolation. See [`04-implementation/03-execution-frontier.md`](04-implementation/03-execution-frontier.md) and [`03-architecture/11-physical-backend-guest-wiring.md`](03-architecture/11-physical-backend-guest-wiring.md) |
-| OpenGL (3D graphics) | 🟡 In progress — the X server and GLX run on the emulated vGPU with the stock driver; the engine executes real GL method streams (verbatim 3D replay and synthesized launches); a direct GL client creates its channels and its readback path returns clean. Rendered (non-black) frames are the frontier. See [`04-implementation/05-graphics-execution-plan.md`](04-implementation/05-graphics-execution-plan.md) |
-| Vulkan | 🟡 In progress — the guest Vulkan pipeline runs end to end on the emulated vGPU (device, allocation, pipeline, command buffer, fence, queue submit, readback); frames are still black — program delivery and program-VA mapping are the frontier |
-| Windows guest | 🔴 Not yet (target) |
-| Multi-tenant isolation (mdev per VM) | 🟡 Two mediated devices with different emulated VRAM sizes and two guests coexist; per-guest execution isolation for simultaneous CUDA guests is in progress |
-
-Guest CUDA now executes on the physical GPU: the driver-API path completes end
-to end, forwarded launches reach the engine, the grid dispatches, the engine
-authors the completion and the host relays it, and the guest's synchronisation
-waits resolve (verified with vector-add, matrix-multiply and transformer
-clients on fresh boots). The mechanism, with offsets and the decompiled call
-path, is in
-[`../userspace/cuda/docs/05-570.144-decompilation.md`](../userspace/cuda/docs/05-570.144-decompilation.md).
-The remaining CUDA work is breadth and hardening: the staged-transfer class
-(some large multi-chunk clients still mis-verify; the failure modes are
-proven), the every-boot acceptance campaign, and per-guest execution isolation
-for simultaneous guests. Graphics shares the same submission machinery and is
-the other active frontier: the X server and GLX run on the emulated vGPU, the
-engine executes GL method streams, and the guest Vulkan pipeline runs end to
-end — rendered (non-black) pixels are the wall. The chain, the evidence and the
-live investigation lines are in
-[`04-implementation/03-execution-frontier.md`](04-implementation/03-execution-frontier.md)
-and
-[`04-implementation/05-graphics-execution-plan.md`](04-implementation/05-graphics-execution-plan.md).
-The backend, a module-owned GPU running its real GSP firmware as the
-resource-manager server, is specified in
-[`03-architecture/08-physical-gpu-integration.md`](03-architecture/08-physical-gpu-integration.md);
-the bridge from the live session to the guest-facing mdev/VFIO path is specified
-in
-[`03-architecture/11-physical-backend-guest-wiring.md`](03-architecture/11-physical-backend-guest-wiring.md).
-
-For the visual end-state map and the cross-component call paths, see
+For the full component and concurrency view, see
 [`03-architecture/09-full-system-picture.md`](03-architecture/09-full-system-picture.md)
 and
 [`03-architecture/10-interaction-and-scheduling.md`](03-architecture/10-interaction-and-scheduling.md).
 
-## 4. How to read these docs (progressive disclosure)
+---
 
-Read in order if you are new. Jump directly if you know what you need.
+## 2. Where Is the Project Today? (2026-12-08, `master @ a224386c`)
 
-> **Debugging the CUDA bring-up?** Start with
-> [`../userspace/cuda/READ-ME-FIRST.md`](../userspace/cuda/READ-ME-FIRST.md) —
-> a five-minute guide to the userspace driver analysis, the corrected crash
-> path, the current completion frontier and the chosen execution backend, and
-> the lookup recipes for `libcuda+0x...` offsets. It links back into this tree
-> for the interface and emulation contract.
+A dated operational snapshot is maintained in
+[`../STATE-CURRENT.md`](../STATE-CURRENT.md).
 
-| # | Document | Audience | Time |
-|---|----------|----------|------|
-| 1 | [Purpose and scope](01-orientation/01-purpose-and-scope.md) | everyone | 10 min |
-| 2 | [The AI edge and the ecosystem](01-orientation/02-the-ai-edge-and-ecosystem.md) | everyone | 15 min |
-| 3 | [Install and first run](02-getting-started/01-install-and-first-run.md) | users, evaluators | 20 min |
-| 4 | [System overview](03-architecture/01-system-overview.md) | everyone technical | 20 min |
-| 5 | [The full system picture](03-architecture/09-full-system-picture.md) | everyone technical | 30 min |
-| 6 | [Interaction and scheduling](03-architecture/10-interaction-and-scheduling.md) | developers | 30 min |
-| 7 | [Guest stack and CUDASW](03-architecture/02-guest-stack-and-cudasw.md) | developers | 25 min |
-| 8 | [GSP and GSP-RM](03-architecture/03-gsp-and-gsp-rm.md) | developers | 30 min |
-| 9 | [UVM](03-architecture/04-uvm.md) | developers | 25 min |
-| 10 | [GMMU, AMAPlib, HALs, runlist, GR](03-architecture/05-gmmu-amap-hal-gr.md) | developers | 25 min |
-| 11 | [Host module and hybrid model](03-architecture/06-host-module-and-hybrid-model.md) | developers | 25 min |
-| 12 | [Driver lifecycle field guide](03-architecture/07-driver-lifecycle-field-guide.md) | developers, debuggers | 30 min |
-| 13 | [Physical GPU integration](03-architecture/08-physical-gpu-integration.md) | developers, architects | 20 min |
-| 14 | [Physical backend guest wiring](03-architecture/11-physical-backend-guest-wiring.md) | developers, architects | 25 min |
-| 15 | [The vGSP execution plane (vEP)](03-architecture/13-vexecution-plane.md) | developers, architects | 25 min |
-| 16 | [Multi-tenant GMMU protection](03-architecture/14-multi-tenant-gmmu-protection.md) | developers, architects, security reviewers | 25 min |
-| 17 | [The execution frontier: the GR compute-launch chain](04-implementation/03-execution-frontier.md) | developers, debuggers | 15 min |
-| 18 | [Host VF acceleration — future goal (deferred)](03-architecture/12-host-vf-acceleration-future-goal.md) | architects, planners | 10 min |
-| 19 | [Known-knowns and known-unknowns](04-implementation/01-known-knowns-and-unknowns.md) | everyone technical | 25 min |
-| 20 | [Practical challenges and adversarial interoperability](04-implementation/02-practical-challenges-and-adversarial-interop.md) | developers, stakeholders | 20 min |
-| 21 | [Performance, correctness, security](05-operations/01-performance-correctness-security.md) | developers, auditors | 25 min |
-| 22 | [Debugging and maintenance workflows](05-operations/02-debugging-and-maintenance-workflows.md) | developers, maintainers | 25 min |
-| 23 | [GSP in a RISC-V VM (risc-v-gsp-rm-debugger, experimental)](05-operations/03-risc-v-gsp-rm-vm.md) — implemented, documented and tested ([audit](../debug/risc-v-gsp-rm-vm/docs/27-TOOL-AUDIT.md); [value demos](../debug/risc-v-gsp-rm-vm/docs/25-VALUE-VALIDATION.md)) | developers, analysts | 15 min |
-| 24 | [risc-v-gsp-rm-debugger user guide (experimental)](05-operations/04-risc-v-gsp-rm-debugger-user-guide.md) — implemented, documented and tested ([audit](../debug/risc-v-gsp-rm-vm/docs/27-TOOL-AUDIT.md); [value demos](../debug/risc-v-gsp-rm-vm/docs/25-VALUE-VALIDATION.md)) | developers, analysts | 15 min |
-| 25 | [Defensive Operations Runbook](RUNBOOK.md) | maintainers, operators | 20 min |
-| 25a | [GPUBreach-class audit and threat model](05-operations/05-gpubreach-audit.md) | developers, auditors | 15 min |
-| 25b | [Real-render walls: Vulkan and Xorg on the emulated vGPU](04-implementation/04-real-render-walls.md) | developers, debuggers | 10 min |
-| 25c | [Final deliverable video: recording recipe and guest readiness](05-operations/07-final-video-recording.md) | developers, release engineers | 15 min |
-| 25d | [Host graphical.target and Looking Glass readiness (plan)](05-operations/08-graphical-target-looking-glass.md) — plan only; reboot requires human approval | developers, release engineers | 10 min |
-| 26 | [Engineering operations](eng-ops.md) — tool admission and workflows (Part I) plus live physical-backend operations (Part II) | maintainers, developers | 20 min |
-| 27 | [Hardware and software matrix](06-portability/hardware-software-matrix.md) | developers, integrators | 20 min |
-| 28 | [Developer onboarding and standards](07-developers/onboarding-and-standards.md) | contributors | 20 min |
-| 29 | [HAAEEP and collaboration](08-ecosystem/haaeep-and-collaboration.md) | stakeholders, partners | 20 min |
-| 30 | [Glossary and FAQ](09-reference/glossary-and-faq.md) | everyone | reference |
-
-<!-- change (2026-10-02): insert the risc-v-gsp-rm-debugger user guide and the Open-IOV
-Defensive Operations Runbook into the reading list; renumber rows 21-24 to
-23-26; additive only. -->
-
-<!-- change (2026-10-02): insert the engineering-operations document into the
-operations group; renumber rows 23-26 to 24-27; additive only. -->
-
-<!-- change (2026-10-06): insert "The execution frontier: the GR compute-launch
-chain" as row 15 (implementation reality); renumber rows 15-27 to 16-28;
-additive only. -->
-
-<!-- change (2026-10-08): insert "The vGSP execution plane (vEP)" as row 15
-(architecture: the work path); renumber rows 15-28 to 16-29; additive only. -->
-
-<!-- change (2026-10-08): insert "Multi-tenant GMMU protection" as row 16
-(architecture: isolation design, companion to the vEP doc); renumber rows
-16-29 to 17-30; additive only. -->
-
-Row 18 is a **deferred future goal**: host NVIDIA-driver acceleration over a
-virtual function. The feasibility verdict and a first design sketch are
-recorded there for planning; it is not on the active critical path (guest CUDA
-execution, multi-VM, 3D, performance come first).
-
-> **Tool documentation is under development.** The per-tool pages under
-> [`tools/`](tools/README.md) (for example `rmtool.md` and `rmtop.md`) are
-> being expanded; until they are complete, start with the
-> [Defensive Operations Runbook](RUNBOOK.md) and the
-> [risc-v-gsp-rm-debugger user guide](05-operations/04-risc-v-gsp-rm-debugger-user-guide.md).
-
-<!-- change (2026-10-02): state that the per-tool documentation section is
-under development and point readers at the RUNBOOK and the risc-v-gsp-rm-debugger user
-guide; additive only. -->
-
-Deep-dive material lives in [`../wiki/`](../wiki/README.md) (firmware
-decompilation record, address reference, historical protocol notes). Wiki
-pages that predate the current implementation carry a status banner naming
-the canonical document in this tree; use the banner, not the old body.
-
-The pre-reboot flat documents have been merged into this tree and removed
-(2026-09-23). Where their material went:
-
-* debugging: gdbstub/NMI workflows, the EPT-livelock case study and the
-  failure taxonomy →
-  [`05-operations/02-debugging-and-maintenance-workflows.md`](05-operations/02-debugging-and-maintenance-workflows.md)
-* defensive operations: incident scenarios, the OODA ordering, evidence
-  bundles and the escalation tree →
-  [`RUNBOOK.md`](RUNBOOK.md); the risc-v-gsp-rm-debugger quickstart, tool chooser and
-  troubleshooting →
-  [`05-operations/04-risc-v-gsp-rm-debugger-user-guide.md`](05-operations/04-risc-v-gsp-rm-debugger-user-guide.md)
-
-<!-- change (2026-10-02): point the post-merge document map at the new RUNBOOK
-and risc-v-gsp-rm-debugger user guide; additive only. -->
-
-* firmware runtime analysis (experimental): running GSP/uproc firmware in a
-  RISC-V QEMU VM with hooks, watchpoints, memory dumps and `vgsp`
-  accuracy measurement — implemented, documented and tested ([audit](../debug/risc-v-gsp-rm-vm/docs/27-TOOL-AUDIT.md); [value demos](../debug/risc-v-gsp-rm-vm/docs/25-VALUE-VALIDATION.md)) →
-  [`05-operations/03-risc-v-gsp-rm-vm.md`](05-operations/03-risc-v-gsp-rm-vm.md)
-  (tooling in [`../debug/risc-v-gsp-rm-vm/`](../debug/risc-v-gsp-rm-vm/README.md))
-* performance: the microbenchmark list and the A/B methodology →
-  [`05-operations/01-performance-correctness-security.md`](05-operations/01-performance-correctness-security.md)
-* version upgrades: the firmware/driver upgrade runbook (with the corrected
-  host/guest framing) →
-  [`05-operations/02-debugging-and-maintenance-workflows.md`](05-operations/02-debugging-and-maintenance-workflows.md) §4
-* kernel-code pitfalls and the must/must-not rules →
-  [`07-developers/onboarding-and-standards.md`](07-developers/onboarding-and-standards.md)
-* the OpenRM build/symbol/load order →
-  [`03-architecture/06-host-module-and-hybrid-model.md`](03-architecture/06-host-module-and-hybrid-model.md) §7
-* architecture, portability and implementation-plan material is now covered by
-  [`03-architecture/01-system-overview.md`](03-architecture/01-system-overview.md),
-  [`03-architecture/06-host-module-and-hybrid-model.md`](03-architecture/06-host-module-and-hybrid-model.md),
-  [`04-implementation/01-known-knowns-and-unknowns.md`](04-implementation/01-known-knowns-and-unknowns.md),
-  [`04-implementation/02-practical-challenges-and-adversarial-interop.md`](04-implementation/02-practical-challenges-and-adversarial-interop.md)
-  and [`06-portability/hardware-software-matrix.md`](06-portability/hardware-software-matrix.md).
-
-What remains historical is the pre-supersession wiki material and
-`old/ARCHITECTURE.md`; the latter carries an explicit superseded banner
-pointing at this page, and the older wiki pages carry status banners naming
-the canonical document. (The
-former 2026-09-21 `STATE.md` snapshot is retired; its content lives on in the
-git history and its replacements above.)
-
-## 5. What makes Open-IOV different?
-
-| | Proprietary vGPU | Discrete passthrough (VFIO) | Emulated GPU (QEMU) | **Open-IOV** |
-|---|---|---|---|---|
-| Guest driver | vendor vGPU driver | stock driver | stock driver (limited) | **stock driver** |
-| Guest CUDA | yes | yes | no/emulated | **yes (goal: real execution)** |
-| Multiple VMs per GPU | yes (licensed, capped) | no (1 VM = 1 GPU) | yes (no accel) | **yes** |
-| License | paid, per-VM | free | free | **BSD-3-Clause** |
-| Host driver changes | vendor stack | none | none | **none** |
-| Guest driver changes | vendor build | none | none | **none** |
-| Survives driver updates | vendor-controlled | yes | n/a | **designed for it** |
-| Windows + Linux guests | yes | yes | limited | **yes (goal)** |
-
-The distinguishing property is **adversarial interoperability**: we reimplement
-the *behavior* of the NVIDIA interface — firmware, RPC protocol, memory model,
-scheduling — from observation and public documentation, so that no component in
-the stack has to be modified or licensed.
-
-## 6. How to get involved
-
-* **Use it.** Try the reference setup, file issues with logs (our debugging
-  docs tell you exactly what to capture).
-* **Test it.** Hardware and driver matrix contributions are the single most
-  valuable thing you can send — especially non-Turing hardware, Windows
-  guests, and non-KVM hypervisors.
-* **Extend it.** The architecture docs mark the interfaces that are expected to
-  grow (memory model, forwarding backends, profile-based portability — a design
-  target today, see [`06-portability/hardware-software-matrix.md` §6](06-portability/hardware-software-matrix.md)).
-* **Integrate it.** If you build a hypervisor, an edge platform or a security
-  stack, see [`08-ecosystem/haaeep-and-collaboration.md`](08-ecosystem/haaeep-and-collaboration.md).
-* **Fund or co-develop it.** Commercial use is explicitly welcome under
-  BSD-3-Clause; see the same document for collaboration models.
-
-## 7. License
-
-Open-IOV is **BSD 3-Clause** ([`../LICENSE`](../LICENSE)) for everything
-reusable — userspace libraries, tools, scripts, configuration and docs —
-and **GPL-2.0** for kernel modules (`kernel/**`) that must legally link
-against GPL-only kernel exports (VFIO, mdev, IOMMU). Per-file SPDX
-identifiers govern. How we study vendor interfaces (reverse engineering and
-decompilation) and what we publish is described in
-[`09-reference/legal-and-licensing.md`](09-reference/legal-and-licensing.md).
+| Area | State | Verified Evidence (`master @ a224386c`) |
+|---|---|---|
+| Emulated PCIe device, BARs, MSI-X, VFIO mdev | ✅ Working | Native `mdev.ko` on Linux `6.8` (`x86_64`) and self-contained `kernel/mdev_compat.c` on Linux `7.0` (`aarch64`, Secure Boot MOK-signed) |
+| GSP boot & GSP-RM control plane | ✅ Working | Dual-mode Turing FWSEC/Booter (`570.144`) + Blackwell SEC2 EMEM COT v2 (`580.178.04`/`580.196.07`), pinned `cmdq`, `CONTINUATION_RECORD` (fn 71), clean 11–229 ms host rebind |
+| Memory translation & physical VRAM | ✅ Working | Host demand-paged BAR1 GMMU (`bar1_mmu.c`), Turing coherent host PMA **GDDR6** (`300.6 GB/s`), Blackwell 5-level 57-bit **GMMU v3** + 2 MiB `PD0.big` huge-leaf PTEs + ARM SMMUv3 `sg_table` up to **128 GiB** |
+| CUDA compute & AI frameworks | ✅ Working | TU104: **15/15 PASS** CUDA 12.8 (`bad=0`), PyTorch **21.79 TFLOPS** FP16, vLLM **104 / 439 tok/s** CUDA Graphs. GB10: PyTorch **64.65–67.28 TFLOPS** FP8 (**101.1%** BM), BF16 **36.58 TFLOPS** (**99.6%** BM) |
+| OpenGL 4.6, Vulkan 1.4 & DXVK-Native | ✅ Working | TU104 (`-vga none`, 1080p): DOOM OpenGL **~244 FPS**, DOOM Vulkan **~89 FPS**, Half-Life 2 DXVK **93–114 FPS**, zero-copy 1080p60 BAR1 virtual display. GB10: `glmark2` **1,556** (3,139 FPS peak), `vkmark` **1,204** (1,276 FPS peak), Geometry & Mesh Shaders, simultaneous 3D + PyTorch (`0` faults) |
+| Multi-node RoCE & high-IOPS virtual storage | ✅ Working | 2× DGX Spark `DeepSeek-V4.1-Flash-1017` (`TP=2`, dual-rail ConnectX-7 VFIO RoCE **`216.85 Gb/s`** = 100% BM, `tools/vhost-blk-uring` **179k–351k** 4 KiB IOPS): 8k/32k prefill **96%–103%** BM, C=1/C=2 decode **113%–144%** BM, `smoke.py` 3/3 PASS, 0 faults |
+| Multi-tenant isolation & security hardening | 🟡 In progress | Multi-mdev coexistence works and KVM/IOMMU isolate guest RAM; adversarial RPC/pushbuffer/GMMU fuzzing, hard concurrent VRAM quotas, fair-share GPU scheduling, and formal security audit remain required before untrusted production use |
+| Discrete-VRAM `dma-buf` / PCI P2PDMA export | 🟡 In progress | 0FB unified-memory RoCE (`B12X_ROCENANTE` / `NCCL 2.30.7`) runs at 100% bare metal; guest `CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED` is currently `0` |
+| Windows guests (WDDM / DirectX 11/12) | 🔴 Target (next) | Architecture is OS-agnostic; Windows bring-up starts next |
+| Non-KVM hypervisor transports (Xen / Qubes / OpenXT) | 🔴 Roadmap | Emulation core is transport-independent; KVM/VFIO is reference today |
 
 ---
 
-*This documentation tree is the authoritative entry point for the project. If
-you find a document that contradicts it, the contradiction is a bug: please
-report it.*
+## 3. Reading Tracks by Role (Progressive Disclosure)
+
+Choose the track that matches what you need to understand or build:
+
+| Stakeholder / Persona | Recommended Sequence |
+|---|---|
+| **Evaluators, CTOs & AI Infrastructure Leads** | [Purpose & Scope](01-orientation/01-purpose-and-scope.md) → [AI Edge & Ecosystem](01-orientation/02-the-ai-edge-and-ecosystem.md) → [System Overview](03-architecture/01-system-overview.md) → [P2PDMA & RoCE RDMA](03-architecture/15-p2pdma-and-roce-rdma.md) → [`vhost-blk-uring` Storage](03-architecture/16-vhost-blk-uring-storage.md) → [Performance, Correctness & Security](05-operations/01-performance-correctness-security.md) |
+| **Users & Operators** | [Install and First Run](02-getting-started/01-install-and-first-run.md) → [Hardware & Software Matrix](06-portability/hardware-software-matrix.md) → [Engineering Operations (Part II)](eng-ops.md) → [Glossary & FAQ](09-reference/glossary-and-faq.md) |
+| **Virtualization & Hypervisor Engineers (KVM / QEMU / Xen)** | [Virtualization Fundamentals](01-orientation/03-virtualization-fundamentals.md) → [Virtual I/O Internals](../wiki/Virtual-IO-Internals.md) → [Host Module (`vgsp.ko`)](03-architecture/06-host-module-and-hybrid-model.md) → [Interaction & Scheduling](03-architecture/10-interaction-and-scheduling.md) → [High Assurance Platform + AI](08-ecosystem/high-assurance-platform-ai-and-collaboration.md) |
+| **Kernel, MMU & GPU Systems Engineers** | [GMMU, AMAPlib, HALs & GR](03-architecture/05-gmmu-amap-hal-gr.md) → [The vGSP Execution Plane](03-architecture/13-vexecution-plane.md) → [Physical GPU Integration](03-architecture/08-physical-gpu-integration.md) → [UVM in the Guest](03-architecture/04-uvm.md) → [P2PDMA & RoCE RDMA](03-architecture/15-p2pdma-and-roce-rdma.md) → [`vhost-blk-uring` Storage](03-architecture/16-vhost-blk-uring-storage.md) |
+| **Firmware & Reverse-Engineering Specialists** | [GSP and GSP-RM](03-architecture/03-gsp-and-gsp-rm.md) → [Driver Lifecycle Field Guide](03-architecture/07-driver-lifecycle-field-guide.md) → [risc-v-gsp-rm-debugger User Guide](05-operations/04-risc-v-gsp-rm-debugger-user-guide.md) → [Defensive Operations Runbook](RUNBOOK.md) |
+| **Security Auditors & High-Assurance Architects** | [Multi-Tenant GMMU Protection](03-architecture/14-multi-tenant-gmmu-protection.md) → [GPUBreach Audit](05-operations/05-gpubreach-audit.md) → [Performance, Correctness & Security](05-operations/01-performance-correctness-security.md) → [High Assurance Platform + AI](08-ecosystem/high-assurance-platform-ai-and-collaboration.md) |
+| **Open-Source Contributors & Port Authors** | [`CONTRIBUTING.md`](../CONTRIBUTING.md) → [Developer Onboarding & Standards](07-developers/onboarding-and-standards.md) → [Testing & CI](07-developers/04-testing-and-ci.md) → [Device Validation & Porting Sequence](06-portability/03-device-validation-and-porting-sequence.md) |
+
+---
+
+## 4. Complete Document Index
+
+### Orientation & First Principles
+| # | Document | Focus |
+|---|---|---|
+| 1 | [Purpose and Scope](01-orientation/01-purpose-and-scope.md) | Mission, non-goals, multi-tenancy model, success axes |
+| 2 | [The AI Edge, Multi-Tenancy, and the Ecosystem](01-orientation/02-the-ai-edge-and-ecosystem.md) | Industry context, AI-agent isolation, High Assurance Platform + AI |
+| 3 | [Virtualization Fundamentals](01-orientation/03-virtualization-fundamentals.md) | Classical virtualization theory, VT-x/EL2, EPT/Stage-2, IOMMU/SMMU, device virtualization taxonomy |
+| 4 | [Install and First Run](02-getting-started/01-install-and-first-run.md) | Build, load, mdev, QEMU, stock guest drivers (x86_64 Turing & aarch64 GB10) |
+
+### Architecture & Subsystems
+| # | Document | Focus |
+|---|---|---|
+| 5 | [System Overview](03-architecture/01-system-overview.md) | Dual-architecture map, control vs. execution split, module overview |
+| 6 | [The Full System Picture](03-architecture/09-full-system-picture.md) | End-to-end visual component and trust-boundary diagrams |
+| 7 | [Interaction and Scheduling](03-architecture/10-interaction-and-scheduling.md) | Internal threads (`gsp_emu_N`, `gsp-verbatim`, `gsp-sema-svc`, `bar1_mmu`), lock DAG, latency budgets |
+| 8 | [The Guest Stack and CUDASW](03-architecture/02-guest-stack-and-cudasw.md) | Unmodified guest kernel + userspace (`libcuda`, `libGLX`, `nvidia_icd`) |
+| 9 | [GSP and GSP-RM](03-architecture/03-gsp-and-gsp-rm.md) | FWSEC/Booter & SEC2 COT v2 boot, sysmem msgq, `CONTINUATION_RECORD`, dual-mode server/client |
+| 10 | [UVM: Unified Memory in the Guest](03-architecture/04-uvm.md) | Registration, channel manager, tracking semaphores, page trees |
+| 11 | [GMMU, AMAPlib, HALs, Runlists, and GR](03-architecture/05-gmmu-amap-hal-gr.md) | Turing VER2 (4-level 49-bit) & Blackwell VER3 (5-level 57-bit), 2 MiB huge leaves, `CA6F`, BAR1 GMMU |
+| 12 | [The Host Module and the Hybrid Model](03-architecture/06-host-module-and-hybrid-model.md) | `vgsp.ko` code map, GDDR6 PMA coherence, `bar1_mmu.c`, `mdev_compat.c` |
+| 13 | [Driver Lifecycle Field Guide](03-architecture/07-driver-lifecycle-field-guide.md) | Observed boot-to-CUDA RPC & control IDs, log signatures |
+| 14 | [Physical GPU Integration](03-architecture/08-physical-gpu-integration.md) | Physical claim, P0 boost / Tegra BPMP, GDDR6 PMA, clean suspend/rebind |
+| 15 | [Physical Backend Guest Wiring](03-architecture/11-physical-backend-guest-wiring.md) | Connecting guest emulation to the live physical GSP-RM session |
+| 16 | [The vGSP Execution Plane (vEP)](03-architecture/13-vexecution-plane.md) | Verbatim GR0/CE lanes, pinned USERD/GPFIFO/PT fast paths, 64-deep pipelining |
+| 17 | [Multi-Tenant GMMU Protection](03-architecture/14-multi-tenant-gmmu-protection.md) | Per-VM & per-tenant isolation design, PagedAttention / KV-cache separation |
+| 18 | [P2PDMA, DMA-BUF, and RoCE RDMA](03-architecture/15-p2pdma-and-roce-rdma.md) | Dual-rail VFIO ConnectX-7 RoCE (`216.85 Gb/s`), 2 MiB THP shared RAM, unified-memory vs. discrete `dma-buf`/P2PDMA |
+| 19 | [High-IOPS Virtual Storage (`vhost-blk-uring`)](03-architecture/16-vhost-blk-uring-storage.md) | Zero-coroutine multi-queue `io_uring` `vhost-user-blk` daemon (`tools/vhost-blk-uring`, `a224386c`) & `vgsp.ko` scheduling |
+| 20 | [Host VF Acceleration (Deferred Future Goal)](03-architecture/12-host-vf-acceleration-future-goal.md) | Deferred research record (not on active critical path) |
+
+### Implementation Reality, Operations, Portability & Developers
+| # | Document | Focus |
+|---|---|---|
+| 20 | [Known-Knowns and Known-Unknowns](04-implementation/01-known-knowns-and-unknowns.md) | Verified ground truth vs. open engineering frontiers |
+| 21 | [Practical Challenges and Adversarial Interoperability](04-implementation/02-practical-challenges-and-adversarial-interop.md) | Clean-room no-patch discipline and version survival |
+| 22 | [The Execution Frontier](04-implementation/03-execution-frontier.md) | Compute & graphics execution chain, observables, open frontiers |
+| 23 | [Real-Render Walls (Historical Ledger)](04-implementation/04-real-render-walls.md) | Measured Vulkan/Xorg wall ledger (resolved Dec 3–7; kept as engineering record) |
+| 24 | [Graphics Execution Plan](04-implementation/05-graphics-execution-plan.md) | M-GL milestone ladder (M-GL1..4/6 met; multi-tenant M-GL5 open) |
+| 25 | [Performance, Correctness, and Security Evaluation](05-operations/01-performance-correctness-security.md) | Five-rung ladder, A/B methodology, verified TU104 & GB10 benchmarks, threat model |
+| 26 | [Debugging and Maintenance Workflows](05-operations/02-debugging-and-maintenance-workflows.md) | Captures, telemetry, gdbstub, firmware/driver/HW upgrade playbooks |
+| 27 | [risc-v-gsp-rm-debugger Overview](05-operations/03-risc-v-gsp-rm-vm.md) & [User Guide](05-operations/04-risc-v-gsp-rm-debugger-user-guide.md) | Host-side RISC-V firmware runtime workbench (dev-only) |
+| 28 | [GPUBreach-Class Audit](05-operations/05-gpubreach-audit.md) | Threat model & host-boundary security audit |
+| 29 | [Guest Frame Path, Looking Glass & Host Display](05-operations/06-guest-frame-path-and-looking-glass.md) & [Host `graphical.target` Guide](05-operations/08-graphical-target-looking-glass.md) | Zero-copy BAR1 capture, Looking Glass KVMFR, Intel-only host display |
+| 30 | [Defensive Operations Runbook](RUNBOOK.md) & [Engineering Operations](eng-ops.md) | Incident playbooks, tooling admission rules, Part II live hardware safety |
+| 31 | [Hardware and Software Matrix](06-portability/hardware-software-matrix.md) & [Device Porting Sequence](06-portability/03-device-validation-and-porting-sequence.md) | Reference / Supported / Target platforms and porting workflow |
+| 32 | [Developer Onboarding & Standards](07-developers/onboarding-and-standards.md), [Dev Environment](07-developers/02-development-and-analysis-environment.md), [Testing & CI](07-developers/04-testing-and-ci.md) | Contributor pathways, coding rules, test pyramid |
+| 33 | [High Assurance Platform + AI and Collaboration](08-ecosystem/high-assurance-platform-ai-and-collaboration.md) | Compartmentalized AI edge architecture & collaboration models |
+| 34 | [Glossary and FAQ](09-reference/glossary-and-faq.md) & [Legal and Licensing](09-reference/legal-and-licensing.md) | Terminology, common questions, BSD-3-Clause / GPL-2.0 / CC-BY-4.0 policy |
+
+---
+
+## 5. How Open-IOV Compares
+
+| Property | Proprietary vGPU | VFIO Passthrough | Software / VirGL GPU | **Open-IOV (`vgsp.ko`)** |
+|---|---|---|---|---|
+| Guest driver | Vendor vGPU build | Stock driver | Paravirt / Mesa | **Unmodified stock NVIDIA driver** |
+| Guest CUDA / PyTorch / vLLM | Yes (licensed) | Yes (1 VM only) | No native CUDA | **Yes (bare-metal parity verified)** |
+| Guest OpenGL 4.6 / Vulkan 1.4 | Yes (licensed) | Yes (1 VM only) | Limited / no NV ICD | **Yes (244 FPS GL / 114 FPS HL2 / GB10 3D)** |
+| Multi-VM GPU sharing | Yes (per-VM fee) | No (1 VM = 1 GPU) | Yes | **Designed for it (multi-mdev live; quotas WIP)** |
+| Host / guest / firmware patches | Vendor stack | None | Guest paravirt driver | **None** |
+| License | Commercial / closed | Free | Open | **BSD-3-Clause (kernel GPL-2.0)** |
+
+---
+
+## 6. Authoritative External References
+
+Open-IOV builds strictly atop documented, standardized host and hypervisor
+interfaces:
+
+* **Linux Kernel:** [VFIO](https://docs.kernel.org/driver-api/vfio.html) · [VFIO Mediated Devices (`mdev`)](https://docs.kernel.org/driver-api/vfio-mediated-device.html) · [IOMMUFD](https://docs.kernel.org/userspace-api/iommufd.html) · [PCI P2PDMA](https://docs.kernel.org/driver-api/pci/p2pdma.html) · [DMA-BUF](https://docs.kernel.org/driver-api/dma-buf.html) · [KVM API](https://docs.kernel.org/virt/kvm/api.html) · [`io_uring`](https://docs.kernel.org/userspace-api/io_uring.html) · [Transparent Huge Pages](https://docs.kernel.org/admin-guide/mm/transhuge.html) · [Kernel Module Signing](https://docs.kernel.org/admin-guide/module-signing.html)
+* **QEMU:** [QEMU System Documentation](https://www.qemu.org/docs/master/) · [`vhost-user` Protocol](https://www.qemu.org/docs/master/interop/vhost-user.html) · [IVSHMEM](https://www.qemu.org/docs/master/system/devices/ivshmem.html) · [QMP Reference](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html)
+* **Xen Project:** [Xen Documentation](https://xenbits.xen.org/docs/) · [Xen Grant Tables](https://wiki.xenproject.org/wiki/Grant_Table) · [Xen Event Channels](https://wiki.xenproject.org/wiki/Event_Channel_Internals) · [Xen PCI Passthrough](https://wiki.xenproject.org/wiki/Xen_PCI_Passthrough)
+* **NVIDIA:** [Open GPU Kernel Modules](https://github.com/NVIDIA/open-gpu-kernel-modules) · [CUDA Driver & Runtime Documentation](https://docs.nvidia.com/cuda/) · [GPUDirect RDMA](https://docs.nvidia.com/cuda/gpudirect-rdma/)
+
+---
+
+## 7. License
+
+Open-IOV is **BSD 3-Clause** ([`../LICENSE`](../LICENSE)) for userspace
+libraries, tools, scripts, and configuration, **GPL-2.0** for Linux kernel
+modules (`kernel/**`), and **CC-BY-4.0** for published wiki documentation on
+[open-iov.org](https://open-iov.org/). See
+[`09-reference/legal-and-licensing.md`](09-reference/legal-and-licensing.md).

@@ -22,15 +22,15 @@ nvidia.ko (RM + UVM + modeset)
 
 Adjacent components in the same family:
 
-* **libnvidia-ptxjitcompiler** — JIT compilation of PTX to SASS. (No GPU
+* **libnvidia-ptxjitcompiler**: JIT compilation of PTX to SASS. (No GPU
   interaction beyond driver interfaces; usually "just works" once the driver
   initializes.)
-* **libnvidia-fatbinaryloader / nvrtc** — fatbinary loading.
-* **UVM** (`nvidia_uvm.ko`) — unified memory and GPU page-fault-driven memory
+* **libnvidia-fatbinaryloader / nvrtc**: fatbinary loading.
+* **UVM** (`nvidia_uvm.ko`): unified memory and GPU page-fault-driven memory
   management; see [`04-uvm.md`](04-uvm.md).
-* **Graphics stack** — `libGLX_nvidia`, `libnvidia-glcore`, `libvulkan` ICD,
+* **Graphics stack**: `libGLX_nvidia`, `libnvidia-glcore`, `libvulkan` ICD,
   plus the kernel-side `nvidia_modeset`/`nvidia_drm` (roadmap).
-* **Video stack** — NVENC/NVDEC userspace + kernel interfaces (roadmap).
+* **Video stack**: NVENC/NVDEC userspace + kernel interfaces (roadmap).
 
 ## 2. Layering rules the emulation must respect
 
@@ -66,7 +66,7 @@ virtualization:
 
 Understanding the split between these two phases is the key to debugging:
 
-**Initialization (boot/probe)** — deterministic, mostly one-shot:
+**Initialization (boot/probe)**; deterministic, mostly one-shot:
 
 ```
 PCI probe → identify GPU from config space and BAR0 registers
@@ -77,7 +77,7 @@ PCI probe → identify GPU from config space and BAR0 registers
    → expose /dev/nvidia* and register with the kernel
 ```
 
-**Runtime (per-process, per-context)** — driven by user-space workloads:
+**Runtime (per-process, per-context)**; driven by user-space workloads:
 
 ```
 open /dev/nvidia* → cuInit → UVM registration (per process)
@@ -90,18 +90,18 @@ open /dev/nvidia* → cuInit → UVM registration (per process)
 The initialization path is where compatibility is won or lost; the runtime
 path is where *execution* is won or lost. Context creation and the full CUDA
 driver-API smoke now pass (`ALL OK`, copies matched), so the current focus is
-execution: the forwarding decision is made and the backend is live — a
+execution: the forwarding decision is made and the backend is live - a
 module-owned GPU running its real GSP firmware as the resource-manager server
 (see
 [`../../userspace/cuda/docs/08-virtualization-approaches.md`](../../userspace/cuda/docs/08-virtualization-approaches.md)
-and [`08-physical-gpu-integration.md`](08-physical-gpu-integration.md)) — with
+and [`08-physical-gpu-integration.md`](08-physical-gpu-integration.md)): with
 CE-class copies forwarded to the physical copy engine (default off); for GR, a
 forwarded guest launch reaches the front-end but the inline launch-descriptor
 install has not been observed (context validity at dispatch is ruled out; see
 [`../04-implementation/03-execution-frontier.md`](../04-implementation/03-execution-frontier.md)).
 
-For the CUDA userspace side of this stack — its architecture, how it is built
-and executes, and the exact kernel/GPU interface contract we must satisfy —
+For the CUDA userspace side of this stack: its architecture, how it is built
+and executes, and the exact kernel/GPU interface contract we must satisfy: 
 see [`../../userspace/cuda/docs/01-architecture.md`](../../userspace/cuda/docs/01-architecture.md),
 [`../../userspace/cuda/docs/02-build-and-execution.md`](../../userspace/cuda/docs/02-build-and-execution.md)
 and

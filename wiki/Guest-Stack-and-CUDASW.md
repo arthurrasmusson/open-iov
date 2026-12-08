@@ -6,10 +6,13 @@
 > [`../docs/03-architecture/02-guest-stack-and-cudasw.md`](../docs/03-architecture/02-guest-stack-and-cudasw.md);
 > the docs tree wins on disagreement with this page.
 >
-> Status: 2026-10-30, tree `master @ b4930168`. Tags: `[live]` observed with
-> the stock guest driver; `[gated]` implemented default-off behind supervised
-> gates; `[wall]` known blocking limit; `[target]` designed, not built;
-> `[planned]` roadmap.
+> Status: **2026-12-08 (`master @ a224386c`, `v1.0.0-prerelease`)**. On both
+> Turing `TU104` (`570.144`) and Blackwell `DGX Spark GB10` (`580.196.07`),
+> the entire stock Linux guest stack: `nvidia.ko`, `nvidia-uvm.ko`,
+> `nvidia-modeset.ko`, `nvidia-drm.ko`, `libcuda.so`, PyTorch, vLLM,
+> `libGLX_nvidia`, and `nvidia_icd` (Vulkan 1.4 + DXVK-Native): runs
+> unmodified on real silicon with zero faults. Windows WDDM (`nvlddmkm.sys`)
+> and NVENC/NVDEC video engines remain roadmap targets.
 
 ## 1. Vocabulary: what "CUDASW" means here
 
@@ -28,15 +31,14 @@ libcuda.so ───────────────────────
 nvidia.ko (RM + UVM + modeset)
 ```
 
-Adjacent members of the family: **libnvidia-ptxjitcompiler** (PTX→SASS JIT —
+Adjacent members of the family: **libnvidia-ptxjitcompiler** (PTX→SASS JIT - 
 usually "just works" once the driver initializes), **libnvidia-fatbinaryloader
-/ nvrtc**, **UVM** (`nvidia_uvm.ko` — [`UVM-in-the-Guest.md`](UVM-in-the-Guest.md)),
+/ nvrtc**, **UVM** (`nvidia_uvm.ko`: [`UVM-in-the-Guest.md`](UVM-in-the-Guest.md)),
 the **graphics stack** (`libGLX_nvidia`, the driver's GL core, the Vulkan ICD,
-`nvidia_modeset`/`nvidia_drm` — partially live on the emulated vGPU:
-Xorg/GLX run, the engine executes GL method streams, and the Vulkan pipeline
-runs end to end; rendered pixels are the frontier —
+`nvidia_modeset`/`nvidia_drm`: live on both Turing `TU104` and Blackwell
+`GB10` via the verbatim execution plane and host demand-paged BAR1 GMMU: 
 [`Graphics-Execution.md`](Graphics-Execution.md)) and the **video stack**
-(NVENC/NVDEC) — roadmap.
+(NVENC/NVDEC): roadmap.
 
 ## 2. Layering rules the emulation must respect
 
@@ -68,7 +70,7 @@ runs end to end; rendered pixels are the frontier —
 
 Understanding this split is the key to debugging.
 
-**Initialization (boot/probe)** — deterministic, mostly one-shot; where
+**Initialization (boot/probe)**: deterministic, mostly one-shot; where
 compatibility is won or lost [live]:
 
 ```text
@@ -83,7 +85,7 @@ PCI probe → identify GPU from config space and BAR0 registers
 The actual message/control IDs observed at each step are listed in
 [`Driver-Lifecycle-Field-Guide.md`](Driver-Lifecycle-Field-Guide.md).
 
-**Runtime (per-process, per-context)** — driven by user-space workloads;
+**Runtime (per-process, per-context)**: driven by user-space workloads;
 where *execution* is won or lost:
 
 ```text
@@ -143,8 +145,8 @@ MSI-X semantics, ROM/VBIOS quirks). The emulation target is the same: satisfy
 the firmware interface, forward the work. Windows support is a roadmap item
 ([`Hardware-Software-Matrix.md`](Hardware-Software-Matrix.md)) [planned], and
 the design goal is that no Windows-specific code lives in the guest. The
-Windows/DirectX path — WDDM, the Direct3D user-/kernel-mode drivers, and what
-a bring-up requires — is described on [`DirectX.md`](DirectX.md).
+Windows/DirectX path: WDDM, the Direct3D user-/kernel-mode drivers, and what
+a bring-up requires: is described on [`DirectX.md`](DirectX.md).
 
 ## 8. Compatibility notes for versions
 
@@ -158,8 +160,8 @@ a bring-up requires — is described on [`DirectX.md`](DirectX.md).
 
 ## 9. Related documentation
 
-* [`../docs/03-architecture/02-guest-stack-and-cudasw.md`](../docs/03-architecture/02-guest-stack-and-cudasw.md) — canonical chapter.
-* [`Host-Module.md`](Host-Module.md) — the other side of the boundary.
-* [`UVM-in-the-Guest.md`](UVM-in-the-Guest.md), [`CUDA-Userspace-Driver.md`](CUDA-Userspace-Driver.md) — user-space driver internals.
-* [`Driver-Lifecycle-Field-Guide.md`](Driver-Lifecycle-Field-Guide.md), [`GSP-and-GSP-RM.md`](GSP-and-GSP-RM.md) — the observed protocol reality.
-* [`Physical-GPU-Backend.md`](Physical-GPU-Backend.md), [`Execution-Frontier.md`](Execution-Frontier.md) — where guest work is headed.
+* [`../docs/03-architecture/02-guest-stack-and-cudasw.md`](../docs/03-architecture/02-guest-stack-and-cudasw.md): canonical chapter.
+* [`Host-Module.md`](Host-Module.md): the other side of the boundary.
+* [`UVM-in-the-Guest.md`](UVM-in-the-Guest.md), [`CUDA-Userspace-Driver.md`](CUDA-Userspace-Driver.md): user-space driver internals.
+* [`Driver-Lifecycle-Field-Guide.md`](Driver-Lifecycle-Field-Guide.md), [`GSP-and-GSP-RM.md`](GSP-and-GSP-RM.md): the observed protocol reality.
+* [`Physical-GPU-Backend.md`](Physical-GPU-Backend.md), [`Execution-Frontier.md`](Execution-Frontier.md), where guest work is headed.

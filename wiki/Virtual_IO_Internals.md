@@ -15,7 +15,7 @@
 
 # Virtual I/O Internals {#firstHeading .firstHeading}
 
-> **Imported 2023 material — superseded.** This page is an archived copy of the
+> **Imported 2023 material: superseded.** This page is an archived copy of the
 > previous project wiki (circa 2023) and is kept for historical reference.
 > Current documentation:
 > [`../docs/03-architecture/`](../docs/03-architecture/) and

@@ -1,4 +1,4 @@
-# UVM — Unified Memory in the Guest
+# UVM: Unified Memory in the Guest
 
 > UVM (`nvidia_uvm.ko`) is the most demanding consumer of the virtual GPU's
 > semantics, and today the best measurement of how faithful our emulation is.
@@ -10,14 +10,14 @@
 UVM provides unified memory and GPU-driven page-fault handling. In practice it
 is a second GPU driver, layered on the RM:
 
-* **VA spaces** (`uvm_va_space`) — per-process GPU address spaces.
-* **Channel managers** — pools of GPU channels (CE, SEC2, GR-as-needed) that
+* **VA spaces** (`uvm_va_space`): per-process GPU address spaces.
+* **Channel managers**: pools of GPU channels (CE, SEC2, GR-as-needed) that
   UVM itself uses to execute its own memory-management work.
-* **Push buffers / GPFIFO** — UVM builds its own pushes and submits them.
-* **Semaphores and trackers** — UVM tracks GPU progress by waiting on
+* **Push buffers / GPFIFO**: UVM builds its own pushes and submits them.
+* **Semaphores and trackers**: UVM tracks GPU progress by waiting on
   semaphores that the GPU writes when work completes.
-* **Page trees** — UVM manages GPU page tables for its VA spaces.
-* **Fault handling** — GPU page faults are delivered to UVM (via a fault
+* **Page trees**: UVM manages GPU page tables for its VA spaces.
+* **Fault handling**: GPU page faults are delivered to UVM (via a fault
   buffer and a notification channel), and UVM resolves them by populating page
   tables and replaying/cancelling faults.
 
@@ -151,7 +151,7 @@ the validated translation fixes it.
   physical address completes the push and UVM advances.
 * Values are *per channel* and *monotonic*: a channel's first push releases 1,
   the next 2, and so on. UVM has its own sanity check
-  (`UVM_GPU_SEMAPHORE_MAX_JUMP`) — writing a wrong value is detected and
+  (`UVM_GPU_SEMAPHORE_MAX_JUMP`): writing a wrong value is detected and
   reported, which is useful for validation.
 * The client's **GPU page tables for server-owned ranges are empty chains**:
   the client hands us the *physical addresses of its page-table levels* in
@@ -165,7 +165,7 @@ the validated translation fixes it.
   hardware they are executed by the copy engine.
 * Fault handling is event-driven: UVM programs a **fault buffer** (a
   replayable and a non-replayable buffer, whose sizes come from
-  `INTERNAL_GMMU_GET_STATIC_INFO` — answered by our emulation) and receives
+  `INTERNAL_GMMU_GET_STATIC_INFO`: answered by our emulation) and receives
   notifications when the GPU takes a fault. UVM then:
   1. reads the fault entry,
   2. populates the page table (possibly migrating memory),
@@ -201,13 +201,13 @@ Failure signatures we have characterized:
 |---|---|
 | `Failed to initialize the channel manager: NV_ERR_NOT_SUPPORTED` | CE caps were wrong/missing (we fixed this: see the field guide) |
 | `stuck waiting` + `Tracker entry ... channel_init()` | the push's semaphore was never written (the emulation must write it) |
-| `Assert failed ... unexpected semaphore ... jump from 0x0 to 0x1010101` | we wrote a wrong payload (and UVM caught us — useful!) |
+| `Assert failed ... unexpected semaphore ... jump from 0x0 to 0x1010101` | we wrote a wrong payload (and UVM caught us: useful!) |
 
 ## 8. Why UVM is the perfect correctness oracle
 
 UVM exercises in minutes what a driver test suite would test in hours:
 memory allocation, page tables, channel setup, push generation, semaphore
-semantics, fault handling, error recovery — all with continuous self-checks and
+semantics, fault handling, error recovery: all with continuous self-checks and
 loud diagnostics. When UVM registers cleanly and CUDA workloads pass, the
 device is behaving like a real GPU. That is why "UVM advances" is the project's
 primary correctness metric on the way to CUDA.

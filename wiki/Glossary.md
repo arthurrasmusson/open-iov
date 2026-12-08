@@ -1,6 +1,6 @@
 # Glossary
 
-> **Historical document — superseded.** The authoritative glossary is
+> **Historical document: superseded.** The authoritative glossary is
 > [`../docs/09-reference/glossary-and-faq.md`](../docs/09-reference/glossary-and-faq.md).
 
 ## Terms & Abbreviations

@@ -1,6 +1,6 @@
 # GSP RPC Message Format Specification
 
-> **Historical document — superseded.** This page describes the legacy BAR0
+> **Historical document: superseded.** This page describes the legacy BAR0
 > mailbox RPC model: the 64-byte `GSPR` magic header and the 12-type model
 > below are **not** the path the guest driver uses. The live GSP-RM path is a
 > message queue in guest system memory with 4 KB queue elements and a 32-byte
@@ -39,16 +39,16 @@ The primary dispatcher validates RPC type, then indexes into the 32-entry jump t
 |----------|------|--------------|-------|
 | 0x01 | ALLOC | 0-31 | Uses 0x057E94EC main |
 | 0x02 | FREE | 0-31 | |
-| 0x03 | MAP | — | Uses secondary dispatcher |
+| 0x03 | MAP | - | Uses secondary dispatcher |
 | 0x04 | UNMAP | 0-31 | Primary + secondary |
-| 0x05 | PIN | — | Uses secondary dispatcher |
-| 0x06 | UNPIN | — | Uses secondary dispatcher |
+| 0x05 | PIN | - | Uses secondary dispatcher |
+| 0x06 | UNPIN | - | Uses secondary dispatcher |
 | 0x07 | SCHEDULE | 0-31 | Uses 0x051EFBF4 main |
-| 0x08 | YIELD | — | Uses secondary dispatcher |
-| 0x09 | NOTIFY | — | Uses secondary dispatcher |
-| 0x0A | BAR_TRAP | — | Uses 0x04CB8188 |
+| 0x08 | YIELD | - | Uses secondary dispatcher |
+| 0x09 | NOTIFY | - | Uses secondary dispatcher |
+| 0x0A | BAR_TRAP | - | Uses 0x04CB8188 |
 | 0x0B | MIGRATE | 0-15 x2 | Dual jump tables |
-| 0x0C | DEBUG | — | Unimplemented |
+| 0x0C | DEBUG | - | Unimplemented |
 
 ### Sub-Command Descriptor (Returned by Jump Table Handlers)
 Each sub-command handler at the jump table returns:
@@ -202,7 +202,7 @@ typedef struct {
 
 ## Wire Format (Host → GSP)
 
-> **Legacy BAR0 mailbox format — not used by the guest driver.** The current
+> **Legacy BAR0 mailbox format, not used by the guest driver.** The current
 > msgq header/element facts are in the note at the top of this page.
 
 ### Message Header (64 bytes)

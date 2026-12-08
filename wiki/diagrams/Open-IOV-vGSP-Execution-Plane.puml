@@ -1,0 +1,41 @@
+@startuml Open-IOV-vGSP-Execution-Plane
+!include theme.iuml
+top to bottom direction
+
+title The vGSP Verbatim Execution Plane (vEP): Guest Work to Physical Silicon (master @ a224386c)
+
+rectangle "Guest VM: Unmodified Stock NVIDIA Stack" as G_GUEST #EFF6FF {
+  rectangle "CUDA / OpenGL / Vulkan App\nlibcuda · libnvidia-glcore · nvidia_icd" as APP #DBEAFE
+  rectangle "Guest Channel State\nPushbuffer + QMD / 3D Method Stream\nGPFIFO Ring + USERD GP_PUT + BAR0 Doorbell" as GCH #BFDBFE
+  rectangle "Guest GMMU Page Tables\n4-Level VER2 (Turing 49-bit)\n5-Level VER3 (Blackwell 57-bit)" as GPT #BFDBFE
+  APP -down-> GCH
+  APP -down-> GPT
+}
+
+rectangle "vgsp.ko: Verbatim Execution Plane (gsp_phys_verbatim.c)" as G_VEP #F0FDFA {
+  rectangle "1. Doorbell Trap & Pinned Fast Paths\nBAR0 Token -> verbatim_doorbell_pokes (<2 us wake)\nZero-vfio_dma_rw Pinned USERD (0.22 us vs 5.9 us)\nPinned GPFIFO Ring (0.62 us vs 38.4 us)\nPinned Guest PT Cache (pt_cache_ht)" as PIN #99F6E4
+
+  rectangle "2. VAS Mirror & O(1) Ownership\nUp to 8 GiB (TU104) / 128 GiB (GB10)\n2 MiB PD0.big Huge-Leaf + SMMUv3 sg_table\n65,536-Bucket Ownership Hash + Race-Free pte_smart\nSparse PTEs: Turing (VOL=1) / Blackwell (PCF=1)" as VAS #99F6E4
+
+  rectangle "4. Completion & Wakeup Relay\nEngine-Authored Release Semaphores (11–20 us)\nGB10B HW Non-Stall IRQ (CPU_INTR W1C/W1S)\nBlackwell CA6F Tail-Sem GP_GET Wrap Tracking\nCoalesced RM Wake Event / MSI-X (10 ms)" as COMP #CCFBF1
+
+  rectangle "3. Sanitizer & Verbatim Dispatcher\n28 GR0 + 32 CE Physical Hardware Lanes\nShared Host TSG + ContextShare (Sibling Streams)\n64-Deep GPFIFO Pipelining (GB10B, l2flush=0)\nNV902D Z-Clear Guard (TU104 Z-Kind VAS)" as DISP #CCFBF1
+
+  PIN -right-> VAS : Fast-Skip\nPT Check
+  VAS -down-> DISP : Mirrored PTEs\n& Verified Batch
+  DISP -left-> COMP : Tail Sem &\nIRQ Watch
+}
+
+rectangle "Physical GPU Hardware (Module-Owned GSP-RM Session)" as G_HW #FFFBEB {
+  rectangle "Hardware Completion Signals\nEngine Writes Guest Semaphore & Host Tail Semaphore\nHardware Non-Stall IRQ / Fault Buffer" as SIG #FEF3C7
+  rectangle "Physical GR0 (3D/Compute) & CE Hardware Lanes\nPBDMA Fetches Guest Pushbuffer Verbatim\nPhysical Host PMA GDDR6 (TU104) or 0FB LPDDR5X (GB10)" as HW #FDE68A
+  HW -left-> SIG : Execution\nComplete
+}
+
+GCH -down-> PIN : BAR0 Doorbell &\nPinned Ring Reads
+GPT -down-> VAS : Guest PDB Walk &\nDirty Settle Window
+DISP -down-> HW : Verbatim GPFIFO +\nHW Doorbell
+SIG -up-> COMP : 11–20 us HW Signal
+COMP -up-> GCH : Advance GP_GET +\nMSI-X Wakeup
+
+@enduml

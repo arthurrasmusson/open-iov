@@ -1,24 +1,29 @@
-# The Execution Frontier: The GR Compute-Launch Chain
+# The Execution Frontier: Compute, 3D Graphics, and Production Hardening
 
-> **Status: 2026-10-20.** This page describes the current state of
-> guest-facing execution: the chain that must fire for a stock guest CUDA
-> kernel to run on the physical GPU, what we have proven about it, how we
-> know, and where the leading edge is now. The chain fires end to end:
-> verified guest CUDA clients (vector-add, matrix-multiply and a transformer
-> kernel) execute on the physical GPU, their results verify, and the
-> engine-authored completions relay back to the guest. The leading edge has
-> moved from "can a forwarded launch execute at all?" to breadth and
-> hardening — the large-buffer staged-transfer class, reproducibility across
-> boots, and per-guest execution isolation. It is evidence-led: every
-> statement carries either a live observation, a decompilation finding, or a
-> clearly labelled theory.
+> **Status: 2026-12-08 (`master @ a224386c`).** The entire compute and 3D
+> graphics launch chain now executes **verbatim** on physical silicon across
+> both **x86_64 Turing (`TU104`, stock `570.144`)** and **aarch64 Blackwell
+> (`DGX Spark GB10 / SM 12.1`, stock `580.196.07`)**, including 15/15 CUDA
+> 12.8, PyTorch, vLLM CUDA Graphs, OpenGL 4.6, Vulkan 1.4, DXVK-Native
+> (Half-Life 2), simultaneous 3D + compute coexistence, and 2-node
+> `DeepSeek-V4.1-Flash-1017` (`TP=2`) inference at 96%–103% of bare-metal
+> prefill and 113%–144% of bare-metal decode with zero GPU/MMU faults.
 >
-> Evidence sources for this page: supervised physical cycles (module-owned
-> GSP-RM on the reference TU104), offline firmware emulation/probing, the host
-> client's driver sources for the supported version, and decompilation of the
-> shipped firmware. Fidelity rules apply: emulator output is
-> instruction/memory-level (L0/L1); no timing or device-environment claims are
-> made from it.
+> **The leading edge (2026-12-08)** has therefore moved from "can guest compute
+> and 3D execute at native speed?" (solved) to:
+> 1. **Security & stability hardening** (adversarial RPC/pushbuffer/GMMU
+>    fuzzing, strict fault containment and channel-reset recovery, formal
+>    security audit);
+> 2. **Strict multi-tenant enforcement** (hard concurrent VRAM quotas,
+>    fair-share GPU scheduling, complete multi-tenant GMMU policy enforcement);
+> 3. **Discrete-VRAM `dma-buf` / PCI P2PDMA export**
+>    (`CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED` is currently `0`; unified-memory
+>    RoCE already runs at 100% bare metal);
+> 4. **Windows guests (WDDM / DirectX 11/12)**, **non-KVM hypervisor
+>    transports** (Xen / Qubes OS Air / OpenXT), and **broader GPU profiles**.
+>
+> The sections below preserve the canonical 11-stage launch chain, observables
+> discipline, and resolved historical theories from the Turing bring-up.
 
 ---
 
@@ -55,12 +60,12 @@ flowchart TB
 | 5 | Front-end executes methods | ✅ observed (object bind, cache ops, report semaphore) |
 | 6 | Inline-QMD install (descriptor materialised into the QMD buffer) | ✅ observed |
 | 7 | Engine reads the QMD | ✅ observed |
-| 8 | Context switch loads the channel context | ✅ context validity at dispatch is ruled in — see §4 |
+| 8 | Context switch loads the channel context | ✅ context validity at dispatch is ruled in, see §4 |
 | 9 | GR dispatches the grid to the SMs | ✅ observed (the guest's results verify) |
-| 10 | Engine authors release + channel semaphore | ✅ observed — engine-authored releases relay to the guest |
-| 11 | Host relays completion; guest wakes | ✅ observed — the guest's synchronisation waits resolve |
+| 10 | Engine authors release + channel semaphore | ✅ observed: engine-authored releases relay to the guest |
+| 11 | Host relays completion; guest wakes | ✅ observed: the guest's synchronisation waits resolve |
 
-**One-line summary:** the whole chain is live — verified guest CUDA clients
+**One-line summary:** the whole chain is live - verified guest CUDA clients
 execute on the physical GPU and wake up correctly. The leading edge is no
 longer the chain itself but its breadth and hardening: the large-buffer
 staged-transfer class, reproducibility across boots, and per-guest execution
@@ -80,7 +85,7 @@ under the module's own real GSP-RM session; the host CUDA bridge is not part
 of this path. The engine authors the completions, the host relays them to the
 guest, and the guest's synchronisation waits resolve.
 
-The leading edge has therefore moved from the launch chain itself — it fires —
+The leading edge has therefore moved from the launch chain itself: it fires - 
 to breadth and hardening around it:
 
 * **The large-buffer staged-transfer class.** Multi-megabyte staged transfers
@@ -109,7 +114,7 @@ and performance numbers remain planned.
 | Client verification output (`bad=0` + `STATUS OK`) | The guest executed its kernel, read its results back and verified them | by itself, which engine produced the results |
 | Engine-authored release word advancing, relayed to the guest | The GR engine executed the launch and the completion relay path works | nothing about other launches |
 | The guest's synchronisation wait resolving | Completion reached the guest through the relay | nothing about other launches |
-| Ring entry consumed; ring cursor advances | The front-end is alive and fetching | **not** engine execution — these signals can be front-end-authored |
+| Ring entry consumed; ring cursor advances | The front-end is alive and fetching | **not** engine execution: these signals can be front-end-authored |
 | Reproduction across fresh boots | The path is not a lucky boot | not yet an "every boot" claim while re-measurement is in progress |
 | No GR fault recorded | The engine did not raise this error | silence is not health: a skipped or never-reached launch is silent by construction |
 
@@ -122,19 +127,19 @@ reproduces across fresh boots.
 
 ## 4. What is exonerated (do not relitigate)
 
-* **Context validity at dispatch** — the channel's context is valid when the
+* **Context validity at dispatch**: the channel's context is valid when the
   launch is submitted (instance flag set). The earlier "engine context never
   committed" wall is a historical stage.
-* **The descriptor destination window mapping** — the destination window is
+* **The descriptor destination window mapping**: the destination window is
   installed in the engine's table view at submit (`status=0`).
-* **Front-end fetch and control-block alignment** — the entry is consumed with
+* **Front-end fetch and control-block alignment**: the entry is consumed with
   the host control block at offset 0; index semantics are not applied to a
   host-backed userd descriptor.
-* **The shared context-buffer one-shot rule** — the refusal seen on one
+* **The shared context-buffer one-shot rule**: the refusal seen on one
   channel family was traced to a shared per-GPU global buffer already
   initialised in the same cycle; it is not the dispatch delta.
-* **Parenting/TSG for the fetch** — both parenting variants fetch identically.
-* **The copy-engine path** — CE-class work, its releases and its fault relay
+* **Parenting/TSG for the fetch**: both parenting variants fetch identically.
+* **The copy-engine path**: CE-class work, its releases and its fault relay
   are live (default off); the GR path is a separate problem.
 * **The descriptor-gate line of investigation (the old T1–T4 theories).** The
   inline-descriptor install, the engine's QMD read, the grid dispatch, the
@@ -148,7 +153,7 @@ reproduces across fresh boots.
 
 ## 5. The clear issues (ranked)
 
-**Issue A — the large-buffer staged-transfer class.**
+**Issue A: the large-buffer staged-transfer class.**
 Multi-megabyte staged transfers between guest memory and device memory are
 under repair: some large multi-chunk clients still mis-verify.
 *How we know:* the small and medium clients (vector-add, matrix-multiply, the
@@ -157,17 +162,17 @@ or stall in the same configurations.
 *If fixed:* the client battery should accept the large-buffer class with the
 same verification discipline as the green clients.
 
-**Issue B — reproducibility across boots (re-measurement).**
+**Issue B: reproducibility across boots (re-measurement).**
 A boot-poisoning defect was root-caused and fixed: under the driver's
 status-queue mode the emulation read the wrong queue cursor, so under load the
 reply ring could desynchronise, the first CUDA client would fail, and the rest
 of that boot was poisoned (the user-visible `STATUS FAIL`-then-freeze report).
 *How we know:* the failure was reproduced, the cursor rule was corrected, and
 per-client unregister and session flush work again.
-*If fixed:* green on every fresh boot — re-measurement is in progress, and no
+*If fixed:* green on every fresh boot - re-measurement is in progress, and no
 "every boot" claim is made until it completes.
 
-**Issue C — per-guest execution isolation.**
+**Issue C: per-guest execution isolation.**
 Multiple mediated devices with different emulated VRAM sizes and multiple
 guests already coexist at the device level; per-guest execution isolation for
 multiple simultaneous CUDA guests is in progress.
@@ -179,16 +184,16 @@ not complete.
 
 ## 6. Lines of investigation (live)
 
-1. **Repair the large-buffer staged-transfer class** — the multi-megabyte
+1. **Repair the large-buffer staged-transfer class**: the multi-megabyte
    guest↔device transfers that still mis-verify. The three green clients stay
    the regression battery and must remain green throughout.
-2. **Complete the fresh-boot re-measurement** — demonstrate the fixed boot
+2. **Complete the fresh-boot re-measurement**: demonstrate the fixed boot
    path across fresh boots before claiming boot-to-boot reproducibility, and
    keep the re-measured battery as the regression gate.
-3. **Per-guest execution isolation** — build from the device-level
+3. **Per-guest execution isolation**: build from the device-level
    coexistence of multiple mediated devices and guests to per-guest execution
    isolation.
-4. **Hold the acceptance battery** — vector-add, matrix-multiply and the
+4. **Hold the acceptance battery**: vector-add, matrix-multiply and the
    transformer kernel run as a battery on every re-measurement; each entry is
    accepted only on its own verification output (`bad=0` + `STATUS OK`).
 
@@ -210,7 +215,7 @@ work.
 
 ## 8. Claim discipline
 
-* **Engine-authored release is the acceptance signal for execution** — now
+* **Engine-authored release is the acceptance signal for execution**: now
   observed end to end for the verified clients; the guest's own verification
   (`bad=0` + `STATUS OK`) is the guest-side acceptance signal.
 * **Front-end signals are necessary but not sufficient.** Ring cursor and
