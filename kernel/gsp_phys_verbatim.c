@@ -337,6 +337,7 @@ struct gsp_verbatim_win {
 	struct hlist_node node;
 	u32 pde_index;
 	bool installed;
+	bool live;		/* currently has valid mirrored mapping(s) */
 	u8 fast_shape;		/* 2 = 2M huge leaf, 3 = 64K leaf table, 4 = 4K leaf table */
 	u64 fast_big;		/* big PDE (shape 2/3) or small PDE (shape 4) */
 	u64 fast_pt64k[32];
@@ -395,6 +396,7 @@ struct gsp_verbatim_vas {
 	struct gsp_verbatim_sync_scratch *scratch;
 	DECLARE_HASHTABLE(win_ht, GSP_VERBATIM_WIN_HASH_BITS);
 	u32 nwins;
+	u32 live_wins;		/* windows with w->live == true */
 	DECLARE_HASHTABLE(pt_cache_ht, GSP_VERBATIM_PT_CACHE_BITS);
 	u32 pt_cache_cnt;
 	u64 pt_cache_last_gpa;
@@ -2427,6 +2429,7 @@ static void verbatim_vas_mirror_teardown_locked(struct gsp_verbatim_vas *vas)
 		wins++;
 	}
 	vas->nwins = 0;
+	vas->live_wins = 0;
 	vas->has_z_kind = false;
 	unpinned += verbatim_pt_cache_flush_locked(vas);
 	verbatim_scratch_free(vas);
@@ -2692,6 +2695,10 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 						if ((big & 1ULL) &&
 						    w->fast_shape == 2u &&
 						    w->fast_big == big) {
+							if (!w->live) {
+								w->live = true;
+								vas->live_wins++;
+							}
 							w->gen = vas->sync_gen;
 							win_seen++;
 							continue;
@@ -2726,6 +2733,10 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 									     memcmp(w->fast_pt64k,
 										    sc->pt64k,
 										    sizeof(sc->pt64k)) == 0)) {
+										if (!w->live) {
+											w->live = true;
+											vas->live_wins++;
+										}
 										w->gen = vas->sync_gen;
 										win_seen++;
 										continue;
@@ -2751,6 +2762,10 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 								vas, tpa,
 								w->guest_pte,
 								sizeof(w->guest_pte)) == 0) {
+								if (!w->live) {
+									w->live = true;
+									vas->live_wins++;
+								}
 								w->gen = vas->sync_gen;
 								win_seen++;
 								continue;
@@ -2852,10 +2867,14 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 
 					if (!any_valid)
 						continue;
-					win_seen++;
 
 					if (w) {
+						if (!w->live) {
+							w->live = true;
+							vas->live_wins++;
+						}
 						w->gen = vas->sync_gen;
+						win_seen++;
 						if (w->installed &&
 						    memcmp(w->guest_pte,
 							   sc->eff_pte,
@@ -2898,9 +2917,12 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 						}
 						w->pde_index = pde_index;
 						w->gen = vas->sync_gen;
+						w->live = true;
 						hash_add(vas->win_ht, &w->node,
 							 pde_index);
 						vas->nwins++;
+						vas->live_wins++;
+						win_seen++;
 					}
 
 					/*
@@ -3361,9 +3383,9 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 	 * failed transiently during this pass.
 	 */
 	if (defer_unmap || read_incomplete) {
-		if (read_incomplete || win_seen < vas->nwins)
+		if (read_incomplete || win_seen < vas->live_wins)
 			WRITE_ONCE(vas->unmap_deferred, true);
-	} else if (win_seen < vas->nwins) {
+	} else if (win_seen < vas->live_wins) {
 		struct gsp_verbatim_win *w;
 		u32 bkt, s;
 
@@ -3371,8 +3393,11 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 		hash_for_each(vas->win_ht, bkt, w, node) {
 			bool had_any = false;
 
-			if (w->gen == vas->sync_gen)
+			if (!w->live || w->gen == vas->sync_gen)
 				continue;
+			w->live = false;
+			if (vas->live_wins)
+				vas->live_wins--;
 			if (w->gb10b_huge) {
 				verbatim_gb10b_demote_huge_win_locked(vas, w);
 				vanished++;
@@ -6922,7 +6947,6 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 			bool skip_mirror = false;
 
 			/* Pre-submission incremental VAS mirror sync. */
-			verbatim_vas_rebase_if_stale(lane);
 			mutex_lock(&lane->vas->mirror_lock);
 			if (lane->vas->nwins > 0 && lane->vas->last_sync_ns &&
 			    !READ_ONCE(lane->vas->unmap_deferred)) {
@@ -6938,7 +6962,7 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 					   lane->vas->synced_pte_gen ==
 					   (u64)atomic64_read(&verbatim_pte_gen) &&
 					   delta < (vgpu->is_gb10b ?
-						    5000000000ULL :
+						    30000000000ULL :
 						    100000000ULL)) {
 					u64 dirty_ns = READ_ONCE(verbatim_pte_dirty_ns);
 					u64 settle_ns = (u64)READ_ONCE(
@@ -6951,6 +6975,8 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 						skip_mirror = true;
 				}
 			}
+			if (!skip_mirror)
+				verbatim_vas_rebase_if_stale(lane);
 			ret = skip_mirror ? 0 :
 			      verbatim_full_mirror_locked(lane->vas,
 							  "pre-submit",
