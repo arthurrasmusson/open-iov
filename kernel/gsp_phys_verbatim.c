@@ -262,6 +262,7 @@ MODULE_PARM_DESC(gsp_phys_verb_mirror_debounce_ms,
 #define GSP_VERBATIM_AP_SYS		1u
 #define GSP_VERBATIM_AP_FB		2u
 #define GSP_VERBATIM_AP_GDDR6		3u	/* real physical host GDDR6 FBMEM */
+#define GSP_VERBATIM_AP_PT		4u	/* pinned guest PT page in pt_cache_ht */
 
 #define GSP_GDDR6_BLK_SHIFT		16u	/* 64 KiB coherence blocks */
 #define GSP_GDDR6_BLK_SIZE		(1ULL << GSP_GDDR6_BLK_SHIFT)
@@ -1490,8 +1491,8 @@ bool gsp_phys_verbatim_gpa_owned(struct nv_vgpu_device *vgpu, u64 gpa)
 	return gsp_phys_verbatim_page_owned(vgpu, gpa, GSP_VERBATIM_AP_SYS);
 }
 
-static bool verbatim_page_own_range_any(struct nv_vgpu_device *vgpu,
-					u64 iova, u64 end)
+static bool verbatim_page_own_range_any_ap(struct nv_vgpu_device *vgpu,
+					   u64 iova, u64 end, u32 ap)
 {
 	unsigned long flags;
 	u64 mask = verbatim_page_own_mask(vgpu);
@@ -1505,11 +1506,11 @@ static bool verbatim_page_own_range_any(struct nv_vgpu_device *vgpu,
 	spin_lock_irqsave(&verbatim_gpa_lock, flags);
 	for (p = iova & mask; p < end; p += step) {
 		struct gsp_verbatim_page_node *cur;
-		u32 bkt = verbatim_page_hash_key(vgpu, p, GSP_VERBATIM_AP_SYS);
+		u32 bkt = verbatim_page_hash_key(vgpu, p, ap);
 
 		hlist_for_each_entry(cur, &verbatim_page_ht[bkt], node) {
 			if (cur->vgpu == vgpu && cur->page_base == p &&
-			    cur->ap == GSP_VERBATIM_AP_SYS) {
+			    cur->ap == ap) {
 				hit = true;
 				goto out_unlock;
 			}
@@ -1735,7 +1736,7 @@ static struct page *verbatim_pt_cache_get_locked(struct gsp_verbatim_vas *vas,
 	hash_add(vas->pt_cache_ht, &ent->node, gpa_page >> PAGE_SHIFT);
 	vas->pt_cache_cnt++;
 	atomic_inc(&verbatim_gb10b_pinned_pages);
-	verbatim_page_own_add(vas->vgpu, gpa_page, GSP_VERBATIM_AP_SYS);
+	verbatim_page_own_add(vas->vgpu, gpa_page, GSP_VERBATIM_AP_PT);
 	vas->pt_cache_last_gpa = gpa_page;
 	vas->pt_cache_last_pg = pg;
 	return pg;
@@ -1787,6 +1788,31 @@ static u32 verbatim_pt_cache_unmap_locked(struct gsp_verbatim_vas *vas,
 	if (!vas || !vas->vgpu || !vas->pt_cache_cnt)
 		return 0;
 
+	/* Fast O(1) lookup for single-page unmaps (common virtio-iommu path). */
+	if (end - iova <= PAGE_SIZE) {
+		u64 gpa_page = iova & PAGE_MASK;
+
+		hash_for_each_possible_safe(vas->pt_cache_ht, ent, tmp, node,
+					    gpa_page >> PAGE_SHIFT) {
+			if (ent->gpa_page != gpa_page)
+				continue;
+			if (vas->pt_cache_last_gpa == gpa_page) {
+				vas->pt_cache_last_gpa = 0;
+				vas->pt_cache_last_pg = NULL;
+			}
+			hash_del(&ent->node);
+			vas->pt_cache_cnt--;
+			verbatim_page_own_del(vas->vgpu, gpa_page,
+					      GSP_VERBATIM_AP_PT);
+			vfio_unpin_pages(&vas->vgpu->vfio_dev,
+					 (dma_addr_t)gpa_page, 1);
+			atomic_dec(&verbatim_gb10b_pinned_pages);
+			kfree(ent);
+			return 1u;
+		}
+		return 0u;
+	}
+
 	hash_for_each_safe(vas->pt_cache_ht, bkt, tmp, ent, node) {
 		if (ent->gpa_page < iova || ent->gpa_page >= end)
 			continue;
@@ -1797,7 +1823,7 @@ static u32 verbatim_pt_cache_unmap_locked(struct gsp_verbatim_vas *vas,
 		hash_del(&ent->node);
 		vas->pt_cache_cnt--;
 		verbatim_page_own_del(vas->vgpu, ent->gpa_page,
-				      GSP_VERBATIM_AP_SYS);
+				      GSP_VERBATIM_AP_PT);
 		vfio_unpin_pages(&vas->vgpu->vfio_dev,
 				 (dma_addr_t)ent->gpa_page, 1);
 		atomic_dec(&verbatim_gb10b_pinned_pages);
@@ -7829,7 +7855,8 @@ void gsp_phys_verbatim_dma_unmap(struct nv_vgpu_device *vgpu, u64 iova,
 {
 	struct gsp_verbatim_vas *vas;
 	u64 end;
-	u32 total_unpinned = 0;
+	u32 data_unpinned = 0, pt_unpinned = 0;
+	bool check_data = true, check_pt = true;
 
 	if (!vgpu || !vgpu->is_gb10b || !length ||
 	    atomic_read(&verbatim_gb10b_pinned_pages) <= 0)
@@ -7841,11 +7868,18 @@ void gsp_phys_verbatim_dma_unmap(struct nv_vgpu_device *vgpu, u64 iova,
 	 * Fast O(1) rejection for the 99% case where QEMU unmaps a guest DMA
 	 * range that verbatim never pinned (e.g. guest RM RPC buffers or pages
 	 * already unpinned on VAS teardown), avoiding verbatim_lock contention
-	 * and O(windows * 512) scans on every 4K/64K dma_unmap.
+	 * and O(windows) scans on every 4K/64K dma_unmap. Keep PT-page pins
+	 * segregated under GSP_VERBATIM_AP_PT so freeing a 4 KiB PT page never
+	 * scans 50k data windows.
 	 */
-	if (end - iova <= (2ULL << 20) &&
-	    !verbatim_page_own_range_any(vgpu, iova, end))
-		return;
+	if (end - iova <= (2ULL << 20)) {
+		check_data = verbatim_page_own_range_any_ap(
+			vgpu, iova, end, GSP_VERBATIM_AP_SYS);
+		check_pt = verbatim_page_own_range_any_ap(
+			vgpu, iova, end, GSP_VERBATIM_AP_PT);
+		if (!check_data && !check_pt)
+			return;
+	}
 
 	mutex_lock(&verbatim_lock);
 	list_for_each_entry(vas, &verbatim_vas_list, list) {
@@ -7858,7 +7892,12 @@ void gsp_phys_verbatim_dma_unmap(struct nv_vgpu_device *vgpu, u64 iova,
 			continue;
 
 		mutex_lock(&vas->mirror_lock);
-		total_unpinned += verbatim_pt_cache_unmap_locked(vas, iova, end);
+		if (check_pt)
+			pt_unpinned += verbatim_pt_cache_unmap_locked(vas, iova, end);
+		if (!check_data) {
+			mutex_unlock(&vas->mirror_lock);
+			continue;
+		}
 		hash_for_each(vas->win_ht, bkt, w, node) {
 			bool win_dirty = false;
 
@@ -7878,7 +7917,7 @@ void gsp_phys_verbatim_dma_unmap(struct nv_vgpu_device *vgpu, u64 iova,
 					}
 				}
 				if (hit) {
-					total_unpinned +=
+					data_unpinned +=
 						verbatim_gb10b_demote_huge_win_locked(
 							vas, w);
 					vas->last_sync_ns = 0;
@@ -7919,7 +7958,7 @@ void gsp_phys_verbatim_dma_unmap(struct nv_vgpu_device *vgpu, u64 iova,
 			if (vas->hw_vas.active && vas->hw_vas.h_vas)
 				gsp_phys_hw_tlb_invalidate(vas->hw_vas.h_vas);
 			vas->last_sync_ns = 0;
-			total_unpinned += unpins.n;
+			data_unpinned += unpins.n;
 			verbatim_unpin_flush(vgpu, &unpins);
 		}
 		verbatim_unpin_free(&unpins);
@@ -7927,10 +7966,10 @@ void gsp_phys_verbatim_dma_unmap(struct nv_vgpu_device *vgpu, u64 iova,
 	}
 	mutex_unlock(&verbatim_lock);
 
-	if (total_unpinned) {
-		atomic64_inc(&verbatim_pte_gen);
-		pr_info_ratelimited("vgsp-verbatim: dma_unmap iova=0x%llx len=0x%llx unpinned=%u\n",
-				    iova, length, total_unpinned);
+	if (data_unpinned) {
+		gsp_phys_verbatim_note_pte_dirty();
+		pr_info_ratelimited("vgsp-verbatim: dma_unmap iova=0x%llx len=0x%llx unpinned=%u (pt=%u)\n",
+				    iova, length, data_unpinned, pt_unpinned);
 	}
 }
 
