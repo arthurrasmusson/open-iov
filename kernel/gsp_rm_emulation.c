@@ -8167,6 +8167,7 @@ static void gsp_rm_handle_element(struct gsp_emu_context *ctx, const u8 *elem)
 			nv_vgpu_err(ctx->vgpu, "vgsp-rm: UPDATE_BAR_PDE reply send failed");
 		else
 			rm->rpcs_replied++;
+		gsp_phys_verbatim_note_pte_dirty();
 		return;
 
 	case GSPRM_RPC_FUNC_UNLOADING_GUEST_DRIVER:
@@ -8220,6 +8221,7 @@ static void gsp_rm_handle_element(struct gsp_emu_context *ctx, const u8 *elem)
 			nv_vgpu_err(ctx->vgpu, "vgsp-rm: reply send failed fn=%u", function);
 		else
 			rm->rpcs_replied++;
+		gsp_phys_verbatim_note_pte_dirty();
 		return;
 	}
 }

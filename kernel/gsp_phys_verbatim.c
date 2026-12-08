@@ -79,7 +79,13 @@ static uint gsp_phys_verb_pte_smart;
 module_param_named(gsp_phys_verb_pte_smart, gsp_phys_verb_pte_smart,
 		   uint, 0644);
 MODULE_PARM_DESC(gsp_phys_verb_pte_smart,
-	"Optional event-driven pre-submit PDB mirror skip (default 0 = always walk with 2M/64K fast-skip; 1 = skip when pte_gen unchanged)");
+	"Optional event-driven pre-submit PDB mirror skip (default 0 = always walk with 2M/64K/4K fast-skip; 1 = skip when pte_gen unchanged past settle window)");
+
+static uint gsp_phys_verb_pte_settle_ms = 100u;
+module_param_named(gsp_phys_verb_pte_settle_ms, gsp_phys_verb_pte_settle_ms,
+		   uint, 0644);
+MODULE_PARM_DESC(gsp_phys_verb_pte_settle_ms,
+	"Post-dirty settle window in ms before pte_smart may skip full PDB walk (default 100; covers post-RPC guest CPU PTE writes on GB10B)");
 
 uint gsp_phys_verb_full_mirror = 1u;
 module_param_named(gsp_phys_verb_full_mirror, gsp_phys_verb_full_mirror,
@@ -396,6 +402,7 @@ struct gsp_verbatim_vas {
 	u32 sync_gen;
 	u64 sync_count;
 	u64 last_sync_ns;
+	u64 last_sync_start_ns;
 	u64 synced_pte_gen;
 	u64 inval_count;
 	u32 dbg_log;
@@ -602,6 +609,7 @@ static atomic_t verbatim_exempt_refs = ATOMIC_INIT(0);
 static atomic_t verbatim_state_refs = ATOMIC_INIT(0);
 static atomic64_t verbatim_doorbell_pokes = ATOMIC64_INIT(0);
 static atomic64_t verbatim_pte_gen = ATOMIC64_INIT(1);
+static u64 verbatim_pte_dirty_ns;
 
 static DEFINE_SPINLOCK(verbatim_exempt_lock);		/* L6 */
 static struct gsp_verbatim_exempt_ent verbatim_exempt[GSP_VERBATIM_MAX_LANES];
@@ -2482,6 +2490,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 	bool need_tlb_inval = force_tlb_inval;
 	bool defer_unmap = (atomic_read(&vas->inflight_lanes) > 0);
 	bool read_incomplete = false;
+	u64 sync_start_ns = ktime_get_ns();
 	u64 pte_gen_start = (u64)atomic64_read(&verbatim_pte_gen);
 	u64 pte_low = (READ_ONCE(gsp_phys_verbatim_pte_mode) == 2u) ?
 		      0x5ULL : 0xdULL;
@@ -3406,6 +3415,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 
 	vas->sync_count++;
 	if (!ret) {
+		vas->last_sync_start_ns = sync_start_ns;
 		vas->last_sync_ns = ktime_get_ns();
 		vas->synced_pte_gen = pte_gen_start;
 	}
@@ -6901,9 +6911,17 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 					   lane->vas->synced_pte_gen ==
 					   (u64)atomic64_read(&verbatim_pte_gen) &&
 					   delta < (vgpu->is_gb10b ?
-						    1000000000ULL :
+						    5000000000ULL :
 						    100000000ULL)) {
-					skip_mirror = true;
+					u64 dirty_ns = READ_ONCE(verbatim_pte_dirty_ns);
+					u64 settle_ns = (u64)READ_ONCE(
+						gsp_phys_verb_pte_settle_ms) *
+						1000000ULL;
+
+					if (!dirty_ns ||
+					    lane->vas->last_sync_start_ns >=
+					    dirty_ns + settle_ns)
+						skip_mirror = true;
 				}
 			}
 			ret = skip_mirror ? 0 :
