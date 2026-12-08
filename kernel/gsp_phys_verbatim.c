@@ -7783,7 +7783,7 @@ static int verbatim_kthread_fn(void *data)
 		up_read(&verbatim_vgpu_rwsem);
 
 		if (pumped) {
-			spin_until_ns = ktime_get_ns() + 250000ULL;
+			spin_until_ns = ktime_get_ns() + 1000000ULL;
 			cond_resched();
 			continue;
 		}
@@ -7798,7 +7798,11 @@ static int verbatim_kthread_fn(void *data)
 
 		if (any_busy) {
 			if (atomic64_read(&verbatim_doorbell_pokes) != last_pokes) {
-				spin_until_ns = ktime_get_ns() + 250000ULL;
+				spin_until_ns = ktime_get_ns() + 1000000ULL;
+				continue;
+			}
+			if (ktime_get_ns() < spin_until_ns) {
+				cpu_relax();
 				continue;
 			}
 			usleep_range(15, 40);
