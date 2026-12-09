@@ -5431,7 +5431,7 @@ static int svc_walk_vaspaces_ex(struct nv_vgpu_device *vgpu, u64 va,
 		}
 		local[j + 1] = k;
 	}
-	if (vgpu->is_gb10b) {
+	if (vgpu->is_gb10b || vgpu->is_wddm_guest) {
 		u32 cur_hvas = READ_ONCE(svc_cur_vas);
 
 		if (cur_hvas) {

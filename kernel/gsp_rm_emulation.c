@@ -4399,6 +4399,11 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 				desc.h_vaspace = h_vas;
 		}
 	}
+	if (ctx->vgpu && ctx->vgpu->is_wddm_guest) {
+		if (desc.h_vaspace == 0xff000850u ||
+		    (!desc.h_vaspace && h_client))
+			desc.h_vaspace = h_client ^ 0xff000850u;
+	}
 	memcpy(&desc.cid, params + GSPRM_CHAN_CID, 4);
 	memcpy(&desc.instance_pa, params + GSPRM_CHAN_INSTANCE_MEM, 8);
 	memcpy(&desc.userd_pa, params + GSPRM_CHAN_USERD_MEM, 8);
@@ -4848,6 +4853,25 @@ static void gsp_rm_handle_rm_alloc(struct gsp_emu_context *ctx,
 	 * a physical USERD base later in this same serialized RPC stream.
 	 */
 	gsp_rm_mem_object_note(rm, hc, hp, ho, class_id, params, params_size);
+
+	if (class_id == 0x80 && params_size >= 8 &&
+	    ctx->vgpu && ctx->vgpu->is_wddm_guest) {
+		u32 h_client_share = 0;
+
+		memcpy(&h_client_share, params + 4, 4);
+		if (h_client_share && h_client_share != hc) {
+			u32 dst_k = hc ^ 0xff000850u;
+			u32 src_k = h_client_share ^ 0xff000850u;
+
+			if (!gsp_sema_service_vaspace_alias(ctx->vgpu, dst_k,
+							    src_k))
+				gsp_sema_service_vaspace_alias(ctx->vgpu, dst_k,
+							       0xff000870u);
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: WDDM DEV(0x80) client=0x%x hClientShare=0x%x -> VAS alias 0x%x -> 0x%x",
+				     hc, h_client_share, dst_k, src_k);
+		}
+	}
 
 	/* Channels: hand the progress service everything it needs to run the
 	 * work submitted on this channel (GPFIFO ring + USERD). */
@@ -7899,10 +7923,20 @@ static void gsp_rm_handle_dup_object(struct gsp_emu_context *ctx,
 	 * answered 0x1bcfff0/ap=2 because 0xbfef0001 was never known).
 	 * Non-VAS dups simply return false and stay a pure handle echo.
 	 */
-	if (gsp_sema_service_vaspace_alias(ctx->vgpu, hDstObject, hSrcObject))
-		nv_vgpu_info(ctx->vgpu,
-			     "vgsp-rm: DUP_OBJECT VAS alias h=0x%x -> src h=0x%x (gpfifo VA now resolves through the source directory)\n",
-			     hDstObject, hSrcObject);
+	{
+		u32 dst_vas_key = (ctx->vgpu && ctx->vgpu->is_wddm_guest &&
+				   hDstClient && hDstObject != 0xff000870u) ?
+			(hDstClient ^ hDstObject) : hDstObject;
+		u32 src_vas_key = (ctx->vgpu && ctx->vgpu->is_wddm_guest &&
+				   hSrcClient && hSrcObject != 0xff000870u) ?
+			(hSrcClient ^ hSrcObject) : hSrcObject;
+
+		if (gsp_sema_service_vaspace_alias(ctx->vgpu, dst_vas_key,
+						   src_vas_key))
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: DUP_OBJECT VAS alias h=0x%x -> src h=0x%x (gpfifo VA now resolves through the source directory)\n",
+				     dst_vas_key, src_vas_key);
+	}
 	gsp_phys_verbatim_vas_alias(ctx->vgpu, hDstClient, hDstObject,
 				    hSrcClient, hSrcObject);
 
@@ -7971,6 +8005,8 @@ static void gsp_rm_handle_free(struct gsp_emu_context *ctx, const u8 *elem,
 	 * kernel PDBs in svc.vas[] until UNSET_PAGE_DIRECTORY / guest reset
 	 * so svc_scrub_pass() resolves hsem_va/fin_va cleanly.
 	 */
+	if (hObjOld == hRoot && ctx->vgpu && ctx->vgpu->is_wddm_guest && hRoot)
+		gsp_sema_service_vaspace_del(ctx->vgpu, hRoot ^ 0xff000850u);
 	if (hObjOld != hRoot &&
 	    !(hObjOld == 0xcu || hObjOld == 0xff000870u ||
 	      (ctx->vgpu && ctx->vgpu->is_gb10b && hObjOld == 0xcaf00000u)))
