@@ -545,6 +545,7 @@ struct gsp_verbatim_lane {
 	u32 pipe_cnt;
 	unsigned long last_event_at;
 	u64 last_activity_ns;		/* lockless monotonic ns of last active tick */
+	u64 last_mid_irq_ns;		/* GB10B mid-batch non-stall IRQ pulse */
 	u64 batches_submitted;
 	u64 entries_submitted;
 
@@ -6943,7 +6944,7 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 		} else {
 			u32 tmo_ms = clamp_t(u32,
 				READ_ONCE(gsp_phys_verbatim_timeout_ms),
-				500u, 60000u);
+				500u, 1800000u);
 
 			if (time_after(jiffies,
 				       lane->inflight_since +
@@ -7180,6 +7181,28 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 				goto post_unlock;
 			}
 			active_work = true;
+			/*
+			 * Mid-batch non-stall IRQ pulse on GB10B: CUDA Graphs
+			 * containing cuGraphAddHostNode (e.g. NCCL proxy graph
+			 * launch) and cudaLaunchHostFunc emit a mid-batch
+			 * NON_STALL_INTERRUPT and pause on a host-written
+			 * semaphore before the batch tail completes. Rate-limit
+			 * globally per vGPU to <=1 IRQ per 5 ms (never floods
+			 * guest vCPU 0 when many streams are inflight at once).
+			 */
+			if (vgpu->is_gb10b) {
+				static u64 last_vgpu_mid_irq_ns;
+				u64 mid_ns = ktime_get_ns();
+
+				if (mid_ns - lane->last_mid_irq_ns >= 5000000ULL &&
+				    mid_ns - last_vgpu_mid_irq_ns >= 5000000ULL) {
+					lane->last_mid_irq_ns = mid_ns;
+					last_vgpu_mid_irq_ns = mid_ns;
+					do_nonstall_irq = true;
+					nonstall_is_ce = lane->is_ce;
+					nonstall_ce_eng = lane->ce_engine_type;
+				}
+			}
 			if (!(vgpu->is_gb10b && READ_ONCE(gsp_phys_verb_pipeline) &&
 			      lane->pipe_cnt < min_t(u32, GSP_VERBATIM_PIPE_MAX,
 						     gsp_phys_hw_gb10b_tail_slots()) &&
@@ -7280,6 +7303,21 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 			      verbatim_full_mirror_locked(lane->vas,
 							  "pre-submit",
 							  lane);
+			if (!ret && !skip_mirror &&
+			    READ_ONCE(lane->vas->unmap_deferred)) {
+				/*
+				 * A 2 MiB huge window or live PTE slot in this
+				 * VAS had a pending remap/unmap deferred while
+				 * a sibling lane was inflight. Hold this
+				 * submission until the inflight lane drains so
+				 * the GPU never writes through a stale PTE into
+				 * a freed/reused guest page.
+				 */
+				mutex_unlock(&lane->vas->mirror_lock);
+				active_work = true;
+				mutex_unlock(&verbatim_lock);
+				goto post_unlock;
+			}
 			mutex_unlock(&lane->vas->mirror_lock);
 			if (ret) {
 				pr_warn_ratelimited("vgsp-verbatim: pre-submit sync_vas failed slot=%u ret=%d\n",
@@ -7313,7 +7351,7 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 		if (!rem) {
 			u32 tmo_ms = clamp_t(u32,
 				READ_ONCE(gsp_phys_verbatim_timeout_ms),
-				500u, 60000u);
+				500u, 1800000u);
 
 			if (lane->tail_deferred &&
 			    time_before(jiffies,
@@ -7404,7 +7442,7 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 		} else {
 			u32 tmo_ms = clamp_t(u32,
 				READ_ONCE(gsp_phys_verbatim_timeout_ms),
-				500u, 60000u);
+				500u, 1800000u);
 
 			lane->host_get_cached = hget;
 			if (time_after(jiffies,
@@ -7844,6 +7882,8 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 		lane->perf_host_put = lane->host_put;
 		active_work = true;
 		WRITE_ONCE(lane->last_activity_ns, perf_last_ns);
+		if (!lane->inflight)
+			lane->last_mid_irq_ns = perf_last_ns;
 		if (append_tail) {
 			WRITE_ONCE(lane->burst_active, false);
 			lane->guest_submitted = chunk_end;
