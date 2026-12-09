@@ -64785,15 +64785,17 @@ static_assert(offsetof(struct gsp_phys_packed_registry_table, num_entries) == 4,
  */
 #define GSP_PHYS_HW_VA_CTX_SHIFT		(GSP_PHYS_RMCALL_VA_GR_CTX - 0x00200000ULL)
 #define GSP_PHYS_HW_VA_SLOT_STRIDE		0x01000000ULL	/* 16 MiB */
-#define GSP_PHYS_HW_LANE_SLOT_MAX		28u
-#define GSP_PHYS_HW_CE_SLOT_MAX			32u
+#define GSP_PHYS_HW_LANE_SLOT_MAX		64u
+#define GSP_PHYS_HW_GR_VA_SLOT_MAX		28u
+#define GSP_PHYS_HW_CE_SLOT_MAX			64u
+#define GSP_PHYS_HW_CE_VA_SLOT_MAX		32u
 #define GSP_PHYS_HW_VA_CE_BASE			0x11c000000ULL
 #define GSP_PHYS_HW_VA_CE_SLOT_STRIDE		0x00200000ULL	/* 2 MiB */
-#define GSP_PHYS_HW_VAS_SLOT_MAX		32u
+#define GSP_PHYS_HW_VAS_SLOT_MAX		64u
 #define GSP_PHYS_HW_HANDLE_LANE_BASE		0xcaf10000u
 #define GSP_PHYS_HW_HANDLE_LANE_STRIDE		0x100u
-#define GSP_PHYS_HW_HANDLE_CE_BASE		0xcaf12000u
-#define GSP_PHYS_HW_HANDLE_VAS_BASE		0xcaf14000u
+#define GSP_PHYS_HW_HANDLE_CE_BASE		0xcaf14000u
+#define GSP_PHYS_HW_HANDLE_VAS_BASE		0xcaf20000u
 #define GSP_PHYS_HW_HANDLE_VAS_STRIDE		0x10u
 #define GSP_PHYS_HW_CH_FLAG_DENY_PHYS_CE	BIT(7)
 #define GSP_PHYS_HW_CTRL_DMA_INVALIDATE_TLB	0x0080180cu
@@ -64851,11 +64853,11 @@ static_assert((GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL -
 	      GSP_PHYS_HW_VA_SLOT_STRIDE,
 	      "verbatim host GR0 ctx layout must fit inside one lane VA slice");
 static_assert(GSP_PHYS_HW_VA_RESERVED_BASE +
-	      GSP_PHYS_HW_LANE_SLOT_MAX * GSP_PHYS_HW_VA_SLOT_STRIDE <=
+	      GSP_PHYS_HW_GR_VA_SLOT_MAX * GSP_PHYS_HW_VA_SLOT_STRIDE <=
 	      GSP_PHYS_HW_VA_CE_BASE,
 	      "verbatim host GR0 and CE VA slices must be disjoint");
 static_assert(GSP_PHYS_HW_VA_CE_BASE +
-	      GSP_PHYS_HW_CE_SLOT_MAX * GSP_PHYS_HW_VA_CE_SLOT_STRIDE <=
+	      GSP_PHYS_HW_CE_VA_SLOT_MAX * GSP_PHYS_HW_VA_CE_SLOT_STRIDE <=
 	      GSP_PHYS_HW_VA_RESERVED_END,
 	      "verbatim host CE VA slices must fit inside [4 GiB, 4.5 GiB)");
 static_assert(GSP_PHYS_HW_HANDLE_LANE_BASE +
@@ -64864,8 +64866,8 @@ static_assert(GSP_PHYS_HW_HANDLE_LANE_BASE +
 	      "verbatim host GR0 and CE handles must be disjoint");
 static_assert(GSP_PHYS_HW_HANDLE_CE_BASE +
 	      GSP_PHYS_HW_CE_SLOT_MAX * GSP_PHYS_HW_HANDLE_LANE_STRIDE <=
-	      GSP_PHYS_HW_HANDLE_VAS_BASE,
-	      "verbatim host CE handles must stay below VAS handles");
+	      0xcaf19000u,
+	      "verbatim host CE handles must stay below golden init handles");
 
 static const char *const gsp_phys_hw_chunk_names[GSP_PHYS_HW_LANE_C_COUNT] = {
 	"ctlpt", "ring", "pb_tail", "sem", "userd",
@@ -65777,7 +65779,7 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	int ret;
 
 	if (!cfg || !out || cfg->lane_slot >= GSP_PHYS_HW_LANE_SLOT_MAX ||
-	    !cfg->h_vas)
+	    cfg->va_slot >= GSP_PHYS_HW_GR_VA_SLOT_MAX || !cfg->h_vas)
 		return -EINVAL;
 	if (!gsp_phys_hw_verbatim_ready())
 		return -EAGAIN;
@@ -65795,7 +65797,7 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	out->ring_pages = DIV_ROUND_UP(entries * 8u, GSP_PHYS_PAGE_SIZE);
 
 	out->va_base = GSP_PHYS_HW_VA_RESERVED_BASE +
-		       (u64)cfg->lane_slot * GSP_PHYS_HW_VA_SLOT_STRIDE;
+		       (u64)cfg->va_slot * GSP_PHYS_HW_VA_SLOT_STRIDE;
 	if (boot_stage.is_gb10b) {
 		out->va_ring = out->va_base + GSP_PHYS_GB10B_OFF_CTL_BASE;
 		out->va_pb_tail = out->va_base + GSP_PHYS_GB10B_OFF_CTL_BASE + 0x8000ULL;
@@ -66834,6 +66836,7 @@ int gsp_phys_hw_ce_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	int ret;
 
 	if (!cfg || !out || cfg->lane_slot >= GSP_PHYS_HW_CE_SLOT_MAX ||
+	    cfg->va_slot >= GSP_PHYS_HW_CE_VA_SLOT_MAX ||
 	    !cfg->h_vas || cfg->ce_engine_type < GSP_PHYS_RMCALL_ENGINE_COPY0 ||
 	    cfg->ce_engine_type > (boot_stage.is_gb10b ? 18u : 13u))
 		return -EINVAL;
@@ -66852,7 +66855,7 @@ int gsp_phys_hw_ce_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	out->ring_pages = DIV_ROUND_UP(entries * 8u, GSP_PHYS_PAGE_SIZE);
 
 	out->va_base = GSP_PHYS_HW_VA_CE_BASE +
-		       (u64)cfg->lane_slot * GSP_PHYS_HW_VA_CE_SLOT_STRIDE;
+		       (u64)cfg->va_slot * GSP_PHYS_HW_VA_CE_SLOT_STRIDE;
 	out->va_ring = out->va_base + 0x0ULL;
 	out->va_pb_tail = out->va_base + 0x8000ULL;
 	out->va_sem = out->va_base + 0x10000ULL;
@@ -66948,7 +66951,7 @@ int gsp_phys_hw_ce_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 
 	/* (5) USER CE channel (0xc46f / 0xca6f, DENY_PHYSICAL_MODE_CE, h_ctxshare=0). */
 	if (boot_stage.is_gb10b) {
-		u32 upage = ((33u + cfg->lane_slot) & 0x1ffu) << 12;
+		u32 upage = ((1u + GSP_PHYS_HW_LANE_SLOT_MAX + cfg->lane_slot) & 0x1ffu) << 12;
 
 		if (cfg->user_auth) {
 			ch_flags = GSP_PHYS_HW_CH_FLAG_DENY_PHYS_CE | BIT(21) | upage;
@@ -67228,12 +67231,20 @@ void gsp_phys_hw_ce_lane_destroy(struct gsp_phys_hw_lane *hw)
 
 #define GSP_PHYS_GDDR6_PMA_LOW_GUARD	0x04000000ULL		/* 64 MiB bottom guard */
 #define GSP_PHYS_GDDR6_PMA_TOP_GUARD	0x04000000ULL		/* 64 MiB guard below GSP heap */
-#define GSP_PHYS_GDDR6_MAX_BYTES	(4ULL << 30)		/* up to 4 GiB per vGPU */
+#define GSP_PHYS_GDDR6_MAX_BYTES	(8ULL << 30)		/* up to 8 GiB total PMA arena */
+#define GSP_PHYS_GDDR6_MAX_SLICES	32u			/* max concurrent isolated vGPU slices */
 #define GSP_PHYS_GDDR6_BOUNCE_PAGES	64u			/* 256 KiB */
 #define GSP_PHYS_GDDR6_BOUNCE_BYTES	(GSP_PHYS_GDDR6_BOUNCE_PAGES * GSP_PHYS_PAGE_SIZE)
 #define GSP_PHYS_GDDR6_VA_BOUNCE	0x00000000ULL		/* pde 0, slots 0..63 */
 #define GSP_PHYS_GDDR6_VA_PB		0x00100000ULL		/* pde 0, slot 256 */
 #define GSP_PHYS_GDDR6_VA_FB_WIN	0x00200000ULL		/* pde 1, 2 MiB sliding window */
+
+struct gsp_phys_gddr6_slice {
+	const void *owner;
+	u64 off;		/* offset from gddr6_pool.pma_base (2 MiB aligned) */
+	u64 bytes;		/* slice length (2 MiB aligned) */
+	bool used;
+};
 
 static DEFINE_MUTEX(gsp_phys_gddr6_lock);
 
@@ -67242,8 +67253,9 @@ static struct {
 	bool failed;		/* one-shot fail-closed latch (never retry) */
 	bool mig_ready;
 	bool bounce_zeroed;
-	u64 pma_base;		/* physical host GDDR6 base for guest_fb_off=0 */
-	u64 total_bytes;	/* active mapped guest VRAM span */
+	u64 pma_base;		/* physical host GDDR6 PMA arena base */
+	u64 total_bytes;	/* total PMA arena bytes available to all vGPUs */
+	struct gsp_phys_gddr6_slice slices[GSP_PHYS_GDDR6_MAX_SLICES];
 	struct gsp_phys_hw_vas mig_vas;
 	struct gsp_phys_hw_lane mig_ce;
 	struct gsp_phys_hw_pt mig_bounce;
@@ -67299,13 +67311,19 @@ static void gsp_phys_gddr6_state_show(struct seq_file *m)
 		   READ_ONCE(gddr6_pool.stat_tlb_invals));
 }
 
-int gsp_phys_gddr6_fb_pa(u64 guest_fb_off, u64 *out_host_fb_pa)
+int gsp_phys_gddr6_fb_pa(u64 slice_off, u64 slice_bytes, u64 guest_fb_off,
+			 u64 *out_host_fb_pa)
 {
-	if (!out_host_fb_pa || !READ_ONCE(gddr6_pool.ready))
+	u64 abs_off;
+
+	if (!out_host_fb_pa || !READ_ONCE(gddr6_pool.ready) || !slice_bytes)
 		return -ENOENT;
-	if (guest_fb_off >= READ_ONCE(gddr6_pool.total_bytes))
+	if (guest_fb_off >= slice_bytes)
 		return -ENOENT;
-	*out_host_fb_pa = gddr6_pool.pma_base + guest_fb_off;
+	abs_off = slice_off + guest_fb_off;
+	if (abs_off < slice_off || abs_off >= READ_ONCE(gddr6_pool.total_bytes))
+		return -ENOENT;
+	*out_host_fb_pa = gddr6_pool.pma_base + abs_off;
 	return 0;
 }
 
@@ -67420,7 +67438,7 @@ err_vas:
 static int gsp_phys_gddr6_xfer_locked(u64 guest_fb_off, void *sys_buf,
 				      u32 bytes, bool to_fb, bool zero_src);
 
-int gsp_phys_gddr6_pool_ensure(u64 bytes)
+static int gsp_phys_gddr6_pool_ensure_locked(void)
 {
 	u64 pma_base = GSP_PHYS_GDDR6_PMA_LOW_GUARD;
 	u64 rsvd_start, pma_limit, span;
@@ -67428,36 +67446,24 @@ int gsp_phys_gddr6_pool_ensure(u64 bytes)
 	u32 i;
 	int ret = 0;
 
-	if (!gsp_phys_gddr6_enabled())
-		return -EOPNOTSUPP;
-	if (!bytes)
-		return -EINVAL;
-
-	span = ALIGN(min_t(u64, bytes, GSP_PHYS_GDDR6_MAX_BYTES), 0x200000ULL);
-
-	mutex_lock(&gsp_phys_gddr6_lock);
-	if (gddr6_pool.failed) {
-		mutex_unlock(&gsp_phys_gddr6_lock);
+	if (gddr6_pool.failed)
 		return -EIO;
-	}
-	if (gddr6_pool.ready && gddr6_pool.total_bytes >= span) {
-		mutex_unlock(&gsp_phys_gddr6_lock);
+	if (gddr6_pool.ready)
 		return 0;
-	}
 
 	rsvd_start = boot_stage.gsp_fw_rsvd_start;
 	if (!rsvd_start ||
-	    rsvd_start <= pma_base + GSP_PHYS_GDDR6_PMA_TOP_GUARD + span) {
-		pr_err("vgsp-gddr6: insufficient host PMA GDDR6 below gsp_fw_rsvd_start=0x%llx for %llu MiB (falling back to host DRAM)\n",
-		       rsvd_start, span >> 20);
+	    rsvd_start <= pma_base + GSP_PHYS_GDDR6_PMA_TOP_GUARD + 0x04000000ULL) {
+		pr_err("vgsp-gddr6: insufficient host PMA GDDR6 below gsp_fw_rsvd_start=0x%llx (falling back to host DRAM)\n",
+		       rsvd_start);
 		WRITE_ONCE(gddr6_pool.failed, true);
-		mutex_unlock(&gsp_phys_gddr6_lock);
 		return -ENOSPC;
 	}
 	pma_limit = rsvd_start - GSP_PHYS_GDDR6_PMA_TOP_GUARD;
-	if (pma_base + span > pma_limit) {
+	span = (min_t(u64, pma_limit - pma_base, GSP_PHYS_GDDR6_MAX_BYTES)) &
+	       ~0x1fffffULL;
+	if (span < 0x04000000ULL) {
 		WRITE_ONCE(gddr6_pool.failed, true);
-		mutex_unlock(&gsp_phys_gddr6_lock);
 		return -ENOSPC;
 	}
 
@@ -67466,7 +67472,6 @@ int gsp_phys_gddr6_pool_ensure(u64 bytes)
 		pr_err("vgsp-gddr6: migration CE/VAS init failed: %d (falling back to host DRAM)\n",
 		       ret);
 		WRITE_ONCE(gddr6_pool.failed, true);
-		mutex_unlock(&gsp_phys_gddr6_lock);
 		return ret;
 	}
 
@@ -67515,7 +67520,6 @@ int gsp_phys_gddr6_pool_ensure(u64 bytes)
 		gddr6_pool.total_bytes = 0;
 		pr_err("vgsp-gddr6: self-test failed (%d); staying on host DRAM SYSMEM\n",
 		       ret);
-		mutex_unlock(&gsp_phys_gddr6_lock);
 		return ret;
 	}
 
@@ -67524,8 +67528,129 @@ int gsp_phys_gddr6_pool_ensure(u64 bytes)
 		gddr6_pool.pma_base, gddr6_pool.pma_base + gddr6_pool.total_bytes,
 		gddr6_pool.total_bytes >> 20, rsvd_start,
 		gddr6_pool.mig_ce.token);
-	mutex_unlock(&gsp_phys_gddr6_lock);
 	return 0;
+}
+
+/*
+ * Allocate a strictly disjoint 2 MiB-aligned physical GDDR6 slice for @owner.
+ * Concurrent vGPUs never alias physical GDDR6 addresses; if the arena cannot
+ * satisfy a disjoint slice, return -ENOSPC so the caller stays on host DRAM.
+ */
+int gsp_phys_gddr6_slice_alloc(const void *owner, u64 bytes,
+			       u64 *out_slice_off, u64 *out_slice_bytes)
+{
+	u64 span, cand = 0;
+	int free_idx = -1, i, ret;
+
+	if (!gsp_phys_gddr6_enabled())
+		return -EOPNOTSUPP;
+	if (!owner || !bytes || !out_slice_off || !out_slice_bytes)
+		return -EINVAL;
+
+	span = ALIGN(bytes, 0x200000ULL);
+	mutex_lock(&gsp_phys_gddr6_lock);
+	ret = gsp_phys_gddr6_pool_ensure_locked();
+	if (ret)
+		goto out_unlock;
+
+	/* Idempotent lookup if @owner already holds a slice. */
+	for (i = 0; i < (int)GSP_PHYS_GDDR6_MAX_SLICES; i++) {
+		if (gddr6_pool.slices[i].used &&
+		    gddr6_pool.slices[i].owner == owner) {
+			*out_slice_off = gddr6_pool.slices[i].off;
+			*out_slice_bytes = gddr6_pool.slices[i].bytes;
+			ret = 0;
+			goto out_unlock;
+		}
+		if (!gddr6_pool.slices[i].used && free_idx < 0)
+			free_idx = i;
+	}
+	if (free_idx < 0) {
+		ret = -ENOSPC;
+		goto out_unlock;
+	}
+
+	/* First-fit disjoint gap search over [0, gddr6_pool.total_bytes). */
+	while (cand + span <= gddr6_pool.total_bytes) {
+		bool conflict = false;
+
+		for (i = 0; i < (int)GSP_PHYS_GDDR6_MAX_SLICES; i++) {
+			u64 s0, s1;
+
+			if (!gddr6_pool.slices[i].used)
+				continue;
+			s0 = gddr6_pool.slices[i].off;
+			s1 = s0 + gddr6_pool.slices[i].bytes;
+			if (cand < s1 && cand + span > s0) {
+				cand = ALIGN(s1, 0x200000ULL);
+				conflict = true;
+				break;
+			}
+		}
+		if (!conflict) {
+			gddr6_pool.slices[free_idx].owner = owner;
+			gddr6_pool.slices[free_idx].off = cand;
+			gddr6_pool.slices[free_idx].bytes = span;
+			gddr6_pool.slices[free_idx].used = true;
+			*out_slice_off = cand;
+			*out_slice_bytes = span;
+			pr_info("vgsp-gddr6: allocated isolated slice[%d] [0x%llx..0x%llx) (%llu MiB) for vgpu=%p\n",
+				free_idx, gddr6_pool.pma_base + cand,
+				gddr6_pool.pma_base + cand + span,
+				span >> 20, owner);
+			ret = 0;
+			goto out_unlock;
+		}
+	}
+	ret = -ENOSPC;
+	pr_warn("vgsp-gddr6: no disjoint %llu MiB slice available in %llu MiB arena (tenant falls back to host DRAM)\n",
+		span >> 20, gddr6_pool.total_bytes >> 20);
+out_unlock:
+	mutex_unlock(&gsp_phys_gddr6_lock);
+	return ret;
+}
+
+/*
+ * Hardware-scrub (zero via CE DMA) and release @owner's GDDR6 slice so the
+ * next tenant allocated from this region can never observe residual data.
+ */
+void gsp_phys_gddr6_slice_free(const void *owner)
+{
+	int i;
+
+	if (!owner)
+		return;
+	mutex_lock(&gsp_phys_gddr6_lock);
+	for (i = 0; i < (int)GSP_PHYS_GDDR6_MAX_SLICES; i++) {
+		u64 off, bytes, done = 0;
+
+		if (!gddr6_pool.slices[i].used ||
+		    gddr6_pool.slices[i].owner != owner)
+			continue;
+		off = gddr6_pool.slices[i].off;
+		bytes = gddr6_pool.slices[i].bytes;
+		if (gddr6_pool.ready && gddr6_pool.mig_ready) {
+			u64 min_off = gsp_phys_gddr6_min_off();
+			u64 zoff = (min_off < bytes) ? min_off : 0;
+
+			while (zoff + done < bytes) {
+				u32 chunk = (u32)min_t(u64,
+						       bytes - (zoff + done),
+						       16ULL << 20);
+				if (gsp_phys_gddr6_xfer_locked(off + zoff + done,
+							       NULL, chunk,
+							       true, true))
+					break;
+				done += chunk;
+			}
+		}
+		pr_info("vgsp-gddr6: scrubbed %llu MiB and freed slice[%d] [0x%llx..0x%llx) for vgpu=%p\n",
+			done >> 20, i, gddr6_pool.pma_base + off,
+			gddr6_pool.pma_base + off + bytes, owner);
+		memset(&gddr6_pool.slices[i], 0, sizeof(gddr6_pool.slices[i]));
+		break;
+	}
+	mutex_unlock(&gsp_phys_gddr6_lock);
 }
 
 static int gsp_phys_gddr6_xfer_locked(u64 guest_fb_off, void *sys_buf,
@@ -67645,38 +67770,47 @@ static int gsp_phys_gddr6_xfer_locked(u64 guest_fb_off, void *sys_buf,
 	return 0;
 }
 
-int gsp_phys_gddr6_copy_to_fb(u64 guest_fb_off, const void *src_sys, u32 bytes)
+int gsp_phys_gddr6_copy_to_fb(u64 slice_off, u64 slice_bytes, u64 guest_fb_off,
+			      const void *src_sys, u32 bytes)
 {
 	int ret;
 
-	if (!src_sys)
-		return -EINVAL;
+	if (!src_sys || !slice_bytes || guest_fb_off + bytes < guest_fb_off ||
+	    guest_fb_off + bytes > slice_bytes)
+		return -ERANGE;
 	mutex_lock(&gsp_phys_gddr6_lock);
-	ret = gsp_phys_gddr6_xfer_locked(guest_fb_off, (void *)src_sys, bytes,
-					 true, false);
+	ret = gsp_phys_gddr6_xfer_locked(slice_off + guest_fb_off,
+					 (void *)src_sys, bytes, true, false);
 	mutex_unlock(&gsp_phys_gddr6_lock);
 	return ret;
 }
 
-int gsp_phys_gddr6_copy_from_fb(u64 guest_fb_off, void *dst_sys, u32 bytes)
+int gsp_phys_gddr6_copy_from_fb(u64 slice_off, u64 slice_bytes,
+				u64 guest_fb_off, void *dst_sys, u32 bytes)
 {
 	int ret;
 
-	if (!dst_sys)
-		return -EINVAL;
+	if (!dst_sys || !slice_bytes || guest_fb_off + bytes < guest_fb_off ||
+	    guest_fb_off + bytes > slice_bytes)
+		return -ERANGE;
 	mutex_lock(&gsp_phys_gddr6_lock);
-	ret = gsp_phys_gddr6_xfer_locked(guest_fb_off, dst_sys, bytes,
-					 false, false);
+	ret = gsp_phys_gddr6_xfer_locked(slice_off + guest_fb_off, dst_sys,
+					 bytes, false, false);
 	mutex_unlock(&gsp_phys_gddr6_lock);
 	return ret;
 }
 
-int gsp_phys_gddr6_zero_fb(u64 guest_fb_off, u32 bytes)
+int gsp_phys_gddr6_zero_fb(u64 slice_off, u64 slice_bytes, u64 guest_fb_off,
+			   u32 bytes)
 {
 	int ret;
 
+	if (!slice_bytes || guest_fb_off + bytes < guest_fb_off ||
+	    guest_fb_off + bytes > slice_bytes)
+		return -ERANGE;
 	mutex_lock(&gsp_phys_gddr6_lock);
-	ret = gsp_phys_gddr6_xfer_locked(guest_fb_off, NULL, bytes, true, true);
+	ret = gsp_phys_gddr6_xfer_locked(slice_off + guest_fb_off, NULL, bytes,
+					 true, true);
 	mutex_unlock(&gsp_phys_gddr6_lock);
 	return ret;
 }
@@ -67686,6 +67820,7 @@ void gsp_phys_gddr6_pool_teardown(void)
 	mutex_lock(&gsp_phys_gddr6_lock);
 	WRITE_ONCE(gddr6_pool.ready, false);
 	WRITE_ONCE(gddr6_pool.failed, false);
+	memset(gddr6_pool.slices, 0, sizeof(gddr6_pool.slices));
 
 	if (gddr6_pool.mig_ready) {
 		gsp_phys_hw_ce_lane_destroy(&gddr6_pool.mig_ce);

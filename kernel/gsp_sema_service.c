@@ -77,7 +77,7 @@ static inline u64 svc_fb_shadow_size(const struct nv_vgpu_device *vgpu)
 	return nv_vgpu_fb_emul_size(vgpu);
 }
 
-#define SEMA_MAP_MAX		65536
+#define SEMA_MAP_MAX		131072
 #define SEMA_MAP_SIZE_BITS	16
 #define SEMA_PAGE_SIZE		4096
 #define SEMA_PAGE_SHIFT		12
@@ -173,6 +173,7 @@ static inline u64 svc_fb_shadow_size(const struct nv_vgpu_device *vgpu)
 #define HOST_RS_OP_RELEASE	0
 
 struct sema_map_entry {
+	struct nv_vgpu_device *vgpu;
 	u64 gpu_page;	/* GPU VA, page aligned */
 	u64 pa_page;	/* guest PA, page aligned */
 };
@@ -1111,7 +1112,8 @@ static atomic_t svc_hot_count = ATOMIC_INIT(0);
 static u32 svc_map_hash[SEMA_MAP_MAX * 2];
 
 /* VA spaces whose page directory the driver published / learned VA->PA pairs. */
-#define SVC_MAX_VASPACES	16
+#define SVC_MAX_VASPACES	64
+#define SVC_LOCAL_VASPACES	16
 #define SVC_LAT_MAX		65536
 
 /*
@@ -1139,6 +1141,7 @@ static u32 svc_map_hash[SEMA_MAP_MAX * 2];
 #define SVC_IPIN_PROBE		64
 
 struct svc_pin {
+	struct nv_vgpu_device *vgpu;
 	u64 va_page;
 	u64 pa_page;
 	int ap;		/* SVC_APERTURE_* of the mapped page */
@@ -1149,6 +1152,7 @@ struct svc_pin {
 };
 
 struct svc_vaspace {
+	struct nv_vgpu_device *vgpu;
 	bool	valid;
 	/*
 	 * CONT.400: proven against the client's own content-validated ring (or
@@ -1191,8 +1195,9 @@ struct svc_vaspace {
  * and every CUDA GR release starves. Remember the pending pair and apply it
  * when the source is registered.
  */
-#define SVC_VAS_ALIAS_MAX	16
+#define SVC_VAS_ALIAS_MAX	64
 struct svc_vas_alias {
+	struct nv_vgpu_device *vgpu;
 	bool	valid;
 	u32	h_dst;
 	u32	h_src;
@@ -1201,11 +1206,21 @@ static struct svc_vas_alias svc_vas_alias_tab[SVC_VAS_ALIAS_MAX];
 static u32 svc_vas_alias_next;
 
 struct svc_lat {
+	struct nv_vgpu_device *vgpu;
 	bool	valid;
 	u64	va;
 	u64	addr;
 	int	ap;		/* SVC_APERTURE_* */
 };
+
+/* Active tenant on the gsp-sema-svc kthread for vgpu-scoped VA->PA caches. */
+static struct nv_vgpu_device *svc_cur_vgpu;
+
+static inline bool svc_vgpu_match(const struct nv_vgpu_device *a,
+				  const struct nv_vgpu_device *b)
+{
+	return !a || !b || a == b;
+}
 
 static void svc_mark_hot(u64 pa)
 {
@@ -1310,7 +1325,7 @@ static u32 svc_ce_initrel_val[32];		/* last value authored per rank */
 static u32 svc_ce_initrel_log;
 
 /* Per-guest session records (one per open mdev; see SVC_MAX_CHANNELS for the channel cap). */
-#define SVC_MAX_GUESTS		8
+#define SVC_MAX_GUESTS		32
 /*
  * SESSION 153-CONTINUED-34: PCFG doorbell window in the emulated BAR0 shadow.
  * Work-submission doorbells the guest pokes after writing a GPFIFO entry can
@@ -1330,6 +1345,7 @@ struct svc_guest_sess {
 						 * registered until this guest's
 						 * last channel closes */
 	u64			last_build;	/* per-guest svc_rebuild freshness */
+	u64			direct_base;	/* per-guest Linux direct-map base */
 	u32			pcfg_snap[SVC_BAR0_PCFG_WORDS];
 	bool			pcfg_have;	/* snapshot taken for this guest */
 };
@@ -2940,7 +2956,8 @@ static bool svc_vaspace_known(u32 h_vaspace)
  * Returns false when the source is not a registered VAS; the caller then
  * leaves DUP_OBJECT as a pure handle echo.
  */
-bool gsp_sema_service_vaspace_alias(u32 h_dst, u32 h_src)
+bool gsp_sema_service_vaspace_alias(struct nv_vgpu_device *vgpu, u32 h_dst,
+				    u32 h_src)
 {
 	struct sema_vaspace_desc d;
 	struct svc_vaspace snap;
@@ -2952,7 +2969,8 @@ bool gsp_sema_service_vaspace_alias(u32 h_dst, u32 h_src)
 		return false;
 	spin_lock_irqsave(&svc.vas_lock, flags);
 	for (i = 0; i < SVC_MAX_VASPACES; i++)
-		if (svc.vas[i].valid && svc.vas[i].h_vaspace == h_src) {
+		if (svc.vas[i].valid && svc.vas[i].h_vaspace == h_src &&
+		    svc_vgpu_match(svc.vas[i].vgpu, vgpu)) {
 			snap = svc.vas[i];
 			found = true;
 			break;
@@ -2966,12 +2984,14 @@ bool gsp_sema_service_vaspace_alias(u32 h_dst, u32 h_src)
 		 */
 		for (i = 0; i < SVC_VAS_ALIAS_MAX; i++) {
 			if (svc_vas_alias_tab[i].valid &&
+			    svc_vas_alias_tab[i].vgpu == vgpu &&
 			    svc_vas_alias_tab[i].h_dst == h_dst &&
 			    svc_vas_alias_tab[i].h_src == h_src)
 				break;
 		}
 		if (i == SVC_VAS_ALIAS_MAX) {
 			i = svc_vas_alias_next++ % SVC_VAS_ALIAS_MAX;
+			svc_vas_alias_tab[i].vgpu = vgpu;
 			svc_vas_alias_tab[i].valid = true;
 			svc_vas_alias_tab[i].h_dst = h_dst;
 			svc_vas_alias_tab[i].h_src = h_src;
@@ -2981,6 +3001,7 @@ bool gsp_sema_service_vaspace_alias(u32 h_dst, u32 h_src)
 	if (!found)
 		return false;
 	memset(&d, 0, sizeof(d));
+	d.vgpu = vgpu ? vgpu : snap.vgpu;
 	d.h_vaspace = h_dst;
 	d.pdb = snap.pdb;
 	d.num_entries = snap.entries;
@@ -4062,8 +4083,9 @@ bool gsp_sema_service_fb_userd_foreign(struct nv_vgpu_device *vgpu,
  * content-validated ring VA through the candidate reproduces that ring's PA
  * (svc_gr_ram_ring_scan's latch calls svc_vas_candidates_verify).
  */
-#define SVC_VAS_CAND_MAX	16
+#define SVC_VAS_CAND_MAX	64
 static struct {
+	struct nv_vgpu_device *vgpu;
 	bool valid;
 	u32 h_vaspace;
 	u64 pdb;
@@ -4076,7 +4098,8 @@ static struct {
 static int svc_gmmu_walk(struct nv_vgpu_device *vgpu, u64 pdb, u32 entries,
 			 u64 va, int tap, u64 *addr, int *ap, bool trace);
 
-void gsp_sema_service_vaspace_candidate_add(u32 h_vaspace, u64 pdb,
+void gsp_sema_service_vaspace_candidate_add(struct nv_vgpu_device *vgpu,
+					    u32 h_vaspace, u64 pdb,
 					    u32 entries, bool vidmem)
 {
 	int i;
@@ -4085,10 +4108,12 @@ void gsp_sema_service_vaspace_candidate_add(u32 h_vaspace, u64 pdb,
 		return;
 	for (i = 0; i < SVC_VAS_CAND_MAX; i++) {
 		if (svc_vas_cand[i].valid &&
+		    svc_vas_cand[i].vgpu == vgpu &&
 		    svc_vas_cand[i].h_vaspace == h_vaspace &&
 		    svc_vas_cand[i].pdb == pdb)
 			return;	/* already parked */
 		if (!svc_vas_cand[i].valid) {
+			svc_vas_cand[i].vgpu = vgpu;
 			svc_vas_cand[i].valid = true;
 			svc_vas_cand[i].h_vaspace = h_vaspace;
 			svc_vas_cand[i].pdb = pdb;
@@ -4099,24 +4124,13 @@ void gsp_sema_service_vaspace_candidate_add(u32 h_vaspace, u64 pdb,
 			return;
 		}
 	}
-	/*
-	 * r1774 (V10): the table is 16 slots and the direct-GL client rebuilds
-	 * its page directory every few seconds (r1774 c1: 19 distinct pdbs for
-	 * VAS 0xbeef0300 alone, 26 distinct parks overall). Without eviction
-	 * the first 16 parks filled the table and every FRESH pdb - the one
-	 * that maps the current ring - was silently dropped; once the
-	 * registered directory went stale the promote walk had nothing left
-	 * to try ("cand ... walk rc=-2", "NOT mapped by any registered VAS")
-	 * and the client stalled. Evict the OLDEST candidate of the same VAS
-	 * (its directory is the one being rebuilt); if the VAS has no slot
-	 * (all 16 belong to other VASes), evict the globally oldest one.
-	 */
 	{
 		int victim = -1;
 		unsigned long oldest = 0;
 
 		for (i = 0; i < SVC_VAS_CAND_MAX; i++) {
 			if (!svc_vas_cand[i].valid ||
+			    svc_vas_cand[i].vgpu != vgpu ||
 			    svc_vas_cand[i].h_vaspace != h_vaspace)
 				continue;
 			if (!oldest ||
@@ -4137,6 +4151,7 @@ void gsp_sema_service_vaspace_candidate_add(u32 h_vaspace, u64 pdb,
 				}
 			}
 		if (victim >= 0) {
+			svc_vas_cand[victim].vgpu = vgpu;
 			svc_vas_cand[victim].valid = true;
 			svc_vas_cand[victim].h_vaspace = h_vaspace;
 			svc_vas_cand[victim].pdb = pdb;
@@ -4170,6 +4185,7 @@ bool gsp_sema_service_vaspace_pdb_for_va(struct nv_vgpu_device *vgpu,
 	/* Pass 0: newest candidate first (the common rebuild case). */
 	for (i = 0; i < SVC_VAS_CAND_MAX; i++) {
 		if (!svc_vas_cand[i].valid ||
+		    !svc_vgpu_match(svc_vas_cand[i].vgpu, vgpu) ||
 		    svc_vas_cand[i].h_vaspace != h_vaspace)
 			continue;
 		if (newest < 0 || time_after(svc_vas_cand[i].stamp, best)) {
@@ -4192,6 +4208,7 @@ bool gsp_sema_service_vaspace_pdb_for_va(struct nv_vgpu_device *vgpu,
 	/* Pass 1: fall back to any other parked directory that maps va. */
 	for (i = 0; i < SVC_VAS_CAND_MAX; i++) {
 		if (i == newest || !svc_vas_cand[i].valid ||
+		    !svc_vgpu_match(svc_vas_cand[i].vgpu, vgpu) ||
 		    svc_vas_cand[i].h_vaspace != h_vaspace)
 			continue;
 		if (svc_gmmu_walk(vgpu, svc_vas_cand[i].pdb,
@@ -4538,18 +4555,36 @@ static void svc_vas_candidates_verify(struct nv_vgpu_device *vgpu, u64 va,
 	}
 }
 
+static void svc_lat_flush_vgpu_locked(struct nv_vgpu_device *vgpu)
+{
+	u32 i;
+
+	if (!vgpu) {
+		memset(svc.lat, 0, sizeof(svc.lat));
+		return;
+	}
+	for (i = 0; i < SVC_LAT_MAX; i++) {
+		if (svc.lat[i].valid && svc.lat[i].vgpu == vgpu)
+			svc.lat[i].valid = false;
+	}
+}
+
 void gsp_sema_service_vaspace_add(const struct sema_vaspace_desc *desc)
 {
+	struct nv_vgpu_device *vgpu;
 	struct svc_vaspace *vs = NULL;
 	unsigned long flags;
 	int i;
 
 	if (!desc || !desc->pdb || !desc->num_entries)
 		return;
+	vgpu = desc->vgpu ? desc->vgpu : READ_ONCE(svc_cur_vgpu);
 
 	spin_lock_irqsave(&svc.vas_lock, flags);
 	for (i = 0; i < SVC_MAX_VASPACES; i++) {
-		if (svc.vas[i].valid && svc.vas[i].h_vaspace == desc->h_vaspace) {
+		if (svc.vas[i].valid &&
+		    svc.vas[i].h_vaspace == desc->h_vaspace &&
+		    svc_vgpu_match(svc.vas[i].vgpu, vgpu)) {
 			vs = &svc.vas[i];
 			break;
 		}
@@ -4628,6 +4663,7 @@ void gsp_sema_service_vaspace_add(const struct sema_vaspace_desc *desc)
 			for (ci = 0; ci < SVC_VAS_CAND_MAX; ci++) {
 				if (!svc_vas_cand[ci].valid ||
 				    svc_vas_cand[ci].vidmem ||
+				    !svc_vgpu_match(svc_vas_cand[ci].vgpu, vgpu) ||
 				    svc_vas_cand[ci].h_vaspace != desc->h_vaspace ||
 				    !svc_vas_cand[ci].pdb ||
 				    svc_vas_cand[ci].pdb == desc->pdb)
@@ -4668,6 +4704,7 @@ void gsp_sema_service_vaspace_add(const struct sema_vaspace_desc *desc)
 			vs->fb_sys_pdb = cand_sys_pdb;
 			vs->fb_sys_entries = cand_sys_entries;
 		}
+		vs->vgpu = vgpu;
 		vs->valid = true;
 		vs->verified = desc->verified;
 		vs->h_vaspace = desc->h_vaspace;
@@ -4675,8 +4712,8 @@ void gsp_sema_service_vaspace_add(const struct sema_vaspace_desc *desc)
 		vs->entries = desc->num_entries;
 		vs->ap = desc->b_vidmem ? SVC_APERTURE_FB : SVC_APERTURE_SYS;
 		vs->stamp = jiffies;
-		/* A new directory invalidates what we learned from the old one. */
-		memset(svc.lat, 0, sizeof(svc.lat));
+		/* A new directory invalidates what we learned from the old one (tenant-scoped). */
+		svc_lat_flush_vgpu_locked(vgpu);
 	}
 	spin_unlock_irqrestore(&svc.vas_lock, flags);
 
@@ -4705,7 +4742,8 @@ void gsp_sema_service_vaspace_add(const struct sema_vaspace_desc *desc)
 		for (i = 0; i < SVC_VAS_ALIAS_MAX; i++) {
 			u32 other;
 
-			if (!svc_vas_alias_tab[i].valid)
+			if (!svc_vas_alias_tab[i].valid ||
+			    !svc_vgpu_match(svc_vas_alias_tab[i].vgpu, vgpu))
 				continue;
 			if (svc_vas_alias_tab[i].h_src == desc->h_vaspace)
 				other = svc_vas_alias_tab[i].h_dst;
@@ -4722,6 +4760,7 @@ void gsp_sema_service_vaspace_add(const struct sema_vaspace_desc *desc)
 			struct sema_vaspace_desc ad;
 
 			memset(&ad, 0, sizeof(ad));
+			ad.vgpu = vgpu;
 			ad.h_vaspace = pending[i];
 			ad.pdb = desc->pdb;
 			ad.num_entries = desc->num_entries;
@@ -4734,18 +4773,20 @@ void gsp_sema_service_vaspace_add(const struct sema_vaspace_desc *desc)
 	}
 }
 
-void gsp_sema_service_vaspace_del(u32 h_vaspace)
+void gsp_sema_service_vaspace_del(struct nv_vgpu_device *vgpu, u32 h_vaspace)
 {
 	unsigned long flags;
 	int i;
 
 	spin_lock_irqsave(&svc.vas_lock, flags);
 	for (i = 0; i < SVC_MAX_VASPACES; i++) {
-		if (svc.vas[i].valid && svc.vas[i].h_vaspace == h_vaspace) {
+		if (svc.vas[i].valid && svc.vas[i].h_vaspace == h_vaspace &&
+		    svc_vgpu_match(svc.vas[i].vgpu, vgpu)) {
 			svc.vas[i].valid = false;
+			svc.vas[i].vgpu = NULL;
 			svc.vas[i].fb_sys_pdb = 0;
 			svc.vas[i].fb_sys_entries = 0;
-			memset(svc.lat, 0, sizeof(svc.lat));
+			svc_lat_flush_vgpu_locked(vgpu);
 			pr_info("sema-svc: VA space 0x%x page directory dropped\n",
 				h_vaspace);
 			break;
@@ -5288,14 +5329,14 @@ static int svc_walk_vaspaces_collect(struct nv_vgpu_device *vgpu, u64 va,
 				     u64 *pas, int *aps, int max)
 {
 	unsigned long flags;
-	struct svc_vaspace local[SVC_MAX_VASPACES];
+	struct svc_vaspace local[SVC_LOCAL_VASPACES];
 	int i, n = 0, count = 0;
 
 	if (!pas || !aps || max <= 0)
 		return 0;
 	spin_lock_irqsave(&svc.vas_lock, flags);
-	for (i = 0; i < SVC_MAX_VASPACES; i++) {
-		if (svc.vas[i].valid)
+	for (i = 0; i < SVC_MAX_VASPACES && n < SVC_LOCAL_VASPACES; i++) {
+		if (svc.vas[i].valid && svc_vgpu_match(svc.vas[i].vgpu, vgpu))
 			local[n++] = svc.vas[i];
 	}
 	spin_unlock_irqrestore(&svc.vas_lock, flags);
@@ -5351,7 +5392,7 @@ static int svc_walk_vaspaces_ex(struct nv_vgpu_device *vgpu, u64 va,
 				u64 *addr, int *ap, bool sys_only)
 {
 	unsigned long flags;
-	struct svc_vaspace local[SVC_MAX_VASPACES];
+	struct svc_vaspace local[SVC_LOCAL_VASPACES];
 	int i, n = 0, rc = -ENOENT;
 	bool trace = svc.walks_ok + svc.walks_miss < 24;
 
@@ -5363,8 +5404,8 @@ static int svc_walk_vaspaces_ex(struct nv_vgpu_device *vgpu, u64 va,
 	 * r9 service log).
 	 */
 	spin_lock_irqsave(&svc.vas_lock, flags);
-	for (i = 0; i < SVC_MAX_VASPACES; i++) {
-		if (svc.vas[i].valid)
+	for (i = 0; i < SVC_MAX_VASPACES && n < SVC_LOCAL_VASPACES; i++) {
+		if (svc.vas[i].valid && svc_vgpu_match(svc.vas[i].vgpu, vgpu))
 			local[n++] = svc.vas[i];
 	}
 	spin_unlock_irqrestore(&svc.vas_lock, flags);
@@ -5790,11 +5831,18 @@ static int svc_walk_discovered(struct nv_vgpu_device *vgpu, u64 va,
 /* Learned translations: a walk costs a handful of guest reads, so cache the
  * successes and answer repeats without touching the page tables again. A cache
  * line covers a whole page, so arrays of semaphores in one page all resolve. */
+static inline u32 svc_lat_idx(u64 va, const struct nv_vgpu_device *vgpu)
+{
+	return (u32)(((va >> SEMA_PAGE_SHIFT) ^ ((uintptr_t)vgpu >> 6)) %
+		     SVC_LAT_MAX);
+}
+
 static int svc_lat_lookup(u64 va, u64 *addr, int *ap)
 {
-	struct svc_lat *l = &svc.lat[(va >> SEMA_PAGE_SHIFT) % SVC_LAT_MAX];
+	struct nv_vgpu_device *vgpu = READ_ONCE(svc_cur_vgpu);
+	struct svc_lat *l = &svc.lat[svc_lat_idx(va, vgpu)];
 
-	if (l->valid &&
+	if (l->valid && l->vgpu == vgpu &&
 	    (l->va & ~(u64)(SEMA_PAGE_SIZE - 1)) ==
 	    (va & ~(u64)(SEMA_PAGE_SIZE - 1))) {
 		*addr = (l->addr & ~(u64)(SEMA_PAGE_SIZE - 1)) |
@@ -5808,30 +5856,22 @@ static int svc_lat_lookup(u64 va, u64 *addr, int *ap)
 
 static void svc_lat_store(u64 va, u64 addr, int ap)
 {
-	struct svc_lat *l = &svc.lat[(va >> SEMA_PAGE_SHIFT) % SVC_LAT_MAX];
+	struct nv_vgpu_device *vgpu = READ_ONCE(svc_cur_vgpu);
+	struct svc_lat *l = &svc.lat[svc_lat_idx(va, vgpu)];
 
+	l->vgpu = vgpu;
 	l->va = va & ~(u64)(SEMA_PAGE_SIZE - 1);
 	l->addr = addr & ~(u64)(SEMA_PAGE_SIZE - 1);
 	l->ap = ap;
 	l->valid = true;
 }
 
-/*
- * SESSION 153-CONTINUED-67: invalidate a learned-cache entry so the next
- * lookup of this page re-runs the source chain underneath it (discovered
- * map, registered-VAS walk, discovered walk, targeted resolve) instead of
- * reusing a cached answer. Used by the repeated all-zero read
- * invalidation in svc_read_va_push_ex: every walk success re-stores the
- * answer here (svc_lat_store after each svc_lookup_trusted sub-source),
- * so a stale walk result otherwise shadows a fresh walk for the rest of
- * the boot (r1127: the beef setup push kept answering the same zero page
- * while the client's content was live elsewhere).
- */
 static void svc_lat_drop(u64 va)
 {
-	struct svc_lat *l = &svc.lat[(va >> SEMA_PAGE_SHIFT) % SVC_LAT_MAX];
+	struct nv_vgpu_device *vgpu = READ_ONCE(svc_cur_vgpu);
+	struct svc_lat *l = &svc.lat[svc_lat_idx(va, vgpu)];
 
-	if (l->valid &&
+	if (l->valid && l->vgpu == vgpu &&
 	    (l->va & ~(u64)(SEMA_PAGE_SIZE - 1)) ==
 	    (va & ~(u64)(SEMA_PAGE_SIZE - 1)))
 		l->valid = false;
@@ -5869,6 +5909,7 @@ static void svc_lat_drop(u64 va)
  */
 #define SVC_PROMO_MAX 256
 struct svc_promo_rec {
+	struct nv_vgpu_device *vgpu;
 	u64 va;
 	u64 pa;
 	u64 size;
@@ -5882,8 +5923,8 @@ static unsigned long svc_promo_seq;
 static DEFINE_SPINLOCK(svc_promo_lock);
 static u32 svc_promo_hit_log;	/* bounded "answered from PROMOTE_CTX" witness */
 
-void gsp_sema_service_promote_add(u64 va, u64 pa, u64 size, u32 phys_attr,
-				  u32 buffer_id)
+void gsp_sema_service_promote_add(struct nv_vgpu_device *vgpu, u64 va, u64 pa,
+				  u64 size, u32 phys_attr, u32 buffer_id)
 {
 	struct svc_promo_rec *rec = NULL, *free_rec = NULL, *oldest = NULL;
 	unsigned long flags;
@@ -5894,7 +5935,8 @@ void gsp_sema_service_promote_add(u64 va, u64 pa, u64 size, u32 phys_attr,
 
 	spin_lock_irqsave(&svc_promo_lock, flags);
 	for (i = 0; i < SVC_PROMO_MAX; i++) {
-		if (svc_promo[i].valid && svc_promo[i].va == va) {
+		if (svc_promo[i].valid && svc_promo[i].vgpu == vgpu &&
+		    svc_promo[i].va == va) {
 			rec = &svc_promo[i];
 			break;
 		}
@@ -5910,6 +5952,7 @@ void gsp_sema_service_promote_add(u64 va, u64 pa, u64 size, u32 phys_attr,
 		spin_unlock_irqrestore(&svc_promo_lock, flags);
 		return;
 	}
+	rec->vgpu = vgpu;
 	rec->va = va;
 	rec->pa = pa;
 	rec->size = size;
@@ -5922,6 +5965,7 @@ void gsp_sema_service_promote_add(u64 va, u64 pa, u64 size, u32 phys_attr,
 
 static int svc_promo_lookup(u64 va, u64 *addr, int *ap)
 {
+	struct nv_vgpu_device *vgpu = READ_ONCE(svc_cur_vgpu);
 	unsigned long flags;
 	u64 best_seq = 0;
 	int rc = -ENOENT;
@@ -5931,21 +5975,8 @@ static int svc_promo_lookup(u64 va, u64 *addr, int *ap)
 	for (i = 0; i < SVC_PROMO_MAX; i++) {
 		const struct svc_promo_rec *rec = &svc_promo[i];
 
-		/*
-		 * r823: answer ONLY the base page. The promoted (va, size)
-		 * pair is a VA-space booking, not a contiguous mapping: the
-		 * ctx MAIN buffer's span [0x120020000, 0x120153000) contains
-		 * OTHER buffers' VAs (the channel GPFIFO at 0x120090000), and
-		 * the range arithmetic answered such an interior VA with
-		 * MAIN.pa + offset - a zero page (observed r823: the GPFIFO
-		 * VA resolved to 0x11ce70000, the ring-entry validation read
-		 * va=0x0 len=0 and the latch never fired). Only the page at
-		 * the declared VA has a proven claim to the declared PA; the
-		 * pushbuffer's NOP sits exactly there (nvPushHeader writes at
-		 * the segment base).
-		 */
-		if (!rec->valid || va < rec->va ||
-		    va - rec->va >= SEMA_PAGE_SIZE)
+		if (!rec->valid || !svc_vgpu_match(rec->vgpu, vgpu) ||
+		    va < rec->va || va - rec->va >= SEMA_PAGE_SIZE)
 			continue;
 		if (best_seq && rec->seq <= best_seq)
 			continue;
@@ -6150,7 +6181,8 @@ int gsp_sema_service_ctx_promote_get(u32 engine, u32 buffer_id, u64 *pa,
 #define SVC_VAS_FLOOR		(1ULL << 40)	/* device-VA floor: 1 TiB */
 
 struct svc_vas_rec {
-	u64	va_page;	/* 0 = empty */
+	struct nv_vgpu_device *vgpu;
+	u64	va_page;	/* 0 = empty, ~0ULL = tombstone */
 	u8	*data;
 	/*
 	 * r635: the page holds bytes a client/host WRITE actually landed
@@ -6169,16 +6201,17 @@ static u32 svc_vas_n;
 static u64 svc_vas_log;
 static u64 svc_vas_warn;
 
-static u32 svc_vas_hash(u64 va_page)
+static u32 svc_vas_hash(u64 va_page, const struct nv_vgpu_device *vgpu)
 {
-	return (u32)((va_page >> SEMA_PAGE_SHIFT) * 2654435761u) &
-	       (SVC_VAS_SLOTS - 1);
+	return (u32)(((va_page >> SEMA_PAGE_SHIFT) ^ ((uintptr_t)vgpu >> 6)) *
+		     2654435761u) & (SVC_VAS_SLOTS - 1);
 }
 
 static struct svc_vas_rec *svc_vas_find(u64 va)
 {
+	struct nv_vgpu_device *vgpu = READ_ONCE(svc_cur_vgpu);
 	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
-	u32 h = svc_vas_hash(page);
+	u32 h = svc_vas_hash(page, vgpu);
 	u32 probe;
 
 	for (probe = 0; probe < SVC_VAS_SLOTS; probe++) {
@@ -6186,7 +6219,7 @@ static struct svc_vas_rec *svc_vas_find(u64 va)
 
 		if (!r->va_page)
 			return NULL;
-		if (r->va_page == page)
+		if (r->va_page == page && r->vgpu == vgpu)
 			return r;
 	}
 	return NULL;
@@ -6234,29 +6267,39 @@ static bool svc_vas_can_shadow(u64 va)
 
 static struct svc_vas_rec *svc_vas_get(u64 va, bool create)
 {
+	struct nv_vgpu_device *vgpu = READ_ONCE(svc_cur_vgpu);
 	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
-	u32 h = svc_vas_hash(page);
+	u32 h = svc_vas_hash(page, vgpu);
+	struct svc_vas_rec *tomb = NULL;
 	u32 probe;
 
 	for (probe = 0; probe < SVC_VAS_SLOTS; probe++) {
 		struct svc_vas_rec *r = &svc_vas[(h + probe) & (SVC_VAS_SLOTS - 1)];
 
-		if (r->va_page == page)
+		if (r->va_page == page && r->vgpu == vgpu)
 			return r;
+		if (r->va_page == ~0ULL && !tomb) {
+			tomb = r;
+			continue;
+		}
 		if (!r->va_page) {
+			struct svc_vas_rec *dst = tomb ? tomb : r;
+
 			if (!create)
 				return NULL;
-			r->data = kzalloc(SEMA_PAGE_SIZE, GFP_KERNEL);
-			if (!r->data)
+			dst->data = kzalloc(SEMA_PAGE_SIZE, GFP_KERNEL);
+			if (!dst->data)
 				return NULL;
-			r->va_page = page;
+			dst->vgpu = vgpu;
+			dst->va_page = page;
+			dst->content = 0;
 			svc_vas_n++;
 			if (svc_vas_log < 16) {
-				svc_vas_log++;
-				pr_info("sema-vas: shadow page va=0x%llx (n=%u)\n",
+				pr_info("sema-svc: VA shadow page 0x%llx allocated (pages=%u)\n",
 					page, svc_vas_n);
+				svc_vas_log++;
 			}
-			return r;
+			return dst;
 		}
 	}
 	if (svc_vas_warn < 8) {
@@ -6341,9 +6384,11 @@ static void svc_vas_free_all(void)
 static int pin_lookup_tab(const struct svc_pin *tab, u32 slots, u32 probe_max,
 			  u64 va, u64 *pa, int *ap, bool skip_win)
 {
+	struct nv_vgpu_device *vgpu = READ_ONCE(svc_cur_vgpu);
 	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
 	u32 mask = slots - 1;
-	u32 h = (u32)((page >> SEMA_PAGE_SHIFT) * 2654435761u) & mask;
+	u32 h = (u32)(((page >> SEMA_PAGE_SHIFT) ^ ((uintptr_t)vgpu >> 6)) *
+		      2654435761u) & mask;
 	u32 probe;
 
 	for (probe = 0; probe < probe_max; probe++) {
@@ -6351,7 +6396,7 @@ static int pin_lookup_tab(const struct svc_pin *tab, u32 slots, u32 probe_max,
 
 		if (!p->va_page)
 			return -ENOENT;
-		if (p->va_page == page) {
+		if (p->va_page == page && p->vgpu == vgpu) {
 			/*
 			 * The push read path asks for validated pins only:
 			 * a window guess must not shadow the per-page
@@ -6370,53 +6415,96 @@ static int pin_lookup_tab(const struct svc_pin *tab, u32 slots, u32 probe_max,
 static void pin_store_tab(struct svc_pin *tab, u32 slots, u32 probe_max,
 			  u32 *n, u64 *drops, u64 va, u64 pa, int ap, u8 win)
 {
+	struct nv_vgpu_device *vgpu = READ_ONCE(svc_cur_vgpu);
 	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
 	u32 mask = slots - 1;
-	u32 h = (u32)((page >> SEMA_PAGE_SHIFT) * 2654435761u) & mask;
+	u32 h = (u32)(((page >> SEMA_PAGE_SHIFT) ^ ((uintptr_t)vgpu >> 6)) *
+		      2654435761u) & mask;
+	struct svc_pin *tomb = NULL;
 	u32 probe;
 
 	for (probe = 0; probe < probe_max; probe++) {
 		struct svc_pin *p = &tab[(h + probe) & mask];
 
-		if (!p->va_page || p->va_page == page) {
-			if (!p->va_page)
-				(*n)++;
-			p->va_page = page;
+		if (p->va_page == page && p->vgpu == vgpu) {
 			p->pa_page = pa & ~(u64)(SEMA_PAGE_SIZE - 1);
 			p->ap = ap;
 			p->win = win;
 			return;
 		}
+		if (p->va_page == ~0ULL && !tomb) {
+			tomb = p;
+			continue;
+		}
+		if (!p->va_page) {
+			struct svc_pin *dst = tomb ? tomb : p;
+
+			(*n)++;
+			dst->vgpu = vgpu;
+			dst->va_page = page;
+			dst->pa_page = pa & ~(u64)(SEMA_PAGE_SIZE - 1);
+			dst->ap = ap;
+			dst->win = win;
+			return;
+		}
+	}
+	if (tomb) {
+		(*n)++;
+		tomb->vgpu = vgpu;
+		tomb->va_page = page;
+		tomb->pa_page = pa & ~(u64)(SEMA_PAGE_SIZE - 1);
+		tomb->ap = ap;
+		tomb->win = win;
+		return;
 	}
 	(*drops)++;
 }
 
-/*
- * SESSION 153-CONTINUED-64d: same store, but reports a probe-window
- * exhaustion back to the caller so it can evict instead of losing the pin
- * (see svc_ipin_store). Returns true when the slot was NOT stored.
- */
 static bool pin_store_tab_nodrop(struct svc_pin *tab, u32 slots,
 				 u32 probe_max, u32 *n, u64 *drops, u64 va,
 				 u64 pa, int ap, u8 win)
 {
+	struct nv_vgpu_device *vgpu = READ_ONCE(svc_cur_vgpu);
 	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
 	u32 mask = slots - 1;
-	u32 h = (u32)((page >> SEMA_PAGE_SHIFT) * 2654435761u) & mask;
+	u32 h = (u32)(((page >> SEMA_PAGE_SHIFT) ^ ((uintptr_t)vgpu >> 6)) *
+		      2654435761u) & mask;
+	struct svc_pin *tomb = NULL;
 	u32 probe;
 
 	for (probe = 0; probe < probe_max; probe++) {
 		struct svc_pin *p = &tab[(h + probe) & mask];
 
-		if (!p->va_page || p->va_page == page) {
-			if (!p->va_page)
-				(*n)++;
-			p->va_page = page;
+		if (p->va_page == page && p->vgpu == vgpu) {
 			p->pa_page = pa & ~(u64)(SEMA_PAGE_SIZE - 1);
 			p->ap = ap;
 			p->win = win;
 			return false;
 		}
+		if (p->va_page == ~0ULL && !tomb) {
+			tomb = p;
+			continue;
+		}
+		if (!p->va_page) {
+			struct svc_pin *dst = tomb ? tomb : p;
+
+			(*n)++;
+			dst->vgpu = vgpu;
+			dst->va_page = page;
+			dst->pa_page = pa & ~(u64)(SEMA_PAGE_SIZE - 1);
+			dst->ap = ap;
+			dst->win = win;
+			return false;
+		}
+	}
+	if (tomb) {
+		(*n)++;
+		tomb->vgpu = vgpu;
+		tomb->va_page = page;
+		tomb->pa_page = pa & ~(u64)(SEMA_PAGE_SIZE - 1);
+		tomb->ap = ap;
+		tomb->win = win;
+		return false;
 	}
 	(*drops)++;
 	return true;
@@ -6462,9 +6550,11 @@ static void svc_pin_store_win(u64 va, u64 pa, int ap)
  */
 static void svc_pin_drop(u64 va)
 {
+	struct nv_vgpu_device *vgpu = READ_ONCE(svc_cur_vgpu);
 	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
 	u32 mask = SVC_PIN_SLOTS - 1;
-	u32 h = (u32)((page >> SEMA_PAGE_SHIFT) * 2654435761u) & mask;
+	u32 h = (u32)(((page >> SEMA_PAGE_SHIFT) ^ ((uintptr_t)vgpu >> 6)) *
+		      2654435761u) & mask;
 	u32 probe;
 
 	for (probe = 0; probe < SVC_PIN_PROBE; probe++) {
@@ -6472,14 +6562,14 @@ static void svc_pin_drop(u64 va)
 
 		if (!p->va_page)
 			return;
-		if (p->va_page == page)
-			break;
+		if (p->va_page == page && p->vgpu == vgpu) {
+			p->va_page = ~0ULL;
+			p->vgpu = NULL;
+			if (svc.pin_n)
+				svc.pin_n--;
+			return;
+		}
 	}
-	if (probe == SVC_PIN_PROBE)
-		return;
-	memset(&svc.pin[(h + probe) & mask], 0, sizeof(struct svc_pin));
-	if (svc.pin_n)
-		svc.pin_n--;
 }
 
 /*
@@ -7382,12 +7472,13 @@ static bool svc_pool_hold_active_va(u64 va)
  * counter_pa / svc_cnt_der lifetime; a failed write or an unreadable cached
  * page forgets the entry so the next pass re-resolves from the live record.
  */
-#define SVC_POOL_PA_MAX		64
+#define SVC_POOL_PA_MAX		256
 #define SVC_POOL_PA_LOG_MAX	32
 #define SVC_POOL_PA_HIT_LOG_MAX	32
 #define SVC_POOL_WR_LOG_MAX	64
 
 struct svc_pool_pa {
+	struct nv_vgpu_device *vgpu;
 	u64	va_page;
 	u64	pa_page;
 	int	ap;
@@ -7554,11 +7645,13 @@ static u32 svc_atrace_log;				/* r234 A-TRACE budget */
 
 static int svc_pool_pa_lookup(u64 va, u64 *pa, int *ap)
 {
+	struct nv_vgpu_device *vgpu = READ_ONCE(svc_cur_vgpu);
 	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
 	u32 i;
 
 	for (i = 0; i < svc_pool_pa_n; i++) {
-		if (svc_pool_pa[i].va_page == page) {
+		if (svc_pool_pa[i].va_page == page &&
+		    svc_vgpu_match(svc_pool_pa[i].vgpu, vgpu)) {
 			/* A poisoned (identity) entry must not serve. */
 			if (svc_pool_pa_identity(page,
 						svc_pool_pa[i].pa_page)) {
@@ -7590,7 +7683,8 @@ static void svc_pool_pa_store(struct nv_vgpu_device *vgpu, u64 va, u64 pa,
 	/* m168: every proven resolution also feeds the boot-scoped cache. */
 	svc_pool_boot_store(vgpu, va, pa, ap);
 	for (i = 0; i < svc_pool_pa_n; i++) {
-		if (svc_pool_pa[i].va_page == page) {
+		if (svc_pool_pa[i].va_page == page &&
+		    svc_pool_pa[i].vgpu == vgpu) {
 			svc_pool_pa[i].pa_page =
 				pa & ~(u64)(SEMA_PAGE_SIZE - 1);
 			svc_pool_pa[i].ap = ap;
@@ -7602,6 +7696,7 @@ static void svc_pool_pa_store(struct nv_vgpu_device *vgpu, u64 va, u64 pa,
 	} else {
 		i = svc_pool_pa_next++ % SVC_POOL_PA_MAX;
 	}
+	svc_pool_pa[i].vgpu = vgpu;
 	svc_pool_pa[i].va_page = page;
 	svc_pool_pa[i].pa_page = pa & ~(u64)(SEMA_PAGE_SIZE - 1);
 	svc_pool_pa[i].ap = ap;
@@ -7609,12 +7704,16 @@ static void svc_pool_pa_store(struct nv_vgpu_device *vgpu, u64 va, u64 pa,
 
 static void svc_pool_pa_forget(u64 va)
 {
+	struct nv_vgpu_device *vgpu = READ_ONCE(svc_cur_vgpu);
 	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
 	u32 i;
 
 	for (i = 0; i < svc_pool_pa_n; i++)
-		if (svc_pool_pa[i].va_page == page)
+		if (svc_pool_pa[i].va_page == page &&
+		    svc_vgpu_match(svc_pool_pa[i].vgpu, vgpu)) {
 			svc_pool_pa[i].va_page = 0;
+			svc_pool_pa[i].vgpu = NULL;
+		}
 }
 
 /*
@@ -7634,6 +7733,7 @@ static void svc_pool_pa_forget(u64 va)
  * it (pins are the resolver's first source and run before this cache).
  */
 struct svc_pool_boot_pa {
+	struct nv_vgpu_device *vgpu;
 	u64	va_page;
 	u64	pa_page;
 	int	ap;
@@ -7673,11 +7773,13 @@ static u32 svc_pool_boot_hits;
 
 static int svc_pool_boot_lookup(u64 va, u64 *pa, int *ap)
 {
+	struct nv_vgpu_device *vgpu = READ_ONCE(svc_cur_vgpu);
 	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
 	u32 i;
 
 	for (i = 0; i < svc_pool_boot_n; i++) {
-		if (svc_pool_boot[i].va_page == page) {
+		if (svc_pool_boot[i].va_page == page &&
+		    svc_vgpu_match(svc_pool_boot[i].vgpu, vgpu)) {
 			if (svc_pool_pa_identity(page,
 						 svc_pool_boot[i].pa_page))
 				return -ENOENT;
@@ -7749,7 +7851,8 @@ static void svc_pool_boot_store(struct nv_vgpu_device *vgpu, u64 va, u64 pa,
 	if (svc_pool_pa_identity(page, pa))
 		return;
 	for (i = 0; i < svc_pool_boot_n; i++) {
-		if (svc_pool_boot[i].va_page == page) {
+		if (svc_pool_boot[i].va_page == page &&
+		    svc_pool_boot[i].vgpu == vgpu) {
 			if (svc_pool_boot[i].pa_page == pa_page) {
 				svc_pool_boot[i].ap = ap;
 				svc_pool_boot[i].seen = jiffies;
@@ -7807,6 +7910,7 @@ static void svc_pool_boot_store(struct nv_vgpu_device *vgpu, u64 va, u64 pa,
 	} else {
 		i = svc_pool_boot_next++ % SVC_POOL_PA_MAX;
 	}
+	svc_pool_boot[i].vgpu = vgpu;
 	svc_pool_boot[i].va_page = page;
 	svc_pool_boot[i].pa_page = pa_page;
 	svc_pool_boot[i].ap = ap;
@@ -7835,7 +7939,8 @@ static void svc_pool_boot_fanout(struct nv_vgpu_device *vgpu, u32 h, u64 va,
 	u32 i;
 
 	for (i = 0; i < svc_pool_boot_n; i++)
-		if (svc_pool_boot[i].va_page == page)
+		if (svc_pool_boot[i].va_page == page &&
+		    svc_vgpu_match(svc_pool_boot[i].vgpu, vgpu))
 			break;
 	if (i == svc_pool_boot_n || !svc_pool_boot[i].pa2_page)
 		return;
@@ -8256,6 +8361,7 @@ static void svc_pool_boot_forget(u64 va)
  * whose directory never appears still delivers through the cache.
  */
 static struct {
+	struct nv_vgpu_device *vgpu;
 	u32		h;
 	unsigned long	at;
 } svc_pool_firstrel[SVC_MAX_CHANNELS];
@@ -8286,15 +8392,18 @@ static bool svc_pool_firstrel_chan(struct nv_vgpu_device *vgpu, u32 h_object)
 /* False while the first-release window for this channel is still open. */
 static bool svc_pool_firstrel_expired(u32 h)
 {
+	struct nv_vgpu_device *vgpu = READ_ONCE(svc_cur_vgpu);
 	u32 i;
 
 	for (i = 0; i < svc_pool_firstrel_n; i++) {
-		if (svc_pool_firstrel[i].h != h)
+		if (svc_pool_firstrel[i].h != h ||
+		    svc_pool_firstrel[i].vgpu != vgpu)
 			continue;
 		return time_after(jiffies, svc_pool_firstrel[i].at +
 				  msecs_to_jiffies(gsp_sema_pool_firstrel_ms));
 	}
 	if (svc_pool_firstrel_n < ARRAY_SIZE(svc_pool_firstrel)) {
+		svc_pool_firstrel[svc_pool_firstrel_n].vgpu = vgpu;
 		svc_pool_firstrel[svc_pool_firstrel_n].h = h;
 		svc_pool_firstrel[svc_pool_firstrel_n].at = jiffies;
 		svc_pool_firstrel_n++;
@@ -9275,6 +9384,7 @@ static void svc_scan_pass(struct nv_vgpu_device *vgpu, u8 *buf,
 static void svc_add_map(u64 gpu_va, u64 pa)
 {
 	if (svc.map_n < SEMA_MAP_MAX) {
+		svc.map[svc.map_n].vgpu = READ_ONCE(svc_cur_vgpu);
 		svc.map[svc.map_n].gpu_page =
 			gpu_va & ~(u64)(SEMA_PAGE_SIZE - 1);
 		svc.map[svc.map_n].pa_page =
@@ -9283,17 +9393,19 @@ static void svc_add_map(u64 gpu_va, u64 pa)
 	}
 }
 
-/* Index of a GPU VA page in a sorted map sub-range, -1 if absent. */
+/* Index of a (vgpu, GPU VA page) in a sorted map sub-range, -1 if absent. */
 static int svc_map_find_range(u64 page, u32 to)
 {
+	struct nv_vgpu_device *vgpu = READ_ONCE(svc_cur_vgpu);
 	int lo = 0, hi = (int)to - 1;
 
 	while (lo <= hi) {
 		int mid = (lo + hi) / 2;
 
-		if (svc.map[mid].gpu_page == page)
+		if (svc.map[mid].vgpu == vgpu && svc.map[mid].gpu_page == page)
 			return mid;
-		if (svc.map[mid].gpu_page < page)
+		if (svc.map[mid].vgpu < vgpu ||
+		    (svc.map[mid].vgpu == vgpu && svc.map[mid].gpu_page < page))
 			lo = mid + 1;
 		else
 			hi = mid - 1;
@@ -9337,6 +9449,10 @@ static int svc_map_cmp(const void *a, const void *b)
 {
 	const struct sema_map_entry *x = a, *y = b;
 
+	if (x->vgpu < y->vgpu)
+		return -1;
+	if (x->vgpu > y->vgpu)
+		return 1;
 	if (x->gpu_page < y->gpu_page)
 		return -1;
 	if (x->gpu_page > y->gpu_page)
@@ -9344,12 +9460,6 @@ static int svc_map_cmp(const void *a, const void *b)
 	return 0;
 }
 
-/*
- * Deduplicate (first-wins: the guest keeps stale copies of freed allocations
- * around and the first pair seen for a VA is the live one) and sort so lookups
- * can binary search. The map is large enough that the old linear scan both
- * missed mappings (it stopped at the cap) and cost too much per release.
- */
 static void svc_map_finalize(void)
 {
 	u32 i, n = 0;
@@ -9358,9 +9468,10 @@ static void svc_map_finalize(void)
 	memset(svc_map_hash, 0, sizeof(svc_map_hash));
 
 	for (i = 0; i < svc.map_n; i++) {
+		struct nv_vgpu_device *v = svc.map[i].vgpu;
 		u64 page = svc.map[i].gpu_page;
-		u32 h = (u32)((page >> SEMA_PAGE_SHIFT) * 2654435761u) &
-			hash_mask;
+		u32 h = (u32)(((page >> SEMA_PAGE_SHIFT) ^ ((uintptr_t)v >> 6)) *
+			      2654435761u) & hash_mask;
 		u32 probe = 0;
 
 		for (;;) {
@@ -9372,7 +9483,8 @@ static void svc_map_finalize(void)
 				svc.map[n++] = svc.map[i];
 				break;
 			}
-			if (svc.map[val - 1].gpu_page == page)
+			if (svc.map[val - 1].vgpu == v &&
+			    svc.map[val - 1].gpu_page == page)
 				break;	/* stale duplicate */
 			if (++probe > 64)
 				break;
@@ -9385,18 +9497,22 @@ static void svc_map_finalize(void)
 
 static int svc_map_lookup(u64 gpu_va, u64 *pa)
 {
+	struct nv_vgpu_device *vgpu = READ_ONCE(svc_cur_vgpu);
 	u64 gpu_page = gpu_va & ~(u64)(SEMA_PAGE_SIZE - 1);
 	int lo = 0, hi = (int)svc.map_n - 1;
 
 	while (lo <= hi) {
 		int mid = (lo + hi) / 2;
 
-		if (svc.map[mid].gpu_page == gpu_page) {
+		if (svc.map[mid].vgpu == vgpu &&
+		    svc.map[mid].gpu_page == gpu_page) {
 			*pa = svc.map[mid].pa_page +
 			      (gpu_va & (SEMA_PAGE_SIZE - 1));
 			return 0;
 		}
-		if (svc.map[mid].gpu_page < gpu_page)
+		if (svc.map[mid].vgpu < vgpu ||
+		    (svc.map[mid].vgpu == vgpu &&
+		     svc.map[mid].gpu_page < gpu_page))
 			lo = mid + 1;
 		else
 			hi = mid - 1;
@@ -9407,18 +9523,22 @@ static int svc_map_lookup(u64 gpu_va, u64 *pa)
 /* Binary search over a sorted sub-range (used while the tail is unsorted). */
 static int svc_map_lookup_range(u64 gpu_va, u32 from, u32 to, u64 *pa)
 {
+	struct nv_vgpu_device *vgpu = READ_ONCE(svc_cur_vgpu);
 	u64 gpu_page = gpu_va & ~(u64)(SEMA_PAGE_SIZE - 1);
 	int lo = (int)from, hi = (int)to - 1;
 
 	while (lo <= hi) {
 		int mid = (lo + hi) / 2;
 
-		if (svc.map[mid].gpu_page == gpu_page) {
+		if (svc.map[mid].vgpu == vgpu &&
+		    svc.map[mid].gpu_page == gpu_page) {
 			*pa = svc.map[mid].pa_page +
 			      (gpu_va & (SEMA_PAGE_SIZE - 1));
 			return 0;
 		}
-		if (svc.map[mid].gpu_page < gpu_page)
+		if (svc.map[mid].vgpu < vgpu ||
+		    (svc.map[mid].vgpu == vgpu &&
+		     svc.map[mid].gpu_page < gpu_page))
 			lo = mid + 1;
 		else
 			hi = mid - 1;
@@ -9651,9 +9771,12 @@ static void svc_rebuild(struct nv_vgpu_device *vgpu)
 	}
 
 	if (best_base && best_count >= 2) {
+		struct svc_guest_sess *gs = svc_guest_get(vgpu, true);
 		u32 n_valid;
 
 		svc.direct_base = best_base;
+		if (gs)
+			gs->direct_base = best_base;
 
 		/*
 		 * Live rm_mem-style records first (merge updates old entries
@@ -9682,9 +9805,14 @@ static void svc_rebuild(struct nv_vgpu_device *vgpu)
 		}
 	}
 
-	/* The learned cache is a cache: a stale entry must not shadow the
-	 * merged map's fresh translation for a reused VA. */
-	memset(svc.lat, 0, sizeof(svc.lat));
+	/* The learned cache is a cache: invalidate ONLY this tenant's entries. */
+	{
+		unsigned long lflags;
+
+		spin_lock_irqsave(&svc.vas_lock, lflags);
+		svc_lat_flush_vgpu_locked(vgpu);
+		spin_unlock_irqrestore(&svc.vas_lock, lflags);
+	}
 
 	svc_map_finalize();
 	svc.builds++;
@@ -23891,14 +24019,14 @@ static int svc_counter_derive_not(struct nv_vgpu_device *vgpu, u64 va,
 				  u64 avoid_pa, u64 *pa_out, u32 *ap_out)
 {
 	unsigned long flags;
-	struct svc_vaspace local[SVC_MAX_VASPACES];
+	struct svc_vaspace local[SVC_LOCAL_VASPACES];
 	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
 	u64 off = va & (SEMA_PAGE_SIZE - 1);
 	int i, n = 0;
 
 	spin_lock_irqsave(&svc.vas_lock, flags);
-	for (i = 0; i < SVC_MAX_VASPACES; i++)
-		if (svc.vas[i].valid)
+	for (i = 0; i < SVC_MAX_VASPACES && n < SVC_LOCAL_VASPACES; i++)
+		if (svc.vas[i].valid && svc_vgpu_match(svc.vas[i].vgpu, vgpu))
 			local[n++] = svc.vas[i];
 	spin_unlock_irqrestore(&svc.vas_lock, flags);
 
@@ -33039,6 +33167,7 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
  */
 #define SVC_PENDING_MAX		512
 struct svc_pending_release {
+	struct nv_vgpu_device *vgpu;
 	u64 va;
 	u32 payload;
 	u32 op;		/* 0 = RELEASE, 1 = REDUCTION (add payload) */
@@ -33081,12 +33210,13 @@ static u32 svc_pending_rescued_log;
 
 static void svc_pending_add(u64 va, u32 payload, u32 op)
 {
+	struct nv_vgpu_device *vgpu = READ_ONCE(svc_cur_vgpu);
 	u32 i;
 
 	if (!payload)
 		return;
 	for (i = 0; i < svc_pending_n; i++) {
-		if (svc_pending[i].va != va)
+		if (svc_pending[i].va != va || svc_pending[i].vgpu != vgpu)
 			continue;
 		/*
 		 * Stall-class fix (R1): only an EXACT duplicate may be
@@ -33125,6 +33255,7 @@ static void svc_pending_add(u64 va, u32 payload, u32 op)
 				svc_pending_ovf);
 		}
 	}
+	svc_pending[i].vgpu = vgpu;
 	svc_pending[i].va = va;
 	svc_pending[i].payload = payload;
 	svc_pending[i].op = op;
@@ -33649,6 +33780,10 @@ static void svc_apply_pending(struct nv_vgpu_device *vgpu)
 		struct svc_pending_release *p = &svc_pending[i];
 		u32 cur = 0;
 
+		if (p->vgpu && p->vgpu != vgpu) {
+			i++;
+			continue;
+		}
 		if (p->h && gsp_phys_verbatim_chan_exempt(vgpu, 0, p->h)) {
 			i++;
 			continue;
@@ -35056,15 +35191,16 @@ static void svc_zrw_reset(u64 page_va)
 static bool svc_walk_vas_by_handle(struct nv_vgpu_device *vgpu, u32 h_vas,
 				   u64 va, u64 *pa, int *ap)
 {
-	struct svc_vaspace local[SVC_MAX_VASPACES];
+	struct svc_vaspace local[SVC_LOCAL_VASPACES];
 	unsigned long flags;
 	int i, n = 0;
 
 	if (!h_vas)
 		return false;
 	spin_lock_irqsave(&svc.vas_lock, flags);
-	for (i = 0; i < SVC_MAX_VASPACES; i++)
-		if (svc.vas[i].valid && svc.vas[i].h_vaspace == h_vas)
+	for (i = 0; i < SVC_MAX_VASPACES && n < SVC_LOCAL_VASPACES; i++)
+		if (svc.vas[i].valid && svc.vas[i].h_vaspace == h_vas &&
+		    svc_vgpu_match(svc.vas[i].vgpu, vgpu))
 			local[n++] = svc.vas[i];
 	spin_unlock_irqrestore(&svc.vas_lock, flags);
 
@@ -53256,9 +53392,9 @@ static bool svc_page_nonzero(const u8 *p, size_t n)
 static int svc_gr_sys_backing_walk(struct nv_vgpu_device *vgpu, u64 va,
 				   u64 *gpa_out)
 {
-	struct svc_vaspace local[SVC_MAX_VASPACES];
+	struct svc_vaspace local[SVC_LOCAL_VASPACES];
 	unsigned long flags;
-	unsigned long stamps[SVC_MAX_VASPACES];
+	unsigned long stamps[SVC_LOCAL_VASPACES];
 	u64 page = va & ~(u64)(SEMA_PAGE_SIZE - 1);
 	u8 tmp[32];
 	int i, n = 0;
@@ -53283,8 +53419,8 @@ static int svc_gr_sys_backing_walk(struct nv_vgpu_device *vgpu, u64 va,
 	}
 
 	spin_lock_irqsave(&svc.vas_lock, flags);
-	for (i = 0; i < SVC_MAX_VASPACES; i++) {
-		if (!svc.vas[i].valid)
+	for (i = 0; i < SVC_MAX_VASPACES && n < SVC_LOCAL_VASPACES; i++) {
+		if (!svc.vas[i].valid || !svc_vgpu_match(svc.vas[i].vgpu, vgpu))
 			continue;
 		local[n] = svc.vas[i];
 		stamps[n] = local[n].stamp;
@@ -71139,7 +71275,7 @@ int gsp_sema_service_scrubbuf_add(u64 fin_pa, u64 hsem_pa)
 static bool svc_scrub_resolve_va(struct nv_vgpu_device *vgpu, u64 va,
 				 u64 *pa, int *ap, u32 *hvas)
 {
-	struct svc_vaspace local[SVC_MAX_VASPACES];
+	struct svc_vaspace local[SVC_LOCAL_VASPACES];
 	unsigned long flags;
 	u64 best_pa = 0;
 	int best_ap = SVC_APERTURE_SYS;
@@ -71148,8 +71284,8 @@ static bool svc_scrub_resolve_va(struct nv_vgpu_device *vgpu, u64 va,
 	int i, n = 0;
 
 	spin_lock_irqsave(&svc.vas_lock, flags);
-	for (i = 0; i < SVC_MAX_VASPACES; i++)
-		if (svc.vas[i].valid)
+	for (i = 0; i < SVC_MAX_VASPACES && n < SVC_LOCAL_VASPACES; i++)
+		if (svc.vas[i].valid && svc_vgpu_match(svc.vas[i].vgpu, vgpu))
 			local[n++] = svc.vas[i];
 	spin_unlock_irqrestore(&svc.vas_lock, flags);
 
@@ -71905,6 +72041,12 @@ static int svc_thread(void *arg)
 			bool hold_ddx, hold_verb, hold_rebuild;
 
 			vgpu = vgpus[g];
+			WRITE_ONCE(svc_cur_vgpu, vgpu);
+			{
+				struct svc_guest_sess *gs = svc_guest_get(vgpu, true);
+
+				svc.direct_base = gs ? gs->direct_base : 0;
+			}
 			svc_shared_hold(vgpu);	/* CONT.36: GL slot-word keeper */
 			/*
 			 * r169 GB: retire/fall back engine-owned GL releases
@@ -72071,6 +72213,7 @@ static int svc_thread(void *arg)
 		 */
 		for (g = 0; g < n_vgpus; g++) {
 			vgpu = vgpus[g];
+			WRITE_ONCE(svc_cur_vgpu, vgpu);
 			if (time_before(jiffies,
 					(unsigned long)svc.post_hint_until) &&
 			    time_after(jiffies,
@@ -72202,6 +72345,12 @@ static int svc_thread(void *arg)
 			bool gb10b_verb_idle;
 
 			vgpu = vgpus[g];
+			WRITE_ONCE(svc_cur_vgpu, vgpu);
+			{
+				struct svc_guest_sess *gs = svc_guest_get(vgpu, false);
+
+				svc.direct_base = gs ? gs->direct_base : 0;
+			}
 			gb10b_verb_idle = vgpu->is_gb10b &&
 					  gsp_phys_verbatim_thread_running() &&
 					  gsp_phys_verbatim_active();
@@ -72490,7 +72639,101 @@ void gsp_sema_service_vgpu_cleanup(struct nv_vgpu_device *vgpu)
 		if (svc_opdef[i].active && svc_opdef[i].vgpu == vgpu)
 			svc_opdef_clear(&svc_opdef[i], SVC_OPDEF_CLR_STOP);
 
-	/* Free the per-guest session and scrubber records. */
+	/* Free the per-guest session, scrubber, VAS, and VA->PA cache records. */
+	spin_lock_irqsave(&svc.vas_lock, flags);
+	for (i = 0; i < SVC_MAX_VASPACES; i++) {
+		if (svc.vas[i].valid && svc.vas[i].vgpu == vgpu) {
+			svc.vas[i].valid = false;
+			svc.vas[i].vgpu = NULL;
+			svc.vas[i].fb_sys_pdb = 0;
+			svc.vas[i].fb_sys_entries = 0;
+		}
+	}
+	for (i = 0; i < SVC_VAS_ALIAS_MAX; i++) {
+		if (svc_vas_alias_tab[i].valid &&
+		    svc_vas_alias_tab[i].vgpu == vgpu) {
+			svc_vas_alias_tab[i].valid = false;
+			svc_vas_alias_tab[i].vgpu = NULL;
+		}
+	}
+	for (i = 0; i < SVC_VAS_CAND_MAX; i++) {
+		if (svc_vas_cand[i].valid && svc_vas_cand[i].vgpu == vgpu) {
+			svc_vas_cand[i].valid = false;
+			svc_vas_cand[i].vgpu = NULL;
+		}
+	}
+	svc_lat_flush_vgpu_locked(vgpu);
+	spin_unlock_irqrestore(&svc.vas_lock, flags);
+
+	spin_lock_irqsave(&svc_promo_lock, flags);
+	for (i = 0; i < SVC_PROMO_MAX; i++) {
+		if (svc_promo[i].valid && svc_promo[i].vgpu == vgpu) {
+			svc_promo[i].valid = false;
+			svc_promo[i].vgpu = NULL;
+		}
+	}
+	spin_unlock_irqrestore(&svc_promo_lock, flags);
+
+	for (i = 0; i < SVC_PIN_SLOTS; i++) {
+		if (svc.pin[i].vgpu == vgpu) {
+			svc.pin[i].va_page = ~0ULL;
+			svc.pin[i].vgpu = NULL;
+		}
+	}
+	for (i = 0; i < SVC_IPIN_SLOTS; i++) {
+		if (svc.ipin[i].vgpu == vgpu) {
+			svc.ipin[i].va_page = ~0ULL;
+			svc.ipin[i].vgpu = NULL;
+		}
+	}
+	for (i = 0; i < SVC_VAS_SLOTS; i++) {
+		if (svc_vas[i].vgpu == vgpu) {
+			kfree(svc_vas[i].data);
+			svc_vas[i].data = NULL;
+			svc_vas[i].va_page = ~0ULL;
+			svc_vas[i].vgpu = NULL;
+			svc_vas[i].content = 0;
+		}
+	}
+	for (i = 0; i < (int)svc_pool_pa_n; i++) {
+		if (svc_pool_pa[i].vgpu == vgpu) {
+			svc_pool_pa[i].va_page = 0;
+			svc_pool_pa[i].vgpu = NULL;
+		}
+	}
+	for (i = 0; i < (int)svc_pool_boot_n; i++) {
+		if (svc_pool_boot[i].vgpu == vgpu) {
+			svc_pool_boot[i].va_page = 0;
+			svc_pool_boot[i].vgpu = NULL;
+			svc_pool_boot[i].pa2_page = 0;
+		}
+	}
+	for (i = 0; i < (int)svc_pool_firstrel_n; i++) {
+		if (svc_pool_firstrel[i].vgpu == vgpu) {
+			svc_pool_firstrel[i].h = 0;
+			svc_pool_firstrel[i].vgpu = NULL;
+		}
+	}
+	{
+		u32 pi = 0;
+
+		while (pi < svc_pending_n) {
+			if (svc_pending[pi].vgpu == vgpu)
+				svc_pending[pi] = svc_pending[--svc_pending_n];
+			else
+				pi++;
+		}
+	}
+	{
+		u32 mi, mn = 0;
+
+		for (mi = 0; mi < svc.map_n; mi++) {
+			if (svc.map[mi].vgpu != vgpu)
+				svc.map[mn++] = svc.map[mi];
+		}
+		svc.map_n = mn;
+	}
+
 	spin_lock_irqsave(&svc_guest_lock, flags);
 	for (i = 0; i < SVC_MAX_GUESTS; i++)
 		if (svc_guests[i].vgpu == vgpu)

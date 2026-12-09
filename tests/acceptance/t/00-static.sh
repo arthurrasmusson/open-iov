@@ -72,11 +72,39 @@ for k in PERF_GSP_ARM_MS_MAX PERF_CUDA_MAIL_MS_MAX PERF_GL_FRAME_MS_MAX; do
                   *) t_ok "perf threshold $k is numeric ($v)" ;; esac
 done
 
-# Kernel GDDR6 / GR0 slot / UVM / NV902D invariants (regression guards).
-grep -q 'GSP_PHYS_HW_LANE_SLOT_MAX.*28u' "$REPO/kernel/gsp_phys_booter.c" && \
-    grep -q 'GSP_VERBATIM_HW_GR_MAX.*28u' "$REPO/kernel/gsp_phys_verbatim.c" && \
-    t_ok "GR0 HW slot limit synchronized at 28 across booter and verbatim" || \
-    t_not_ok "GR0 HW slot limit synchronized at 28 across booter and verbatim" "mismatch"
+# Kernel GDDR6 / GR0 slot / UVM / NV902D / multi-tenant isolation invariants.
+grep -q 'GSP_PHYS_HW_LANE_SLOT_MAX.*64u' "$REPO/kernel/gsp_phys_booter.c" && \
+    grep -q 'GSP_VERBATIM_HW_GR_MAX.*64u' "$REPO/kernel/gsp_phys_verbatim.c" && \
+    grep -q 'GSP_PHYS_HW_GR_VA_SLOT_MAX.*28u' "$REPO/kernel/gsp_phys_booter.c" && \
+    grep -q 'GSP_VERBATIM_GR_VA_SLOTS.*28u' "$REPO/kernel/gsp_phys_verbatim.c" && \
+    t_ok "GR0 HW slots (64) and per-VAS VA slices (28) synchronized across booter and verbatim" || \
+    t_not_ok "GR0 HW slots (64) and per-VAS VA slices (28) synchronized across booter and verbatim" "mismatch"
+
+grep -q 'gsp_phys_gddr6_slice_alloc' "$REPO/kernel/gsp_phys_booter.c" && \
+    grep -q 'gsp_phys_gddr6_slice_free' "$REPO/kernel/gsp_phys_booter.c" && \
+    ! grep -q 'static u8 verbatim_gddr6_blk\[' "$REPO/kernel/gsp_phys_verbatim.c" && \
+    t_ok "GDDR6 backing uses per-vGPU disjoint slices and per-vGPU coherence tables" || \
+    t_not_ok "GDDR6 backing uses per-vGPU disjoint slices and per-vGPU coherence tables" "missing or global array present"
+
+grep -q 'nv_vgpu_total_vram_budget_mb' "$REPO/kernel/main.c" && \
+    grep -q '\.max_instances = 32,' "$REPO/kernel/main.c" && \
+    grep -q 'vgpus\[32\]' "$REPO/kernel/gsp_phys_verbatim.c" && \
+    grep -q 'SVC_MAX_GUESTS.*32' "$REPO/kernel/gsp_sema_service.c" && \
+    t_ok "Multi-tenant 32-instance scaling and global VRAM budget enforcement present" || \
+    t_not_ok "Multi-tenant 32-instance scaling and global VRAM budget enforcement present" "missing"
+
+! grep -q 'static u64 last_vgpu_mid_irq_ns' "$REPO/kernel/gsp_phys_verbatim.c" && \
+    ! grep -q 'static int poll_count' "$REPO/kernel/gsp_emulation.c" && \
+    ! grep -q 'static u64 gb10b_last_rm_ns' "$REPO/kernel/gsp_emulation.c" && \
+    grep -q 'gsp_phys_verbatim_tenant_quota' "$REPO/kernel/gsp_phys_verbatim.c" && \
+    t_ok "Per-vGPU polling/IRQ state and multi-tenant HW lane/VAS quotas enforced" || \
+    t_not_ok "Per-vGPU polling/IRQ state and multi-tenant HW lane/VAS quotas enforced" "missing or static state present"
+
+grep -q 'svc_cur_vgpu' "$REPO/kernel/gsp_sema_service.c" && \
+    grep -q 'svc_lat_flush_vgpu_locked' "$REPO/kernel/gsp_sema_service.c" && \
+    grep -q 'if (p->vgpu && p->vgpu != vgpu)' "$REPO/kernel/gsp_sema_service.c" && \
+    t_ok "Semaphore service VAS, pending, pool, and discovery caches are tenant-scoped" || \
+    t_not_ok "Semaphore service VAS, pending, pool, and discovery caches are tenant-scoped" "missing"
 
 grep -q 'out_params\[3\] = 1;' "$REPO/kernel/gsp_rm_emulation.c" && \
     t_ok "MEMSYS_GET_STATIC_CONFIG advertises bDisableCompbitBacking=1" || \

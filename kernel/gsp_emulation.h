@@ -204,6 +204,10 @@ struct gsp_emu_context {
     u64 ptimer_base;
     u64 ptimer_t0;
     bool ptimer_seeded;
+
+    /* Per-context adaptive polling state (isolated across concurrent VMs) */
+    int poll_count;
+    u64 gb10b_last_rm_ns;
 };
 
 /* Shadow accessors shared with gsp_rm_emulation.c */

@@ -143,6 +143,7 @@ void gsp_sema_service_scrub_pump(struct nv_vgpu_device *vgpu);
  * fixes the number of VA bits the root covers.
  */
 struct sema_vaspace_desc {
+	struct nv_vgpu_device *vgpu;
 	u32 h_vaspace;
 	u64 pdb;
 	u32 num_entries;
@@ -157,7 +158,7 @@ struct sema_vaspace_desc {
 };
 
 void gsp_sema_service_vaspace_add(const struct sema_vaspace_desc *desc);
-void gsp_sema_service_vaspace_del(u32 h_vaspace);
+void gsp_sema_service_vaspace_del(struct nv_vgpu_device *vgpu, u32 h_vaspace);
 /*
  * eng23 (CONT.483): RM-record 3D-class attachment. The X lane carries its
  * C597 SET_OBJECT inline in the init push, but the direct-GL client's
@@ -180,7 +181,8 @@ void gsp_sema_service_gl_attach(u32 h_object, u32 subch);
  * directory (observed bogus 0x1bcfff0/ap=2 answer). Returns true when the
  * source handle was a registered VAS and the alias was installed.
  */
-bool gsp_sema_service_vaspace_alias(u32 h_dst, u32 h_src);
+bool gsp_sema_service_vaspace_alias(struct nv_vgpu_device *vgpu, u32 h_dst,
+				    u32 h_src);
 
 /*
  * r820: a driver-declared kernel-buffer translation from an
@@ -196,8 +198,8 @@ bool gsp_sema_service_vaspace_alias(u32 h_dst, u32 h_src);
  * (zero pa/size) and bNonmapped entries (va=0) are ignored. Records are
  * session state, cleared by svc_session_flush.
  */
-void gsp_sema_service_promote_add(u64 va, u64 pa, u64 size, u32 phys_attr,
-				  u32 buffer_id);
+void gsp_sema_service_promote_add(struct nv_vgpu_device *vgpu, u64 va, u64 pa,
+				  u64 size, u32 phys_attr, u32 buffer_id);
 /*
  * SESSION 153-CONTINUED-95: latest PROMOTE_CTX statement per
  * (engine, bufferId), kept for the launch-time CTX-BIND receipt. MAIN is
@@ -217,7 +219,8 @@ int gsp_sema_service_ctx_promote_get(u32 engine, u32 buffer_id, u64 *pa,
  * it registered (a blind registration let stale kernel directories answer
  * other clients' VAs in the walker's first-success order).
  */
-void gsp_sema_service_vaspace_candidate_add(u32 h_vaspace, u64 pdb,
+void gsp_sema_service_vaspace_candidate_add(struct nv_vgpu_device *vgpu,
+					    u32 h_vaspace, u64 pdb,
 					    u32 entries, bool vidmem);
 bool gsp_sema_service_vaspace_pdb_for_va(struct nv_vgpu_device *vgpu,
 					 u32 h_vaspace, u64 va,

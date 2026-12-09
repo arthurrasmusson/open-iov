@@ -223,6 +223,12 @@ static ssize_t create_store(struct mdev_type *mtype, const char *buf,
 	down_read(&parent->unreg_sem);
 
 	mutex_lock(&vgsp_mdev_list_lock);
+	if (parent->mdev_driver && parent->mdev_driver->get_available &&
+	    parent->mdev_driver->get_available(mtype) == 0) {
+		mutex_unlock(&vgsp_mdev_list_lock);
+		up_read(&parent->unreg_sem);
+		return -ENOSPC;
+	}
 	list_for_each_entry(pos, &vgsp_mdev_list, next) {
 		if (guid_equal(&pos->uuid, &uuid)) {
 			mutex_unlock(&vgsp_mdev_list_lock);
@@ -257,6 +263,20 @@ static ssize_t create_store(struct mdev_type *mtype, const char *buf,
 		put_device(&mdev->dev);
 		up_read(&parent->unreg_sem);
 		return ret;
+	}
+	/*
+	 * Linux's device_add() returns 0 even if bus probe() rejected the
+	 * device (e.g. VRAM budget exceeded -> -ENOSPC). Roll back unbound
+	 * devices so sysfs `create` surfaces the error cleanly.
+	 */
+	if (!mdev->dev.driver) {
+		device_del(&mdev->dev);
+		mutex_lock(&vgsp_mdev_list_lock);
+		list_del(&mdev->next);
+		mutex_unlock(&vgsp_mdev_list_lock);
+		put_device(&mdev->dev);
+		up_read(&parent->unreg_sem);
+		return -ENOSPC;
 	}
 
 	if (mtype->devices_kobj) {
