@@ -228,20 +228,6 @@ static void gsp_emu_poll_boot(struct gsp_emu_context *ctx)
 			     sw_vector, leaf_idx, 1U << leaf_bit, top_idx,
 			     1U << top_bit);
 		gsp_emu_inject_completion_interrupt(ctx, 0);
-		/*
-		 * Windows WDDM with multi-vector MSI-X routes non-stall /
-		 * subtree SW interrupts (e.g. vector 129 = subtree 2) to
-		 * secondary MSI-X vectors (vec 1 = non-stall, or vec=subtree).
-		 * Signal those triggers too when wired by QEMU.
-		 */
-		if (ctx->vgpu) {
-			u32 v;
-
-			for (v = 1; v < NVIDIA_VGPU_MAX_IRQS && v <= max(subtree, 2u); v++) {
-				if (ctx->vgpu->irqs[v].trigger)
-					eventfd_signal(ctx->vgpu->irqs[v].trigger);
-			}
-		}
 	}
 
 	/* TLB invalidate auto-complete: the driver sets TRIGGER then spins

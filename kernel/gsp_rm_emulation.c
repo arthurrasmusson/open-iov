@@ -8735,6 +8735,9 @@ void gsp_rm_emu_reset(struct gsp_emu_context *ctx)
 	if (!rm->parsed)
 		return;
 
+	if (ctx->vgpu)
+		gsp_sema_service_vgpu_cleanup(ctx->vgpu);
+
 	nv_vgpu_info(ctx->vgpu, "vgsp-rm: reset (rpcs=%llu replied=%llu unknown=%llu)",
 		     rm->rpcs_seen, rm->rpcs_replied, rm->unknown_rpcs);
 

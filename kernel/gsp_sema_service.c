@@ -52,6 +52,7 @@
 
 #include "nvidia-vgpu-vfio.h"
 #include "bar_emulation.h"
+#include "gsp_emulation.h"
 #include "gsp_sema_service.h"
 #include "gsp_rm_emulation.h"
 #include "gsp_display_engine.h"
@@ -30733,14 +30734,24 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 			continue;
 		}
 
-		if (addr == HOST_M_SEM_ADDR_LO && count >= 5) {
-			u64 va = ((u64)(v1 & 0xff) << 32) |
-				 (u64)(v0 & 0xfffffffc);
+		if ((addr == HOST_M_SEM_ADDR_LO && count >= 5) ||
+		    (addr == 0x10 && count >= 4)) {
+			bool legacy_sem = (addr == 0x10);
+			u64 va = legacy_sem ?
+				(((u64)(v0 & 0xff) << 32) |
+				 (u64)(v1 & 0xfffffffc)) :
+				(((u64)(v1 & 0xff) << 32) |
+				 (u64)(v0 & 0xfffffffc));
 			u32 payload = v2;
-			u32 op = v4 & 0x7;
+			u32 sem_op = legacy_sem ? (v3 & 0x1f) : (v4 & 0x7);
+			u32 norm_op = legacy_sem ?
+				((sem_op == 0x10u) ? HOST_SEM_OP_REDUCTION :
+				 (sem_op == 2u) ? HOST_SEM_OP_RELEASE : 0u) :
+				sem_op;
+			bool is_rel = (norm_op == HOST_SEM_OP_RELEASE ||
+				       norm_op == HOST_SEM_OP_REDUCTION);
 
-			if ((op == HOST_SEM_OP_RELEASE ||
-			     op == HOST_SEM_OP_REDUCTION) && payload &&
+			if (is_rel && payload &&
 			    (va >= SEMA_VA_LO || va >= SVC_LOW_REL_VA_LO) &&
 			    va < SEMA_VA_HI) {
 				if (page_pa)
@@ -30825,7 +30836,7 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 
 					memset(&or, 0, sizeof(or));
 					or.kind = SVC_FWD_REL_906F;
-					or.op = (u8)op;
+					or.op = (u8)norm_op;
 					or.va = va;
 					or.payload = payload;
 					or.entry_idx = entry_idx;
@@ -30847,7 +30858,7 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 								&svc_fwd_rel[svc_fwd_rel_n++];
 
 							r->kind = SVC_FWD_REL_906F;
-							r->op = (u8)op;
+							r->op = (u8)norm_op;
 							r->inc_claimed = 0;
 							r->va = va;
 							r->payload = payload;
@@ -30869,7 +30880,7 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 							svc_fwd_soft_copy_inline(vgpu);
 							svc_rel_apply_906f(vgpu, ch,
 									   va, payload,
-									   op);
+									   norm_op);
 						}
 					} else if (svc_opdef_release(vgpu, ch,
 								     entry_idx,
@@ -30881,10 +30892,10 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 						 */
 					} else {
 						svc_rel_apply_906f(vgpu, ch,
-								   va, payload, op);
+								   va, payload, norm_op);
 					}
 				}
-			} else if (op != HOST_SEM_OP_RELEASE &&
+			} else if (!is_rel &&
 				   va >= SEMA_VA_LO && va < SEMA_VA_HI) {
 				/*
 				 * r336/r34x: C56F SEM_EXECUTE acquire ops
@@ -72097,28 +72108,41 @@ static int svc_thread(void *arg)
 				     time_before(jiffies,
 						 (unsigned long)svc.post_hint_until));
 			hold_rebuild = hold_ddx || hold_verb;
-			if (svc_sess_flush ||
-			    (!vgpu->is_gb10b && !svc.direct_base) ||
-			    !sess ||
-			    (time_after(jiffies,
-					(unsigned long)(sess->last_build +
-							((READ_ONCE(gsp_phys_verbatim_cuda) &&
-							  gsp_phys_verbatim_active()) ?
-							 120 * HZ : 10 * HZ))) &&
-			     !hold_rebuild)) {
-				svc_rebuild(vgpu);
-				if (sess)
-					sess->last_build = svc.last_build;
-			} else if (hold_rebuild && sess &&
-				   time_after(jiffies,
-					      (unsigned long)(sess->last_build +
-							      10 * HZ))) {
-				if (hold_ddx)
-					pr_info_ratelimited("sema-svc: rebuild deferred (DDX active, hold %u ms, cap %u ms)\n",
-							    gsp_sema_ddx_rebuild_hold_ms,
-							    gsp_sema_ddx_rebuild_hold_max_ms);
-				else
-					pr_info_once("sema-svc: rebuild deferred (verbatim busy)\n");
+			{
+				bool has_vas = false;
+				unsigned int vi;
+
+				for (vi = 0; vi < SVC_MAX_VASPACES; vi++) {
+					if (svc.vas[vi].valid &&
+					    svc.vas[vi].vgpu == vgpu) {
+						has_vas = true;
+						break;
+					}
+				}
+				if (svc_sess_flush ||
+				    (!vgpu->is_gb10b && !svc.direct_base &&
+				     !has_vas) ||
+				    !sess ||
+				    (time_after(jiffies,
+						(unsigned long)(sess->last_build +
+								((READ_ONCE(gsp_phys_verbatim_cuda) &&
+								  gsp_phys_verbatim_active()) ?
+								 120 * HZ : 10 * HZ))) &&
+				     !hold_rebuild)) {
+					svc_rebuild(vgpu);
+					if (sess)
+						sess->last_build = svc.last_build;
+				} else if (hold_rebuild && sess &&
+					   time_after(jiffies,
+						      (unsigned long)(sess->last_build +
+								      10 * HZ))) {
+					if (hold_ddx)
+						pr_info_ratelimited("sema-svc: rebuild deferred (DDX active, hold %u ms, cap %u ms)\n",
+								    gsp_sema_ddx_rebuild_hold_ms,
+								    gsp_sema_ddx_rebuild_hold_max_ms);
+					else
+						pr_info_once("sema-svc: rebuild deferred (verbatim busy)\n");
+				}
 			}
 
 			/*
