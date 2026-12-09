@@ -47,7 +47,7 @@ This is the complete documentation index of the Open-IOV wiki ('''2026-12-08, <c
 == Portability, ecosystem &amp; contributing ==
 * [[Hardware and Software Matrix]]: Reference (Turing TU104), Supported (Blackwell DGX Spark GB10), Community (RTX 3090 Rust fork), and Targets
 * [[Developer Onboarding and Contributing]]: build, <code>make test-fast</code>, contribution tracks, and zero-regression merge rules
-* [[Projects]]: ecosystem index including <code>luke/open-iov-3090-rs</code>, Looking Glass KVMFR, LIME, hypervisors, and AI serving engines
+* [[Projects]]: ecosystem index including <code>luke/open-iov-rs</code>, Looking Glass KVMFR, LIME, hypervisors, and AI serving engines
 * [[Looking Glass KVMFR]]: zero-copy shared-memory host display relay (<code>IVSHMEM</code> / <code>LGMP</code>)
 * [[LIME Is Mediated Emulation]]: virtualized ABI-isolation orchestration concept
 * [[High Assurance Platform + AI and Collaboration]]: compartmentalized AI-agent architecture and collaboration models

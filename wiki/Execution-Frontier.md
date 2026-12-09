@@ -54,7 +54,7 @@ hardening and breadth fronts:
    bring-up ([`DirectX.md`](DirectX.md)).
 5. **Broader GPU profiles & non-KVM hypervisors (P5/P6):** Expanding native
    support across Ampere/Ada/Hopper/Blackwell (alongside community work such as
-   `luke/open-iov-3090-rs`) and Xen/Qubes Air/OpenXT transport backends.
+   `luke/open-iov-rs`) and Xen/Qubes Air/OpenXT transport backends.
 
 ---
 

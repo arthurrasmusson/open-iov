@@ -31,7 +31,7 @@ Status: **2026-12-08 (`master @ a224386c`)**.
 
 See [`../06-portability/hardware-software-matrix.md`](../06-portability/hardware-software-matrix.md)
 for the complete support ladder (including the community Rust RTX 3090 fork at
-`luke/open-iov-3090-rs`).
+`luke/open-iov-rs`).
 
 ### Guest
 

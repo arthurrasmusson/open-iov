@@ -28,11 +28,11 @@
  },
  "Community": {
   "file": "Community.wiki",
-  "new_revid": 24407,
-  "old_revid": 23975,
-  "source_sha": "324dc75e8414f2d2",
-  "summary": "2026-12-08 v1.0.0-prerelease call for devs & testers (0c809a3a)",
-  "timestamp": "2026-12-08T22:25:13Z",
+  "new_revid": 24431,
+  "old_revid": 24407,
+  "source_sha": "e5c55cdc3d6eaa7f",
+  "summary": "Update Luke Hubbard Rust fork URL to luke/open-iov-rs",
+  "timestamp": "2026-12-09T23:06:21Z",
   "title": "Community"
  },
  "Developer Onboarding and Contributing": {
@@ -55,11 +55,11 @@
  },
  "Documentation": {
   "file": "Documentation.wiki",
-  "new_revid": 24410,
-  "old_revid": null,
-  "source_sha": "7e321a7a6cc241df",
-  "summary": "Refresh page content",
-  "timestamp": "2026-12-09T04:38:02Z",
+  "new_revid": 24430,
+  "old_revid": 24410,
+  "source_sha": "92054f78ed08f8e7",
+  "summary": "Update Luke Hubbard Rust fork URL to luke/open-iov-rs",
+  "timestamp": "2026-12-09T23:06:19Z",
   "title": "Documentation"
  },
  "Error Codes": {
@@ -73,11 +73,11 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24367,
-  "old_revid": 24326,
-  "source_sha": "a141516ea29684ec",
-  "summary": "2026-12-08 v1.0.0-prerelease docs overhaul, PlantUML diagrams, split P2PDMA/RoCE & vhost-blk-uring pages (0c809a3a)",
-  "timestamp": "2026-12-08T22:24:15Z",
+  "new_revid": 24423,
+  "old_revid": 24367,
+  "source_sha": "e51d632f07de8676",
+  "summary": "Update Luke Hubbard Rust fork URL to luke/open-iov-rs",
+  "timestamp": "2026-12-09T23:06:14Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
@@ -163,11 +163,11 @@
  },
  "Hardware and Software Matrix": {
   "file": "Hardware-Software-Matrix.wiki",
-  "new_revid": 24374,
-  "old_revid": 24022,
-  "source_sha": "b508fbe996bf0021",
-  "summary": "2026-12-08 v1.0.0-prerelease docs overhaul, PlantUML diagrams, split P2PDMA/RoCE & vhost-blk-uring pages (0c809a3a)",
-  "timestamp": "2026-12-08T22:24:28Z",
+  "new_revid": 24424,
+  "old_revid": 24374,
+  "source_sha": "83b238922e35e706",
+  "summary": "Update Luke Hubbard Rust fork URL to luke/open-iov-rs",
+  "timestamp": "2026-12-09T23:06:15Z",
   "title": "Hardware and Software Matrix"
  },
  "High Assurance Platform + AI and Collaboration": {
@@ -226,11 +226,11 @@
  },
  "Main Page": {
   "file": "Main-Page.wiki",
-  "new_revid": 24421,
-  "old_revid": null,
-  "source_sha": "5617d1e8c7d84fec",
-  "summary": "Open-IOV Main Page",
-  "timestamp": "2026-12-09T06:36:08Z",
+  "new_revid": 24429,
+  "old_revid": 24421,
+  "source_sha": "535da3a40b4c1021",
+  "summary": "Update Luke Hubbard Rust fork URL to luke/open-iov-rs",
+  "timestamp": "2026-12-09T23:06:18Z",
   "title": "Main Page"
  },
  "MediaWiki:Sidebar": {
@@ -298,38 +298,38 @@
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24387,
-  "old_revid": 24342,
-  "source_sha": "60deae162bc1f8b3",
-  "summary": "2026-12-08 v1.0.0-prerelease docs overhaul, PlantUML diagrams, split P2PDMA/RoCE & vhost-blk-uring pages (0c809a3a)",
-  "timestamp": "2026-12-08T22:24:44Z",
+  "new_revid": 24425,
+  "old_revid": 24387,
+  "source_sha": "d1f3303f7663714a",
+  "summary": "Update Luke Hubbard Rust fork URL to luke/open-iov-rs",
+  "timestamp": "2026-12-09T23:06:15Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24388,
-  "old_revid": 24343,
-  "source_sha": "6ce5598dae45f369",
-  "summary": "2026-12-08 v1.0.0-prerelease docs overhaul, PlantUML diagrams, split P2PDMA/RoCE & vhost-blk-uring pages (0c809a3a)",
-  "timestamp": "2026-12-08T22:24:45Z",
+  "new_revid": 24426,
+  "old_revid": 24388,
+  "source_sha": "969b8056381bbc7f",
+  "summary": "Update Luke Hubbard Rust fork URL to luke/open-iov-rs",
+  "timestamp": "2026-12-09T23:06:16Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24389,
-  "old_revid": 24344,
-  "source_sha": "d69ffec03856aa15",
-  "summary": "2026-12-08 v1.0.0-prerelease docs overhaul, PlantUML diagrams, split P2PDMA/RoCE & vhost-blk-uring pages (0c809a3a)",
-  "timestamp": "2026-12-08T22:24:45Z",
+  "new_revid": 24427,
+  "old_revid": 24389,
+  "source_sha": "87ae37128562f616",
+  "summary": "Update Luke Hubbard Rust fork URL to luke/open-iov-rs",
+  "timestamp": "2026-12-09T23:06:16Z",
   "title": "Project Status"
  },
  "Projects": {
   "file": "Projects.wiki",
-  "new_revid": 24411,
-  "old_revid": null,
-  "source_sha": "f9dd64debc2a3e33",
-  "summary": "Refresh page content",
-  "timestamp": "2026-12-09T04:38:02Z",
+  "new_revid": 24428,
+  "old_revid": 24411,
+  "source_sha": "2e559570b6fb7f9f",
+  "summary": "Update Luke Hubbard Rust fork URL to luke/open-iov-rs",
+  "timestamp": "2026-12-09T23:06:17Z",
   "title": "Projects"
  },
  "RPC Message Format": {
@@ -379,11 +379,11 @@
  },
  "The Execution Frontier": {
   "file": "Execution-Frontier.wiki",
-  "new_revid": 24365,
-  "old_revid": 24337,
-  "source_sha": "3d0060ddca48c750",
-  "summary": "2026-12-08 v1.0.0-prerelease docs overhaul, PlantUML diagrams, split P2PDMA/RoCE & vhost-blk-uring pages (0c809a3a)",
-  "timestamp": "2026-12-08T22:24:11Z",
+  "new_revid": 24422,
+  "old_revid": 24365,
+  "source_sha": "eedb17e65139423f",
+  "summary": "Update Luke Hubbard Rust fork URL to luke/open-iov-rs",
+  "timestamp": "2026-12-09T23:06:14Z",
   "title": "The Execution Frontier"
  },
  "The Guest Stack and CUDASW": {

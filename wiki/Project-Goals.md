@@ -42,7 +42,7 @@ Concretely, Open-IOV delivers a single standalone host kernel module
 | **Multi-tenant enforcement** | Multiple VMs share one GPU with hard VRAM quotas, fair-share scheduling, and GMMU isolation | `[wip]`: multi-mdev coexistence works; hard quotas & fair-share scheduling active ([`GMMU-Multi-Tenant-Protection.md`](GMMU-Multi-Tenant-Protection.md)) |
 | **Discrete-VRAM `dma-buf` / PCI P2PDMA** | Guest `CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED=1` for discrete GPUDirect RDMA | `[wip]`: unified-memory RoCE already 100% BM ([`P2PDMA-and-RoCE-RDMA.md`](P2PDMA-and-RoCE-RDMA.md)) |
 | **Windows guests (WDDM / DirectX)** | Stock signed `nvlddmkm.sys` runs DirectX 11/12 & CUDA in Windows VMs | `[target]`: next OS bring-up ([`DirectX.md`](DirectX.md)) |
-| **Broader GPU & driver portability** | Ampere, Ada Lovelace, Hopper, Blackwell via declarative profiles + verified ladder | `[wip]`: Turing + Blackwell GB10 live in `master`; community RTX 3090 Rust fork (`luke/open-iov-3090-rs`) |
+| **Broader GPU & driver portability** | Ampere, Ada Lovelace, Hopper, Blackwell via declarative profiles + verified ladder | `[wip]`: Turing + Blackwell GB10 live in `master`; community RTX 3090 Rust fork (`luke/open-iov-rs`) |
 | **Hypervisor portability** | KVM today; Xen, Qubes OS Air, OpenXT (Argo), Cloud Hypervisor without core forks | `[planned]`: transport boundary isolated from emulation core |
 | **Video (NVENC/NVDEC) & Live Migration** | Hardware video engines and stateful VM migration | `[planned]`, see [`Migration-Protocol.md`](Migration-Protocol.md) |
 

@@ -90,7 +90,7 @@ before exposing hosts to untrusted multi-tenant guests.
 * **In-tree `master`:** Turing `TU104` (RTX 2080 / 2080 SUPER / 2080 Ti,
   `Reference`) and Blackwell `GB10 / GB20B` (DGX Spark `aarch64`, `Supported`).
 * **Community fork:** RTX 3090 (Ampere `GA102`) in Rust by Luke Hubbard
-  ([`luke/open-iov-3090-rs`](https://github.com/luke/open-iov-3090-rs)).
+  ([`luke/open-iov-rs`](https://github.com/luke/open-iov-rs)).
 * **Targets (help wanted!):** Ampere, Ada Lovelace, Hopper, and additional
   Blackwell cards. See [`Hardware-Software-Matrix.md`](Hardware-Software-Matrix.md).
 

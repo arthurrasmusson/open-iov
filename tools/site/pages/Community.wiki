@@ -12,7 +12,7 @@ Open-IOV is in '''<code>v1.0.0-prerelease</code>''' and actively seeking '''deve
 The most valuable contribution is reproducible evidence: a hardware or software workload tested on real silicon with host/guest logs, a security finding on the host/guest boundary, or a clean GPU/hypervisor port.
 
 * '''[[Developer Onboarding and Contributing]]''': build, <code>make test-fast</code>, coding standards, contribution tracks, and zero-regression merge rules.
-* '''[[Hardware and Software Matrix]]''': current Reference, Supported, Community (including [https://github.com/luke/open-iov-3090-rs <code>luke/open-iov-3090-rs</code>] for RTX 3090), and Target platforms.
+* '''[[Hardware and Software Matrix]]''': current Reference, Supported, Community (including [https://github.com/luke/open-iov-rs <code>luke/open-iov-rs</code>] for RTX 3090), and Target platforms.
 * '''[[Projects]]''': companion ecosystem projects (Looking Glass KVMFR, LIME, hypervisors, AI serving stacks).
 * '''[[risc-v-gsp-rm-debugger]]''': host-side RISC-V firmware runtime workbench for off-hardware GSP analysis.
 

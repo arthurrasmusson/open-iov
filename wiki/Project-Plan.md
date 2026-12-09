@@ -59,7 +59,7 @@ Status: **2026-12-08 (`master @ a224386c`, `v1.0.0-prerelease`)**. Tags:
    GPUDirect RDMA over `ibv_reg_dmabuf_mr`.
 6. **GPU portability & Xen/Qubes transports (P5/P6):** Expand native `vgsp.ko`
    profiles across Ampere/Ada/Hopper/Blackwell (collaborating alongside
-   community work like `luke/open-iov-3090-rs`) and implement the Xen
+   community work like `luke/open-iov-rs`) and implement the Xen
    device-model / Grant-Table / Event-Channel transport backend.
 
 ---

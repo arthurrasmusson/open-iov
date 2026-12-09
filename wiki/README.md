@@ -62,7 +62,7 @@
 ### Portability, Ecosystem, Projects & Contributing
 - [Hardware and Software Matrix](Hardware-Software-Matrix.md): Turing Reference, Blackwell GB10 Supported, RTX 3090 community Rust fork, Targets
 - [Developer Onboarding and Contributing](Developer-Onboarding.md): how to build, test, and contribute
-- [Projects](Projects.md): ecosystem projects, `luke/open-iov-3090-rs`, Looking Glass KVMFR, LIME, hypervisors
+- [Projects](Projects.md): ecosystem projects, `luke/open-iov-rs`, Looking Glass KVMFR, LIME, hypervisors
 - [Looking Glass KVMFR](Looking-Glass-KVMFR.md): zero-copy shared-memory display relay (`IVSHMEM` / `LGMP`)
 - [LIME Is Mediated Emulation](LIME-Is-Mediated-Emulation.md): virtualized ABI-isolation architecture
 - [High Assurance Platform + AI and Collaboration](High-Assurance-Platform-AI-and-Collaboration.md): compartmentalized AI edge & collaboration

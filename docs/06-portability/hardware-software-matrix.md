@@ -20,7 +20,7 @@
 |---|---|---|
 | x86_64 + NVIDIA Turing (`TU104`, RTX 2080 / 2080 SUPER / 2080 Ti) | **Reference** | Linux `6.8` (native `mdev.ko`), stock guest `570.144` (CUDA `12.8`), Host PMA GDDR6 VRAM (`300.6 GB/s`), P0 boost, OpenGL 4.6, Vulkan 1.4, DXVK-Native, PyTorch, vLLM CUDA Graphs, 1080p60 virtual display |
 | aarch64 + NVIDIA Blackwell `GB10` (`GB20B` / DGX Spark, `10de:2e12`, SM 12.1) | **Supported** | Linux `7.0.0-1019-nvidia` (in-module `kernel/mdev_compat.c`, Secure Boot MOK-signed), SEC2 EMEM COT v2 + `580.178.04/gsp_ga10x.bin`, 0FB unified memory, 5-level 57-bit GMMU v3 + 2 MiB `PD0.big` + ARM SMMUv3 up to 128 GiB, stock guest `580.196.07` (CUDA `13.0`), OpenGL 4.6 + Vulkan 1.4 + PyTorch + 2× DGX Spark `DeepSeek-V4.1-Flash` `TP=2` RoCE/`vhost-blk-uring` bare-metal parity |
-| x86_64 + NVIDIA RTX 3090 (Ampere `GA102`) | **Community Fork** | Rust community implementation by Luke Hubbard ([`luke/open-iov-3090-rs`](https://github.com/luke/open-iov-3090-rs)) |
+| x86_64 + NVIDIA RTX 3090 (Ampere `GA102`) | **Community Fork** | Rust community implementation by Luke Hubbard ([`luke/open-iov-rs`](https://github.com/luke/open-iov-rs)) |
 | x86_64 + Ampere / Ada consumer (in-tree `vgsp.ko`) | **Target** | Profile + measured hardware bring-up |
 | x86_64 + Hopper / datacenter | **Target** | Requires MIG-aware policy for multi-tenancy |
 | aarch64 + Grace-Hopper (`GH200`) / Grace-Blackwell (`GB200`/`GB300`) | **Target** | Builds directly on the verified GB10 aarch64 / Linux 7.0 / 5-level GMMU v3 port |

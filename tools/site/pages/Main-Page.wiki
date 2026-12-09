@@ -27,7 +27,7 @@ __NOTOC__
 |-
 | '''Multi-node RoCE RDMA &amp; <code>vhost-blk-uring</code> storage''' || '''Live''' || '''2x DGX Spark <code>DeepSeek-V4.1-Flash-1017</code> (<code>TP=2</code>):''' dual-rail VFIO ConnectX-7 RoCE '''216.85 Gb/s''' (100.0% BM), <code>tools/vhost-blk-uring</code> '''179k-351k''' random 4 KiB IOPS (up to 91% raw NVMe), 8k/32k prefill '''96%-103%''' BM (596-737 / 674-706 tok/s), decode '''113%-144%''' BM, <code>smoke.py</code> 3/3 PASS, 0 faults / 0 XIDs.
 |-
-| '''Community GPU ports''' || '''Active''' || Ampere '''RTX 3090 (<code>GA102</code>)''' community Rust fork by Luke Hubbard: [https://github.com/luke/open-iov-3090-rs <code>luke/open-iov-3090-rs</code>].
+| '''Community GPU ports''' || '''Active''' || Ampere '''RTX 3090 (<code>GA102</code>)''' community Rust fork by Luke Hubbard: [https://github.com/luke/open-iov-rs <code>luke/open-iov-rs</code>].
 |-
 | '''Security hardening &amp; multi-tenant enforcement''' || '''In progress''' || Multi-mdev coexistence works and KVM + IOMMU/SMMU isolate guest RAM. Adversarial RPC/pushbuffer/GMMU fuzzing, hard concurrent VRAM quotas, fair-share GPU scheduling, and formal security audit remain required before untrusted multi-tenant production use.
 |-
@@ -64,7 +64,7 @@ Full dated status and open engineering frontiers: '''[[Project Status]]''' · ''
 
 == Firmware tooling, ecosystem &amp; contributing ==
 * '''[[risc-v-gsp-rm-debugger]]''': host-side RISC-V firmware runtime workbench (dev-only) · '''[[GSP 570.144W Firmware Analysis]]''' · '''[[Address Reference]]'''.
-* '''[[Projects]]''': ecosystem index including <code>luke/open-iov-3090-rs</code> (RTX 3090 Rust fork), '''[[Looking Glass KVMFR]]''', and '''[[LIME Is Mediated Emulation]]'''.
+* '''[[Projects]]''': ecosystem index including <code>luke/open-iov-rs</code> (RTX 3090 Rust fork), '''[[Looking Glass KVMFR]]''', and '''[[LIME Is Mediated Emulation]]'''.
 * '''[[Hardware and Software Matrix]]''' · '''[[High Assurance Platform + AI and Collaboration]]''' · '''[[Developer Onboarding and Contributing]]''' · '''[[Glossary]]'''.
 
 == Community &amp; repositories ==

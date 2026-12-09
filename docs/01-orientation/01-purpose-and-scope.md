@@ -54,7 +54,7 @@ drivers, no license.**
 * **Graphics and video forwarding** (later phase, same architecture).
 * **Guest support**: Linux (x86_64 and aarch64) and Windows (x86_64).
 * **Host support**: Linux (`x86_64` Turing and `aarch64` Blackwell GB10 live today), KVM/VFIO today, Xen/Argo/OpenXT/Qubes OS Air on the roadmap.
-* **Hardware portability**: Turing (`TU104`, Reference) and Blackwell SoC (`GB10 / GB20B`, Supported) today; community RTX 3090 Ampere fork (`luke/open-iov-3090-rs`); Ampere, Ada Lovelace, Hopper, and Grace-Blackwell targets via an evolving profile/adaptation layer.
+* **Hardware portability**: Turing (`TU104`, Reference) and Blackwell SoC (`GB10 / GB20B`, Supported) today; community RTX 3090 Ampere fork (`luke/open-iov-rs`); Ampere, Ada Lovelace, Hopper, and Grace-Blackwell targets via an evolving profile/adaptation layer.
 
 ### Out of scope (non-goals)
 

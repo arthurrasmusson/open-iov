@@ -151,7 +151,7 @@ architecture.
 | **[TrenchBoot](https://trenchboot.org/)** | Measured/attested boot from firmware through hypervisor to OS |
 | **[Looking Glass (KVMFR / LGMP)](https://looking-glass.io/)** | Zero-copy shared-memory host display presentation |
 | **[vLLM](https://docs.vllm.ai/) / [SGLang](https://docs.sglang.ai/) / [TensorRT-LLM](https://nvidia.github.io/TensorRT-LLM/)** | Unmodified inference servers isolated cleanly inside Open-IOV VMs |
-| **[luke/open-iov-3090-rs](https://github.com/luke/open-iov-3090-rs)** | Community Rust fork adding NVIDIA RTX 3090 (Ampere GA102) support |
+| **[luke/open-iov-rs](https://github.com/luke/open-iov-rs)** | Community Rust fork adding NVIDIA RTX 3090 (Ampere GA102) support |
 
 See [`../../CONTRIBUTING.md`](../../CONTRIBUTING.md) and
 [`../07-developers/onboarding-and-standards.md`](../07-developers/onboarding-and-standards.md)

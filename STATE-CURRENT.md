@@ -93,7 +93,7 @@
 >   * **Windows guests (WDDM / DirectX 11/12)** and **non-KVM hypervisor
 >     transports** (Xen, Qubes OS Air, OpenXT/Argo).
 >   * **Broader GPU matrix** (community RTX 3090 Ampere Rust fork at
->     `github.com/luke/open-iov-3090-rs`; expanding native `vgsp.ko` support
+>     `github.com/luke/open-iov-rs`; expanding native `vgsp.ko` support
 >     across Ampere, Ada Lovelace, Hopper, and Blackwell).
 > - **Host unit/regression suite:** `make test-fast` **32 / 32 PASSED** (x86_64
 >   Linux 6.8 + aarch64 Linux 7.0 clean builds).

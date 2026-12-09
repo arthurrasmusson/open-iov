@@ -14,7 +14,7 @@ Status: **2026-12-08**.
 | Project | Language / Focus | Description & Links |
 |---|---|---|
 | **Open-IOV (`vgsp.ko`)** | C (Linux kernel GPL-2.0) + BSD-3-Clause tooling | Primary host VFIO `mdev` vGSP driver supporting unmodified NVIDIA Linux drivers on Turing (`x86_64`, `570.144`) and Blackwell DGX Spark GB10 (`aarch64`, Linux `7.0`, `580.196.07`), plus `tools/vhost-blk-uring`. [GitHub](https://github.com/arthurrasmusson/open-iov) · [git.vgpu.io Mirror](https://git.vgpu.io/open-iov.git/) |
-| **Open-IOV RTX 3090 Rust Fork (`open-iov-3090-rs`)** | Rust | Community Rust fork by **Luke Hubbard** extending Open-IOV vGSP to **NVIDIA RTX 3090 (Ampere `GA102`)**. [GitHub (`luke/open-iov-3090-rs`)](https://github.com/luke/open-iov-3090-rs) · [YouTube Demo](https://www.youtube.com/watch?v=V_0X4VxchyA) |
+| **Open-IOV RTX 3090 Rust Fork (`open-iov-rs`)** | Rust | Community Rust fork by **Luke Hubbard** extending Open-IOV vGSP to **NVIDIA RTX 3090 (Ampere `GA102`)**. [GitHub (`luke/open-iov-rs`)](https://github.com/luke/open-iov-rs) · [YouTube Demo](https://www.youtube.com/watch?v=V_0X4VxchyA) |
 | **`risc-v-gsp-rm-debugger`** | Python / QEMU RISC-V / C SDK | In-tree host-side firmware runtime debugger and standalone GSP simulator for off-hardware firmware analysis, hooks, watchpoints, and version triage. [`Riscv-GSP-RM-Debugger.md`](Riscv-GSP-RM-Debugger.md) |
 | **`vhost-blk-uring`** | C (zero-dependency `io_uring`) | In-tree multi-queue Linux `io_uring` `vhost-user-blk` daemon bypassing QEMU's coroutine block layer for high-IOPS random 4 KiB NVMe workloads (up to 351k IOPS inside KVM guests). [`Vhost-Blk-Uring-Storage.md`](Vhost-Blk-Uring-Storage.md) |
 

@@ -84,7 +84,7 @@ formal security audit before exposing hosts to untrusted multi-tenant guests.
 In-tree `master`: **Turing `TU104`** (RTX 2080 / 2080 SUPER / 2080 Ti,
 Reference) and **Blackwell `GB10 / GB20B`** (DGX Spark `aarch64`, Supported).
 In the community: **RTX 3090 (Ampere `GA102`)** via Luke Hubbard's Rust fork
-([`luke/open-iov-3090-rs`](https://github.com/luke/open-iov-3090-rs)). See
+([`luke/open-iov-rs`](https://github.com/luke/open-iov-rs)). See
 [`../06-portability/hardware-software-matrix.md`](../06-portability/hardware-software-matrix.md).
 
 **What about Windows guests, Xen / Qubes OS, and discrete `dma-buf` / P2PDMA?**
