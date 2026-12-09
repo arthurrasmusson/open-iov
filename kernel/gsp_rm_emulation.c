@@ -3081,6 +3081,41 @@ static void gsp_rm_handle_kgr_get_info(struct gsp_emu_context *ctx,
 	info->infoList[TU104_GR_INFO_IDX_THREAD_STACK_SCALING_FACTOR].data =
 		TU104_THREAD_STACK_SCALING_FACTOR;
 
+	/* Complete TU104 GR static info fields queried by D3D11/D3D12 UMD
+	 * (nvwgf2umx.dll divides by litter/register/SP counts during
+	 * D3D11CreateDevice and faults with 0xc0000094 if left zero). */
+	info->infoList[0x00].data = 8;		/* MAXCLIPS */
+	info->infoList[0x02].data = 16;		/* XBUF_MAX_PSETS_PER_BANK */
+	info->infoList[0x03].data = 256;	/* BUFFER_ALIGNMENT */
+	info->infoList[0x04].data = 256;	/* SWIZZLE_ALIGNMENT */
+	info->infoList[0x05].data = 16;		/* VERTEX_CACHE_SIZE */
+	info->infoList[0x06].data = 1;		/* VPE_COUNT */
+	info->infoList[0x0a].data = 4;		/* SM_REG_BANK_COUNT */
+	info->infoList[0x0b].data = 256;	/* SM_REG_BANK_REG_COUNT */
+	info->infoList[0x0f].data = 160;	/* GEOM_GS_OBUF_ENTRIES */
+	info->infoList[0x10].data = 160;	/* GEOM_XBUF_ENTRIES */
+	info->infoList[0x11].data = 32;		/* FB_MEMORY_REQUEST_GRANULARITY */
+	info->infoList[0x12].data = 32;		/* HOST_MEMORY_REQUEST_GRANULARITY */
+	info->infoList[0x13].data = 4;		/* MAX_SP_PER_SM */
+	info->infoList[0x15].data = 4;		/* LITTER_NUM_FBPS */
+	info->infoList[0x16].data = 4;		/* LITTER_NUM_ZCULL_BANKS */
+	info->infoList[0x18].data = 4;		/* LITTER_NUM_MIN_FBPS */
+	info->infoList[0x19].data = 4;		/* LITTER_NUM_MXBAR_FBP_PORTS */
+	info->infoList[0x1a].data = 1;		/* TIMESLICE_ENABLED */
+	info->infoList[0x1b].data = 4;		/* LITTER_NUM_FBPAS */
+	info->infoList[0x1c].data = 2;		/* LITTER_NUM_PES_PER_GPC */
+	info->infoList[0x1e].data = 2;		/* LITTER_NUM_TPCS_PER_PES */
+	info->infoList[0x1f].data = 2;		/* LITTER_NUM_MXBAR_HUB_PORTS */
+	info->infoList[0x21].data = 1;		/* LITTER_NUM_HSHUB_FBP_PORTS */
+	info->infoList[0x23].data = 384;	/* TENSOR_CORE_COUNT */
+	info->infoList[0x24].data = 1;		/* LITTER_NUM_GRS */
+	info->infoList[0x25].data = 8;		/* LITTER_NUM_LTCS */
+	info->infoList[0x26].data = 32;		/* LITTER_NUM_LTC_SLICES */
+	info->infoList[0x27].data = 1;		/* LITTER_NUM_GPCMMU_PER_GPC */
+	info->infoList[0x28].data = 2;		/* LITTER_NUM_LTC_PER_FBP */
+	info->infoList[0x2b].data = 1;		/* LITTER_NUM_FBPA_PER_FBP */
+	info->infoList[0x32].data = 4;		/* LITTER_NUM_SLICES_PER_LTC */
+
 	*out_params_size = TU104_GR_INFO_MAX_ENGINES *
 			   sizeof(struct tu104_gr_static_info);
 	*out_status = 0;
