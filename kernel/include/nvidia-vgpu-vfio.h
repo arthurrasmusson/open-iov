@@ -194,6 +194,18 @@ struct nv_vgpu_device {
 	atomic64_t bar1_faults;
 	atomic64_t bar1_invals;
 	u32 bar1_log_count;
+
+	/* Per-vGPU physical GDDR6 slice & coherence state (strict multi-tenant isolation) */
+	u64 gddr6_slice_off;
+	u64 gddr6_slice_bytes;
+	bool gddr6_slice_valid;
+	u8 *gddr6_blk;
+	u64 *gddr6_bar1_epoch;
+	u32 gddr6_blk_count;
+	atomic_t gddr6_active_blks;
+
+	/* Per-vGPU GB10B mid-batch non-stall IRQ rate limiter */
+	u64 verbatim_last_mid_irq_ns;
  };
 
 typedef struct nv_vgpu_device nv_vgpu_device;

@@ -107,18 +107,32 @@ int g_num_vgpu_types = 0;
 static DEFINE_MUTEX(g_vgpu_type_lock);
 
 /*
+ * Compute the total physical VRAM/unified-memory budget (MiB) available to
+ * guest mdevs on @pdev. Mixed mdev types share this single authoritative
+ * budget so concurrent tenants can never overcommit physical GDDR6/DRAM.
+ */
+static u64 nv_vgpu_total_vram_budget_mb(struct pci_dev *pdev)
+{
+	if (pdev && pdev->device == 0x2e12)
+		return 114688ULL;	/* GB10 121 GiB unified LPDDR5X */
+	return 6144ULL;			/* 8 GiB Turing discrete GDDR6 (reserving ~2 GiB GSP/WPR2) */
+}
+
+/*
  * get_available - report available instances for an mdev type.
  *
  * The mdev core's shared parent->available_instances counter can drift
  * (e.g. if a remove path ever fails to complete). Compute availability
- * from our own authoritative device list instead.
+ * from our own authoritative device list and global VRAM budget instead.
  */
 static unsigned int nv_vgpu_get_available(struct mdev_type *mtype)
 {
 	struct nv_vgpu_type_info *info;
 	struct nv_vgpu_device *vgpu;
+	struct pci_dev *pdev = NULL;
 	const char *name = mtype->sysfs_name;
-	unsigned int active = 0, max = 1;
+	unsigned int active = 0, total_active = 0, max = 1, avail_type, avail_budget;
+	u64 used_mb = 0, req_mb = 512, budget_mb;
 
 	/*
 	 * sysfs_name is our registered type name verbatim ("nvidia-vgpu-*").
@@ -127,17 +141,30 @@ static unsigned int nv_vgpu_get_available(struct mdev_type *mtype)
 	 * it does not touch sysfs_name. Match it directly.
 	 */
 	info = name ? nv_vgpu_find_type_info(name) : NULL;
-	if (info && info->max_instances)
-		max = info->max_instances;
+	if (info) {
+		if (info->max_instances)
+			max = info->max_instances;
+		if (info->vram_mb)
+			req_mb = info->vram_mb;
+	}
+	if (mtype->parent && mtype->parent->dev)
+		pdev = to_pci_dev(mtype->parent->dev);
+	budget_mb = nv_vgpu_total_vram_budget_mb(pdev);
 
 	mutex_lock(&nv_vgpu_driver.lock);
 	list_for_each_entry(vgpu, &nv_vgpu_driver.devices, list) {
+		total_active++;
+		used_mb += vgpu->fb_emul_size >> 20;
 		if (vgpu->mdev && vgpu->mdev->type == mtype)
 			active++;
 	}
 	mutex_unlock(&nv_vgpu_driver.lock);
 
-	return active >= max ? 0 : max - active;
+	if (active >= max || total_active >= 32u || used_mb >= budget_mb)
+		return 0;
+	avail_type = min_t(unsigned int, max - active, 32u - total_active);
+	avail_budget = (unsigned int)((budget_mb - used_mb) / max_t(u64, req_mb, 1ULL));
+	return min(avail_type, avail_budget);
 }
 
 /*
@@ -169,7 +196,7 @@ static ssize_t nv_vgpu_show_description(struct mdev_type *mtype, char *buf)
 
 struct mdev_driver nv_vgpu_mdev_driver = {
 	.device_api = VFIO_DEVICE_API_PCI_STRING,
-	.max_instances = 8,
+	.max_instances = 32,
 	.probe = nv_vgpu_mdev_create,
 	.remove = nv_vgpu_mdev_remove,
 	.get_available = nv_vgpu_get_available,
@@ -453,13 +480,13 @@ static void nv_vgpu_create_static_types(void)
     static struct nv_vgpu_type_info static_types[] = {
         { .name = "nvidia-vgpu-ampere", .description = "NVIDIA Ampere vGPU", .vdev_id = 0x10de2235, .pdev_id = 0x10de2235, .max_instances = 1, .vram_mb = 512 },
         { .name = "nvidia-vgpu-hopper", .description = "NVIDIA Hopper vGPU", .vdev_id = 0x10de2331, .pdev_id = 0x10de2331, .max_instances = 1, .vram_mb = 512 },
-        { .name = "nvidia-vgpu-turing", .description = "NVIDIA Turing vGPU", .vdev_id = 0x10de1ed3, .pdev_id = 0x10de1ed3, .max_instances = 2, .vram_mb = 512 },
-        { .name = "nvidia-vgpu-turing-1g", .description = "NVIDIA Turing vGPU (1 GiB)", .vdev_id = 0x10de1ed3, .pdev_id = 0x10de1ed3, .max_instances = 2, .vram_mb = 1024 },
-        { .name = "nvidia-vgpu-turing-2g", .description = "NVIDIA Turing vGPU (2 GiB)", .vdev_id = 0x10de1ed3, .pdev_id = 0x10de1ed3, .max_instances = 2, .vram_mb = 2048 },
+        { .name = "nvidia-vgpu-turing", .description = "NVIDIA Turing vGPU", .vdev_id = 0x10de1ed3, .pdev_id = 0x10de1ed3, .max_instances = 6, .vram_mb = 512 },
+        { .name = "nvidia-vgpu-turing-1g", .description = "NVIDIA Turing vGPU (1 GiB)", .vdev_id = 0x10de1ed3, .pdev_id = 0x10de1ed3, .max_instances = 6, .vram_mb = 1024 },
+        { .name = "nvidia-vgpu-turing-2g", .description = "NVIDIA Turing vGPU (2 GiB)", .vdev_id = 0x10de1ed3, .pdev_id = 0x10de1ed3, .max_instances = 3, .vram_mb = 2048 },
         { .name = "nvidia-vgpu-turing-4g", .description = "NVIDIA Turing vGPU (4 GiB)", .vdev_id = 0x10de1ed3, .pdev_id = 0x10de1ed3, .max_instances = 1, .vram_mb = 4096 },
-        { .name = "nvidia-vgpu-gb10-4g", .description = "NVIDIA GB10 Blackwell vGPU (4 GiB)", .vdev_id = 0x10de2e12, .pdev_id = 0x10de2e12, .max_instances = 4, .vram_mb = 4096 },
-        { .name = "nvidia-vgpu-gb10-8g", .description = "NVIDIA GB10 Blackwell vGPU (8 GiB)", .vdev_id = 0x10de2e12, .pdev_id = 0x10de2e12, .max_instances = 4, .vram_mb = 8192 },
-        { .name = "nvidia-vgpu-gb10-16g", .description = "NVIDIA GB10 Blackwell vGPU (16 GiB)", .vdev_id = 0x10de2e12, .pdev_id = 0x10de2e12, .max_instances = 2, .vram_mb = 16384 },
+        { .name = "nvidia-vgpu-gb10-4g", .description = "NVIDIA GB10 Blackwell vGPU (4 GiB)", .vdev_id = 0x10de2e12, .pdev_id = 0x10de2e12, .max_instances = 16, .vram_mb = 4096 },
+        { .name = "nvidia-vgpu-gb10-8g", .description = "NVIDIA GB10 Blackwell vGPU (8 GiB)", .vdev_id = 0x10de2e12, .pdev_id = 0x10de2e12, .max_instances = 12, .vram_mb = 8192 },
+        { .name = "nvidia-vgpu-gb10-16g", .description = "NVIDIA GB10 Blackwell vGPU (16 GiB)", .vdev_id = 0x10de2e12, .pdev_id = 0x10de2e12, .max_instances = 6, .vram_mb = 16384 },
         { .name = "nvidia-vgpu-gb10-128g", .description = "NVIDIA GB10 Blackwell vGPU (128 GiB Unified)", .vdev_id = 0x10de2e12, .pdev_id = 0x10de2e12, .max_instances = 1, .vram_mb = 114688 },
         { .name = "nvidia-vgpu-pascal", .description = "NVIDIA Pascal vGPU", .vdev_id = 0x10de1db1, .pdev_id = 0x10de1db1, .max_instances = 1, .vram_mb = 512 },
     };
@@ -697,6 +724,24 @@ vgpu->pdev = pci_dev_get(pdev);
 	}
 
 	mutex_lock(&nv_vgpu_driver.lock);
+	{
+		struct nv_vgpu_device *cur;
+		u64 used_mb = 0, req_mb = vgpu->fb_emul_size >> 20;
+		u64 budget_mb = nv_vgpu_total_vram_budget_mb(pdev);
+
+		list_for_each_entry(cur, &nv_vgpu_driver.devices, list)
+			used_mb += cur->fb_emul_size >> 20;
+		if (nv_vgpu_driver.device_count >= 32u ||
+		    used_mb + req_mb > budget_mb) {
+			mutex_unlock(&nv_vgpu_driver.lock);
+			nv_vgpu_err(vgpu,
+				    "mdev create refused: VRAM budget exceeded (used=%llu MiB + req=%llu MiB > budget=%llu MiB, count=%u)",
+				    used_mb, req_mb, budget_mb,
+				    nv_vgpu_driver.device_count);
+			ret = -ENOSPC;
+			goto err_put;
+		}
+	}
 	list_add_tail(&vgpu->list, &nv_vgpu_driver.devices);
 	nv_vgpu_driver.device_count++;
 	mutex_unlock(&nv_vgpu_driver.lock);

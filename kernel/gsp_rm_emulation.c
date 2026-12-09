@@ -3595,6 +3595,7 @@ static void gsp_rm_handle_copy_server_pdes(struct gsp_emu_context *ctx,
 				struct sema_vaspace_desc vdesc;
 
 				memset(&vdesc, 0, sizeof(vdesc));
+				vdesc.vgpu = ctx->vgpu;
 				vdesc.h_vaspace = h_object;
 				vdesc.pdb = rm->pt.levels[0].phys;
 				vdesc.num_entries = (u32)(rm->pt.levels[0].size / 8);
@@ -3611,7 +3612,7 @@ static void gsp_rm_handle_copy_server_pdes(struct gsp_emu_context *ctx,
 			}
 		} else {
 			gsp_sema_service_vaspace_candidate_add(
-				h_object, rm->pt.levels[0].phys,
+				ctx->vgpu, h_object, rm->pt.levels[0].phys,
 				(u32)(rm->pt.levels[0].size / 8), vidmem);
 			gsp_phys_verbatim_vas_note(ctx->vgpu, h_client, h_object,
 						   rm->pt.levels[0].phys,
@@ -6279,6 +6280,7 @@ static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
 			memcpy(&hvas, req_data + hdr_sz + 16, 4);
 			if (phys && nent) {
 				memset(&vdesc, 0, sizeof(vdesc));
+				vdesc.vgpu = ctx->vgpu;
 				vdesc.h_vaspace = hvas;
 				vdesc.pdb = phys;
 				vdesc.num_entries = nent;
@@ -7157,8 +7159,8 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 				 * kernel-owned buffers). See
 				 * gsp_sema_service_promote_add().
 				 */
-				gsp_sema_service_promote_add(eva, pa, esz,
-							     attr, bid);
+				gsp_sema_service_promote_add(ctx->vgpu, eva, pa,
+							     esz, attr, bid);
 				/*
 				 * SESSION 153-CONTINUED-95: keep the latest
 				 * MAIN (0) / PATCH (2) statement per engine
@@ -7621,7 +7623,7 @@ static void gsp_rm_handle_dup_object(struct gsp_emu_context *ctx,
 	 * answered 0x1bcfff0/ap=2 because 0xbfef0001 was never known).
 	 * Non-VAS dups simply return false and stay a pure handle echo.
 	 */
-	if (gsp_sema_service_vaspace_alias(hDstObject, hSrcObject))
+	if (gsp_sema_service_vaspace_alias(ctx->vgpu, hDstObject, hSrcObject))
 		nv_vgpu_info(ctx->vgpu,
 			     "vgsp-rm: DUP_OBJECT VAS alias h=0x%x -> src h=0x%x (gpfifo VA now resolves through the source directory)\n",
 			     hDstObject, hSrcObject);
@@ -7696,7 +7698,7 @@ static void gsp_rm_handle_free(struct gsp_emu_context *ctx, const u8 *elem,
 	if (hObjOld != hRoot &&
 	    !(ctx->vgpu && ctx->vgpu->is_gb10b &&
 	      (hObjOld == 0xcu || hObjOld == 0xcaf00000u)))
-		gsp_sema_service_vaspace_del(hObjOld);
+		gsp_sema_service_vaspace_del(ctx->vgpu, hObjOld);
 	gsp_phys_verbatim_on_free(ctx->vgpu, hRoot, hObjOld);
 	gsp_rm_tsg_vas_retire(ctx->vgpu, hRoot, hObjOld);
 	gsp_rm_ctxshare_vas_retire(ctx->vgpu, hRoot, hObjOld);
@@ -7849,6 +7851,7 @@ static void gsp_rm_handle_set_page_directory(struct gsp_emu_context *ctx,
 
 	if (phys && num_entries) {
 		memset(&desc, 0, sizeof(desc));
+		desc.vgpu = ctx->vgpu;
 		desc.h_vaspace = h_vas;
 		desc.pdb = phys;
 		desc.num_entries = num_entries;
@@ -7914,7 +7917,7 @@ static void gsp_rm_handle_unset_page_directory(struct gsp_emu_context *ctx,
 	nv_vgpu_info(ctx->vgpu,
 		     "vgsp-rm: UNSET_PAGE_DIRECTORY hVASpace=0x%x len=%u",
 		     h_vas, length);
-	gsp_sema_service_vaspace_del(h_vas);
+	gsp_sema_service_vaspace_del(ctx->vgpu, h_vas);
 	gsp_phys_verbatim_vas_unset(ctx->vgpu, 0, h_vas);
 
 	if (gsp_rm_send(ctx, GSPRM_RPC_FUNC_UNSET_PAGE_DIRECTORY, sequence, 0,

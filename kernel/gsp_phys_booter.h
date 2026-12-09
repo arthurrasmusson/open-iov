@@ -907,7 +907,8 @@ struct gsp_phys_hw_vas {
 #define GSP_PHYS_HW_CHILD_COMPUTE	BIT(4)	/* 0xc5c0 */
 
 struct gsp_phys_hw_lane_cfg {
-	u32 lane_slot;		/* 0..15 -> [0x100000000 + slot*16MiB, +16MiB) */
+	u32 lane_slot;		/* 0..63 global host RM handle slot */
+	u32 va_slot;		/* per-VAS VA slice: 0..27 GR0, 0..31 CE */
 	u32 h_vas;		/* parent host FERMI_VASPACE_A handle */
 	u32 shared_h_tsg;	/* optional existing host TSG to join */
 	u32 shared_h_ctxshare;	/* optional existing host ContextShare to join */
@@ -998,16 +999,22 @@ void gsp_phys_hw_fe_sem_read(u32 *addr_hi, u32 *addr_lo, u32 *payload,
  * unlocking native GDDR6 bandwidth and L2 caching for both graphics and
  * compute workloads.
  */
-#define GSP_PHYS_GDDR6_MIG_VAS_SLOT	31u
-#define GSP_PHYS_GDDR6_MIG_CE_SLOT	31u
+#define GSP_PHYS_GDDR6_MIG_VAS_SLOT	63u
+#define GSP_PHYS_GDDR6_MIG_CE_SLOT	63u
 
 bool gsp_phys_gddr6_enabled(void);
 u64 gsp_phys_gddr6_min_off(void);
-int gsp_phys_gddr6_pool_ensure(u64 bytes);
-int gsp_phys_gddr6_fb_pa(u64 guest_fb_off, u64 *out_host_fb_pa);
-int gsp_phys_gddr6_copy_to_fb(u64 guest_fb_off, const void *src_sys, u32 bytes);
-int gsp_phys_gddr6_copy_from_fb(u64 guest_fb_off, void *dst_sys, u32 bytes);
-int gsp_phys_gddr6_zero_fb(u64 guest_fb_off, u32 bytes);
+int gsp_phys_gddr6_slice_alloc(const void *owner, u64 bytes,
+			       u64 *out_slice_off, u64 *out_slice_bytes);
+void gsp_phys_gddr6_slice_free(const void *owner);
+int gsp_phys_gddr6_fb_pa(u64 slice_off, u64 slice_bytes, u64 guest_fb_off,
+			 u64 *out_host_fb_pa);
+int gsp_phys_gddr6_copy_to_fb(u64 slice_off, u64 slice_bytes, u64 guest_fb_off,
+			      const void *src_sys, u32 bytes);
+int gsp_phys_gddr6_copy_from_fb(u64 slice_off, u64 slice_bytes,
+				u64 guest_fb_off, void *dst_sys, u32 bytes);
+int gsp_phys_gddr6_zero_fb(u64 slice_off, u64 slice_bytes, u64 guest_fb_off,
+			   u32 bytes);
 void gsp_phys_gddr6_pool_teardown(void);
 
 #endif /* GSP_PHYS_BOOTER_H */

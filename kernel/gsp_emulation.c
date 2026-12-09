@@ -947,23 +947,21 @@ static int gsp_emu_thread_fn(void *data)
                 ctx->processed_rpcs++;
         } else {
             /* Adaptive polling: busy-wait only while bursts are active, then sleep */
-            static int poll_count = 0;
-            static u64 gb10b_last_rm_ns = 0;
             if (rm_handled) {
-                poll_count = 0;
-                gb10b_last_rm_ns = ktime_get_ns();
-            } else if (poll_count < GSP_EMU_POLL_BUSY_US) {
+                ctx->poll_count = 0;
+                ctx->gb10b_last_rm_ns = ktime_get_ns();
+            } else if (ctx->poll_count < GSP_EMU_POLL_BUSY_US) {
                 udelay(1);
-                poll_count++;
+                ctx->poll_count++;
             } else if (ctx->vgpu && ctx->vgpu->is_gb10b) {
-                if (ktime_get_ns() - gb10b_last_rm_ns < 50000000ULL)
+                if (ktime_get_ns() - ctx->gb10b_last_rm_ns < 50000000ULL)
                     usleep_range(50, 150);
                 else
                     usleep_range(500, 1000);
             } else {
                 /* Use interruptible sleep so kthread_stop can wake us */
                 schedule_timeout_interruptible(usecs_to_jiffies(GSP_EMU_POLL_SLEEP_MAX_US));
-                poll_count = 0;
+                ctx->poll_count = 0;
             }
         }
     }
