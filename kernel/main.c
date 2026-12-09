@@ -1216,14 +1216,49 @@ static long nv_vgpu_vfio_dev_ioctl(struct vfio_device *vdev, unsigned int cmd,
 				    (vgpu->is_gb10b ? NV_VGPU_BAR0_SIZE_GB10B :
 						      (256 * 1024 * 1024));
 			/*
-			 * On GB10B (GB20B SoC), trap BAR0 reads/writes through
-			 * bar_emulation.c so SEC2 EMEM COT v2 (0x840ac0/0x840ac4)
-			 * streaming writes and BAR0 register accesses are captured
-			 * losslessly without missing multi-dword EMEM port writes.
+			 * On GB10B (GB20B SoC), trap all BAR0 accesses so SEC2
+			 * EMEM COT v2 streaming writes are captured losslessly.
+			 * On Turing, advertise a sparse mmap that excludes only
+			 * the 4 KiB page [0x1000..0x2000) containing
+			 * NV_PBUS_BAR0_WINDOW (0x1700) so PRAMIN window switches
+			 * synchronously save/restore against emulated VIDMEM
+			 * (required by Windows WDDM kbusVerifyBar2), while the
+			 * rest of BAR0 stays direct-mapped at native speed.
 			 */
 			info.flags = VFIO_REGION_INFO_FLAG_READ | VFIO_REGION_INFO_FLAG_WRITE;
-			if (!vgpu->is_gb10b)
-				info.flags |= VFIO_REGION_INFO_FLAG_MMAP;
+			if (!vgpu->is_gb10b) {
+				struct {
+					struct vfio_region_info info;
+					struct vfio_region_info_cap_sparse_mmap sparse;
+					struct vfio_region_sparse_mmap_area areas[2];
+				} __packed cap_reply;
+
+				info.flags |= VFIO_REGION_INFO_FLAG_MMAP |
+					      VFIO_REGION_INFO_FLAG_CAPS;
+				if (info.argsz >= sizeof(cap_reply) &&
+				    info.size > 0x2000ULL) {
+					memset(&cap_reply, 0, sizeof(cap_reply));
+					cap_reply.info = info;
+					cap_reply.info.argsz = sizeof(cap_reply);
+					cap_reply.info.cap_offset =
+						offsetof(typeof(cap_reply), sparse);
+					cap_reply.sparse.header.id =
+						VFIO_REGION_INFO_CAP_SPARSE_MMAP;
+					cap_reply.sparse.header.version = 1;
+					cap_reply.sparse.header.next = 0;
+					cap_reply.sparse.nr_areas = 2;
+					cap_reply.areas[0].offset = 0x0;
+					cap_reply.areas[0].size = 0x1000;
+					cap_reply.areas[1].offset = 0x2000;
+					cap_reply.areas[1].size = info.size - 0x2000;
+					return copy_to_user((void __user *)arg,
+							    &cap_reply,
+							    sizeof(cap_reply)) ?
+						-EFAULT : 0;
+				}
+				info.argsz = sizeof(cap_reply);
+				info.cap_offset = 0;
+			}
 			return copy_to_user((void __user *)arg, &info, minsz) ? -EFAULT : 0;
 		}
 
@@ -2078,6 +2113,20 @@ static int nv_vgpu_config_space_init(struct nv_vgpu_device *vgpu, struct pci_dev
 				break;
 			}
 		}
+	}
+
+	/*
+	 * Inherit the host physical GPU's OEM subsystem vendor/device IDs when
+	 * the vGPU matches the physical GPU's PCI device ID (e.g. notebook
+	 * Turing 10de:1ed3 subsys 1043:1f01) so unmodified Windows WHQL DCH
+	 * drivers match the INF HWID without patching.
+	 */
+	if (pdev && !vdisp_pci_dev && !vdisp_pci_subdev &&
+	    pdev->vendor == vendor_id && pdev->device == device_id &&
+	    pdev->subsystem_vendor && pdev->subsystem_device &&
+	    device_id != 0x2e12) {
+		subsys_vendor = pdev->subsystem_vendor;
+		subsys_device = pdev->subsystem_device;
 	}
 
 	/*

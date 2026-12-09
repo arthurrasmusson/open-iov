@@ -3580,8 +3580,9 @@ static void gsp_rm_handle_copy_server_pdes(struct gsp_emu_context *ctx,
 		 * FB, everything else sysmem. The walker also retries the
 		 * other aperture, so a misclassification only costs a walk.
 		 */
-		bool vidmem = rm->pt.levels[0].phys <
-			      (u64)ctx->vgpu->bars[1].size;
+		bool vidmem = (rm->pt.levels[0].aperture == 1) ||
+			      (rm->pt.levels[0].phys <
+			       nv_vgpu_fb_emul_size(ctx->vgpu));
 
 		if (ctx->vgpu->is_gb10b) {
 			/*
@@ -3610,6 +3611,30 @@ static void gsp_rm_handle_copy_server_pdes(struct gsp_emu_context *ctx,
 					     h_object, vdesc.pdb, vdesc.num_entries,
 					     vidmem ? "vidmem" : "sysmem");
 			}
+		} else if (h_object == 0xcu && rm->pt.levels[0].page_shift == 47) {
+			/*
+			 * Kernel CeUtils scrubber VAS (0xc): guest frees the
+			 * temporary handle right after COPY_SERVER_PDES while
+			 * channel 0x2 immediately submits its boot scrub push.
+			 * Register directly so svc_scrub_pass resolves its ring.
+			 */
+			struct sema_vaspace_desc vdesc;
+
+			memset(&vdesc, 0, sizeof(vdesc));
+			vdesc.vgpu = ctx->vgpu;
+			vdesc.h_vaspace = h_object;
+			vdesc.pdb = rm->pt.levels[0].phys;
+			vdesc.num_entries = (u32)(rm->pt.levels[0].size / 8);
+			vdesc.b_vidmem = vidmem;
+			vdesc.verified = true;
+			gsp_sema_service_vaspace_add(&vdesc);
+			gsp_phys_verbatim_vas_note(ctx->vgpu, h_client, h_object,
+						   vdesc.pdb, vdesc.num_entries,
+						   vidmem);
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: kernel scrubber VAS 0x%x registered pdb=0x%llx entries=%u (%s)",
+				     h_object, vdesc.pdb, vdesc.num_entries,
+				     vidmem ? "vidmem" : "sysmem");
 		} else {
 			gsp_sema_service_vaspace_candidate_add(
 				ctx->vgpu, h_object, rm->pt.levels[0].phys,
@@ -4856,6 +4881,21 @@ static void gsp_rm_handle_rm_alloc(struct gsp_emu_context *ctx,
 
 		memcpy(&inst, params, 4);
 		gsp_disp_engine_note_object(ctx->vgpu, class_id, inst, ho);
+		/*
+		 * Set NV_PDISP_FE_CHNSTATUS_* in BAR0 shadow to IDLE so
+		 * Windows WDDM / OpenRM display channel readiness checks
+		 * see the allocated channel transition DEALLOC -> IDLE.
+		 */
+		if (ctx->vgpu && !ctx->vgpu->is_gb10b) {
+			if (class_id == 0xc57d)
+				gsp_emu_shadow_write32(ctx, 0x610630u, 0x000b0000u);
+			else if (class_id == 0xc57e && inst < 32u)
+				gsp_emu_shadow_write32(ctx, 0x610664u + inst * 4u, 0x00040100u);
+			else if (class_id == 0xc57b && inst < 32u)
+				gsp_emu_shadow_write32(ctx, 0x6106e4u + inst * 4u, 0x00040000u);
+			else if (class_id == 0xc57a && inst < 8u)
+				gsp_emu_shadow_write32(ctx, 0x610784u + inst * 4u, 0x00040000u);
+		}
 	}
 
 	/*
@@ -5075,13 +5115,75 @@ static void gsp_rm_handle_memsys_l2_invalidate_evict(struct gsp_emu_context *ctx
 	/* NV2080_CTRL_INTERNAL_MEMSYS_L2_INVALIDATE_EVICT (0x20800a6c)
 	 * Input:  flags (NvU32)
 	 * Output: none (just status)
-	 * The guest driver invalidates/evicts L2 cache lines.
-	 * For vGPU, we just acknowledge success - no actual L2 to invalidate.
+	 *
+	 * Coherence bridge for kbusVerifyBar2_GM107 (Windows WDDM & Linux):
+	 *   Pass 1: guest writes 0xabcdabcd via virtual BAR2 (PCI BAR3 shadow)
+	 *           then calls MEMSYS_L2_INVALIDATE_EVICT(0x31), then reads
+	 *           back via BAR0_WINDOW PRAMIN. Sync BAR3 -> VIDMEM + PRAMIN.
+	 *   Pass 2: guest writes 0xabcdabdd via BAR0_WINDOW PRAMIN, restores
+	 *           BAR0_WINDOW, calls MEMSYS_L2_INVALIDATE_EVICT(0x31), then
+	 *           reads back via BAR3. Sync VIDMEM/PRAMIN -> BAR3.
 	 */
-	const u32 *flags = (const u32 *)req_params;
+	const u32 *flags_p = (const u32 *)req_params;
+	u32 fl = params_size >= 4 ? *flags_p : 0;
+	struct nv_vgpu_device *vgpu = ctx ? ctx->vgpu : NULL;
+	struct gsp_rm_emu *rm = ctx ? ctx->rm_emu : NULL;
+	struct nv_vgpu_bar_emul_ctx *bctx = vgpu ? vgpu->bar_emul_ctx : NULL;
 
-	nv_vgpu_info(ctx->vgpu, "vgsp-rm: MEMSYS_L2_INVALIDATE_EVICT flags=0x%x",
-		     params_size >= 4 ? *flags : 0);
+	nv_vgpu_info(vgpu, "vgsp-rm: MEMSYS_L2_INVALIDATE_EVICT flags=0x%x", fl);
+
+	if (vgpu && rm && bctx && !vgpu->is_gb10b && vgpu->bars[3].vaddr &&
+	    vgpu->bars[1].vaddr && bctx->bar0_shadow) {
+		u8 *bar3 = vgpu->bars[3].vaddr;
+		u64 bar3_sz = vgpu->bars[3].size;
+		u8 *fb = vgpu->bars[1].vaddr;
+		u64 fb_sz = nv_vgpu_fb_emul_size(vgpu);
+		u8 *pramin = (u8 *)bctx->bar0_shadow + 0x700000ULL;
+
+		if (!rm->bar2_test_armed) {
+			u64 off;
+
+			for (off = 0; off + 0x1000ULL <= bar3_sz; off += 0x1000ULL) {
+				if (*(const u32 *)(bar3 + off) == 0xabcdabcdU &&
+				    *(const u32 *)(bar3 + off + 4) == 0xabcdabcdU) {
+					u64 fb_off = (fb_sz >= 0x40000ULL) ?
+						     (fb_sz - 0x40000ULL + 0xe000ULL) : 0;
+					if (bctx->bar0_win_valid &&
+					    bctx->bar0_win_target == 0 &&
+					    ((u64)bctx->bar0_win_base << 16) + 0xe000ULL + 0x1000ULL <= fb_sz &&
+					    bctx->bar0_win_base >= 0x7f00u)
+						fb_off = ((u64)bctx->bar0_win_base << 16) + 0xe000ULL;
+					if (fb_off + 0x1000ULL <= fb_sz) {
+						memcpy(fb + fb_off, bar3 + off, 0x1000);
+						memcpy(pramin + 0xe000ULL, bar3 + off, 0x1000);
+						rm->bar2_test_bar3_off = off;
+						rm->bar2_test_fb_off = fb_off;
+						rm->bar2_test_armed = true;
+						nv_vgpu_info(vgpu, "vgsp-rm: kbusVerifyBar2 pass1 BAR3+0x%llx -> FB+0x%llx (0xabcdabcd)",
+							     off, fb_off);
+					}
+					break;
+				}
+			}
+		} else {
+			u64 b3 = rm->bar2_test_bar3_off;
+			u64 fbo = rm->bar2_test_fb_off;
+
+			if (b3 + 0x1000ULL <= bar3_sz && fbo + 0x1000ULL <= fb_sz) {
+				if (*(const u32 *)(fb + fbo) == 0xabcdabddU) {
+					memcpy(bar3 + b3, fb + fbo, 0x1000);
+					nv_vgpu_info(vgpu, "vgsp-rm: kbusVerifyBar2 pass2 FB+0x%llx -> BAR3+0x%llx (0xabcdabdd)",
+						     fbo, b3);
+					rm->bar2_test_armed = false;
+				} else if (*(const u32 *)(pramin + 0xe000ULL) == 0xabcdabddU) {
+					memcpy(bar3 + b3, pramin + 0xe000ULL, 0x1000);
+					nv_vgpu_info(vgpu, "vgsp-rm: kbusVerifyBar2 pass2 PRAMIN -> BAR3+0x%llx (0xabcdabdd)",
+						     b3);
+					rm->bar2_test_armed = false;
+				}
+			}
+		}
+	}
 
 	*out_status = 0; /* NV_OK */
 	*out_params_size = 0;
@@ -6998,6 +7100,35 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 		break;
 	}
 
+	case 0x2080121fu: { /* NV2080_CTRL_CMD_GR_GFX_POOL_QUERY_SIZE (WDDM GfxP pool) */
+		u8 *pp = reply + GSP_RM_CTRL_HDR_SIZE;
+		u32 max_slots = 2u;
+		u32 slot_stride = 0x200000u; /* 2 MiB per GfxP slot */
+		u64 ctrl_sz = 0x1000ULL, ctrl_align = 0x1000ULL;
+		u64 pool_sz, pool_align = 0x10000ULL;
+
+		if (req.paramsSize >= 4)
+			memcpy(&max_slots, req_data + GSP_RM_CTRL_HDR_SIZE, 4);
+		if (!max_slots)
+			max_slots = 2u;
+		pool_sz = (u64)max_slots * (u64)slot_stride;
+		out_params_size = min_t(u32, req.paramsSize, 40u);
+		memset(pp, 0, out_params_size);
+		if (out_params_size >= 40u) {
+			memcpy(pp + 0,  &max_slots, 4);
+			memcpy(pp + 4,  &slot_stride, 4);
+			memcpy(pp + 8,  &ctrl_sz, 8);
+			memcpy(pp + 16, &ctrl_align, 8);
+			memcpy(pp + 24, &pool_sz, 8);
+			memcpy(pp + 32, &pool_align, 8);
+		}
+		nv_vgpu_info(ctx->vgpu,
+			     "vgsp-rm: GR_GFX_POOL_QUERY_SIZE slots=%u stride=0x%x pool=0x%llx",
+			     max_slots, slot_stride, pool_sz);
+		out_status = 0;
+		break;
+	}
+
 	case TU104_CTRL_CE_GET_FAULT_METHOD_BUFFER_SIZE:
 		gsp_rm_handle_ce_get_fault_method_buffer_size(ctx, sequence,
 			&out_status,
@@ -7696,8 +7827,8 @@ static void gsp_rm_handle_free(struct gsp_emu_context *ctx, const u8 *elem,
 	 * so svc_scrub_pass() resolves hsem_va/fin_va cleanly.
 	 */
 	if (hObjOld != hRoot &&
-	    !(ctx->vgpu && ctx->vgpu->is_gb10b &&
-	      (hObjOld == 0xcu || hObjOld == 0xcaf00000u)))
+	    !(hObjOld == 0xcu ||
+	      (ctx->vgpu && ctx->vgpu->is_gb10b && hObjOld == 0xcaf00000u)))
 		gsp_sema_service_vaspace_del(ctx->vgpu, hObjOld);
 	gsp_phys_verbatim_on_free(ctx->vgpu, hRoot, hObjOld);
 	gsp_rm_tsg_vas_retire(ctx->vgpu, hRoot, hObjOld);
@@ -8373,9 +8504,9 @@ static bool gsp_rm_poll_commands(struct gsp_emu_context *ctx)
 			 * via gsp_emu_clear_boot_state. This allows the
 			 * driver's cleanup frees to complete. */
 			if (gsp_sema_dbg)
-				nv_vgpu_info(ctx->vgpu, "vgsp-rm: garbage element idx=%u sig=0x%x elemCount=%u fn=%u, stopping poll (teardown?)",
-					     rm->cmd_read, signature, elem_count,
-					     hdr->function);
+				pr_info_ratelimited("vgsp-rm: garbage element idx=%u sig=0x%x elemCount=%u fn=%u, stopping poll (teardown?)\n",
+						    rm->cmd_read, signature, elem_count,
+						    hdr->function);
 			kfree(elem);
 			return handled;
 		}

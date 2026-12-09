@@ -263,6 +263,9 @@ struct gsp_rm_emu {
 	u32		mem_object_logs;	/* bounded mem-object witness budget */
 	u32		mem_object_evictions;	/* bounded diagnostic counter */
 	u32		gb10b_carveout_queries;	/* FB_GET_CARVEOUT_REGION_INFO count */
+	u64		bar2_test_bar3_off;	/* kbusVerifyBar2 BAR3 page offset (~0ULL = none) */
+	u64		bar2_test_fb_off;	/* kbusVerifyBar2 VIDMEM offset */
+	bool		bar2_test_armed;
 };
 
 /*

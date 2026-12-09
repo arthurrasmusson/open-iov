@@ -16,6 +16,7 @@
 #include "bar_emulation.h"
 #include "gsp_comm.h"
 #include "gsp_emulation.h"
+#include "gsp_phys_verbatim.h"
 
 #define NV_VGPU_BAR0_TRAP_REGIONS 64
 
@@ -892,6 +893,55 @@ int nv_vgpu_bar_emul_write(struct nv_vgpu_device *vgpu, int bar_idx,
 
 		nv_vgpu_msix_write_table(ctx, msix_offset, wv, size);
 		return 0;
+	}
+
+	/*
+	 * Synchronous NV_PBUS_BAR0_WINDOW (0x1700) sliding PRAMIN window
+	 * (BAR0+0x700000..0x7fffff, 1 MiB) <-> emulated VIDMEM (bars[1].vaddr).
+	 * On each window switch, save the current PRAMIN contents back to the
+	 * old VIDMEM base and load the new VIDMEM base into PRAMIN so multi-base
+	 * BAR2/PRAMIN sequences (e.g. Windows WDDM kbusVerifyBar2 0x7ffc -> 0x30
+	 * -> 0x7ffc) see exact hardware PRAMIN persistence.
+	 */
+	if (!vgpu->is_gb10b && offset == 0x1700ULL && size == 4) {
+		u32 w = *val32;
+		u32 new_base = w & 0xFFFFFFu;
+		u32 new_target = (w >> 24) & 0x3u;
+		u64 fb_size = nv_vgpu_fb_emul_size(vgpu);
+		u8 *fb = vgpu->bars[1].vaddr;
+		u8 *pramin = (u8 *)ctx->bar0_shadow + 0x700000ULL;
+
+		if (fb && ctx->bar0_shadow_size >= 0x800000ULL &&
+		    (!ctx->bar0_win_valid || new_base != ctx->bar0_win_base ||
+		     new_target != ctx->bar0_win_target)) {
+			if (ctx->bar0_win_valid && ctx->bar0_win_target == 0) {
+				u64 old_off = (u64)ctx->bar0_win_base << 16;
+
+				if (old_off < fb_size) {
+					size_t len = (size_t)min_t(u64, 0x100000ULL,
+								   fb_size - old_off);
+					gsp_phys_verbatim_fb_require_sysmem(
+						vgpu, old_off, len, false);
+					memcpy(fb + old_off, pramin, len);
+				}
+			}
+			if (new_target == 0) {
+				u64 new_off = (u64)new_base << 16;
+
+				if (new_off < fb_size) {
+					size_t len = (size_t)min_t(u64, 0x100000ULL,
+								   fb_size - new_off);
+					gsp_phys_verbatim_fb_require_sysmem(
+						vgpu, new_off, len, false);
+					memcpy(pramin, fb + new_off, len);
+				} else {
+					memset(pramin, 0, 0x100000ULL);
+				}
+			}
+			ctx->bar0_win_base = new_base;
+			ctx->bar0_win_target = new_target;
+			ctx->bar0_win_valid = true;
+		}
 	}
 
 	if (vgpu->is_gb10b && size == 4) {
