@@ -228,6 +228,20 @@ static void gsp_emu_poll_boot(struct gsp_emu_context *ctx)
 			     sw_vector, leaf_idx, 1U << leaf_bit, top_idx,
 			     1U << top_bit);
 		gsp_emu_inject_completion_interrupt(ctx, 0);
+		/*
+		 * Windows WDDM with multi-vector MSI-X routes non-stall /
+		 * subtree SW interrupts (e.g. vector 129 = subtree 2) to
+		 * secondary MSI-X vectors (vec 1 = non-stall, or vec=subtree).
+		 * Signal those triggers too when wired by QEMU.
+		 */
+		if (ctx->vgpu) {
+			u32 v;
+
+			for (v = 1; v < NVIDIA_VGPU_MAX_IRQS && v <= max(subtree, 2u); v++) {
+				if (ctx->vgpu->irqs[v].trigger)
+					eventfd_signal(ctx->vgpu->irqs[v].trigger);
+			}
+		}
 	}
 
 	/* TLB invalidate auto-complete: the driver sets TRIGGER then spins
@@ -354,8 +368,14 @@ static void gsp_emu_poll_boot(struct gsp_emu_context *ctx)
 		}
 	}
 
-	/* GSP ENGINE reset asserted -> falcon rebooted, restart stage tracking */
-	if ((engine & 0x1) && ctx->boot_stage != GSP_BOOT_STAGE_IDLE) {
+	/*
+	 * GSP ENGINE reset asserted -> falcon rebooted, restart stage tracking.
+	 * Only clear WPR2/boot state once Booter has completed (GSP-RM active):
+	 * Windows nvlddmkm.sys resets the GSP falcon between FWSEC_DONE and
+	 * SEC2 Booter Load, and wiping WPR2_ADDR_LO/HI during that window races
+	 * with Booter Load and causes intermittent cold-boot Code 43.
+	 */
+	if ((engine & 0x1) && ctx->boot_stage >= GSP_BOOT_STAGE_BOOTER_DONE) {
 		nv_vgpu_info(ctx->vgpu, "GSP-BOOT: falcon reset, back to IDLE");
 		/* ENGINE reset is a full GPU reset: the GSP-RM queue state is
 		 * stale, reset it too. */

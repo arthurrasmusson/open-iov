@@ -337,13 +337,13 @@ static const struct tu104_fifo_device_entry tu104_engine_table[] = {
 		.numPbdmas     = 1,
 		.engineName    = "CE1",
 	},
-	/* [3] CE2 */
+	/* [3] CE2 - GR-synchronous CE (GRCE on Turing; shares GR0 runlist 0) */
 	{
 		.engineData = {
 			[EI_ENG_DESC]       = TU104_ENG_CE2,
 			[EI_FIFO_TAG]       = TU104_TAG_CE2,
 			[EI_RM_ENGINE_TYPE] = TU104_RM_ENGINE_CE2,
-			[EI_RUNLIST]        = 2,
+			[EI_RUNLIST]        = 0,
 			[EI_MMU_FAULT_ID]   = TU104_FAULT_ID_CE2,
 			[EI_RC_MASK]        = TU104_RC_CE2,
 			[EI_RESET]          = 3,
@@ -357,8 +357,8 @@ static const struct tu104_fifo_device_entry tu104_engine_table[] = {
 			[EI_CHRAM_PRI_BASE]       = 0,
 			[EI_KERNEL_RM_MAX]        = 0,
 		},
-		.pbdmaIds      = {2, 0},
-		.pbdmaFaultIds = {TU104_PBDMA_FAULT_ID_BASE + 2, 0},
+		.pbdmaIds      = {0, 0},
+		.pbdmaFaultIds = {TU104_PBDMA_FAULT_ID_BASE + 0, 0},
 		.numPbdmas     = 1,
 		.engineName    = "CE2",
 	},

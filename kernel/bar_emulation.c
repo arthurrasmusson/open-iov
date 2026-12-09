@@ -944,21 +944,18 @@ int nv_vgpu_bar_emul_write(struct nv_vgpu_device *vgpu, int bar_idx,
 		}
 	}
 
-	if (vgpu->is_gb10b && size == 4) {
-		static u32 gb10b_wr_log;
+	/*
+	 * Hardware CPU interrupt tree W1C/W1S semantics (both GB10B and Turing,
+	 * where [0xB81000..0xB82000) is excluded from sparse BAR0 mmap):
+	 *  - 0xB81000..0xB8103C: CPU_INTR_LEAF[0..15] (W1C) + TOP sync
+	 *  - 0xB81200..0xB8123C: CPU_INTR_LEAF_EN_SET[0..15] (W1S)
+	 *  - 0xB81400..0xB8143C: CPU_INTR_LEAF_EN_CLEAR[0..15] (W1C)
+	 *  - 0xB81608..0xB8160C: CPU_INTR_TOP_EN_SET[0..1] (W1S)
+	 *  - 0xB81610..0xB81614: CPU_INTR_TOP_EN_CLEAR[0..1] (W1C)
+	 */
+	if (size == 4 && offset >= 0xB81000ULL && offset < 0xB81618ULL) {
 		u32 w = *val32;
 
-		/*
-		 * Hardware CPU interrupt tree W1C/W1S semantics on GB10B
-		 * (BAR0 is trapped, not mmap'd):
-		 *  - 0xB81000..0xB8103C: CPU_INTR_LEAF[0..15] (W1C) + TOP sync
-		 *  - 0xB81200..0xB8123C: CPU_INTR_LEAF_EN_SET[0..15] (W1S)
-		 *  - 0xB81400..0xB8143C: CPU_INTR_LEAF_EN_CLEAR[0..15] (W1C)
-		 *  - 0xB81608..0xB8160C: CPU_INTR_TOP_EN_SET[0..1] (W1S)
-		 *  - 0xB81610..0xB81614: CPU_INTR_TOP_EN_CLEAR[0..1] (W1C)
-		 *  - 0xB81640:           CPU_INTR_LEAF_TRIGGER (SW IRQ)
-		 *  - 0x110004:           GSP FALCON_IRQSCLR (W1C on 0x110008)
-		 */
 		if (offset >= 0xB81000ULL && offset < 0xB81040ULL) {
 			u32 idx = (u32)((offset - 0xB81000ULL) >> 2);
 			u32 subtree = idx >> 1;
@@ -1023,6 +1020,11 @@ int nv_vgpu_bar_emul_write(struct nv_vgpu_device *vgpu, int bar_idx,
 			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
 			return 0;
 		}
+	}
+
+	if (vgpu->is_gb10b && size == 4) {
+		static u32 gb10b_wr_log;
+		u32 w = *val32;
 		if (offset == 0xB81640ULL) {
 			u32 vec = w & 0xfffu;
 
