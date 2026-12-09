@@ -4902,6 +4902,8 @@ static void gsp_rm_handle_rm_alloc(struct gsp_emu_context *ctx,
 							    src_k))
 				gsp_sema_service_vaspace_alias(ctx->vgpu, dst_k,
 							       0xff000870u);
+			gsp_phys_verbatim_vas_alias(ctx->vgpu, hc, dst_k,
+						    h_client_share, src_k);
 			nv_vgpu_info(ctx->vgpu,
 				     "vgsp-rm: WDDM DEV(0x80) client=0x%x hClientShare=0x%x -> VAS alias 0x%x -> 0x%x",
 				     hc, h_client_share, dst_k, src_k);
