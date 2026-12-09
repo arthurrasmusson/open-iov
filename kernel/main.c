@@ -864,6 +864,9 @@ static void nv_vgpu_vfio_dev_close(struct vfio_device *vdev)
 
 	pr_info("vgsp: VFIO device close\n");
 
+	if (vgpu->gsp_comm_ctx)
+		gsp_emu_clear_boot_state(vgpu->gsp_comm_ctx, "VFIO device close");
+	vgpu->is_wddm_guest = false;
 	nv_vgpu_bar1_reset(vgpu);
 
 	/* Release eventfd trigger references wired via SET_IRQS; the next

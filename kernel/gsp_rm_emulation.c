@@ -917,6 +917,8 @@ static int gsp_rm_post_channel_event_common(struct nv_vgpu_device *vgpu,
 	u32 i;
 	int posted = 0;
 
+	if (vgpu && vgpu->is_wddm_guest)
+		return 0;
 	if (!ctx)
 		return -ENODEV;
 	rm = ctx->rm_emu;
@@ -1081,6 +1083,8 @@ int gsp_rm_post_channel_event_client_force_alt(struct nv_vgpu_device *vgpu,
 	u32 i;
 	int posted = 0;
 
+	if (vgpu && vgpu->is_wddm_guest)
+		return 0;
 	if (!h_client)
 		return gsp_rm_post_channel_event_force(vgpu, h_src);
 	if (!ctx)
@@ -1323,6 +1327,8 @@ int gsp_rm_post_all_events(struct nv_vgpu_device *vgpu)
 	u32 i;
 	int n = 0, skipped = 0;
 
+	if (vgpu && vgpu->is_wddm_guest)
+		return 0;
 	if (!ctx)
 		return -ENODEV;
 	rm = ctx->rm_emu;
@@ -2038,6 +2044,17 @@ static void gsp_rm_handle_intr_kernel_table(struct gsp_emu_context *ctx,
 	copy_size = TU104_INTR_KERNEL_TABLE_SIZE *
 		    sizeof(struct tu104_intr_table_entry);
 	memcpy(intr_params->table, tu104_intr_kernel_table, copy_size);
+
+	/* Record Turing non-stall engine notification vectors (subtree 0) */
+	if (ctx->vgpu) {
+		ctx->vgpu->nonstall_vec_gr0 = 0;
+		ctx->vgpu->nonstall_vec_ce[0] = 1;
+		ctx->vgpu->nonstall_vec_ce[1] = 2;
+		ctx->vgpu->nonstall_vec_ce[2] = 3;
+		ctx->vgpu->nonstall_vec_ce[3] = 4;
+		ctx->vgpu->nonstall_vec_ce[4] = 5;
+		ctx->vgpu->nonstall_vec_ce_any = 1;
+	}
 
 	/* Subtree map - must match intrInitSubtreeMap_TU102 (the values
 	 * physical-path guests receive from real GSP-RM):
@@ -3612,20 +3629,25 @@ static void gsp_rm_handle_copy_server_pdes(struct gsp_emu_context *ctx,
 					     vidmem ? "vidmem" : "sysmem");
 			}
 		} else if ((h_object == 0xcu || h_object == 0xff000870u ||
-			    h_object == 0xff000850u) &&
+			    h_object == 0xff000850u ||
+			    ctx->vgpu->is_wddm_guest) &&
 			   rm->pt.levels[0].page_shift == 47 &&
 			   rm->pt.levels[0].phys != 0) {
 			/*
 			 * Kernel CeUtils scrubber VAS (0xc) and Windows WDDM
-			 * KMD/process VASes (0xff000870 / 0xff000850): register
-			 * the L0 page directory directly so svc_scrub_pass and
-			 * GPFIFO/pushbuffer VA walks resolve immediately.
+			 * KMD/process VASes (0xff000870 / 0xff000850 / any
+			 * subsequent WDDM client VAS): register the L0 page
+			 * directory directly so svc_scrub_pass and GPFIFO/
+			 * pushbuffer VA walks resolve immediately.
 			 */
 			struct sema_vaspace_desc vdesc;
 
+			if (h_object == 0xff000870u || h_object == 0xff000850u)
+				ctx->vgpu->is_wddm_guest = true;
 			memset(&vdesc, 0, sizeof(vdesc));
 			vdesc.vgpu = ctx->vgpu;
-			vdesc.h_vaspace = (h_object == 0xff000850u) ?
+			vdesc.h_vaspace = (ctx->vgpu->is_wddm_guest &&
+					   h_object != 0xff000870u) ?
 				(h_client ^ h_object) : h_object;
 			vdesc.pdb = rm->pt.levels[0].phys;
 			vdesc.num_entries = (u32)(rm->pt.levels[0].size / 8);
@@ -8106,16 +8128,20 @@ static void gsp_rm_handle_set_page_directory(struct gsp_emu_context *ctx,
 		     length);
 
 	if (phys && num_entries) {
+		u32 vas_key = (ctx->vgpu && ctx->vgpu->is_wddm_guest &&
+			       h_client && h_vas != 0xff000870u) ?
+			(h_client ^ h_vas) : h_vas;
+
 		memset(&desc, 0, sizeof(desc));
 		desc.vgpu = ctx->vgpu;
-		desc.h_vaspace = h_vas;
+		desc.h_vaspace = vas_key;
 		desc.pdb = phys;
 		desc.num_entries = num_entries;
 		desc.b_vidmem = (flags & 0x3) == 0;
 		/* CONT.400: RM's own SET_PAGE_DIRECTORY is authoritative. */
 		desc.verified = true;
 		gsp_sema_service_vaspace_add(&desc);
-		gsp_phys_verbatim_vas_note(ctx->vgpu, h_client, h_vas, phys,
+		gsp_phys_verbatim_vas_note(ctx->vgpu, h_client, vas_key, phys,
 					   num_entries, desc.b_vidmem);
 
 		/* Show the first entries of the directory: they are the ground

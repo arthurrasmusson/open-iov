@@ -477,7 +477,8 @@ static void gsp_emu_poll_boot(struct gsp_emu_context *ctx)
 	 * - WPR2_ADDR_HI != 0, WPR2_ADDR_LO = frtsOffset >> 0xc (in _VAL bits31:4)
 	 */
 	if ((gsp_cpuctl & GSP_EMU_CPUCTL_STARTCPU) &&
-	    ctx->boot_stage == GSP_BOOT_STAGE_IDLE) {
+	    (ctx->boot_stage == GSP_BOOT_STAGE_IDLE ||
+	     ctx->boot_stage == GSP_BOOT_STAGE_FWSEC_DONE)) {
 		/* A fresh FWSEC kick means a new GSP boot: drop any GSP-RM
 		 * queue state left from the previous probe (the driver has
 		 * already torn down its old queue). Without this the next

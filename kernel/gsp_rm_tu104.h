@@ -638,9 +638,32 @@ static const struct tu104_intr_table_entry tu104_intr_kernel_table[] = {
 	{ .engineIdx = 2, .pmcIntrMask = 0,
 	  .vectorStall = 154,   /* PDISP_VECTOR */
 	  .vectorNonStall = TU104_NV_INTR_VECTOR_INVALID },
+	/* Non-stall engine notification vectors (subtree 0, LEAF[0] bits 0..5)
+	 * matching EI_INTR in tu104_engine_table[]. Required by WDDM KMD to
+	 * deliver DXGK_INTERRUPT_DMA_COMPLETED on semaphore release. */
+	/* MC_ENGINE_IDX_GR0 = 84 */
+	{ .engineIdx = 84, .pmcIntrMask = 0,
+	  .vectorStall = TU104_NV_INTR_VECTOR_INVALID,
+	  .vectorNonStall = 0 },
+	/* MC_ENGINE_IDX_CE0..CE4 = 15..19 */
+	{ .engineIdx = 15, .pmcIntrMask = 0,
+	  .vectorStall = TU104_NV_INTR_VECTOR_INVALID,
+	  .vectorNonStall = 1 },
+	{ .engineIdx = 16, .pmcIntrMask = 0,
+	  .vectorStall = TU104_NV_INTR_VECTOR_INVALID,
+	  .vectorNonStall = 2 },
+	{ .engineIdx = 17, .pmcIntrMask = 0,
+	  .vectorStall = TU104_NV_INTR_VECTOR_INVALID,
+	  .vectorNonStall = 3 },
+	{ .engineIdx = 18, .pmcIntrMask = 0,
+	  .vectorStall = TU104_NV_INTR_VECTOR_INVALID,
+	  .vectorNonStall = 4 },
+	{ .engineIdx = 19, .pmcIntrMask = 0,
+	  .vectorStall = TU104_NV_INTR_VECTOR_INVALID,
+	  .vectorNonStall = 5 },
 };
 
-#define TU104_INTR_KERNEL_TABLE_SIZE	8
+#define TU104_INTR_KERNEL_TABLE_SIZE	14
 
 /* ============================================================
  * TU104 Constructed Falcon Table

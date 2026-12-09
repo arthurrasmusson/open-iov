@@ -3687,7 +3687,8 @@ void gsp_sema_service_channel_add(const struct sema_channel_desc *desc)
 		 * the wrong channel while the real scrubber's payload stayed
 		 * zero - the vkAllocateMemory -2 gate).
 		 */
-		if (desc->gpfifo_entries == 4096 && desc->gpfifo_va &&
+		if (!(desc->vgpu && desc->vgpu->is_wddm_guest) &&
+		    desc->gpfifo_entries == 4096 && desc->gpfifo_va &&
 		    desc->userd_pa) {
 			struct svc_scrub *s = svc_scrub_get(desc->vgpu, true);
 
@@ -9128,6 +9129,29 @@ static int svc_sem_write(struct nv_vgpu_device *vgpu, u32 h, u64 va, u32 val)
 			 * through every published VAS translation too.
 			 */
 			svc_pool_write_all_vas(vgpu, h, va, val);
+		}
+		if (vgpu && vgpu->is_wddm_guest && vgpu->gsp_comm_ctx) {
+			u32 nvec = vgpu->nonstall_vec_ce_any;
+			unsigned int ci;
+			unsigned long cflags;
+
+			spin_lock_irqsave(&svc.chan_lock, cflags);
+			for (ci = 0; ci < SVC_MAX_CHANNELS; ci++) {
+				if (svc.chan[ci].valid &&
+				    svc.chan[ci].vgpu == vgpu &&
+				    svc.chan[ci].h_object == h) {
+					if (svc.chan[ci].engine_type == 0)
+						nvec = vgpu->nonstall_vec_gr0;
+					else if (svc.chan[ci].engine_type >= 9 &&
+						 svc.chan[ci].engine_type < 9 + ARRAY_SIZE(vgpu->nonstall_vec_ce) &&
+						 vgpu->nonstall_vec_ce[svc.chan[ci].engine_type - 9] != U32_MAX)
+						nvec = vgpu->nonstall_vec_ce[svc.chan[ci].engine_type - 9];
+					break;
+				}
+			}
+			spin_unlock_irqrestore(&svc.chan_lock, cflags);
+			if (nvec != U32_MAX)
+				gsp_emu_raise_nonstall_irq(vgpu->gsp_comm_ctx, nvec);
 		}
 		return 0;
 	}
@@ -40478,6 +40502,8 @@ static bool svc_ce_firstsub_try_off(struct nv_vgpu_device *vgpu,
  */
 static bool svc_ce_uvm_pool_channel(const struct svc_channel *ch)
 {
+	if (ch && ch->vgpu && ch->vgpu->is_wddm_guest)
+		return false;
 	return ch && ch->engine_type && ch->ce_index < 32 &&
 	       ch->gpfifo_va >= 0x121000000ULL &&
 	       ch->gpfifo_va < 0x121800000ULL;
@@ -43578,6 +43604,8 @@ static bool svc_gr_ram_userd_scan(struct nv_vgpu_device *vgpu,
 	int i;
 	unsigned long flags;
 
+	if (vgpu && vgpu->is_wddm_guest)
+		return false;
 	if (top > SVC_GR_SCAN_TOP_MAX)
 		top = SVC_GR_SCAN_TOP_MAX;
 	if (top < SEMA_PAGE_SIZE || !entries)
@@ -45966,7 +45994,8 @@ skip_shadow_scan:
 	 * from the r838 flow, and never landing is no worse than a poisoned
 	 * latch.
 	 */
-	if (ch->h_object != 0x31415900u &&
+	if (!(vgpu && vgpu->is_wddm_guest) &&
+	    ch->h_object != 0x31415900u &&
 	    !(READ_ONCE(gsp_sema_verbatim_fast_poll) &&
 	      gsp_phys_verbatim_busy(vgpu)) &&
 	    ch->gr_ram_passes < svc_gr_ram_pass_budget() &&
@@ -47322,6 +47351,8 @@ static void svc_init_expected_payload(struct nv_vgpu_device *vgpu,
  */
 static unsigned svc_ce_grace_ms_eff(const struct svc_channel *ch)
 {
+	if (ch && ch->vgpu && ch->vgpu->is_wddm_guest)
+		return 200;
 	if (gsp_sema_pool_grace_ms && gsp_sema_pool_rank_rel &&
 	    gsp_sema_pool_slot_model && !ch->last_rel_va &&
 	    ch->ce_index < 32 && svc_ce_uvm_pool_channel(ch))
@@ -66055,7 +66086,8 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 					(u32)ch->last_get, seed);
 			}
 			ch->last_get = seed;
-			ch->expected_sem_payload = 1;
+			if (!vgpu->is_wddm_guest)
+				ch->expected_sem_payload = 1;
 		}
 
 		/*
@@ -66559,6 +66591,8 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 		if (put >= ch->gpfifo_entries) {
 			u32 put_raw = put;
 
+			if (vgpu->is_wddm_guest)
+				continue;
 			put %= ch->gpfifo_entries;
 			/*
 			 * SESSION 154 (M-GL1.2): a free-running producer (the
@@ -66826,7 +66860,7 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 		 * verify the exact slot, re-seed and author the fake release
 		 * when it still lags, mark the slot consumed and move on.
 		 */
-		if (ch->engine_type && ch->defer_since && ch->entry_want &&
+		if (!vgpu->is_wddm_guest && ch->engine_type && ch->defer_since && ch->entry_want &&
 		    time_after_eq(jiffies, ch->defer_since +
 				  msecs_to_jiffies(svc_ce_grace_ms_eff(ch)))) {
 			if (!svc_entry_want_reached(vgpu, ch)) {
@@ -67246,6 +67280,7 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 						 * rescue path).
 						 */
 						zero_nop = (ch->gr_ram_ring ||
+							    vgpu->is_wddm_guest ||
 							    (!ch->engine_type &&
 							     svc_read_last_src == 4)) &&
 							len >= 4 && len <= 16 &&
@@ -72119,7 +72154,10 @@ static int svc_thread(void *arg)
 						break;
 					}
 				}
-				if (svc_sess_flush ||
+				if (vgpu->is_wddm_guest) {
+					/* Windows WDDM publishes VASes directly via COPY_SERVER_PDES;
+					 * never stall the service thread scanning for Linux direct_base. */
+				} else if (svc_sess_flush ||
 				    (!vgpu->is_gb10b && !svc.direct_base &&
 				     !has_vas) ||
 				    !sess ||
