@@ -72626,44 +72626,31 @@ static int svc_thread(void *arg)
 				     time_before(jiffies,
 						 (unsigned long)svc.post_hint_until));
 			hold_rebuild = hold_ddx || hold_verb;
-			{
-				bool has_vas = false;
-				unsigned int vi;
-
-				for (vi = 0; vi < SVC_MAX_VASPACES; vi++) {
-					if (svc.vas[vi].valid &&
-					    svc.vas[vi].vgpu == vgpu) {
-						has_vas = true;
-						break;
-					}
-				}
-				if (vgpu->is_wddm_guest) {
-					/* Windows WDDM publishes VASes directly via COPY_SERVER_PDES;
-					 * never stall the service thread scanning for Linux direct_base. */
-				} else if (svc_sess_flush ||
-				    (!vgpu->is_gb10b && !svc.direct_base &&
-				     !has_vas) ||
-				    !sess ||
-				    (time_after(jiffies,
-						(unsigned long)(sess->last_build +
-								((READ_ONCE(gsp_phys_verbatim_cuda) &&
-								  gsp_phys_verbatim_active()) ?
-								 120 * HZ : 10 * HZ))) &&
-				     !hold_rebuild)) {
-					svc_rebuild(vgpu);
-					if (sess)
-						sess->last_build = svc.last_build;
-				} else if (hold_rebuild && sess &&
-					   time_after(jiffies,
-						      (unsigned long)(sess->last_build +
-								      10 * HZ))) {
-					if (hold_ddx)
-						pr_info_ratelimited("sema-svc: rebuild deferred (DDX active, hold %u ms, cap %u ms)\n",
-								    gsp_sema_ddx_rebuild_hold_ms,
-								    gsp_sema_ddx_rebuild_hold_max_ms);
-					else
-						pr_info_once("sema-svc: rebuild deferred (verbatim busy)\n");
-				}
+			if (vgpu->is_wddm_guest) {
+				/* Windows WDDM publishes VASes directly via COPY_SERVER_PDES;
+				 * never stall the service thread scanning for Linux direct_base. */
+			} else if (svc_sess_flush ||
+				   (!vgpu->is_gb10b && !svc.direct_base) ||
+				   !sess ||
+				   (time_after(jiffies,
+					       (unsigned long)(sess->last_build +
+							       ((READ_ONCE(gsp_phys_verbatim_cuda) &&
+								 gsp_phys_verbatim_active()) ?
+								120 * HZ : 10 * HZ))) &&
+				    !hold_rebuild)) {
+				svc_rebuild(vgpu);
+				if (sess)
+					sess->last_build = svc.last_build;
+			} else if (hold_rebuild && sess &&
+				   time_after(jiffies,
+					      (unsigned long)(sess->last_build +
+							      10 * HZ))) {
+				if (hold_ddx)
+					pr_info_ratelimited("sema-svc: rebuild deferred (DDX active, hold %u ms, cap %u ms)\n",
+							    gsp_sema_ddx_rebuild_hold_ms,
+							    gsp_sema_ddx_rebuild_hold_max_ms);
+				else
+					pr_info_once("sema-svc: rebuild deferred (verbatim busy)\n");
 			}
 
 			/*
