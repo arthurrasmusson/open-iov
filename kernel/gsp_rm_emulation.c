@@ -1664,6 +1664,24 @@ static void gsp_rm_handle_set_guest_system_info(struct gsp_emu_context *ctx,
 	if (!minor && major != GSPRM_VGX_VERSION_MAJOR)
 		minor = GSPRM_VGX_VERSION_MINOR;
 
+	/* Detect Windows WDDM guests early from guestVersion/guestTitle before
+	 * FIFO_GET_DEVICE_INFO_TABLE so OS-specific engine topology applies. */
+	if (ctx->vgpu && !ctx->vgpu->is_gb10b) {
+		char gver[64], gtitle[64];
+
+		memcpy(gver, req_data + 0x118, sizeof(gver) - 1);
+		gver[sizeof(gver) - 1] = '\0';
+		memcpy(gtitle, req_data + 0x218, sizeof(gtitle) - 1);
+		gtitle[sizeof(gtitle) - 1] = '\0';
+		if (strnstr(gver, "Windows", sizeof(gver)) ||
+		    strnstr(gtitle, "Windows", sizeof(gtitle))) {
+			ctx->vgpu->is_wddm_guest = true;
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: WDDM guest detected via SET_GUEST_SYSTEM_INFO (ver=\"%s\" title=\"%s\")",
+				     gver, gtitle);
+		}
+	}
+
 	reply = kzalloc(GSPRM_SET_GUEST_INFO_SIZE, GFP_KERNEL);
 	if (!reply) {
 		nv_vgpu_err(ctx->vgpu, "vgsp-rm: SET_GUEST_SYSTEM_INFO reply alloc failed");
@@ -2017,9 +2035,22 @@ static void gsp_rm_handle_fifo_device_table(struct gsp_emu_context *ctx,
 	fifo_params->numEntries = copy_count;
 	fifo_params->bMore = (base + copy_count) < TU104_ENGINE_TABLE_SIZE;
 
-	for (i = 0; i < copy_count; i++)
+	for (i = 0; i < copy_count; i++) {
 		memcpy(&fifo_params->entries[i], &tu104_engine_table[base + i],
 		       sizeof(struct tu104_fifo_device_entry));
+		/* Windows WDDM expects CE2 on GR0 runlist 0 (GRCE); Linux UVM
+		 * requires CE2 on its own async runlist 2 so TSG keys
+		 * (runlist_id << 32 | tsg_id) never collide with GR0. */
+		if (ctx->vgpu && ctx->vgpu->is_wddm_guest &&
+		    base + i == 3 &&
+		    fifo_params->entries[i].engineData[EI_RM_ENGINE_TYPE] ==
+		    TU104_RM_ENGINE_CE2) {
+			fifo_params->entries[i].engineData[EI_RUNLIST] = 0;
+			fifo_params->entries[i].pbdmaIds[0] = 0;
+			fifo_params->entries[i].pbdmaFaultIds[0] =
+				TU104_PBDMA_FAULT_ID_BASE + 0;
+		}
+	}
 
 	*out_params_size = offsetof(struct tu104_fifo_get_device_info_params,
 				     entries) +
@@ -8477,6 +8508,22 @@ static void gsp_rm_handle_element(struct gsp_emu_context *ctx, const u8 *elem)
 		nv_vgpu_info(ctx->vgpu, "vgsp-rm: async RPC %s(%u) seq=%u len=%u -> NO REPLY (fire-and-forget)",
 			     gsp_rm_rpc_name(function), function, sequence,
 			     hdr->length);
+		/* Detect Windows WDDM early from GspSystemInfo.bTdrEventSupported
+		 * (offset 909 in the 928-byte GspSystemInfo ABI) before
+		 * FIFO_GET_DEVICE_INFO_TABLE is queried. */
+		if (ctx->vgpu && !ctx->vgpu->is_gb10b &&
+		    function == GSPRM_RPC_FUNC_GSP_SET_SYSTEM_INFO) {
+			const u8 *pl = elem + GSPRM_ELEM_HDR_SIZE +
+				       sizeof(struct gsprm_rpc_header);
+			u32 plen = hdr->length > sizeof(struct gsprm_rpc_header) ?
+				   hdr->length - sizeof(struct gsprm_rpc_header) : 0;
+			if (plen >= 920 && pl[909]) {
+				ctx->vgpu->is_wddm_guest = true;
+				nv_vgpu_info(ctx->vgpu,
+					     "vgsp-rm: WDDM guest detected via GSP_SET_SYSTEM_INFO (bTdrEventSupported=%u)",
+					     pl[909]);
+			}
+		}
 		if (ctx->vgpu && ctx->vgpu->is_gb10b) {
 			const u8 *pl = elem + GSPRM_ELEM_HDR_SIZE +
 				       sizeof(struct gsprm_rpc_header);
