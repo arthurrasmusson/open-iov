@@ -35751,7 +35751,7 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 		 * is global over VASes and can name a page from another
 		 * address space that maps the same GPU VA.
 		 */
-		if (ch->h_vaspace && (vgpu->is_gb10b || vgpu->is_wddm_guest)) {
+		if (ch->h_vaspace) {
 			u64 vpa = 0;
 			int vap = SVC_APERTURE_SYS;
 			u64 in_page = va & (SEMA_PAGE_SIZE - 1);
@@ -35760,14 +35760,16 @@ static int svc_read_va_push_ex(struct nv_vgpu_device *vgpu,
 						   page_va, &vpa, &vap) &&
 			    (vpa || vap == SVC_APERTURE_FB) &&
 			    !svc_read_ap(vgpu, vpa + in_page, vap, p,
-					 chunk)) {
+					 chunk) &&
+			    (vgpu->is_gb10b || vgpu->is_wddm_guest ||
+			     !first || memchr_inv(p, 0, chunk))) {
 				pa = vpa + in_page;
 				svc_read_last_src = 6;
 				svc_read_last_pa = pa;
 				/*
 				 * The channel's own page tables are the
 				 * authority for this page; heal the VA-keyed
-				 * pin/learned tables with the answer on GB10B.
+				 * pin/learned tables with the answer on Linux.
 				 * On Windows WDDM every process aliases its
 				 * pushbuffers at identical VAs (0x1202a0000),
 				 * so never pollute global pin/lat tables.
