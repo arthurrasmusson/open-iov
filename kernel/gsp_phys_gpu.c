@@ -66,6 +66,7 @@
 #include <linux/fs.h>
 #include <linux/file.h>
 #include <linux/pagemap.h>
+#include <linux/shmem_fs.h>
 #include <linux/highmem.h>
 #include <linux/clk.h>
 #ifdef CONFIG_INTERCONNECT
@@ -2292,7 +2293,26 @@ EXPORT_SYMBOL_GPL(gsp_phys_guest_ram_state);
  * own lifetime guarantees for an open fd. No guest or rm lock may be held by
  * the caller.
  */
-int gsp_phys_gpa_to_hpa_vgpu(struct nv_vgpu_device *vgpu, u64 gpa, u64 *hpa_out)
+/*
+ * Fetch and pin a backing page from a guest-RAM file (usually tmpfs/shmem in
+ * /dev/shm). tmpfs sets address_space_operations.read_folio == NULL, so
+ * calling read_cache_page() on a sparse/untouched page index jumps to NULL
+ * in filemap_read_folio(). Route shmem mappings through
+ * shmem_read_mapping_page() and guard regular mappings on a_ops->read_folio.
+ */
+static struct page *gsp_phys_ram_get_page(struct file *f, pgoff_t idx)
+{
+	if (!f || !f->f_mapping)
+		return ERR_PTR(-EINVAL);
+	if (shmem_mapping(f->f_mapping))
+		return shmem_read_mapping_page(f->f_mapping, idx);
+	if (!f->f_mapping->a_ops || !f->f_mapping->a_ops->read_folio)
+		return ERR_PTR(-EOPNOTSUPP);
+	return read_cache_page(f->f_mapping, idx, NULL, NULL);
+}
+
+int gsp_phys_gpa_to_hpa_vgpu(struct nv_vgpu_device *vgpu, u64 gpa,
+			     u64 *hpa_out)
 {
 	struct nv_vgpu_device *d;
 	struct nv_vgpu_device *first = NULL;
@@ -2338,9 +2358,8 @@ int gsp_phys_gpa_to_hpa_vgpu(struct nv_vgpu_device *vgpu, u64 gpa, u64 *hpa_out)
 				continue;
 
 			file_off = r->file_offset + (gpa - r->gpa_base);
-			page = read_cache_page(rec->file->f_mapping,
-					       file_off >> PAGE_SHIFT,
-					       NULL, NULL);
+			page = gsp_phys_ram_get_page(rec->file,
+						     file_off >> PAGE_SHIFT);
 			mutex_unlock(&guest_ram_lock);
 			if (IS_ERR(page))
 				return -ENOENT;
@@ -2420,9 +2439,8 @@ int gsp_phys_gpa_to_hpa_pin_vgpu(struct nv_vgpu_device *vgpu, u64 gpa,
 				continue;
 
 			file_off = r->file_offset + (gpa - r->gpa_base);
-			page = read_cache_page(rec->file->f_mapping,
-					       file_off >> PAGE_SHIFT,
-					       NULL, NULL);
+			page = gsp_phys_ram_get_page(rec->file,
+						     file_off >> PAGE_SHIFT);
 			mutex_unlock(&guest_ram_lock);
 			if (IS_ERR(page))
 				return -ENOENT;
@@ -2535,8 +2553,7 @@ int gsp_phys_gpa_pin_vgpu_direct(struct nv_vgpu_device *vgpu, u64 gpa,
 	if (ret)
 		return ret;
 
-	page = read_cache_page(f->f_mapping, file_off >> PAGE_SHIFT,
-			       NULL, NULL);
+	page = gsp_phys_ram_get_page(f, file_off >> PAGE_SHIFT);
 	fput(f);
 	if (IS_ERR(page))
 		return -ENOENT;
@@ -2584,9 +2601,7 @@ int gsp_phys_gpa_read_vgpu_direct(struct nv_vgpu_device *vgpu, u64 gpa,
 			struct page *page;
 			void *kaddr;
 
-			page = read_cache_page(f->f_mapping,
-					       file_off >> PAGE_SHIFT,
-					       NULL, NULL);
+			page = gsp_phys_ram_get_page(f, file_off >> PAGE_SHIFT);
 			if (IS_ERR(page)) {
 				fput(f);
 				return -ENOENT;
@@ -2637,9 +2652,7 @@ int gsp_phys_gpa_write_vgpu_direct(struct nv_vgpu_device *vgpu, u64 gpa,
 			struct page *page;
 			void *kaddr;
 
-			page = read_cache_page(f->f_mapping,
-					       file_off >> PAGE_SHIFT,
-					       NULL, NULL);
+			page = gsp_phys_ram_get_page(f, file_off >> PAGE_SHIFT);
 			if (IS_ERR(page)) {
 				fput(f);
 				return -ENOENT;

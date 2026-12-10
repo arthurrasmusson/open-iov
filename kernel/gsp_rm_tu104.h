@@ -337,13 +337,13 @@ static const struct tu104_fifo_device_entry tu104_engine_table[] = {
 		.numPbdmas     = 1,
 		.engineName    = "CE1",
 	},
-	/* [3] CE2 */
+	/* [3] CE2 - GR-synchronous CE (GRCE on Turing; shares GR0 runlist 0) */
 	{
 		.engineData = {
 			[EI_ENG_DESC]       = TU104_ENG_CE2,
 			[EI_FIFO_TAG]       = TU104_TAG_CE2,
 			[EI_RM_ENGINE_TYPE] = TU104_RM_ENGINE_CE2,
-			[EI_RUNLIST]        = 2,
+			[EI_RUNLIST]        = 0,
 			[EI_MMU_FAULT_ID]   = TU104_FAULT_ID_CE2,
 			[EI_RC_MASK]        = TU104_RC_CE2,
 			[EI_RESET]          = 3,
@@ -357,8 +357,8 @@ static const struct tu104_fifo_device_entry tu104_engine_table[] = {
 			[EI_CHRAM_PRI_BASE]       = 0,
 			[EI_KERNEL_RM_MAX]        = 0,
 		},
-		.pbdmaIds      = {2, 0},
-		.pbdmaFaultIds = {TU104_PBDMA_FAULT_ID_BASE + 2, 0},
+		.pbdmaIds      = {0, 0},
+		.pbdmaFaultIds = {TU104_PBDMA_FAULT_ID_BASE + 0, 0},
 		.numPbdmas     = 1,
 		.engineName    = "CE2",
 	},
@@ -638,9 +638,32 @@ static const struct tu104_intr_table_entry tu104_intr_kernel_table[] = {
 	{ .engineIdx = 2, .pmcIntrMask = 0,
 	  .vectorStall = 154,   /* PDISP_VECTOR */
 	  .vectorNonStall = TU104_NV_INTR_VECTOR_INVALID },
+	/* Non-stall engine notification vectors (subtree 0, LEAF[0] bits 0..5)
+	 * matching EI_INTR in tu104_engine_table[]. Required by WDDM KMD to
+	 * deliver DXGK_INTERRUPT_DMA_COMPLETED on semaphore release. */
+	/* MC_ENGINE_IDX_GR0 = 84 */
+	{ .engineIdx = 84, .pmcIntrMask = 0,
+	  .vectorStall = TU104_NV_INTR_VECTOR_INVALID,
+	  .vectorNonStall = 0 },
+	/* MC_ENGINE_IDX_CE0..CE4 = 15..19 */
+	{ .engineIdx = 15, .pmcIntrMask = 0,
+	  .vectorStall = TU104_NV_INTR_VECTOR_INVALID,
+	  .vectorNonStall = 1 },
+	{ .engineIdx = 16, .pmcIntrMask = 0,
+	  .vectorStall = TU104_NV_INTR_VECTOR_INVALID,
+	  .vectorNonStall = 2 },
+	{ .engineIdx = 17, .pmcIntrMask = 0,
+	  .vectorStall = TU104_NV_INTR_VECTOR_INVALID,
+	  .vectorNonStall = 3 },
+	{ .engineIdx = 18, .pmcIntrMask = 0,
+	  .vectorStall = TU104_NV_INTR_VECTOR_INVALID,
+	  .vectorNonStall = 4 },
+	{ .engineIdx = 19, .pmcIntrMask = 0,
+	  .vectorStall = TU104_NV_INTR_VECTOR_INVALID,
+	  .vectorNonStall = 5 },
 };
 
-#define TU104_INTR_KERNEL_TABLE_SIZE	8
+#define TU104_INTR_KERNEL_TABLE_SIZE	14
 
 /* ============================================================
  * TU104 Constructed Falcon Table
@@ -1027,7 +1050,7 @@ struct tu104_gr_static_info {
 #define TU104_GR_INFO_SM_VERSION_7_5		0x00000705
 #define TU104_MAX_WARPS_PER_SM			64
 #define TU104_MAX_THREADS_PER_WARP		32
-#define TU104_THREAD_STACK_SCALING_FACTOR	1
+#define TU104_THREAD_STACK_SCALING_FACTOR	TU104_NUM_SM
 
 /* NV2080_CTRL_INTERNAL_STATIC_GR_FLOORSWEEPING_MASKS (ctrl2080internal.h)
  * + STATIC_KGR_GET_FLOORSWEEPING_MASKS cmd = 0x20800a26.
@@ -1114,8 +1137,9 @@ struct tu104_gr_global_sm_order {
 /* Turing display IP version (DISP v04.00 per DispIpHal halspec) */
 #define TU104_DISPLAY_IP_VERSION				0x04000000
 
-/* Channels per runlist reported to the guest (consumer Turing convention) */
-#define TU104_FIFO_NUM_CHANNELS_PER_RUNLIST	64
+/* Channels per runlist reported to the guest (consumer Turing supports up to 2048;
+ * 512 avoids WDDM multi-process + CUDA channel exhaustion at ChID 63). */
+#define TU104_FIFO_NUM_CHANNELS_PER_RUNLIST	512
 
 /* FB region info params: numFBRegions(4) + 16 × 48B entries = 772 → aligned 776 */
 struct tu104_fb_region {

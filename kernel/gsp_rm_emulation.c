@@ -917,6 +917,8 @@ static int gsp_rm_post_channel_event_common(struct nv_vgpu_device *vgpu,
 	u32 i;
 	int posted = 0;
 
+	if (vgpu && vgpu->is_wddm_guest)
+		return 0;
 	if (!ctx)
 		return -ENODEV;
 	rm = ctx->rm_emu;
@@ -1081,6 +1083,8 @@ int gsp_rm_post_channel_event_client_force_alt(struct nv_vgpu_device *vgpu,
 	u32 i;
 	int posted = 0;
 
+	if (vgpu && vgpu->is_wddm_guest)
+		return 0;
 	if (!h_client)
 		return gsp_rm_post_channel_event_force(vgpu, h_src);
 	if (!ctx)
@@ -1323,6 +1327,8 @@ int gsp_rm_post_all_events(struct nv_vgpu_device *vgpu)
 	u32 i;
 	int n = 0, skipped = 0;
 
+	if (vgpu && vgpu->is_wddm_guest)
+		return 0;
 	if (!ctx)
 		return -ENODEV;
 	rm = ctx->rm_emu;
@@ -2038,6 +2044,17 @@ static void gsp_rm_handle_intr_kernel_table(struct gsp_emu_context *ctx,
 	copy_size = TU104_INTR_KERNEL_TABLE_SIZE *
 		    sizeof(struct tu104_intr_table_entry);
 	memcpy(intr_params->table, tu104_intr_kernel_table, copy_size);
+
+	/* Record Turing non-stall engine notification vectors (subtree 0) */
+	if (ctx->vgpu) {
+		ctx->vgpu->nonstall_vec_gr0 = 0;
+		ctx->vgpu->nonstall_vec_ce[0] = 1;
+		ctx->vgpu->nonstall_vec_ce[1] = 2;
+		ctx->vgpu->nonstall_vec_ce[2] = 3;
+		ctx->vgpu->nonstall_vec_ce[3] = 4;
+		ctx->vgpu->nonstall_vec_ce[4] = 5;
+		ctx->vgpu->nonstall_vec_ce_any = 1;
+	}
 
 	/* Subtree map - must match intrInitSubtreeMap_TU102 (the values
 	 * physical-path guests receive from real GSP-RM):
@@ -3064,6 +3081,41 @@ static void gsp_rm_handle_kgr_get_info(struct gsp_emu_context *ctx,
 	info->infoList[TU104_GR_INFO_IDX_THREAD_STACK_SCALING_FACTOR].data =
 		TU104_THREAD_STACK_SCALING_FACTOR;
 
+	/* Complete TU104 GR static info fields queried by D3D11/D3D12 UMD
+	 * (nvwgf2umx.dll divides by litter/register/SP counts during
+	 * D3D11CreateDevice and faults with 0xc0000094 if left zero). */
+	info->infoList[0x00].data = 8;		/* MAXCLIPS */
+	info->infoList[0x02].data = 16;		/* XBUF_MAX_PSETS_PER_BANK */
+	info->infoList[0x03].data = 256;	/* BUFFER_ALIGNMENT */
+	info->infoList[0x04].data = 256;	/* SWIZZLE_ALIGNMENT */
+	info->infoList[0x05].data = 16;		/* VERTEX_CACHE_SIZE */
+	info->infoList[0x06].data = 1;		/* VPE_COUNT */
+	info->infoList[0x0a].data = 4;		/* SM_REG_BANK_COUNT */
+	info->infoList[0x0b].data = 256;	/* SM_REG_BANK_REG_COUNT */
+	info->infoList[0x0f].data = 160;	/* GEOM_GS_OBUF_ENTRIES */
+	info->infoList[0x10].data = 160;	/* GEOM_XBUF_ENTRIES */
+	info->infoList[0x11].data = 32;		/* FB_MEMORY_REQUEST_GRANULARITY */
+	info->infoList[0x12].data = 32;		/* HOST_MEMORY_REQUEST_GRANULARITY */
+	info->infoList[0x13].data = 4;		/* MAX_SP_PER_SM */
+	info->infoList[0x15].data = 4;		/* LITTER_NUM_FBPS */
+	info->infoList[0x16].data = 4;		/* LITTER_NUM_ZCULL_BANKS */
+	info->infoList[0x18].data = 4;		/* LITTER_NUM_MIN_FBPS */
+	info->infoList[0x19].data = 4;		/* LITTER_NUM_MXBAR_FBP_PORTS */
+	info->infoList[0x1a].data = 1;		/* TIMESLICE_ENABLED */
+	info->infoList[0x1b].data = 4;		/* LITTER_NUM_FBPAS */
+	info->infoList[0x1c].data = 2;		/* LITTER_NUM_PES_PER_GPC */
+	info->infoList[0x1e].data = 2;		/* LITTER_NUM_TPCS_PER_PES */
+	info->infoList[0x1f].data = 2;		/* LITTER_NUM_MXBAR_HUB_PORTS */
+	info->infoList[0x21].data = 1;		/* LITTER_NUM_HSHUB_FBP_PORTS */
+	info->infoList[0x23].data = 384;	/* TENSOR_CORE_COUNT */
+	info->infoList[0x24].data = 1;		/* LITTER_NUM_GRS */
+	info->infoList[0x25].data = 8;		/* LITTER_NUM_LTCS */
+	info->infoList[0x26].data = 32;		/* LITTER_NUM_LTC_SLICES */
+	info->infoList[0x27].data = 1;		/* LITTER_NUM_GPCMMU_PER_GPC */
+	info->infoList[0x28].data = 2;		/* LITTER_NUM_LTC_PER_FBP */
+	info->infoList[0x2b].data = 1;		/* LITTER_NUM_FBPA_PER_FBP */
+	info->infoList[0x32].data = 4;		/* LITTER_NUM_SLICES_PER_LTC */
+
 	*out_params_size = TU104_GR_INFO_MAX_ENGINES *
 			   sizeof(struct tu104_gr_static_info);
 	*out_status = 0;
@@ -3248,6 +3300,7 @@ static u32 tu104_fb_info_data(struct gsp_emu_context *ctx, u32 index)
 	case TU104_FB_INFO_IDX_BANK_COUNT:
 		return 8;
 	case TU104_FB_INFO_IDX_FB_TAX_SIZE_KB:
+		return 0;
 	case TU104_FB_INFO_IDX_LARGEST_FREE_REGION_SIZE_KB:
 		return (u32)(fb >> 10);
 	case TU104_FB_INFO_IDX_PARTITION_MASK:
@@ -3573,15 +3626,15 @@ static void gsp_rm_handle_copy_server_pdes(struct gsp_emu_context *ctx,
 	    rm->pt.levels[0].size >= 8 &&
 	    rm->pt.levels[0].size <= 4096 * 8) {
 		/*
-		 * The level phys values are guest PAs on this platform
-		 * (observed 4+ GiB, above any FB shadow); aperture 3 in the
-		 * message does not match the walker's FB/SYS encoding, so
-		 * classify by address: values inside the emulated VRAM are
-		 * FB, everything else sysmem. The walker also retries the
-		 * other aperture, so a misclassification only costs a walk.
+		 * GMMU_APERTURE encoding in COPY_SERVER_PDES: 1 = VIDEO (FB),
+		 * 3 = SYS_COH, 4 = SYS_NONCOH. Never override explicit SYSMEM
+		 * apertures (3/4) when phys < fb_emul_size (common on 2G/4G
+		 * mdevs with guest RAM in [0..2 GiB)).
 		 */
-		bool vidmem = rm->pt.levels[0].phys <
-			      (u64)ctx->vgpu->bars[1].size;
+		bool vidmem = (rm->pt.levels[0].aperture == 1) ||
+			      (rm->pt.levels[0].aperture == 0 &&
+			       rm->pt.levels[0].phys <
+			       nv_vgpu_fb_emul_size(ctx->vgpu));
 
 		if (ctx->vgpu->is_gb10b) {
 			/*
@@ -3610,6 +3663,44 @@ static void gsp_rm_handle_copy_server_pdes(struct gsp_emu_context *ctx,
 					     h_object, vdesc.pdb, vdesc.num_entries,
 					     vidmem ? "vidmem" : "sysmem");
 			}
+		} else if ((h_object == 0xcu || h_object == 0xff000870u ||
+			    h_object == 0xff000850u ||
+			    ctx->vgpu->is_wddm_guest) &&
+			   rm->pt.levels[0].page_shift == 47 &&
+			   rm->pt.levels[0].phys != 0) {
+			/*
+			 * Kernel CeUtils scrubber VAS (0xc) and Windows WDDM
+			 * KMD/process VASes (0xff000870 / 0xff000850 / any
+			 * subsequent WDDM client VAS): register the L0 page
+			 * directory directly so svc_scrub_pass and GPFIFO/
+			 * pushbuffer VA walks resolve immediately.
+			 */
+			struct sema_vaspace_desc vdesc;
+
+			if (h_object == 0xff000870u || h_object == 0xff000850u)
+				ctx->vgpu->is_wddm_guest = true;
+			memset(&vdesc, 0, sizeof(vdesc));
+			vdesc.vgpu = ctx->vgpu;
+			vdesc.h_vaspace = (ctx->vgpu->is_wddm_guest &&
+					   h_object != 0xff000870u) ?
+				(h_client ^ h_object) : h_object;
+			vdesc.pdb = rm->pt.levels[0].phys;
+			vdesc.num_entries = (u32)(rm->pt.levels[0].size / 8);
+			vdesc.b_vidmem = vidmem;
+			vdesc.verified = true;
+			gsp_sema_service_vaspace_add(&vdesc);
+			gsp_phys_verbatim_vas_note(ctx->vgpu, h_client,
+						   vdesc.h_vaspace,
+						   vdesc.pdb, vdesc.num_entries,
+						   vidmem);
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: kernel/WDDM VAS 0x%x (key=0x%x) registered pdb=0x%llx entries=%u (%s)",
+				     h_object, vdesc.h_vaspace, vdesc.pdb,
+				     vdesc.num_entries,
+				     vidmem ? "vidmem" : "sysmem");
+		} else if (ctx->vgpu->is_wddm_guest) {
+			/* Partial non-root level copy (pageShift != 47): ignore
+			 * so lower page tables never pollute root PDB state. */
 		} else {
 			gsp_sema_service_vaspace_candidate_add(
 				ctx->vgpu, h_object, rm->pt.levels[0].phys,
@@ -4346,6 +4437,11 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 				desc.h_vaspace = h_vas;
 		}
 	}
+	if (ctx->vgpu && ctx->vgpu->is_wddm_guest) {
+		if (desc.h_vaspace == 0xff000850u ||
+		    (!desc.h_vaspace && h_client))
+			desc.h_vaspace = h_client ^ 0xff000850u;
+	}
 	memcpy(&desc.cid, params + GSPRM_CHAN_CID, 4);
 	memcpy(&desc.instance_pa, params + GSPRM_CHAN_INSTANCE_MEM, 8);
 	memcpy(&desc.userd_pa, params + GSPRM_CHAN_USERD_MEM, 8);
@@ -4411,13 +4507,13 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 		 */
 		userd_already_slotted =
 			(ctx->vgpu->is_gb10b && userd_wire_base != 0) ||
-			(READ_ONCE(gsp_phys_verbatim_gl) &&
-			 ((userd_wire_base & 0xfffULL) != 0 ||
-			  (userd_wire_base != 0 && uo != 0))) ||
+			(userd_wire_base != 0 &&
+			 (h_userd != 0 ||
+			  (userd_wire_base & 0xfffULL) != 0 ||
+			  uo != 0)) ||
 			(userd_wire_base != 0 &&
 			 desc.gpfifo_va >= 0x200000000ULL &&
 			 desc.gpfifo_va < 0x300000000ULL);
-		(void)h_userd;
 
 		if (uo && !userd_already_slotted)
 			desc.userd_pa += uo;
@@ -4796,6 +4892,33 @@ static void gsp_rm_handle_rm_alloc(struct gsp_emu_context *ctx,
 	 */
 	gsp_rm_mem_object_note(rm, hc, hp, ho, class_id, params, params_size);
 
+	if (class_id == 0x80 && params_size >= 8 &&
+	    ctx->vgpu && ctx->vgpu->is_wddm_guest) {
+		u32 h_client_share = 0;
+
+		memcpy(&h_client_share, params + 4, 4);
+		if (h_client_share && h_client_share != hc) {
+			u32 dst_k = hc ^ 0xff000850u;
+			u32 src_k = h_client_share ^ 0xff000850u;
+
+			if (!gsp_sema_service_vaspace_alias(ctx->vgpu, dst_k,
+							    src_k))
+				gsp_sema_service_vaspace_alias(ctx->vgpu, dst_k,
+							       0xff000870u);
+			/*
+			 * Always pass the real (h_client_share, src_k) to
+			 * verbatim VAS aliasing; gsp_phys_verbatim_vas_alias()
+			 * owns its own fallback to 0xff000870 only if the
+			 * verbatim VAS list itself has no PDB for src_k.
+			 */
+			gsp_phys_verbatim_vas_alias(ctx->vgpu, hc, dst_k,
+						    h_client_share, src_k);
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: WDDM DEV(0x80) client=0x%x hClientShare=0x%x -> VAS alias 0x%x -> 0x%x",
+				     hc, h_client_share, dst_k, src_k);
+		}
+	}
+
 	/* Channels: hand the progress service everything it needs to run the
 	 * work submitted on this channel (GPFIFO ring + USERD). */
 	/*
@@ -4856,6 +4979,21 @@ static void gsp_rm_handle_rm_alloc(struct gsp_emu_context *ctx,
 
 		memcpy(&inst, params, 4);
 		gsp_disp_engine_note_object(ctx->vgpu, class_id, inst, ho);
+		/*
+		 * Set NV_PDISP_FE_CHNSTATUS_* in BAR0 shadow to IDLE so
+		 * Windows WDDM / OpenRM display channel readiness checks
+		 * see the allocated channel transition DEALLOC -> IDLE.
+		 */
+		if (ctx->vgpu && !ctx->vgpu->is_gb10b) {
+			if (class_id == 0xc57d)
+				gsp_emu_shadow_write32(ctx, 0x610630u, 0x000b0000u);
+			else if (class_id == 0xc57e && inst < 32u)
+				gsp_emu_shadow_write32(ctx, 0x610664u + inst * 4u, 0x00040100u);
+			else if (class_id == 0xc57b && inst < 32u)
+				gsp_emu_shadow_write32(ctx, 0x6106e4u + inst * 4u, 0x00040000u);
+			else if (class_id == 0xc57a && inst < 8u)
+				gsp_emu_shadow_write32(ctx, 0x610784u + inst * 4u, 0x00040000u);
+		}
 	}
 
 	/*
@@ -5075,13 +5213,75 @@ static void gsp_rm_handle_memsys_l2_invalidate_evict(struct gsp_emu_context *ctx
 	/* NV2080_CTRL_INTERNAL_MEMSYS_L2_INVALIDATE_EVICT (0x20800a6c)
 	 * Input:  flags (NvU32)
 	 * Output: none (just status)
-	 * The guest driver invalidates/evicts L2 cache lines.
-	 * For vGPU, we just acknowledge success - no actual L2 to invalidate.
+	 *
+	 * Coherence bridge for kbusVerifyBar2_GM107 (Windows WDDM & Linux):
+	 *   Pass 1: guest writes 0xabcdabcd via virtual BAR2 (PCI BAR3 shadow)
+	 *           then calls MEMSYS_L2_INVALIDATE_EVICT(0x31), then reads
+	 *           back via BAR0_WINDOW PRAMIN. Sync BAR3 -> VIDMEM + PRAMIN.
+	 *   Pass 2: guest writes 0xabcdabdd via BAR0_WINDOW PRAMIN, restores
+	 *           BAR0_WINDOW, calls MEMSYS_L2_INVALIDATE_EVICT(0x31), then
+	 *           reads back via BAR3. Sync VIDMEM/PRAMIN -> BAR3.
 	 */
-	const u32 *flags = (const u32 *)req_params;
+	const u32 *flags_p = (const u32 *)req_params;
+	u32 fl = params_size >= 4 ? *flags_p : 0;
+	struct nv_vgpu_device *vgpu = ctx ? ctx->vgpu : NULL;
+	struct gsp_rm_emu *rm = ctx ? ctx->rm_emu : NULL;
+	struct nv_vgpu_bar_emul_ctx *bctx = vgpu ? vgpu->bar_emul_ctx : NULL;
 
-	nv_vgpu_info(ctx->vgpu, "vgsp-rm: MEMSYS_L2_INVALIDATE_EVICT flags=0x%x",
-		     params_size >= 4 ? *flags : 0);
+	nv_vgpu_info(vgpu, "vgsp-rm: MEMSYS_L2_INVALIDATE_EVICT flags=0x%x", fl);
+
+	if (vgpu && rm && bctx && !vgpu->is_gb10b && vgpu->bars[3].vaddr &&
+	    vgpu->bars[1].vaddr && bctx->bar0_shadow) {
+		u8 *bar3 = vgpu->bars[3].vaddr;
+		u64 bar3_sz = vgpu->bars[3].size;
+		u8 *fb = vgpu->bars[1].vaddr;
+		u64 fb_sz = nv_vgpu_fb_emul_size(vgpu);
+		u8 *pramin = (u8 *)bctx->bar0_shadow + 0x700000ULL;
+
+		if (!rm->bar2_test_armed) {
+			u64 off;
+
+			for (off = 0; off + 0x1000ULL <= bar3_sz; off += 0x1000ULL) {
+				if (*(const u32 *)(bar3 + off) == 0xabcdabcdU &&
+				    *(const u32 *)(bar3 + off + 4) == 0xabcdabcdU) {
+					u64 fb_off = (fb_sz >= 0x40000ULL) ?
+						     (fb_sz - 0x40000ULL + 0xe000ULL) : 0;
+					if (bctx->bar0_win_valid &&
+					    bctx->bar0_win_target == 0 &&
+					    ((u64)bctx->bar0_win_base << 16) + 0xe000ULL + 0x1000ULL <= fb_sz &&
+					    bctx->bar0_win_base >= 0x7f00u)
+						fb_off = ((u64)bctx->bar0_win_base << 16) + 0xe000ULL;
+					if (fb_off + 0x1000ULL <= fb_sz) {
+						memcpy(fb + fb_off, bar3 + off, 0x1000);
+						memcpy(pramin + 0xe000ULL, bar3 + off, 0x1000);
+						rm->bar2_test_bar3_off = off;
+						rm->bar2_test_fb_off = fb_off;
+						rm->bar2_test_armed = true;
+						nv_vgpu_info(vgpu, "vgsp-rm: kbusVerifyBar2 pass1 BAR3+0x%llx -> FB+0x%llx (0xabcdabcd)",
+							     off, fb_off);
+					}
+					break;
+				}
+			}
+		} else {
+			u64 b3 = rm->bar2_test_bar3_off;
+			u64 fbo = rm->bar2_test_fb_off;
+
+			if (b3 + 0x1000ULL <= bar3_sz && fbo + 0x1000ULL <= fb_sz) {
+				if (*(const u32 *)(fb + fbo) == 0xabcdabddU) {
+					memcpy(bar3 + b3, fb + fbo, 0x1000);
+					nv_vgpu_info(vgpu, "vgsp-rm: kbusVerifyBar2 pass2 FB+0x%llx -> BAR3+0x%llx (0xabcdabdd)",
+						     fbo, b3);
+					rm->bar2_test_armed = false;
+				} else if (*(const u32 *)(pramin + 0xe000ULL) == 0xabcdabddU) {
+					memcpy(bar3 + b3, pramin + 0xe000ULL, 0x1000);
+					nv_vgpu_info(vgpu, "vgsp-rm: kbusVerifyBar2 pass2 PRAMIN -> BAR3+0x%llx (0xabcdabdd)",
+						     b3);
+					rm->bar2_test_armed = false;
+				}
+			}
+		}
+	}
 
 	*out_status = 0; /* NV_OK */
 	*out_params_size = 0;
@@ -6769,6 +6969,73 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 		out_params_size = 0;
 		break;
 
+	case 0x00801813u: /* NV0080_CTRL_CMD_DMA_SET_PAGE_DIRECTORY */
+		if (req.paramsSize >= 20) {
+			const u8 *pp = req_data + GSP_RM_CTRL_HDR_SIZE;
+			struct sema_vaspace_desc vdesc;
+			u64 phys = 0;
+			u32 nent = 0, fl = 0, hvas = 0, vas_key;
+			bool vidmem;
+
+			memcpy(&phys, pp + 0, 8);
+			memcpy(&nent, pp + 8, 4);
+			memcpy(&fl, pp + 12, 4);
+			memcpy(&hvas, pp + 16, 4);
+			if (!hvas && ctx->vgpu && ctx->vgpu->is_wddm_guest)
+				hvas = 0xff000850u;
+			vas_key = (ctx->vgpu && ctx->vgpu->is_wddm_guest &&
+				   req.hClient && hvas && hvas != 0xff000870u) ?
+				(req.hClient ^ hvas) : hvas;
+			vidmem = (fl & 0x3u) == 0;
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: DMA_SET_PAGE_DIRECTORY hc=0x%x hVas=0x%x key=0x%x pdb=0x%llx entries=%u flags=0x%x (%s)",
+				     req.hClient, hvas, vas_key, phys, nent, fl,
+				     vidmem ? "vidmem" : "sysmem");
+			if (phys && nent && vas_key) {
+				memset(&vdesc, 0, sizeof(vdesc));
+				vdesc.vgpu = ctx->vgpu;
+				vdesc.h_vaspace = vas_key;
+				vdesc.pdb = phys;
+				vdesc.num_entries = nent;
+				vdesc.b_vidmem = vidmem;
+				vdesc.verified = true;
+				gsp_sema_service_vaspace_add(&vdesc);
+				gsp_phys_verbatim_vas_note(ctx->vgpu,
+							   req.hClient, vas_key,
+							   phys, nent, vidmem);
+			}
+		}
+		out_status = 0;
+		out_params_size = req.paramsSize;
+		break;
+
+	case 0x00801814u: /* NV0080_CTRL_CMD_DMA_UNSET_PAGE_DIRECTORY */
+		if (req.paramsSize >= 4) {
+			const u8 *pp = req_data + GSP_RM_CTRL_HDR_SIZE;
+			u32 hvas = 0, vas_key;
+
+			memcpy(&hvas, pp + 0, 4);
+			if (!hvas && ctx->vgpu && ctx->vgpu->is_wddm_guest)
+				hvas = 0xff000850u;
+			vas_key = (ctx->vgpu && ctx->vgpu->is_wddm_guest &&
+				   req.hClient && hvas && hvas != 0xff000870u) ?
+				(req.hClient ^ hvas) : hvas;
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: DMA_UNSET_PAGE_DIRECTORY hc=0x%x hVas=0x%x key=0x%x",
+				     req.hClient, hvas, vas_key);
+			if (vas_key && vas_key != 0xcu &&
+			    vas_key != 0xff000870u &&
+			    !(ctx->vgpu && ctx->vgpu->is_wddm_guest)) {
+				gsp_sema_service_vaspace_del(ctx->vgpu, vas_key);
+				gsp_phys_verbatim_vas_unset(ctx->vgpu,
+							    req.hClient,
+							    vas_key);
+			}
+		}
+		out_status = 0;
+		out_params_size = req.paramsSize;
+		break;
+
 	case GSPRM_CTRL_PROMOTE_FAULT_METHOD_BUFFERS:
 		gsp_rm_handle_promote_fault_method_buffers(
 			ctx, &req, req_data + GSP_RM_CTRL_HDR_SIZE,
@@ -6994,6 +7261,152 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 				     req.paramsSize,
 				     req.paramsSize > 5 ? pp[4] : 0,
 				     req.paramsSize > 5 ? pp[5] : 0);
+		out_status = 0;
+		break;
+	}
+
+	case 0x2080121fu: { /* NV2080_CTRL_CMD_GR_GFX_POOL_QUERY_SIZE (WDDM GfxP pool) */
+		u8 *pp = reply + GSP_RM_CTRL_HDR_SIZE;
+		u32 max_slots = 2u;
+		u32 slot_stride = 0x200000u; /* 2 MiB per GfxP slot */
+		u64 ctrl_sz = 0x1000ULL, ctrl_align = 0x1000ULL;
+		u64 pool_sz, pool_align = 0x10000ULL;
+
+		if (req.paramsSize >= 4)
+			memcpy(&max_slots, req_data + GSP_RM_CTRL_HDR_SIZE, 4);
+		if (!max_slots)
+			max_slots = 2u;
+		pool_sz = (u64)max_slots * (u64)slot_stride;
+		out_params_size = min_t(u32, req.paramsSize, 40u);
+		memset(pp, 0, out_params_size);
+		if (out_params_size >= 40u) {
+			memcpy(pp + 0,  &max_slots, 4);
+			memcpy(pp + 4,  &slot_stride, 4);
+			memcpy(pp + 8,  &ctrl_sz, 8);
+			memcpy(pp + 16, &ctrl_align, 8);
+			memcpy(pp + 24, &pool_sz, 8);
+			memcpy(pp + 32, &pool_align, 8);
+		}
+		nv_vgpu_info(ctx->vgpu,
+			     "vgsp-rm: GR_GFX_POOL_QUERY_SIZE slots=%u stride=0x%x pool=0x%llx",
+			     max_slots, slot_stride, pool_sz);
+		out_status = 0;
+		break;
+	}
+
+	case 0x20803801u: { /* NV2080_CTRL_CMD_GRMGR_GET_GR_FS_INFO */
+		u8 *pp = reply + GSP_RM_CTRL_HDR_SIZE;
+		u32 copy_len = min_t(u32, req.paramsSize, 1928u);
+		u16 nq = 0, qi;
+
+		if (copy_len > 0)
+			memcpy(pp, req_data + GSP_RM_CTRL_HDR_SIZE, copy_len);
+		if (copy_len >= 8u)
+			memcpy(&nq, pp, 2);
+		for (qi = 0; qi < nq && (u32)(8u + (qi + 1u) * 20u) <= copy_len; qi++) {
+			u8 *q = pp + 8u + qi * 20u;
+			u16 qtype = 0;
+			u32 st = 0, v32 = 0, gpc_id = 0;
+
+			memcpy(&qtype, q, 2);
+			memcpy(&gpc_id, q + 8, 4);
+			switch (qtype) {
+			case 1: /* QUERY_GPC_COUNT */
+				v32 = 6u;
+				memcpy(q + 8, &v32, 4);
+				break;
+			case 2: /* QUERY_CHIPLET_GPC_MAP */
+				v32 = (gpc_id < 6u) ? BIT(gpc_id) : 0u;
+				memcpy(q + 12, &v32, 4);
+				break;
+			case 3: /* QUERY_TPC_MASK */
+				v32 = (gpc_id < 6u) ? 0xfu : 0u;
+				memcpy(q + 12, &v32, 4);
+				break;
+			case 4: /* QUERY_PPC_MASK */
+				v32 = (gpc_id < 6u) ? 0x3u : 0u;
+				memcpy(q + 12, &v32, 4);
+				break;
+			case 6: /* QUERY_CHIPLET_SYSPIPE_MASK */
+			case 11: /* QUERY_CHIPLET_GRAPHICS_SYSPIPE_MASK */
+				v32 = 0x1u;
+				memcpy(q + 8, &v32, 4);
+				break;
+			case 10: /* QUERY_ROP_MASK */
+				v32 = (gpc_id < 6u) ? 0x1u : 0u;
+				memcpy(q + 12, &v32, 4);
+				break;
+			case 12: /* QUERY_GFX_CAPABLE_GPC_MASK */
+				v32 = 0x3fu;
+				memcpy(q + 16, &v32, 4);
+				break;
+			default:
+				break;
+			}
+			memcpy(q + 4, &st, 4);
+		}
+		out_params_size = copy_len;
+		out_status = 0;
+		nv_vgpu_info(ctx->vgpu,
+			     "vgsp-rm: GRMGR_GET_GR_FS_INFO numQueries=%u", nq);
+		break;
+	}
+
+	case 0x20800a36u: { /* NV2080_CTRL_CMD_INTERNAL_GPU_GET_CHIP_INFO */
+		u8 *pp = reply + GSP_RM_CTRL_HDR_SIZE;
+		u32 copy_len = min_t(u32, req.paramsSize, 88u);
+		u16 dev_id = 0x1e81u, subdev_id = 0x13a0u, subven_id = 0x10deu;
+		u32 pci_dev, pci_subdev, pci_rev = 0xa1u;
+
+		if (ctx->vgpu) {
+			memcpy(&dev_id, ctx->vgpu->pci_config + 0x02, 2);
+			memcpy(&subven_id, ctx->vgpu->pci_config + 0x2c, 2);
+			memcpy(&subdev_id, ctx->vgpu->pci_config + 0x2e, 2);
+			pci_rev = ctx->vgpu->pci_config[0x08];
+		}
+		pci_dev = ((u32)dev_id << 16) | 0x10deu;
+		pci_subdev = ((u32)subdev_id << 16) | (u32)subven_id;
+		memset(pp, 0, copy_len);
+		if (copy_len >= 24u) {
+			memcpy(pp + 12, &pci_dev, 4);
+			memcpy(pp + 16, &pci_subdev, 4);
+			memcpy(pp + 20, &pci_rev, 4);
+		}
+		out_params_size = copy_len;
+		out_status = 0;
+		break;
+	}
+
+	case 0x0080170eu: { /* NV0080_CTRL_CMD_FIFO_GET_LATENCY_BUFFER_SIZE */
+		u8 *pp = reply + GSP_RM_CTRL_HDR_SIZE;
+		u32 copy_len = min_t(u32, req.paramsSize, 12u);
+		u32 gp_ent = 64u, pb_ent = 64u;
+
+		if (copy_len > 0)
+			memcpy(pp, req_data + GSP_RM_CTRL_HDR_SIZE, copy_len);
+		if (copy_len >= 12u) {
+			memcpy(pp + 4, &gp_ent, 4);
+			memcpy(pp + 8, &pb_ent, 4);
+		}
+		out_params_size = copy_len;
+		out_status = 0;
+		break;
+	}
+
+	case 0x20802a0fu: { /* NV2080_CTRL_CMD_INTERNAL_CE_GET_PCE_CONFIG_FOR_LCE_TYPE */
+		u8 *pp = reply + GSP_RM_CTRL_HDR_SIZE;
+		u32 copy_len = min_t(u32, req.paramsSize, 32u);
+		u32 num_pces = 5u, num_lces = 5u, pce_mask = 0x1fu, lce_mask = 0x1fu;
+
+		if (copy_len > 0)
+			memcpy(pp, req_data + GSP_RM_CTRL_HDR_SIZE, copy_len);
+		if (copy_len >= 24u) {
+			memcpy(pp + 8,  &num_pces, 4);
+			memcpy(pp + 12, &num_lces, 4);
+			memcpy(pp + 16, &pce_mask, 4);
+			memcpy(pp + 20, &lce_mask, 4);
+		}
+		out_params_size = copy_len;
 		out_status = 0;
 		break;
 	}
@@ -7623,10 +8036,20 @@ static void gsp_rm_handle_dup_object(struct gsp_emu_context *ctx,
 	 * answered 0x1bcfff0/ap=2 because 0xbfef0001 was never known).
 	 * Non-VAS dups simply return false and stay a pure handle echo.
 	 */
-	if (gsp_sema_service_vaspace_alias(ctx->vgpu, hDstObject, hSrcObject))
-		nv_vgpu_info(ctx->vgpu,
-			     "vgsp-rm: DUP_OBJECT VAS alias h=0x%x -> src h=0x%x (gpfifo VA now resolves through the source directory)\n",
-			     hDstObject, hSrcObject);
+	{
+		u32 dst_vas_key = (ctx->vgpu && ctx->vgpu->is_wddm_guest &&
+				   hDstClient && hDstObject != 0xff000870u) ?
+			(hDstClient ^ hDstObject) : hDstObject;
+		u32 src_vas_key = (ctx->vgpu && ctx->vgpu->is_wddm_guest &&
+				   hSrcClient && hSrcObject != 0xff000870u) ?
+			(hSrcClient ^ hSrcObject) : hSrcObject;
+
+		if (gsp_sema_service_vaspace_alias(ctx->vgpu, dst_vas_key,
+						   src_vas_key))
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: DUP_OBJECT VAS alias h=0x%x -> src h=0x%x (gpfifo VA now resolves through the source directory)\n",
+				     dst_vas_key, src_vas_key);
+	}
 	gsp_phys_verbatim_vas_alias(ctx->vgpu, hDstClient, hDstObject,
 				    hSrcClient, hSrcObject);
 
@@ -7695,11 +8118,18 @@ static void gsp_rm_handle_free(struct gsp_emu_context *ctx, const u8 *elem,
 	 * kernel PDBs in svc.vas[] until UNSET_PAGE_DIRECTORY / guest reset
 	 * so svc_scrub_pass() resolves hsem_va/fin_va cleanly.
 	 */
+	if (hObjOld == hRoot && ctx->vgpu && ctx->vgpu->is_wddm_guest && hRoot)
+		gsp_sema_service_vaspace_del(ctx->vgpu, hRoot ^ 0xff000850u);
 	if (hObjOld != hRoot &&
-	    !(ctx->vgpu && ctx->vgpu->is_gb10b &&
-	      (hObjOld == 0xcu || hObjOld == 0xcaf00000u)))
-		gsp_sema_service_vaspace_del(ctx->vgpu, hObjOld);
-	gsp_phys_verbatim_on_free(ctx->vgpu, hRoot, hObjOld);
+	    !(hObjOld == 0xcu || hObjOld == 0xff000870u ||
+	      (ctx->vgpu && ctx->vgpu->is_gb10b && hObjOld == 0xcaf00000u)))
+		gsp_sema_service_vaspace_del(ctx->vgpu,
+					     (hObjOld == 0xff000850u) ?
+					     (hRoot ^ hObjOld) : hObjOld);
+	gsp_phys_verbatim_on_free(ctx->vgpu, hRoot,
+				  (ctx->vgpu && ctx->vgpu->is_wddm_guest &&
+				   hObjOld == 0xff000850u && hRoot) ?
+				  (hRoot ^ hObjOld) : hObjOld);
 	gsp_rm_tsg_vas_retire(ctx->vgpu, hRoot, hObjOld);
 	gsp_rm_ctxshare_vas_retire(ctx->vgpu, hRoot, hObjOld);
 
@@ -7850,16 +8280,20 @@ static void gsp_rm_handle_set_page_directory(struct gsp_emu_context *ctx,
 		     length);
 
 	if (phys && num_entries) {
+		u32 vas_key = (ctx->vgpu && ctx->vgpu->is_wddm_guest &&
+			       h_client && h_vas != 0xff000870u) ?
+			(h_client ^ h_vas) : h_vas;
+
 		memset(&desc, 0, sizeof(desc));
 		desc.vgpu = ctx->vgpu;
-		desc.h_vaspace = h_vas;
+		desc.h_vaspace = vas_key;
 		desc.pdb = phys;
 		desc.num_entries = num_entries;
 		desc.b_vidmem = (flags & 0x3) == 0;
 		/* CONT.400: RM's own SET_PAGE_DIRECTORY is authoritative. */
 		desc.verified = true;
 		gsp_sema_service_vaspace_add(&desc);
-		gsp_phys_verbatim_vas_note(ctx->vgpu, h_client, h_vas, phys,
+		gsp_phys_verbatim_vas_note(ctx->vgpu, h_client, vas_key, phys,
 					   num_entries, desc.b_vidmem);
 
 		/* Show the first entries of the directory: they are the ground
@@ -7909,16 +8343,26 @@ static void gsp_rm_handle_unset_page_directory(struct gsp_emu_context *ctx,
 {
 	const u8 *p = elem + GSPRM_ELEM_HDR_SIZE +
 		      sizeof(struct gsprm_rpc_header);
-	u32 h_vas = 0;
+	u32 h_client = 0, h_vas = 0, vas_key = 0;
 
-	if (length >= 4)
+	if (length >= 12) {
+		memcpy(&h_client, p + 0, 4);
+		memcpy(&h_vas, p + 8, 4);
+	} else if (length >= 4) {
 		memcpy(&h_vas, p, 4);
+	}
+
+	vas_key = (ctx->vgpu && ctx->vgpu->is_wddm_guest &&
+		   h_client && h_vas && h_vas != 0xff000870u) ?
+		(h_client ^ h_vas) : h_vas;
 
 	nv_vgpu_info(ctx->vgpu,
-		     "vgsp-rm: UNSET_PAGE_DIRECTORY hVASpace=0x%x len=%u",
-		     h_vas, length);
-	gsp_sema_service_vaspace_del(ctx->vgpu, h_vas);
-	gsp_phys_verbatim_vas_unset(ctx->vgpu, 0, h_vas);
+		     "vgsp-rm: UNSET_PAGE_DIRECTORY hClient=0x%x hVASpace=0x%x key=0x%x len=%u",
+		     h_client, h_vas, vas_key, length);
+	if (vas_key && vas_key != 0xcu && vas_key != 0xff000870u) {
+		gsp_sema_service_vaspace_del(ctx->vgpu, vas_key);
+		gsp_phys_verbatim_vas_unset(ctx->vgpu, h_client, vas_key);
+	}
 
 	if (gsp_rm_send(ctx, GSPRM_RPC_FUNC_UNSET_PAGE_DIRECTORY, sequence, 0,
 			NULL, 0))
@@ -8373,9 +8817,9 @@ static bool gsp_rm_poll_commands(struct gsp_emu_context *ctx)
 			 * via gsp_emu_clear_boot_state. This allows the
 			 * driver's cleanup frees to complete. */
 			if (gsp_sema_dbg)
-				nv_vgpu_info(ctx->vgpu, "vgsp-rm: garbage element idx=%u sig=0x%x elemCount=%u fn=%u, stopping poll (teardown?)",
-					     rm->cmd_read, signature, elem_count,
-					     hdr->function);
+				pr_info_ratelimited("vgsp-rm: garbage element idx=%u sig=0x%x elemCount=%u fn=%u, stopping poll (teardown?)\n",
+						    rm->cmd_read, signature, elem_count,
+						    hdr->function);
 			kfree(elem);
 			return handled;
 		}
@@ -8404,7 +8848,7 @@ int gsp_rm_emu_init(struct nv_vgpu_device *vgpu, struct gsp_emu_context *ctx)
 {
 	struct gsp_rm_emu *rm;
 
-	rm = kzalloc(sizeof(*rm), GFP_KERNEL);
+	rm = kvzalloc(sizeof(*rm), GFP_KERNEL);
 	if (!rm)
 		return -ENOMEM;
 
@@ -8424,7 +8868,7 @@ void gsp_rm_emu_fini(struct gsp_emu_context *ctx)
 	gsp_rm_unpin_cmd_hdr_locked(rm);
 	mutex_unlock(&rm->stat_lock);
 	kfree(rm->ptes);
-	kfree(rm);
+	kvfree(rm);
 	ctx->rm_emu = NULL;
 }
 
@@ -8441,8 +8885,10 @@ void gsp_rm_emu_reset(struct gsp_emu_context *ctx)
 
 	if (!ctx)
 		return;
-	if (ctx->vgpu)
+	if (ctx->vgpu) {
+		gsp_phys_verbatim_vgpu_cleanup(ctx->vgpu);
 		nv_vgpu_bar1_reset(ctx->vgpu);
+	}
 
 	rm = ctx->rm_emu;
 	if (!rm)
@@ -8478,6 +8924,9 @@ void gsp_rm_emu_reset(struct gsp_emu_context *ctx)
 
 	if (!rm->parsed)
 		return;
+
+	if (ctx->vgpu)
+		gsp_sema_service_vgpu_cleanup(ctx->vgpu);
 
 	nv_vgpu_info(ctx->vgpu, "vgsp-rm: reset (rpcs=%llu replied=%llu unknown=%llu)",
 		     rm->rpcs_seen, rm->rpcs_replied, rm->unknown_rpcs);

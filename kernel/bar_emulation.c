@@ -16,6 +16,7 @@
 #include "bar_emulation.h"
 #include "gsp_comm.h"
 #include "gsp_emulation.h"
+#include "gsp_phys_verbatim.h"
 
 #define NV_VGPU_BAR0_TRAP_REGIONS 64
 
@@ -894,21 +895,67 @@ int nv_vgpu_bar_emul_write(struct nv_vgpu_device *vgpu, int bar_idx,
 		return 0;
 	}
 
-	if (vgpu->is_gb10b && size == 4) {
-		static u32 gb10b_wr_log;
+	/*
+	 * Synchronous NV_PBUS_BAR0_WINDOW (0x1700) sliding PRAMIN window
+	 * (BAR0+0x700000..0x7fffff, 1 MiB) <-> emulated VIDMEM (bars[1].vaddr).
+	 * On each window switch, save the current PRAMIN contents back to the
+	 * old VIDMEM base and load the new VIDMEM base into PRAMIN so multi-base
+	 * BAR2/PRAMIN sequences (e.g. Windows WDDM kbusVerifyBar2 0x7ffc -> 0x30
+	 * -> 0x7ffc) see exact hardware PRAMIN persistence.
+	 */
+	if (!vgpu->is_gb10b && offset == 0x1700ULL && size == 4) {
+		u32 w = *val32;
+		u32 new_base = w & 0xFFFFFFu;
+		u32 new_target = (w >> 24) & 0x3u;
+		u64 fb_size = nv_vgpu_fb_emul_size(vgpu);
+		u8 *fb = vgpu->bars[1].vaddr;
+		u8 *pramin = (u8 *)ctx->bar0_shadow + 0x700000ULL;
+
+		if (fb && ctx->bar0_shadow_size >= 0x800000ULL &&
+		    (!ctx->bar0_win_valid || new_base != ctx->bar0_win_base ||
+		     new_target != ctx->bar0_win_target)) {
+			if (ctx->bar0_win_valid && ctx->bar0_win_target == 0) {
+				u64 old_off = (u64)ctx->bar0_win_base << 16;
+
+				if (old_off < fb_size) {
+					size_t len = (size_t)min_t(u64, 0x100000ULL,
+								   fb_size - old_off);
+					gsp_phys_verbatim_fb_require_sysmem(
+						vgpu, old_off, len, false);
+					memcpy(fb + old_off, pramin, len);
+				}
+			}
+			if (new_target == 0) {
+				u64 new_off = (u64)new_base << 16;
+
+				if (new_off < fb_size) {
+					size_t len = (size_t)min_t(u64, 0x100000ULL,
+								   fb_size - new_off);
+					gsp_phys_verbatim_fb_require_sysmem(
+						vgpu, new_off, len, false);
+					memcpy(pramin, fb + new_off, len);
+				} else {
+					memset(pramin, 0, 0x100000ULL);
+				}
+			}
+			ctx->bar0_win_base = new_base;
+			ctx->bar0_win_target = new_target;
+			ctx->bar0_win_valid = true;
+		}
+	}
+
+	/*
+	 * Hardware CPU interrupt tree W1C/W1S semantics (both GB10B and Turing,
+	 * where [0xB81000..0xB82000) is excluded from sparse BAR0 mmap):
+	 *  - 0xB81000..0xB8103C: CPU_INTR_LEAF[0..15] (W1C) + TOP sync
+	 *  - 0xB81200..0xB8123C: CPU_INTR_LEAF_EN_SET[0..15] (W1S)
+	 *  - 0xB81400..0xB8143C: CPU_INTR_LEAF_EN_CLEAR[0..15] (W1C)
+	 *  - 0xB81608..0xB8160C: CPU_INTR_TOP_EN_SET[0..1] (W1S)
+	 *  - 0xB81610..0xB81614: CPU_INTR_TOP_EN_CLEAR[0..1] (W1C)
+	 */
+	if (size == 4 && offset >= 0xB81000ULL && offset < 0xB81618ULL) {
 		u32 w = *val32;
 
-		/*
-		 * Hardware CPU interrupt tree W1C/W1S semantics on GB10B
-		 * (BAR0 is trapped, not mmap'd):
-		 *  - 0xB81000..0xB8103C: CPU_INTR_LEAF[0..15] (W1C) + TOP sync
-		 *  - 0xB81200..0xB8123C: CPU_INTR_LEAF_EN_SET[0..15] (W1S)
-		 *  - 0xB81400..0xB8143C: CPU_INTR_LEAF_EN_CLEAR[0..15] (W1C)
-		 *  - 0xB81608..0xB8160C: CPU_INTR_TOP_EN_SET[0..1] (W1S)
-		 *  - 0xB81610..0xB81614: CPU_INTR_TOP_EN_CLEAR[0..1] (W1C)
-		 *  - 0xB81640:           CPU_INTR_LEAF_TRIGGER (SW IRQ)
-		 *  - 0x110004:           GSP FALCON_IRQSCLR (W1C on 0x110008)
-		 */
 		if (offset >= 0xB81000ULL && offset < 0xB81040ULL) {
 			u32 idx = (u32)((offset - 0xB81000ULL) >> 2);
 			u32 subtree = idx >> 1;
@@ -973,6 +1020,11 @@ int nv_vgpu_bar_emul_write(struct nv_vgpu_device *vgpu, int bar_idx,
 			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
 			return 0;
 		}
+	}
+
+	if (vgpu->is_gb10b && size == 4) {
+		static u32 gb10b_wr_log;
+		u32 w = *val32;
 		if (offset == 0xB81640ULL) {
 			u32 vec = w & 0xfffu;
 

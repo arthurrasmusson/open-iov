@@ -24,7 +24,7 @@ struct vm_area_struct;
 
 #define NVIDIA_VGPU_MAX_VF_COUNT 32
 #define NVIDIA_VGPU_MAX_REGIONS 8
-#define NVIDIA_VGPU_MAX_IRQS 16
+#define NVIDIA_VGPU_MAX_IRQS 32
 
 #define NV_VGPU_MAX_REGIONS NVIDIA_VGPU_MAX_REGIONS
 #define NV_VGPU_MAX_IRQS NVIDIA_VGPU_MAX_IRQS
@@ -140,6 +140,7 @@ struct nv_vgpu_device {
 	void *bar_emul_ctx;
 	void *mm_ctx;
 	bool is_gb10b;
+	bool is_wddm_guest;
 	u32 nonstall_vec_gr0;
 	u32 nonstall_vec_ce[20];
 	u32 nonstall_vec_ce_any;

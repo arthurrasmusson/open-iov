@@ -43,6 +43,11 @@ struct nv_vgpu_bar_emul_ctx {
 	bool sec2_resp_active;
 	u64 gb10b_fmc_args_gpa;
 	bool gb10b_cot_pending;
+
+	/* Synchronous NV_PBUS_BAR0_WINDOW (0x1700) <-> PRAMIN (0x700000) backing */
+	u32 bar0_win_base;
+	u32 bar0_win_target;
+	bool bar0_win_valid;
 };
 
 int nv_vgpu_bar_emul_init(struct nv_vgpu_device *vgpu);

@@ -112,6 +112,12 @@ static inline int gmmu_v2_pte_ap(u64 e)
 	return -ENODEV;
 }
 
+/* FB offset 0x0 is a valid VRAM page (used by Windows WDDM VidMm). */
+static inline bool bar1_pa_valid(u64 pa, int ap)
+{
+	return pa != 0ULL || ap == BAR1_AP_FB;
+}
+
 static inline u64 gmmu_v2_addr_4k(u64 e, bool vid)
 {
 	if (vid)
@@ -260,7 +266,7 @@ static bool bar1_validate_pd3(struct nv_vgpu_device *vgpu, const u64 pd3[4],
 		return false;
 	}
 	pd2_pa = gmmu_v2_addr_4k(e0, ap2 == BAR1_AP_FB);
-	if (!pd2_pa) {
+	if (!bar1_pa_valid(pd2_pa, ap2)) {
 		diag->reason = "pd3_pa0";
 		return false;
 	}
@@ -282,7 +288,7 @@ static bool bar1_validate_pd3(struct nv_vgpu_device *vgpu, const u64 pd3[4],
 		return false;
 	}
 	pd1_pa = gmmu_v2_addr_4k(e2, ap1 == BAR1_AP_FB);
-	if (!pd1_pa) {
+	if (!bar1_pa_valid(pd1_pa, ap1)) {
 		diag->reason = "pd2_pa0";
 		return false;
 	}
@@ -315,7 +321,7 @@ static bool bar1_validate_pd3(struct nv_vgpu_device *vgpu, const u64 pd3[4],
 		return false;
 	}
 	pd0_pa = gmmu_v2_addr_4k(e1, ap0 == BAR1_AP_FB);
-	if (!pd0_pa) {
+	if (!bar1_pa_valid(pd0_pa, ap0)) {
 		diag->reason = "pd1_pa0";
 		return false;
 	}
@@ -330,7 +336,8 @@ static bool bar1_validate_pd3(struct nv_vgpu_device *vgpu, const u64 pd3[4],
 			return false;
 		}
 		pap = gmmu_v2_pde_ap(pe);
-		if (pap < 0 || !gmmu_v2_addr_4k(pe, pap == BAR1_AP_FB)) {
+		if (pap < 0 ||
+		    !bar1_pa_valid(gmmu_v2_addr_4k(pe, pap == BAR1_AP_FB), pap)) {
 			diag->reason = "pd1_mid";
 			return false;
 		}
@@ -381,8 +388,8 @@ static bool bar1_validate_pd3(struct nv_vgpu_device *vgpu, const u64 pd3[4],
 				int bap = gmmu_v2_pde_ap(big);
 
 				big_ok = (bap >= 0 &&
-					  gmmu_v2_dual_pde_big_addr(big,
-						bap == BAR1_AP_FB) != 0);
+					  bar1_pa_valid(gmmu_v2_dual_pde_big_addr(big,
+						bap == BAR1_AP_FB), bap));
 			}
 
 			if (!small || small == 0x8ULL) {
@@ -391,8 +398,8 @@ static bool bar1_validate_pd3(struct nv_vgpu_device *vgpu, const u64 pd3[4],
 				int sap = gmmu_v2_pde_ap(small);
 
 				small_ok = (sap >= 0 &&
-					    gmmu_v2_addr_4k(small,
-						sap == BAR1_AP_FB) != 0);
+					    bar1_pa_valid(gmmu_v2_addr_4k(small,
+						sap == BAR1_AP_FB), sap));
 			}
 
 			if (big_ok && small_ok) {
@@ -561,7 +568,7 @@ static void bar1_walk_pd2(struct nv_vgpu_device *vgpu, u64 pd2_pa, u32 pd2_ap,
 	out->kind = BAR1_TGT_SPARSE;
 	out->pa = 0;
 
-	if (!pd2_pa)
+	if (!bar1_pa_valid(pd2_pa, (int)pd2_ap))
 		return;
 
 	/* PD2 -> PD1 */
@@ -574,7 +581,7 @@ static void bar1_walk_pd2(struct nv_vgpu_device *vgpu, u64 pd2_pa, u32 pd2_ap,
 	if (ap1 < 0)
 		return;
 	pd1_pa = gmmu_v2_addr_4k(e2, ap1 == BAR1_AP_FB);
-	if (!pd1_pa)
+	if (!bar1_pa_valid(pd1_pa, ap1))
 		return;
 
 	/* PD1 -> PD0 */
@@ -587,7 +594,7 @@ static void bar1_walk_pd2(struct nv_vgpu_device *vgpu, u64 pd2_pa, u32 pd2_ap,
 	if (ap0 < 0)
 		return;
 	pd0_pa = gmmu_v2_addr_4k(e1, ap0 == BAR1_AP_FB);
-	if (!pd0_pa)
+	if (!bar1_pa_valid(pd0_pa, ap0))
 		return;
 
 	/* PD0: 16B DUAL_PDE (big at +0, small at +8). */
@@ -603,7 +610,7 @@ static void bar1_walk_pd2(struct nv_vgpu_device *vgpu, u64 pd2_pa, u32 pd2_ap,
 		u64 pt = gmmu_v2_addr_4k(small, sap == BAR1_AP_FB);
 		u64 pte = 0;
 
-		if (pt && !bar1_read_mem(vgpu,
+		if (bar1_pa_valid(pt, sap) && !bar1_read_mem(vgpu,
 				pt + ((bar1_off >> 12) & 0x1ffULL) * 8ULL,
 				(u32)sap, &pte, sizeof(pte), allow_vfio_rw) &&
 		    (pte & 1ULL)) {
@@ -653,7 +660,7 @@ static void bar1_walk_pd2(struct nv_vgpu_device *vgpu, u64 pd2_pa, u32 pd2_ap,
 		u64 pt = gmmu_v2_dual_pde_big_addr(big, bap == BAR1_AP_FB);
 		u64 pte = 0;
 
-		if (pt && !bar1_read_mem(vgpu,
+		if (bar1_pa_valid(pt, bap) && !bar1_read_mem(vgpu,
 				pt + ((bar1_off >> 16) & 0x1fULL) * 8ULL,
 				(u32)bap, &pte, sizeof(pte), allow_vfio_rw) &&
 		    (pte & 1ULL)) {
@@ -780,7 +787,7 @@ static u64 *bar1_build_snap(struct nv_vgpu_device *vgpu, u64 pd2_pa, u32 pd2_ap,
 	struct bar1_snap_scratch *sc;
 
 	*pages_out = 0;
-	if (!n_pages || !pd2_pa)
+	if (!n_pages || !bar1_pa_valid(pd2_pa, (int)pd2_ap))
 		return NULL;
 
 	snap = kvzalloc((size_t)n_pages * sizeof(u64), GFP_KERNEL);
@@ -800,7 +807,7 @@ static u64 *bar1_build_snap(struct nv_vgpu_device *vgpu, u64 pd2_pa, u32 pd2_ap,
 	if (ap1 < 0)
 		goto out;
 	pd1_pa = gmmu_v2_addr_4k(e2, ap1 == BAR1_AP_FB);
-	if (!pd1_pa)
+	if (!bar1_pa_valid(pd1_pa, ap1))
 		goto out;
 
 	n_pd1 = min_t(u32, 512u,
@@ -821,7 +828,7 @@ static u64 *bar1_build_snap(struct nv_vgpu_device *vgpu, u64 pd2_pa, u32 pd2_ap,
 		if (ap0 < 0)
 			continue;
 		pd0_pa = gmmu_v2_addr_4k(e1, ap0 == BAR1_AP_FB);
-		if (!pd0_pa)
+		if (!bar1_pa_valid(pd0_pa, ap0))
 			continue;
 		if (bar1_read_mem(vgpu, pd0_pa, (u32)ap0, sc->pd0,
 				  sizeof(sc->pd0), true))
@@ -849,10 +856,11 @@ static u64 *bar1_build_snap(struct nv_vgpu_device *vgpu, u64 pd2_pa, u32 pd2_ap,
 				u64 pt = gmmu_v2_addr_4k(small,
 							 sap == BAR1_AP_FB);
 
-				if (pt && !bar1_read_mem(vgpu, pt, (u32)sap,
-							 sc->pt4k,
-							 sizeof(sc->pt4k),
-							 true)) {
+				if (bar1_pa_valid(pt, sap) &&
+				    !bar1_read_mem(vgpu, pt, (u32)sap,
+						   sc->pt4k,
+						   sizeof(sc->pt4k),
+						   true)) {
 					for (s = 0; s < pg_lim; s++) {
 						u64 pte = sc->pt4k[s];
 						int lap;
@@ -913,11 +921,12 @@ static u64 *bar1_build_snap(struct nv_vgpu_device *vgpu, u64 pd2_pa, u32 pd2_ap,
 					u64 pt = gmmu_v2_dual_pde_big_addr(big,
 							bap == BAR1_AP_FB);
 
-					if (pt && !bar1_read_mem(vgpu, pt,
-								 (u32)bap,
-								 sc->pt64k,
-								 sizeof(sc->pt64k),
-								 true)) {
+					if (bar1_pa_valid(pt, bap) &&
+					    !bar1_read_mem(vgpu, pt,
+							   (u32)bap,
+							   sc->pt64k,
+							   sizeof(sc->pt64k),
+							   true)) {
 						u32 k, j;
 
 						for (k = 0; k < 32u; k++) {
