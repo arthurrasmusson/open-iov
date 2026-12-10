@@ -3036,8 +3036,9 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 								any_valid = true;
 							}
 						}
-					} else if ((big & 0xfULL) == 0x8ULL) {
-						/* 2 MiB sparse PDE (VALID=0, AP=INVALID, VOL=1). */
+					} else if ((big & 0xfULL) == 0x8ULL ||
+						   (small & 0xfULL) == 0x8ULL) {
+						/* 2 MiB sparse PDE (VALID=0, AP=INVALID, VOL_BIG or VOL_SMALL=1). */
 						for (s = 0; s < 512u; s++) {
 							if (!sc->eff_pte[s]) {
 								sc->eff_pte[s] = 0x8ULL;
@@ -3089,8 +3090,24 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 						}
 					}
 
-					if (!any_valid)
+					if (!any_valid) {
+						if (vas->vgpu &&
+						    vas->vgpu->is_wddm_guest &&
+						    ((big & ~0x20ULL) || small)) {
+							static u32 wddm_pde_skip_log;
+
+							if (wddm_pde_skip_log < 16u) {
+								wddm_pde_skip_log++;
+								pr_info("vgsp-verbatim: WDDM-PDE-SKIP hc=0x%x hVas=0x%x pde=%u va=0x%llx big=0x%llx small=0x%llx\n",
+									vas->h_client,
+									vas->h_vaspace,
+									pde_index,
+									(u64)pde_index << 21,
+									big, small);
+							}
+						}
 						continue;
+					}
 
 					if (w) {
 						if (!w->live) {
@@ -5133,7 +5150,15 @@ void gsp_phys_verbatim_sync_all_vas(struct nv_vgpu_device *vgpu)
 		if (vas->dead || vas->vgpu != vgpu || !vas->guest_pdb_pa ||
 		    !vas->lane_refs)
 			continue;
-		if (READ_ONCE(vas->synced_pte_gen) == pte_gen)
+		/*
+		 * On WDDM, the guest CPU can also write fresh sysmem PTEs
+		 * directly into guest page tables without bumping
+		 * verbatim_pte_gen. Always sync any VAS with an inflight
+		 * physical lane before releasing a WDDM semaphore.
+		 */
+		if (READ_ONCE(vas->synced_pte_gen) == pte_gen &&
+		    !(vgpu->is_wddm_guest &&
+		      atomic_read(&vas->inflight_lanes) > 0))
 			continue;
 		if (n < ARRAY_SIZE(matched)) {
 			kref_get(&vas->ref);
@@ -5146,7 +5171,9 @@ void gsp_phys_verbatim_sync_all_vas(struct nv_vgpu_device *vgpu)
 		vas = matched[i];
 		mutex_lock(&vas->mirror_lock);
 		if (!vas->dead && vas->hw_vas.active &&
-		    vas->synced_pte_gen != pte_gen)
+		    (vas->synced_pte_gen != pte_gen ||
+		     (vgpu->is_wddm_guest &&
+		      atomic_read(&vas->inflight_lanes) > 0)))
 			(void)gsp_phys_verbatim_sync_vas_locked(vas, false);
 		mutex_unlock(&vas->mirror_lock);
 		kref_put(&vas->ref, verbatim_vas_release);
@@ -7328,7 +7355,8 @@ static bool verbatim_latch_userd_locked(struct gsp_verbatim_lane *lane)
 				GSP_VERBATIM_USERD_GPGET_OFF,
 				lane->guest_userd_wire_as, &wg, sizeof(wg)) &&
 		    ((bar1_wire && wp <= entries && wg <= entries &&
-		      (wp == 0 || verbatim_validate_ring_put(lane, wp, NULL))) ||
+		      (wddm_sys_wire || wp == 0 ||
+		       verbatim_validate_ring_put(lane, wp, NULL))) ||
 		     (wp >= 1u && wp <= entries &&
 		      !(lane->ring_frontier_active &&
 			lane->entries_submitted < entries &&
@@ -8500,7 +8528,8 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 
 			/* Pre-submission incremental VAS mirror sync. */
 			mutex_lock(&lane->vas->mirror_lock);
-			if (lane->vas->nwins > 0 && lane->vas->last_sync_ns &&
+			if (!vgpu->is_wddm_guest &&
+			    lane->vas->nwins > 0 && lane->vas->last_sync_ns &&
 			    !READ_ONCE(lane->vas->unmap_deferred)) {
 				u64 delta = perf_start_ns >=
 					    lane->vas->last_sync_ns ?
@@ -8534,6 +8563,7 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 							  "pre-submit",
 							  lane);
 			if (!ret && !skip_mirror &&
+			    !(vgpu->is_wddm_guest && !vgpu->is_gb10b) &&
 			    READ_ONCE(lane->vas->unmap_deferred)) {
 				/*
 				 * A 2 MiB huge window or live PTE slot in this

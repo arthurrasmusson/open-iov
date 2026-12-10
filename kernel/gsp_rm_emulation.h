@@ -57,7 +57,7 @@ struct gsp_emu_context;
 #define GSPRM_RPC_FUNC_SET_SURFACE_PROPERTIES	45
 #define GSPRM_RPC_FUNC_CLEANUP_SURFACE		46
 #define GSPRM_RPC_EVENT_POST_EVENT		0x1003
-#define GSPRM_MAX_EVENTS			128
+#define GSPRM_MAX_EVENTS			512
 /*
  * CONT.438: bounded client memory-object table. GSP-client kernel channels
  * pass a client-allocated USERD as hUserdMemory[subdev] (NV_CHANNEL_ALLOC_PARAMS
@@ -66,7 +66,7 @@ struct gsp_emu_context;
  * and resolve the channel's handle later. Sized well above the handful of
  * USERD objects live at once; retired slots are reused.
  */
-#define GSPRM_MAX_MEM_OBJECTS			128
+#define GSPRM_MAX_MEM_OBJECTS			2048
 
 /* Address-space tag for a remembered memory object (NV_ADDR_* values). */
 enum gsp_rm_mem_as {

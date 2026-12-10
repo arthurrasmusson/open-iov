@@ -5483,6 +5483,8 @@ static int gsp_phys_status_wait_locked(struct gsp_phys_status_queue *sq,
 
 			gsp_phys_fault_observe(&one, &fi);
 			gsp_phys_fault_wait_unmatched++;
+			pr_warn("vgsp-verbatim: wait_unmatched fault 0x1006 except=0x%x runlist=%u chid=%u err=\"%s\"\n",
+				fi.except_type, fi.runlist_id, fi.chid, fi.err);
 		} else {
 			pr_debug("vgsp-boot: status wait: dropping unmatched record slot %u (seqNum=%u rpc.len=%u checksum=0x%08x): function=0x%x rpc_result=%u\n",
 				 one.first_slot, one.seq_num, one.rpc_length,
@@ -66005,6 +66007,32 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 			out->pm_pa = (u64)out->gb10b_pm.dma;
 			out->patch_size = GSP_PHYS_GB10B_PATCH_SIZE;
 			out->patch_pa = (u64)out->gb10b_patch.dma;
+		} else if (boot_stage.gsp_fw_rsvd_start > 0x10000000ULL &&
+			   cfg->lane_slot < 64u &&
+			   boot_stage.rmcall_ctx_size <= 0x140000u &&
+			   ALIGN(GSP_PHYS_RMCALL_USER_LANE_PM_RAW_SIZE,
+				 GSP_PHYS_PAGE_SIZE) <= 0x10000u &&
+			   boot_stage.rmcall_patch_size <= 0x10000u) {
+			/*
+			 * Carve each TU104 host GR lane's MAIN/PM/PATCH context
+			 * buffers from the dedicated 128 MiB physical PMA ctx
+			 * arena [gsp_fw_rsvd_start - 192 MiB, -64 MiB) (2 MiB
+			 * per lane slot, disjoint from both GSP-RM's 32 MiB
+			 * heap and the host GDDR6 pool). Avoids exhausting
+			 * GSP-RM's 32 MiB class-0x40 heap at ~17 concurrent
+			 * WDDM processes (NV_ERR_NO_MEMORY 0x51).
+			 */
+			u64 ctx_base =
+				((boot_stage.gsp_fw_rsvd_start - 0x0c000000ULL) &
+				 ~0x1fffffULL) +
+				(u64)cfg->lane_slot * 0x200000ULL;
+
+			out->main_size = boot_stage.rmcall_ctx_size;
+			out->main_pa = ctx_base;
+			out->pm_size = GSP_PHYS_RMCALL_USER_LANE_PM_RAW_SIZE;
+			out->pm_pa = ctx_base + 0x140000ULL;
+			out->patch_size = boot_stage.rmcall_patch_size;
+			out->patch_pa = ctx_base + 0x150000ULL;
 		} else {
 			out->main_size = boot_stage.rmcall_ctx_size;
 			ret = gsp_phys_rmcall_alloc_fb_mem(bar0, hb + 0x28u,
@@ -67230,7 +67258,7 @@ void gsp_phys_hw_ce_lane_destroy(struct gsp_phys_hw_lane *hw)
  * ============================================================ */
 
 #define GSP_PHYS_GDDR6_PMA_LOW_GUARD	0x04000000ULL		/* 64 MiB bottom guard */
-#define GSP_PHYS_GDDR6_PMA_TOP_GUARD	0x04000000ULL		/* 64 MiB guard below GSP heap */
+#define GSP_PHYS_GDDR6_PMA_TOP_GUARD	0x0c000000ULL		/* 64 MiB GSP heap guard + 128 MiB 64-lane GR ctx arena */
 #define GSP_PHYS_GDDR6_MAX_BYTES	(8ULL << 30)		/* up to 8 GiB total PMA arena */
 #define GSP_PHYS_GDDR6_MAX_SLICES	32u			/* max concurrent isolated vGPU slices */
 #define GSP_PHYS_GDDR6_BOUNCE_PAGES	64u			/* 256 KiB */
@@ -67459,7 +67487,7 @@ static int gsp_phys_gddr6_pool_ensure_locked(void)
 		WRITE_ONCE(gddr6_pool.failed, true);
 		return -ENOSPC;
 	}
-	pma_limit = rsvd_start - GSP_PHYS_GDDR6_PMA_TOP_GUARD;
+	pma_limit = (rsvd_start - GSP_PHYS_GDDR6_PMA_TOP_GUARD) & ~0x1fffffULL;
 	span = (min_t(u64, pma_limit - pma_base, GSP_PHYS_GDDR6_MAX_BYTES)) &
 	       ~0x1fffffULL;
 	if (span < 0x04000000ULL) {

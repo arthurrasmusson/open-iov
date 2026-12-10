@@ -1137,8 +1137,9 @@ struct tu104_gr_global_sm_order {
 /* Turing display IP version (DISP v04.00 per DispIpHal halspec) */
 #define TU104_DISPLAY_IP_VERSION				0x04000000
 
-/* Channels per runlist reported to the guest (consumer Turing convention) */
-#define TU104_FIFO_NUM_CHANNELS_PER_RUNLIST	64
+/* Channels per runlist reported to the guest (consumer Turing supports up to 2048;
+ * 512 avoids WDDM multi-process + CUDA channel exhaustion at ChID 63). */
+#define TU104_FIFO_NUM_CHANNELS_PER_RUNLIST	512
 
 /* FB region info params: numFBRegions(4) + 16 × 48B entries = 772 → aligned 776 */
 struct tu104_fb_region {

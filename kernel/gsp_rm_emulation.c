@@ -4902,16 +4902,17 @@ static void gsp_rm_handle_rm_alloc(struct gsp_emu_context *ctx,
 			u32 src_k = h_client_share ^ 0xff000850u;
 
 			if (!gsp_sema_service_vaspace_alias(ctx->vgpu, dst_k,
-							    src_k)) {
+							    src_k))
 				gsp_sema_service_vaspace_alias(ctx->vgpu, dst_k,
 							       0xff000870u);
-				gsp_phys_verbatim_vas_alias(ctx->vgpu, hc, dst_k,
-							    0, 0xff000870u);
-			} else {
-				gsp_phys_verbatim_vas_alias(ctx->vgpu, hc, dst_k,
-							    h_client_share,
-							    src_k);
-			}
+			/*
+			 * Always pass the real (h_client_share, src_k) to
+			 * verbatim VAS aliasing; gsp_phys_verbatim_vas_alias()
+			 * owns its own fallback to 0xff000870 only if the
+			 * verbatim VAS list itself has no PDB for src_k.
+			 */
+			gsp_phys_verbatim_vas_alias(ctx->vgpu, hc, dst_k,
+						    h_client_share, src_k);
 			nv_vgpu_info(ctx->vgpu,
 				     "vgsp-rm: WDDM DEV(0x80) client=0x%x hClientShare=0x%x -> VAS alias 0x%x -> 0x%x",
 				     hc, h_client_share, dst_k, src_k);
@@ -8847,7 +8848,7 @@ int gsp_rm_emu_init(struct nv_vgpu_device *vgpu, struct gsp_emu_context *ctx)
 {
 	struct gsp_rm_emu *rm;
 
-	rm = kzalloc(sizeof(*rm), GFP_KERNEL);
+	rm = kvzalloc(sizeof(*rm), GFP_KERNEL);
 	if (!rm)
 		return -ENOMEM;
 
@@ -8867,7 +8868,7 @@ void gsp_rm_emu_fini(struct gsp_emu_context *ctx)
 	gsp_rm_unpin_cmd_hdr_locked(rm);
 	mutex_unlock(&rm->stat_lock);
 	kfree(rm->ptes);
-	kfree(rm);
+	kvfree(rm);
 	ctx->rm_emu = NULL;
 }
 
