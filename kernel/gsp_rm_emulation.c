@@ -3300,6 +3300,7 @@ static u32 tu104_fb_info_data(struct gsp_emu_context *ctx, u32 index)
 	case TU104_FB_INFO_IDX_BANK_COUNT:
 		return 8;
 	case TU104_FB_INFO_IDX_FB_TAX_SIZE_KB:
+		return 0;
 	case TU104_FB_INFO_IDX_LARGEST_FREE_REGION_SIZE_KB:
 		return (u32)(fb >> 10);
 	case TU104_FB_INFO_IDX_PARTITION_MASK:
@@ -3625,15 +3626,14 @@ static void gsp_rm_handle_copy_server_pdes(struct gsp_emu_context *ctx,
 	    rm->pt.levels[0].size >= 8 &&
 	    rm->pt.levels[0].size <= 4096 * 8) {
 		/*
-		 * The level phys values are guest PAs on this platform
-		 * (observed 4+ GiB, above any FB shadow); aperture 3 in the
-		 * message does not match the walker's FB/SYS encoding, so
-		 * classify by address: values inside the emulated VRAM are
-		 * FB, everything else sysmem. The walker also retries the
-		 * other aperture, so a misclassification only costs a walk.
+		 * GMMU_APERTURE encoding in COPY_SERVER_PDES: 1 = VIDEO (FB),
+		 * 3 = SYS_COH, 4 = SYS_NONCOH. Never override explicit SYSMEM
+		 * apertures (3/4) when phys < fb_emul_size (common on 2G/4G
+		 * mdevs with guest RAM in [0..2 GiB)).
 		 */
 		bool vidmem = (rm->pt.levels[0].aperture == 1) ||
-			      (rm->pt.levels[0].phys <
+			      (rm->pt.levels[0].aperture == 0 &&
+			       rm->pt.levels[0].phys <
 			       nv_vgpu_fb_emul_size(ctx->vgpu));
 
 		if (ctx->vgpu->is_gb10b) {
@@ -3698,6 +3698,9 @@ static void gsp_rm_handle_copy_server_pdes(struct gsp_emu_context *ctx,
 				     h_object, vdesc.h_vaspace, vdesc.pdb,
 				     vdesc.num_entries,
 				     vidmem ? "vidmem" : "sysmem");
+		} else if (ctx->vgpu->is_wddm_guest) {
+			/* Partial non-root level copy (pageShift != 47): ignore
+			 * so lower page tables never pollute root PDB state. */
 		} else {
 			gsp_sema_service_vaspace_candidate_add(
 				ctx->vgpu, h_object, rm->pt.levels[0].phys,
@@ -4899,11 +4902,16 @@ static void gsp_rm_handle_rm_alloc(struct gsp_emu_context *ctx,
 			u32 src_k = h_client_share ^ 0xff000850u;
 
 			if (!gsp_sema_service_vaspace_alias(ctx->vgpu, dst_k,
-							    src_k))
+							    src_k)) {
 				gsp_sema_service_vaspace_alias(ctx->vgpu, dst_k,
 							       0xff000870u);
-			gsp_phys_verbatim_vas_alias(ctx->vgpu, hc, dst_k,
-						    h_client_share, src_k);
+				gsp_phys_verbatim_vas_alias(ctx->vgpu, hc, dst_k,
+							    0, 0xff000870u);
+			} else {
+				gsp_phys_verbatim_vas_alias(ctx->vgpu, hc, dst_k,
+							    h_client_share,
+							    src_k);
+			}
 			nv_vgpu_info(ctx->vgpu,
 				     "vgsp-rm: WDDM DEV(0x80) client=0x%x hClientShare=0x%x -> VAS alias 0x%x -> 0x%x",
 				     hc, h_client_share, dst_k, src_k);
@@ -6960,6 +6968,73 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 		out_params_size = 0;
 		break;
 
+	case 0x00801813u: /* NV0080_CTRL_CMD_DMA_SET_PAGE_DIRECTORY */
+		if (req.paramsSize >= 20) {
+			const u8 *pp = req_data + GSP_RM_CTRL_HDR_SIZE;
+			struct sema_vaspace_desc vdesc;
+			u64 phys = 0;
+			u32 nent = 0, fl = 0, hvas = 0, vas_key;
+			bool vidmem;
+
+			memcpy(&phys, pp + 0, 8);
+			memcpy(&nent, pp + 8, 4);
+			memcpy(&fl, pp + 12, 4);
+			memcpy(&hvas, pp + 16, 4);
+			if (!hvas && ctx->vgpu && ctx->vgpu->is_wddm_guest)
+				hvas = 0xff000850u;
+			vas_key = (ctx->vgpu && ctx->vgpu->is_wddm_guest &&
+				   req.hClient && hvas && hvas != 0xff000870u) ?
+				(req.hClient ^ hvas) : hvas;
+			vidmem = (fl & 0x3u) == 0;
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: DMA_SET_PAGE_DIRECTORY hc=0x%x hVas=0x%x key=0x%x pdb=0x%llx entries=%u flags=0x%x (%s)",
+				     req.hClient, hvas, vas_key, phys, nent, fl,
+				     vidmem ? "vidmem" : "sysmem");
+			if (phys && nent && vas_key) {
+				memset(&vdesc, 0, sizeof(vdesc));
+				vdesc.vgpu = ctx->vgpu;
+				vdesc.h_vaspace = vas_key;
+				vdesc.pdb = phys;
+				vdesc.num_entries = nent;
+				vdesc.b_vidmem = vidmem;
+				vdesc.verified = true;
+				gsp_sema_service_vaspace_add(&vdesc);
+				gsp_phys_verbatim_vas_note(ctx->vgpu,
+							   req.hClient, vas_key,
+							   phys, nent, vidmem);
+			}
+		}
+		out_status = 0;
+		out_params_size = req.paramsSize;
+		break;
+
+	case 0x00801814u: /* NV0080_CTRL_CMD_DMA_UNSET_PAGE_DIRECTORY */
+		if (req.paramsSize >= 4) {
+			const u8 *pp = req_data + GSP_RM_CTRL_HDR_SIZE;
+			u32 hvas = 0, vas_key;
+
+			memcpy(&hvas, pp + 0, 4);
+			if (!hvas && ctx->vgpu && ctx->vgpu->is_wddm_guest)
+				hvas = 0xff000850u;
+			vas_key = (ctx->vgpu && ctx->vgpu->is_wddm_guest &&
+				   req.hClient && hvas && hvas != 0xff000870u) ?
+				(req.hClient ^ hvas) : hvas;
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: DMA_UNSET_PAGE_DIRECTORY hc=0x%x hVas=0x%x key=0x%x",
+				     req.hClient, hvas, vas_key);
+			if (vas_key && vas_key != 0xcu &&
+			    vas_key != 0xff000870u &&
+			    !(ctx->vgpu && ctx->vgpu->is_wddm_guest)) {
+				gsp_sema_service_vaspace_del(ctx->vgpu, vas_key);
+				gsp_phys_verbatim_vas_unset(ctx->vgpu,
+							    req.hClient,
+							    vas_key);
+			}
+		}
+		out_status = 0;
+		out_params_size = req.paramsSize;
+		break;
+
 	case GSPRM_CTRL_PROMOTE_FAULT_METHOD_BUFFERS:
 		gsp_rm_handle_promote_fault_method_buffers(
 			ctx, &req, req_data + GSP_RM_CTRL_HDR_SIZE,
@@ -8050,7 +8125,10 @@ static void gsp_rm_handle_free(struct gsp_emu_context *ctx, const u8 *elem,
 		gsp_sema_service_vaspace_del(ctx->vgpu,
 					     (hObjOld == 0xff000850u) ?
 					     (hRoot ^ hObjOld) : hObjOld);
-	gsp_phys_verbatim_on_free(ctx->vgpu, hRoot, hObjOld);
+	gsp_phys_verbatim_on_free(ctx->vgpu, hRoot,
+				  (ctx->vgpu && ctx->vgpu->is_wddm_guest &&
+				   hObjOld == 0xff000850u && hRoot) ?
+				  (hRoot ^ hObjOld) : hObjOld);
 	gsp_rm_tsg_vas_retire(ctx->vgpu, hRoot, hObjOld);
 	gsp_rm_ctxshare_vas_retire(ctx->vgpu, hRoot, hObjOld);
 
@@ -8264,16 +8342,26 @@ static void gsp_rm_handle_unset_page_directory(struct gsp_emu_context *ctx,
 {
 	const u8 *p = elem + GSPRM_ELEM_HDR_SIZE +
 		      sizeof(struct gsprm_rpc_header);
-	u32 h_vas = 0;
+	u32 h_client = 0, h_vas = 0, vas_key = 0;
 
-	if (length >= 4)
+	if (length >= 12) {
+		memcpy(&h_client, p + 0, 4);
+		memcpy(&h_vas, p + 8, 4);
+	} else if (length >= 4) {
 		memcpy(&h_vas, p, 4);
+	}
+
+	vas_key = (ctx->vgpu && ctx->vgpu->is_wddm_guest &&
+		   h_client && h_vas && h_vas != 0xff000870u) ?
+		(h_client ^ h_vas) : h_vas;
 
 	nv_vgpu_info(ctx->vgpu,
-		     "vgsp-rm: UNSET_PAGE_DIRECTORY hVASpace=0x%x len=%u",
-		     h_vas, length);
-	gsp_sema_service_vaspace_del(ctx->vgpu, h_vas);
-	gsp_phys_verbatim_vas_unset(ctx->vgpu, 0, h_vas);
+		     "vgsp-rm: UNSET_PAGE_DIRECTORY hClient=0x%x hVASpace=0x%x key=0x%x len=%u",
+		     h_client, h_vas, vas_key, length);
+	if (vas_key && vas_key != 0xcu && vas_key != 0xff000870u) {
+		gsp_sema_service_vaspace_del(ctx->vgpu, vas_key);
+		gsp_phys_verbatim_vas_unset(ctx->vgpu, h_client, vas_key);
+	}
 
 	if (gsp_rm_send(ctx, GSPRM_RPC_FUNC_UNSET_PAGE_DIRECTORY, sequence, 0,
 			NULL, 0))
@@ -8796,8 +8884,10 @@ void gsp_rm_emu_reset(struct gsp_emu_context *ctx)
 
 	if (!ctx)
 		return;
-	if (ctx->vgpu)
+	if (ctx->vgpu) {
+		gsp_phys_verbatim_vgpu_cleanup(ctx->vgpu);
 		nv_vgpu_bar1_reset(ctx->vgpu);
+	}
 
 	rm = ctx->rm_emu;
 	if (!rm)

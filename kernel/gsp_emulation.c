@@ -487,7 +487,15 @@ static void gsp_emu_poll_boot(struct gsp_emu_context *ctx)
 		 * out on re-probe. */
 		gsp_rm_emu_reset(ctx);
 		gsp_emu_shadow_write32(ctx, GSP_EMU_REG_VBIOS_SCRATCH_0E, 0);
-		gsp_emu_shadow_write32(ctx, GSP_EMU_REG_WPR2_ADDR_HI, 0x100000);
+		{
+			u64 fb_sz = nv_vgpu_fb_emul_size(ctx->vgpu);
+			u32 wpr2_hi = (fb_sz >= 0x200000ULL) ?
+				      (u32)(((fb_sz - 0x100000ULL) >> 12) << 4) :
+				      0x100000u;
+
+			gsp_emu_shadow_write32(ctx, GSP_EMU_REG_WPR2_ADDR_HI,
+					       wpr2_hi);
+		}
 		gsp_emu_shadow_write32(ctx, GSP_EMU_REG_WPR2_ADDR_LO,
 				       ctx->wpr2_addr_lo);
 		gsp_emu_shadow_write32(ctx, GSP_EMU_REG_GSP_CPUCTL,
@@ -832,18 +840,34 @@ void gsp_emu_raise_nonstall_irq(struct gsp_emu_context *ctx, u32 vector)
 	if (bctx)
 		spin_lock_irqsave(&bctx->shadow_lock, flags);
 
-	gsp_emu_shadow_write32(ctx, leaf_off,
-			       gsp_emu_shadow_read32(ctx, leaf_off) |
-			       (1U << leaf_bit));
-	gsp_emu_shadow_write32(ctx, top_off,
-			       gsp_emu_shadow_read32(ctx, top_off) |
-			       (1U << top_bit));
+	{
+		u32 leaf_before = gsp_emu_shadow_read32(ctx, leaf_off);
+		u32 top_before  = gsp_emu_shadow_read32(ctx, top_off);
 
-	if (ctx->vgpu && ctx->vgpu->is_gb10b) {
 		leaf_en = gsp_emu_shadow_read32(ctx, leaf_en_off);
 		top_en  = gsp_emu_shadow_read32(ctx, top_en_off);
-		fire = !!(leaf_en & (1U << leaf_bit)) &&
-		       !!(top_en & (1U << top_bit));
+
+		gsp_emu_shadow_write32(ctx, leaf_off,
+				       leaf_before | (1U << leaf_bit));
+		gsp_emu_shadow_write32(ctx, top_off,
+				       top_before | (1U << top_bit));
+
+		if (ctx->vgpu && ctx->vgpu->is_gb10b) {
+			fire = !!(leaf_en & (1U << leaf_bit)) &&
+			       !!(top_en & (1U << top_bit));
+		}
+		if (ctx->vgpu && ctx->vgpu->is_wddm_guest) {
+			static u32 wddm_gr_log, wddm_ce_log;
+			bool do_log = (vector == 0) ? (wddm_gr_log++ < 8u) :
+						      (wddm_ce_log++ < 6u);
+
+			if (do_log)
+				pr_info("vgsp-irq: wddm non-stall vec=%u leaf[%u]=0x%x(en=0x%x) top[%u]=0x%x(en=0x%x) irq0=%d irq1=%d\n",
+					vector, leaf_idx, leaf_before, leaf_en,
+					top_idx, top_before, top_en,
+					!!ctx->vgpu->irqs[0].trigger,
+					!!ctx->vgpu->irqs[1].trigger);
+		}
 	}
 
 	if (bctx)

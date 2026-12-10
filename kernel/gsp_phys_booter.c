@@ -66589,7 +66589,7 @@ int gsp_phys_hw_ring_submit(struct gsp_phys_hw_lane *hw,
 	u32 total = count + (append_tail ? 1u : 0u);
 	u64 tail_va;
 
-	if (!hw || !hw->ready || !hw->token || !entries || !count ||
+	if (!hw || !hw->ready || !hw->token || (count && !entries) || !total ||
 	    !host_put_io || hw->gp_fifo_entries < 8u ||
 	    !is_power_of_2(hw->gp_fifo_entries) ||
 	    total >= hw->gp_fifo_entries)
