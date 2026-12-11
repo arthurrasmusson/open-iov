@@ -2374,9 +2374,14 @@ static void svc_retry_enqueue(u64 va, u32 len, u32 want)
 
 static int svc_read(struct nv_vgpu_device *vgpu, u64 gpa, void *buf, size_t len)
 {
-	/* vfio_dma_rw() may sleep on the type1 iommu mutex. */
+	/* Fast direct shmem read when guest RAM backing is registered (avoids
+	 * vfio_dma_rw kthread_use_mm / CR3 TLB flush overhead and QEMU mm lock
+	 * contention). Falls back to vfio_dma_rw otherwise. */
 	if (WARN_ON_ONCE(in_atomic()))
 		return -EINVAL;
+	if (gsp_phys_guest_ram_active_vgpu(vgpu) &&
+	    !gsp_phys_gpa_read_vgpu_direct(vgpu, gpa, buf, len))
+		return 0;
 	return vfio_dma_rw(&vgpu->vfio_dev, gpa, buf, len, false);
 }
 
@@ -2384,7 +2389,18 @@ static int svc_write(struct nv_vgpu_device *vgpu, u64 gpa, void *buf, size_t len
 {
 	if (WARN_ON_ONCE(in_atomic()))
 		return -EINVAL;
+	if (gsp_phys_guest_ram_active_vgpu(vgpu) &&
+	    !gsp_phys_gpa_write_vgpu_direct(vgpu, gpa, buf, len))
+		return 0;
 	return vfio_dma_rw(&vgpu->vfio_dev, gpa, buf, len, true);
+}
+
+static u32 svc_cur_vas;
+
+static inline void svc_note_pte_dirty(struct nv_vgpu_device *vgpu)
+{
+	(void)vgpu;
+	gsp_phys_verbatim_note_pte_dirty();
 }
 
 /* NV_ADDR_SYSMEM / NV_ADDR_FBMEM as carried in the channel alloc params. */
@@ -10861,7 +10877,7 @@ static int svc_fill(struct nv_vgpu_device *vgpu, u64 addr, u64 value, u32 elem,
 		    u32 count, u32 phys, u32 aperture, u64 *done_out,
 		    u32 rows, u32 dpitch)
 {
-	gsp_phys_verbatim_note_pte_dirty();
+	svc_note_pte_dirty(vgpu);
 	if (rows > 1 && dpitch) {
 		u64 done = 0;
 		int rc = 0;
@@ -10884,14 +10900,14 @@ static int svc_fill(struct nv_vgpu_device *vgpu, u64 addr, u64 value, u32 elem,
 		}
 		if (done_out)
 			*done_out = done;
-		gsp_phys_verbatim_note_pte_dirty();
+		svc_note_pte_dirty(vgpu);
 		return rc;
 	}
 	{
 		int rc = svc_fill_1d(vgpu, addr, value, elem, count, phys,
 				     aperture, done_out);
 
-		gsp_phys_verbatim_note_pte_dirty();
+		svc_note_pte_dirty(vgpu);
 		return rc;
 	}
 }
@@ -10930,7 +10946,7 @@ static bool svc_fill_floor_walk(struct nv_vgpu_device *vgpu, u64 va0,
 static int svc_fill_1d(struct nv_vgpu_device *vgpu, u64 addr, u64 value, u32 elem,
 		       u32 count, u32 phys, u32 aperture, u64 *done_out)
 {
-	u8 pat[8];
+	u8 pat[16];
 	u8 bounce[256];
 	size_t total = (size_t)elem * count;
 	size_t o;
@@ -10939,13 +10955,28 @@ static int svc_fill_1d(struct nv_vgpu_device *vgpu, u64 addr, u64 value, u32 ele
 
 	if (done_out)
 		*done_out = 0;
-	if (elem != 1 && elem != 2 && elem != 4 && elem != 8)
+	if (elem != 1 && elem != 2 && elem != 4 && elem != 8 &&
+	    elem != 12 && elem != 16)
 		return -EINVAL;
 	if (!count || total > (256ULL << 20))
 		return -EINVAL;
 
+	/*
+	 * 12/16-byte remap fills (e.g. WDDM 4x32-bit zero/const clears) repeat
+	 * the 8-byte (remap_b:remap_a) pattern across 16 bytes when elem > 8.
+	 */
 	memset(pat, 0, sizeof(pat));
-	memcpy(pat, &value, elem);
+	if (elem <= 8) {
+		memcpy(pat, &value, elem);
+	} else {
+		memcpy(pat, &value, 8);
+		memcpy(pat + 8, &value, elem - 8);
+		if (value == 0) {
+			/* Equivalent 8-byte zero pattern for downstream helpers. */
+			elem = 8;
+			count = (u32)(total / 8);
+		}
+	}
 
 	if (!phys) {
 		/* Virtual destination: the VA shadow first (its pages stay
@@ -11215,7 +11246,7 @@ static int svc_fill_1d(struct nv_vgpu_device *vgpu, u64 addr, u64 value, u32 ele
 		return 0;
 	}
 
-	/* System memory: repeat the element through a bounce buffer. */
+	/* System memory (or per-page virtual VID/SYS fill). */
 	for (o = 0; o < total; ) {
 		size_t chunk = total - o;
 		size_t i;
@@ -11225,8 +11256,6 @@ static int svc_fill_1d(struct nv_vgpu_device *vgpu, u64 addr, u64 value, u32 ele
 				(va0 >= SVC_VAS_FLOOR ||
 				 (vgpu && vgpu->is_wddm_guest));
 
-		if (chunk > sizeof(bounce))
-			chunk = sizeof(bounce);
 		/*
 		 * r391: resolve THIS page's own landing (see
 		 * svc_fill_dst_page_pa) and clamp the chunk to the page
@@ -11285,7 +11314,78 @@ static int svc_fill_1d(struct nv_vgpu_device *vgpu, u64 addr, u64 value, u32 ele
 				o += chunk;
 				continue;
 			}
+			/*
+			 * Coalesce consecutive contiguous VID pages into one
+			 * GDDR6/shadow-FB range so a multi-MiB WDDM clear
+			 * executes in a single GDDR6/sysmem call instead of
+			 * 4 KiB / 256 B lock-and-quiesce chunks.
+			 */
+			if (wap == CE_APERTURE_VID) {
+				u8 *base = vgpu->bars[1].vaddr;
+				size_t size = svc_fb_shadow_size(vgpu);
+				size_t run = chunk;
+				size_t po;
+
+				while (o + run < total) {
+					u64 npa = 0;
+					u32 nap = 0, nprov = 0;
+					size_t nchunk = min_t(size_t,
+							      total - (o + run),
+							      SEMA_PAGE_SIZE);
+
+					if (svc_fill_dst_page_pa(vgpu,
+								 va0 + o + run,
+								 &npa, &nap,
+								 &nprov))
+						break;
+					if (nap != SVC_APERTURE_FB ||
+					    (npa & ~(u64)(SEMA_PAGE_SIZE - 1)) !=
+					    wpa + run)
+						break;
+					run += nchunk;
+				}
+				if (!base || wpa + run > size) {
+					if (done_out)
+						*done_out = (u64)o;
+					return -EINVAL;
+				}
+				if (value == 0 &&
+				    gsp_phys_verbatim_fb_zero_if_gddr6(vgpu,
+								       wpa,
+								       run)) {
+					/* Zeroed directly in physical GDDR6. */
+				} else {
+					gsp_phys_verbatim_fb_require_sysmem(
+						vgpu, wpa, run, false);
+					if (value == 0) {
+						memset(base + wpa, 0, run);
+					} else {
+						for (i = 0; i + 8 <= run; i += 8)
+							memcpy(base + wpa + i,
+							       pat, 8);
+						if (i < run)
+							memcpy(base + wpa + i,
+							       pat, run - i);
+					}
+				}
+				for (po = 0; po < run; ) {
+					u32 poff = (u32)((va0 + o + po) &
+							 (SEMA_PAGE_SIZE - 1));
+					size_t pstep = min_t(size_t, run - po,
+							     SEMA_PAGE_SIZE - poff);
+
+					svc_ledger_store(va0 + o + po,
+							 (wpa + po) &
+							 ~(u64)(SEMA_PAGE_SIZE - 1),
+							 SVC_APERTURE_FB);
+					po += pstep;
+				}
+				o += run;
+				continue;
+			}
 		}
+		if (chunk > sizeof(bounce))
+			chunk = sizeof(bounce);
 		for (i = 0; i + 8 <= chunk; i += 8)
 			memcpy(bounce + i, pat, 8);
 		if (i < chunk)
@@ -20330,7 +20430,7 @@ static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 		    u64 *done_out, u32 rows, u32 dpitch, u32 spitch,
 		    u32 owner_ch, u32 owner_idx, u64 owner_hash)
 {
-	gsp_phys_verbatim_note_pte_dirty();
+	svc_note_pte_dirty(vgpu);
 	/*
 	 * fail4: name every copy the executor is asked to run (pre-
 	 * resolution), so a copy that fails or is held before any witness
@@ -20370,7 +20470,7 @@ static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 		}
 		if (done_out)
 			*done_out = done;
-		gsp_phys_verbatim_note_pte_dirty();
+		svc_note_pte_dirty(vgpu);
 		return rc;
 	}
 	{
@@ -20378,7 +20478,7 @@ static int svc_copy(struct nv_vgpu_device *vgpu, u64 dst, u64 src, size_t total,
 				     dst_aperture, src_phys, src_aperture,
 				     done_out, owner_ch, owner_idx, owner_hash);
 
-		gsp_phys_verbatim_note_pte_dirty();
+		svc_note_pte_dirty(vgpu);
 		return rc;
 	}
 }
@@ -21407,7 +21507,7 @@ src_page_done:
 			gsp_phys_verbatim_fb_require_sysmem(vgpu, dst + o,
 							    chunk, false);
 			memcpy(base + dst + o, bounce, chunk);
-			gsp_phys_verbatim_note_pte_dirty();
+			svc_note_pte_dirty(vgpu);
 			if (audit && (!o || o + chunk == total))
 				svc_copy_audit_chunk(vgpu, dst_orig, o, bounce,
 						     chunk, false, dst + o,
@@ -21416,7 +21516,7 @@ src_page_done:
 		} else {
 			if (svc_write(vgpu, dst + o, bounce, chunk))
 				SVC_COPY_TRUNC_RET(-EIO);
-			gsp_phys_verbatim_note_pte_dirty();
+			svc_note_pte_dirty(vgpu);
 			if (audit && (!o || o + chunk == total))
 				svc_copy_audit_chunk(vgpu, dst_orig, o, bounce,
 						     chunk, false, dst + o,
@@ -34777,14 +34877,19 @@ static void svc_bar0_pcfg_scan(struct nv_vgpu_device *vgpu)
 	sess = svc_guest_get(vgpu, true);
 	if (!sess)
 		return;
+	if (!sess->pcfg_have) {
+		memcpy(sess->pcfg_snap, base + SVC_BAR0_PCFG_LO,
+		       SVC_BAR0_PCFG_WORDS * 4u);
+		sess->pcfg_have = true;
+		return;
+	}
+	if (!memcmp(sess->pcfg_snap, base + SVC_BAR0_PCFG_LO,
+		    SVC_BAR0_PCFG_WORDS * 4u))
+		return;
 	for (i = 0; i < SVC_BAR0_PCFG_WORDS; i++) {
 		u32 v;
 
 		memcpy(&v, base + SVC_BAR0_PCFG_LO + i * 4, 4);
-		if (!sess->pcfg_have) {
-			sess->pcfg_snap[i] = v;
-			continue;
-		}
 		if (v == sess->pcfg_snap[i])
 			continue;
 		sess->pcfg_snap[i] = v;
@@ -34799,7 +34904,6 @@ static void svc_bar0_pcfg_scan(struct nv_vgpu_device *vgpu)
 				SVC_BAR0_PCFG_LO + i * 4, v);
 		}
 	}
-	sess->pcfg_have = true;
 }
 
 static void svc_pb_note(struct nv_vgpu_device *vgpu, const u8 *buf, u64 pa_page)
@@ -65849,6 +65953,23 @@ static void svc_pump_channels(struct nv_vgpu_device *vgpu)
 			svc_cur_vas = svc_channel_owner_vas(vgpu, ch->h_object);
 
 		/*
+		 * WDDM fast-idle check: once a WDDM channel's sysmem USERD is
+		 * latched and no SEMAPHORE_ACQUIRE is parked, skip the 4-level
+		 * GMMU ring walk whenever GP_PUT == ch->last_get.
+		 */
+		if (vgpu->is_wddm_guest && ch->userd_ok &&
+		    ch->userd_as == SVC_APERTURE_SYS && ch->userd_pa &&
+		    ch->wddm_acq_idx == ~0u) {
+			u32 fput = 0;
+
+			if (!svc_read_ap(vgpu, ch->userd_pa + SVC_USERD_GP_PUT,
+					 SVC_APERTURE_SYS, &fput,
+					 sizeof(fput)) &&
+			    fput == ch->last_get)
+				continue;
+		}
+
+		/*
 		 * X-DMA-FIX: the channel's own parked VAS must be usable before
 		 * the first ring lookup/USERD sweep; the age-out registers it
 		 * only after the X client's 10 s window. Content-gate it
@@ -72578,39 +72699,20 @@ static int svc_thread(void *arg)
 
 				svc.direct_base = gs ? gs->direct_base : 0;
 			}
-			svc_shared_hold(vgpu);	/* CONT.36: GL slot-word keeper */
-			/*
-			 * r169 GB: retire/fall back engine-owned GL releases
-			 * and drain the queued ones before the slot sweep
-			 * decides on the client's completion slot.
-			 */
-			svc_ro_tick(vgpu);
-			/* r169 GB: publish-page witness / re-discovery edges. */
-			svc_pub_track_tick(vgpu);
-			/* CONT.42: release any armed client completion sentinel
-			 * on every pass, not only when a completion is being
-			 * processed (see svc_client_slot_sweep). */
-			svc_client_slot_sweep(vgpu);
-			/*
-			 * r1780 round-9: service the DDX tracker lane before
-			 * the scrub and the discovery rebuild, so a kick the
-			 * client wrote during the previous pass is applied (and
-			 * its notifier retired) at the top of this one instead
-			 * of after seconds of unrelated work.
-			 *
-			 * r9x: count the quick pass in the progress delta too.
-			 * It is the first apply site of the iteration; without
-			 * this the burst drain below only earns the tight
-			 * msleep(1) path when the pump's own follower is the
-			 * one that applied, and a pass that drained a whole
-			 * frame would still pay the slow-pass sleep.
-			 */
-			ddx_before = svc_ddx_applied;
-			svc_ddx_quick_pass(vgpu);
-			svc_handle_probe(vgpu);
-			svc_handle_walk_probe(vgpu);
-			svc_handle_chan_dump(vgpu);
-			svc_scrub_pass(vgpu);
+			if (!vgpu->is_wddm_guest) {
+				svc_shared_hold(vgpu);	/* CONT.36: GL slot-word keeper */
+				svc_ro_tick(vgpu);
+				svc_pub_track_tick(vgpu);
+				svc_client_slot_sweep(vgpu);
+				ddx_before = svc_ddx_applied;
+				svc_ddx_quick_pass(vgpu);
+				svc_handle_probe(vgpu);
+				svc_handle_walk_probe(vgpu);
+				svc_handle_chan_dump(vgpu);
+				svc_scrub_pass(vgpu);
+			} else {
+				ddx_before = svc_ddx_applied;
+			}
 
 			/*
 			 * Per-guest rebuild freshness: the discovery map is
@@ -72809,13 +72911,18 @@ static int svc_thread(void *arg)
 					continue;
 				}
 				if (any_inflight || any_busy) {
-					if (ktime_get_ns() - svc_last_pumped_ns < 5000000ULL)
+					u64 idle_ns = ktime_get_ns() - svc_last_pumped_ns;
+
+					if (idle_ns < 5000000ULL)
 						usleep_range(50, 100);
 					else if (n_vgpus && vgpus[0]->is_gb10b)
 						msleep(10);
-					else if (n_vgpus && vgpus[0]->is_wddm_guest)
-						usleep_range(500, 1000);
-					else
+					else if (n_vgpus && vgpus[0]->is_wddm_guest) {
+						if (idle_ns < 50000000ULL)
+							usleep_range(300, 600);
+						else
+							usleep_range(1500, 2500);
+					} else
 						msleep(2);
 					continue;
 				}
@@ -72950,12 +73057,13 @@ static int svc_thread(void *arg)
 		}
 
 		if (n_vgpus && vgpus[0]->is_gb10b) {
-			if (gsp_phys_verbatim_thread_running())
+			if (gsp_phys_verbatim_thread_running() &&
+			    gsp_phys_verbatim_active())
 				msleep(10);
 			else
 				usleep_range(200, 500);
 		} else if (n_vgpus && vgpus[0]->is_wddm_guest) {
-			usleep_range(250, 500);
+			usleep_range(1500, 2500);
 		} else {
 			msleep(10);
 		}
