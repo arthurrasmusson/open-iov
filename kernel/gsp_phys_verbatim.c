@@ -99,7 +99,7 @@ module_param_named(gsp_phys_verb_full_mirror, gsp_phys_verb_full_mirror,
 MODULE_PARM_DESC(gsp_phys_verb_full_mirror,
 	"M1: mirror every populated 2 MiB window of the guest VAS (0 = legacy incremental-only window set, 1 = full-PDB mirror [default])");
 
-static uint gsp_phys_verbatim_max_lanes = 64u;
+static uint gsp_phys_verbatim_max_lanes = 128u;
 module_param_named(gsp_phys_verbatim_max_lanes, gsp_phys_verbatim_max_lanes,
 		   uint, 0644);
 MODULE_PARM_DESC(gsp_phys_verbatim_max_lanes,
@@ -246,12 +246,12 @@ MODULE_PARM_DESC(gsp_phys_verb_mirror_debounce_ms,
 #define GSP_VERBATIM_PDB_MAX_ENTRIES	256u	/* bounded guest PDB walk */
 #define GSP_VERBATIM_MAX_VAS		63u	/* slots 0..62 (slot 63 = GDDR6 mig) */
 #define GSP_VERBATIM_MAX_VAS_ALIASES	512u	/* DUP_OBJECT / WDDM VAS alias pairs */
-#define GSP_VERBATIM_HW_GR_MAX		64u	/* global GR0 HW RM slots 0..63 */
+#define GSP_VERBATIM_HW_GR_MAX		128u	/* global GR0 HW RM slots 0..127 */
 #define GSP_VERBATIM_HW_CE_MAX		63u	/* slots 0..62 (slot 63 = GDDR6 mig) */
-#define GSP_VERBATIM_GR_VA_SLOTS	28u	/* per-VAS GR0 VA slices 0..27 */
+#define GSP_VERBATIM_GR_VA_SLOTS	128u	/* per-VAS GR0 VA slices 0..127 (0..27 @4GiB, 28..127 @1008GiB) */
 #define GSP_VERBATIM_CE_VA_SLOTS	32u	/* per-VAS CE  VA slices 0..31 */
 #define GSP_VERBATIM_HW_SLOT_NONE	(~0u)
-#define GSP_VERBATIM_MAX_GR_LANES	64u	/* logical GR0 lanes (lazy HW) */
+#define GSP_VERBATIM_MAX_GR_LANES	128u	/* logical GR0 lanes (lazy HW) */
 #define GSP_VERBATIM_MAX_CE_LANES	64u	/* logical CE  lanes (lazy HW) */
 #define GSP_VERBATIM_MAX_LANES		(GSP_VERBATIM_MAX_GR_LANES + GSP_VERBATIM_MAX_CE_LANES)
 #define GSP_VERBATIM_MAX_CANDS		256u	/* tracked pre-promotion channels */
@@ -270,6 +270,10 @@ MODULE_PARM_DESC(gsp_phys_verb_mirror_debounce_ms,
 #define GSP_VERBATIM_RSVD_VA_HI		0x120000000ULL    /* 4.5 GiB */
 #define GSP_VERBATIM_RSVD_PDE_LO	2048u
 #define GSP_VERBATIM_RSVD_PDE_HI	2303u
+#define GSP_VERBATIM_RSVD_EXT_VA_LO	0x000000fc00000000ULL /* 1008 GiB */
+#define GSP_VERBATIM_RSVD_EXT_VA_HI	0x000000fc64000000ULL /* +100 x 16 MiB (1009.5625 GiB) */
+#define GSP_VERBATIM_RSVD_EXT_PDE_LO	((u32)(GSP_VERBATIM_RSVD_EXT_VA_LO >> 21))
+#define GSP_VERBATIM_RSVD_EXT_PDE_HI	((u32)((GSP_VERBATIM_RSVD_EXT_VA_HI >> 21) - 1u))
 #define GSP_VERBATIM_CUDA_POOL_VA_LO	0x200000000ULL    /* 8 GiB */
 #define GSP_VERBATIM_CUDA_POOL_VA_HI	0x300000000ULL    /* 12 GiB */
 
@@ -3307,9 +3311,11 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 					u32 s;
 					bool win_dirty = false;
 
-					/* Hard skip [4 GiB, 4.5 GiB) host hole. */
-					if (pde_index >= GSP_VERBATIM_RSVD_PDE_LO &&
-					    pde_index <= GSP_VERBATIM_RSVD_PDE_HI) {
+					/* Hard skip host-private VA holes ([4,4.5) GiB and [1008,1009.5625) GiB). */
+					if ((pde_index >= GSP_VERBATIM_RSVD_PDE_LO &&
+					     pde_index <= GSP_VERBATIM_RSVD_PDE_HI) ||
+					    (pde_index >= GSP_VERBATIM_RSVD_EXT_PDE_LO &&
+					     pde_index <= GSP_VERBATIM_RSVD_EXT_PDE_HI)) {
 						if (vas->vgpu && vas->vgpu->is_wddm_guest &&
 						    (big || small))
 							pr_warn_ratelimited("vgsp-verbatim: WDDM guest PDE in host reserved hole pde=%u va=0x%llx big=0x%llx small=0x%llx\n",
@@ -5182,20 +5188,24 @@ void gsp_phys_verbatim_on_chan_alloc(const struct sema_channel_desc *desc)
 	is_gr_cand = (desc->raw_engine_type == 1u) &&
 		     (mode != 1u || (desc->h_tsg && desc->h_ctxshare));
 	/*
-	 * Windows WDDM standalone CE channels (notably VidMm's paging engine)
+	 * Windows WDDM VidMm paging CE channels (KMD VAS 0xff000870 or eng=9..11)
 	 * emit privileged NVC5B5_LAUNCH_DMA with SRC/DST_TYPE_PHYSICAL=1 to
 	 * update VRAM page tables and transfer allocations. Hardware AUTH=USER
-	 * CE lanes rightly reject physical-mode DMA (intr1=0x4 HCE_DBG0=0x300
-	 * HCE_DBG1=0x2186), so keep WDDM standalone CE on gsp_sema_service's
-	 * tenant-isolated physical CE executor (with GDDR6 coherence) while
-	 * every WDDM GR0 channel (3D/Compute/2D/I2M/inline-CE) runs on physical
-	 * silicon.
+	 * CE lanes reject physical-mode DMA, so keep WDDM paging CE on
+	 * gsp_sema_service's physical CE executor, while promoting user-process
+	 * Vulkan/D3D12 async-CE transfer queues (non-KMD VAS, COPY3/COPY4
+	 * eng=12..13, 16384-entry GPFIFO) onto real physical CE lanes.
 	 */
 	is_ce_cand = (ce_mode != 0u) &&
-		     !desc->vgpu->is_wddm_guest &&
 		     desc->h_vaspace != 0u &&
-		     desc->raw_engine_type >= 9u &&
-		     desc->raw_engine_type <= (desc->vgpu->is_gb10b ? 18u : 13u);
+		     ((!desc->vgpu->is_wddm_guest &&
+		       desc->raw_engine_type >= 9u &&
+		       desc->raw_engine_type <= (desc->vgpu->is_gb10b ? 18u : 13u)) ||
+		      (desc->vgpu->is_wddm_guest &&
+		       desc->h_vaspace != 0xff000870u &&
+		       desc->raw_engine_type >= 12u &&
+		       desc->raw_engine_type <= 13u &&
+		       desc->gpfifo_entries >= 16384u));
 	if (!is_gr_cand && !is_ce_cand)
 		return;
 
@@ -6542,7 +6552,8 @@ static u32 verbatim_wddm_gpfifo_selfmod_cut(struct gsp_verbatim_lane *lane,
 	static u32 split_log;
 	struct verbatim_pb_cache cache = { };
 	u64 ring_lo, ring_hi;
-	u32 cur_left = 0, cur_mthd = 0, cur_op = 0, cur_subch = 0;
+	u32 cur_left = 0, prev_left_1 = 0, prev_left_2 = 0;
+	u32 cur_mthd = 0, cur_op = 0, cur_subch = 0;
 	bool selfmod_hit = false;
 	u64 selfmod_dst = 0;
 	u32 i;
@@ -6550,7 +6561,7 @@ static u32 verbatim_wddm_gpfifo_selfmod_cut(struct gsp_verbatim_lane *lane,
 	if (hit_out)
 		*hit_out = false;
 	if (!lane || !lane->vgpu || !lane->vgpu->is_wddm_guest ||
-	    lane->is_ce || !lane->guest_gpfifo_va ||
+	    !lane->guest_gpfifo_va ||
 	    !lane->guest_gpfifo_entries || lane->pb_run_left || !n)
 		return n;
 
@@ -6563,6 +6574,7 @@ static u32 verbatim_wddm_gpfifo_selfmod_cut(struct gsp_verbatim_lane *lane,
 		u64 pb_va = ((u64)(e->e1 & 0xffu) << 32) | (u64)(e->e0 & ~3u);
 		u32 done = 0;
 		u32 buf[128];
+		u32 entry_left = cur_left;
 
 		if (!len_dw) {
 			/*
@@ -6580,7 +6592,9 @@ static u32 verbatim_wddm_gpfifo_selfmod_cut(struct gsp_verbatim_lane *lane,
 			 * a stale pre-cancel LAUNCH_DMA and execute the same
 			 * UMD DMA buffer twice (triggering PGRAPH 0x00bd).
 			 * Cut strictly before H1[0] when preceded by a prior
-			 * packet, and strictly after H1[2] SYNC otherwise.
+			 * packet (ONLY if prev_left_2 == 0 so we never chop
+			 * an open multi-entry method packet in half!), and
+			 * strictly after H1[2] SYNC otherwise.
 			 * Skip i==0 (GP[0] immediately after a retired selfmod
 			 * LAUNCH_DMA tail) since the hardware tail already
 			 * retired the preceding copy.
@@ -6589,7 +6603,8 @@ static u32 verbatim_wddm_gpfifo_selfmod_cut(struct gsp_verbatim_lane *lane,
 			    cur_left == 0) {
 				u32 sync_cut;
 
-				if (i >= 3u &&
+				if (i >= 3u && prev_left_2 == 0 &&
+				    prev_left_1 == 0 &&
 				    (ents[i - 2u].e1 & BIT(9)) &&
 				    !(ents[i - 1u].e1 & BIT(9)))
 					sync_cut = i - 2u;
@@ -6599,10 +6614,14 @@ static u32 verbatim_wddm_gpfifo_selfmod_cut(struct gsp_verbatim_lane *lane,
 					*hit_out = true;
 				return sync_cut;
 			}
+			prev_left_2 = prev_left_1;
+			prev_left_1 = entry_left;
 			continue;
 		}
 		if (cur_left >= len_dw) {
 			cur_left -= len_dw;
+			prev_left_2 = prev_left_1;
+			prev_left_1 = entry_left;
 			continue;
 		}
 		if (len_dw > GSP_VERBATIM_PB_SCAN_DW_MAX ||
@@ -6748,6 +6767,8 @@ static u32 verbatim_wddm_gpfifo_selfmod_cut(struct gsp_verbatim_lane *lane,
 			}
 			return i + 1u;
 		}
+		prev_left_2 = prev_left_1;
+		prev_left_1 = entry_left;
 	}
 	return n;
 }
@@ -7377,7 +7398,8 @@ static bool verbatim_entry_plausible_for_vas(struct gsp_verbatim_lane *lane,
 	pb_va = ((u64)(e->e1 & 0xffu) << 32) | (u64)(e->e0 & ~3u);
 	if (pb_va < 0x10000ULL || pb_va >= (1ULL << 40))
 		return false;
-	if (pb_va >= GSP_VERBATIM_RSVD_VA_LO && pb_va < GSP_VERBATIM_RSVD_VA_HI)
+	if ((pb_va >= GSP_VERBATIM_RSVD_VA_LO && pb_va < GSP_VERBATIM_RSVD_VA_HI) ||
+	    (pb_va >= GSP_VERBATIM_RSVD_EXT_VA_LO && pb_va < GSP_VERBATIM_RSVD_EXT_VA_HI))
 		return false;
 	return verbatim_guest_walk_va(lane->vgpu, vas->guest_pdb_pa,
 				      vas->guest_pdb_entries,
@@ -9424,7 +9446,7 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 		 * ring and retire with a tail fence so the patched entries
 		 * are re-read fresh from the guest ring on the next tick.
 		 */
-		if (vgpu->is_wddm_guest && !lane->is_ce && n >= 1u) {
+		if (vgpu->is_wddm_guest && n >= 1u) {
 			bool selfmod_hit = false;
 			u32 cut = verbatim_wddm_gpfifo_selfmod_cut(
 					lane, lane->batch_buf, n, &selfmod_hit);
@@ -9506,9 +9528,11 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 				u64 pb_va = ((u64)(e1 & 0xffu) << 32) |
 					    (u64)(e0 & ~3u);
 
-				if (pb_va >= GSP_VERBATIM_RSVD_VA_LO &&
-				    pb_va < GSP_VERBATIM_RSVD_VA_HI) {
-					pr_err("vgsp-verbatim: REFUSING guest PB VA 0x%llx inside host reserved [4GiB,4.5GiB) slot=%u hc=0x%x hChan=0x%x gcid=%u host_tok=0x%x (e0=%08x e1=%08x)\n",
+				if ((pb_va >= GSP_VERBATIM_RSVD_VA_LO &&
+				     pb_va < GSP_VERBATIM_RSVD_VA_HI) ||
+				    (pb_va >= GSP_VERBATIM_RSVD_EXT_VA_LO &&
+				     pb_va < GSP_VERBATIM_RSVD_EXT_VA_HI)) {
+					pr_err("vgsp-verbatim: REFUSING guest PB VA 0x%llx inside host reserved VA hole slot=%u hc=0x%x hChan=0x%x gcid=%u host_tok=0x%x (e0=%08x e1=%08x)\n",
 					       pb_va, lane->slot,
 					       lane->h_client, lane->h_channel,
 					       lane->guest_cid, lane->hw.token,

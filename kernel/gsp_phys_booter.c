@@ -64787,16 +64787,19 @@ static_assert(offsetof(struct gsp_phys_packed_registry_table, num_entries) == 4,
  */
 #define GSP_PHYS_HW_VA_CTX_SHIFT		(GSP_PHYS_RMCALL_VA_GR_CTX - 0x00200000ULL)
 #define GSP_PHYS_HW_VA_SLOT_STRIDE		0x01000000ULL	/* 16 MiB */
-#define GSP_PHYS_HW_LANE_SLOT_MAX		64u
-#define GSP_PHYS_HW_GR_VA_SLOT_MAX		28u
+#define GSP_PHYS_HW_LANE_SLOT_MAX		128u
+#define GSP_PHYS_HW_GR_VA_SLOT_LOW_MAX		28u
+#define GSP_PHYS_HW_GR_VA_SLOT_MAX		128u
+#define GSP_PHYS_HW_VA_GR_EXT_BASE		0x000000fc00000000ULL	/* 1008 GiB */
+#define GSP_PHYS_HW_VA_GR_EXT_END		0x000000fc64000000ULL	/* +100 x 16 MiB */
 #define GSP_PHYS_HW_CE_SLOT_MAX			64u
 #define GSP_PHYS_HW_CE_VA_SLOT_MAX		32u
 #define GSP_PHYS_HW_VA_CE_BASE			0x11c000000ULL
 #define GSP_PHYS_HW_VA_CE_SLOT_STRIDE		0x00200000ULL	/* 2 MiB */
 #define GSP_PHYS_HW_VAS_SLOT_MAX		64u
-#define GSP_PHYS_HW_HANDLE_LANE_BASE		0xcaf10000u
+#define GSP_PHYS_HW_HANDLE_LANE_BASE		0xcaf30000u
 #define GSP_PHYS_HW_HANDLE_LANE_STRIDE		0x100u
-#define GSP_PHYS_HW_HANDLE_CE_BASE		0xcaf14000u
+#define GSP_PHYS_HW_HANDLE_CE_BASE		0xcaf40000u
 #define GSP_PHYS_HW_HANDLE_VAS_BASE		0xcaf20000u
 #define GSP_PHYS_HW_HANDLE_VAS_STRIDE		0x10u
 #define GSP_PHYS_HW_CH_FLAG_DENY_PHYS_CE	BIT(7)
@@ -64855,9 +64858,13 @@ static_assert((GSP_PHYS_RMCALL_VA_GOLDEN9_RTV_CB_GLOBAL -
 	      GSP_PHYS_HW_VA_SLOT_STRIDE,
 	      "verbatim host GR0 ctx layout must fit inside one lane VA slice");
 static_assert(GSP_PHYS_HW_VA_RESERVED_BASE +
-	      GSP_PHYS_HW_GR_VA_SLOT_MAX * GSP_PHYS_HW_VA_SLOT_STRIDE <=
+	      GSP_PHYS_HW_GR_VA_SLOT_LOW_MAX * GSP_PHYS_HW_VA_SLOT_STRIDE <=
 	      GSP_PHYS_HW_VA_CE_BASE,
-	      "verbatim host GR0 and CE VA slices must be disjoint");
+	      "verbatim host GR0 low and CE VA slices must be disjoint");
+static_assert(GSP_PHYS_HW_VA_GR_EXT_BASE +
+	      (GSP_PHYS_HW_GR_VA_SLOT_MAX - GSP_PHYS_HW_GR_VA_SLOT_LOW_MAX) *
+	      GSP_PHYS_HW_VA_SLOT_STRIDE <= GSP_PHYS_HW_VA_GR_EXT_END,
+	      "verbatim host GR0 extended VA slices must fit in [1008 GiB, 1009.5625 GiB)");
 static_assert(GSP_PHYS_HW_VA_CE_BASE +
 	      GSP_PHYS_HW_CE_VA_SLOT_MAX * GSP_PHYS_HW_VA_CE_SLOT_STRIDE <=
 	      GSP_PHYS_HW_VA_RESERVED_END,
@@ -64868,8 +64875,8 @@ static_assert(GSP_PHYS_HW_HANDLE_LANE_BASE +
 	      "verbatim host GR0 and CE handles must be disjoint");
 static_assert(GSP_PHYS_HW_HANDLE_CE_BASE +
 	      GSP_PHYS_HW_CE_SLOT_MAX * GSP_PHYS_HW_HANDLE_LANE_STRIDE <=
-	      0xcaf19000u,
-	      "verbatim host CE handles must stay below golden init handles");
+	      0xcaf80000u,
+	      "verbatim host CE handles must stay below 0xcaf80000");
 
 static const char *const gsp_phys_hw_chunk_names[GSP_PHYS_HW_LANE_C_COUNT] = {
 	"ctlpt", "ring", "pb_tail", "sem", "userd",
@@ -65798,8 +65805,13 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	out->gp_fifo_entries = entries;
 	out->ring_pages = DIV_ROUND_UP(entries * 8u, GSP_PHYS_PAGE_SIZE);
 
-	out->va_base = GSP_PHYS_HW_VA_RESERVED_BASE +
-		       (u64)cfg->va_slot * GSP_PHYS_HW_VA_SLOT_STRIDE;
+	if (cfg->va_slot < GSP_PHYS_HW_GR_VA_SLOT_LOW_MAX)
+		out->va_base = GSP_PHYS_HW_VA_RESERVED_BASE +
+			       (u64)cfg->va_slot * GSP_PHYS_HW_VA_SLOT_STRIDE;
+	else
+		out->va_base = GSP_PHYS_HW_VA_GR_EXT_BASE +
+			       (u64)(cfg->va_slot - GSP_PHYS_HW_GR_VA_SLOT_LOW_MAX) *
+			       GSP_PHYS_HW_VA_SLOT_STRIDE;
 	if (boot_stage.is_gb10b) {
 		out->va_ring = out->va_base + GSP_PHYS_GB10B_OFF_CTL_BASE;
 		out->va_pb_tail = out->va_base + GSP_PHYS_GB10B_OFF_CTL_BASE + 0x8000ULL;
@@ -66007,23 +66019,23 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 			out->pm_pa = (u64)out->gb10b_pm.dma;
 			out->patch_size = GSP_PHYS_GB10B_PATCH_SIZE;
 			out->patch_pa = (u64)out->gb10b_patch.dma;
-		} else if (boot_stage.gsp_fw_rsvd_start > 0x10000000ULL &&
-			   cfg->lane_slot < 64u &&
+		} else if (boot_stage.gsp_fw_rsvd_start > 0x18000000ULL &&
+			   cfg->lane_slot < 128u &&
 			   boot_stage.rmcall_ctx_size <= 0x140000u &&
 			   ALIGN(GSP_PHYS_RMCALL_USER_LANE_PM_RAW_SIZE,
 				 GSP_PHYS_PAGE_SIZE) <= 0x10000u &&
 			   boot_stage.rmcall_patch_size <= 0x10000u) {
 			/*
 			 * Carve each TU104 host GR lane's MAIN/PM/PATCH context
-			 * buffers from the dedicated 128 MiB physical PMA ctx
-			 * arena [gsp_fw_rsvd_start - 192 MiB, -64 MiB) (2 MiB
+			 * buffers from the dedicated 256 MiB physical PMA ctx
+			 * arena [gsp_fw_rsvd_start - 320 MiB, -64 MiB) (2 MiB
 			 * per lane slot, disjoint from both GSP-RM's 32 MiB
 			 * heap and the host GDDR6 pool). Avoids exhausting
-			 * GSP-RM's 32 MiB class-0x40 heap at ~17 concurrent
-			 * WDDM processes (NV_ERR_NO_MEMORY 0x51).
+			 * GSP-RM's 32 MiB class-0x40 heap under heavy multi-
+			 * queue Vulkan/D3D11 WDDM workloads (NV_ERR_NO_MEMORY).
 			 */
 			u64 ctx_base =
-				((boot_stage.gsp_fw_rsvd_start - 0x0c000000ULL) &
+				((boot_stage.gsp_fw_rsvd_start - 0x14000000ULL) &
 				 ~0x1fffffULL) +
 				(u64)cfg->lane_slot * 0x200000ULL;
 
@@ -67258,7 +67270,7 @@ void gsp_phys_hw_ce_lane_destroy(struct gsp_phys_hw_lane *hw)
  * ============================================================ */
 
 #define GSP_PHYS_GDDR6_PMA_LOW_GUARD	0x04000000ULL		/* 64 MiB bottom guard */
-#define GSP_PHYS_GDDR6_PMA_TOP_GUARD	0x0c000000ULL		/* 64 MiB GSP heap guard + 128 MiB 64-lane GR ctx arena */
+#define GSP_PHYS_GDDR6_PMA_TOP_GUARD	0x14000000ULL		/* 64 MiB GSP heap guard + 256 MiB 128-lane GR ctx arena */
 #define GSP_PHYS_GDDR6_MAX_BYTES	(8ULL << 30)		/* up to 8 GiB total PMA arena */
 #define GSP_PHYS_GDDR6_MAX_SLICES	32u			/* max concurrent isolated vGPU slices */
 #define GSP_PHYS_GDDR6_BOUNCE_PAGES	64u			/* 256 KiB */

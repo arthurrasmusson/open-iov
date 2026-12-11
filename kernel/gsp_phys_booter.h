@@ -907,8 +907,8 @@ struct gsp_phys_hw_vas {
 #define GSP_PHYS_HW_CHILD_COMPUTE	BIT(4)	/* 0xc5c0 */
 
 struct gsp_phys_hw_lane_cfg {
-	u32 lane_slot;		/* 0..63 global host RM handle slot */
-	u32 va_slot;		/* per-VAS VA slice: 0..27 GR0, 0..31 CE */
+	u32 lane_slot;		/* 0..127 global host RM handle slot */
+	u32 va_slot;		/* per-VAS VA slice: 0..127 GR0, 0..31 CE */
 	u32 h_vas;		/* parent host FERMI_VASPACE_A handle */
 	u32 shared_h_tsg;	/* optional existing host TSG to join */
 	u32 shared_h_ctxshare;	/* optional existing host ContextShare to join */

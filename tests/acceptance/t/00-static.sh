@@ -73,12 +73,12 @@ for k in PERF_GSP_ARM_MS_MAX PERF_CUDA_MAIL_MS_MAX PERF_GL_FRAME_MS_MAX; do
 done
 
 # Kernel GDDR6 / GR0 slot / UVM / NV902D / multi-tenant isolation invariants.
-grep -q 'GSP_PHYS_HW_LANE_SLOT_MAX.*64u' "$REPO/kernel/gsp_phys_booter.c" && \
-    grep -q 'GSP_VERBATIM_HW_GR_MAX.*64u' "$REPO/kernel/gsp_phys_verbatim.c" && \
-    grep -q 'GSP_PHYS_HW_GR_VA_SLOT_MAX.*28u' "$REPO/kernel/gsp_phys_booter.c" && \
-    grep -q 'GSP_VERBATIM_GR_VA_SLOTS.*28u' "$REPO/kernel/gsp_phys_verbatim.c" && \
-    t_ok "GR0 HW slots (64) and per-VAS VA slices (28) synchronized across booter and verbatim" || \
-    t_not_ok "GR0 HW slots (64) and per-VAS VA slices (28) synchronized across booter and verbatim" "mismatch"
+grep -q 'GSP_PHYS_HW_LANE_SLOT_MAX.*128u' "$REPO/kernel/gsp_phys_booter.c" && \
+    grep -q 'GSP_VERBATIM_HW_GR_MAX.*128u' "$REPO/kernel/gsp_phys_verbatim.c" && \
+    grep -q 'GSP_PHYS_HW_GR_VA_SLOT_MAX.*128u' "$REPO/kernel/gsp_phys_booter.c" && \
+    grep -q 'GSP_VERBATIM_GR_VA_SLOTS.*128u' "$REPO/kernel/gsp_phys_verbatim.c" && \
+    t_ok "GR0 HW slots (128) and per-VAS VA slices (128) synchronized across booter and verbatim" || \
+    t_not_ok "GR0 HW slots (128) and per-VAS VA slices (128) synchronized across booter and verbatim" "mismatch"
 
 grep -q 'gsp_phys_gddr6_slice_alloc' "$REPO/kernel/gsp_phys_booter.c" && \
     grep -q 'gsp_phys_gddr6_slice_free' "$REPO/kernel/gsp_phys_booter.c" && \
