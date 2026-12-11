@@ -32227,6 +32227,7 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 						(st.remap_comp & 0x7) : 4;
 					struct svc_memset_op *m = &ops[n_ops];
 
+					memset(m, 0, sizeof(*m));
 					m->inline_src = NULL;
 					m->type = 0;
 					m->dst = st.offset_out;
@@ -32398,6 +32399,7 @@ static void svc_decode_stream(struct nv_vgpu_device *vgpu, const u8 *buf,
 					   n_ops < SVC_MAX_MEMSETS) {
 					struct svc_memset_op *m = &ops[n_ops];
 
+					memset(m, 0, sizeof(*m));
 					m->type = 1;
 					m->dst = st.offset_out;
 					m->bytes = st.line_length;

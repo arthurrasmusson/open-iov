@@ -605,7 +605,6 @@ struct gsp_verbatim_lane {
 	u32 perf_tail;			/* tail appended (0/1) */
 	u32 perf_guest_start;		/* guest cursor at submit */
 	u32 perf_host_put;		/* host ring put after submit */
-	bool wddm_split_skip_sync;	/* intra-packet split: skip dup sync_vas */
 	unsigned long pb_wait_since;	/* bounded wait for unmapped PB VA */
 	struct gsp_phys_gp_entry *batch_buf; /* GSP_VERBATIM_BATCH_MAX */
 };
@@ -3310,6 +3309,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 					struct gsp_verbatim_win *w;
 					u32 s;
 					bool win_dirty = false;
+					bool win_deferred = false;
 
 					/* Hard skip host-private VA holes ([4,4.5) GiB and [1008,1009.5625) GiB). */
 					if ((pde_index >= GSP_VERBATIM_RSVD_PDE_LO &&
@@ -3703,6 +3703,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 							 */
 							if (defer_unmap && slot_live) {
 								WRITE_ONCE(vas->unmap_deferred, true);
+								win_deferred = true;
 								continue;
 							}
 							if (w->pinned[s]) {
@@ -3738,6 +3739,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 							 */
 							if (defer_unmap && slot_live) {
 								WRITE_ONCE(vas->unmap_deferred, true);
+								win_deferred = true;
 								continue;
 							}
 							if (w->pinned[s]) {
@@ -3770,6 +3772,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 								     pde_index, s);
 							if (defer_unmap && slot_live) {
 								WRITE_ONCE(vas->unmap_deferred, true);
+								win_deferred = true;
 								continue;
 							}
 							if (w->pinned[s]) {
@@ -3913,6 +3916,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 									    gap, g_pa, e, prc);
 							if (defer_unmap && slot_live) {
 								WRITE_ONCE(vas->unmap_deferred, true);
+								win_deferred = true;
 								continue;
 							}
 							if (w->pinned[s]) {
@@ -4024,7 +4028,15 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 					}
 
 					w->pte_hash = verbatim_hash_ptes(w->guest_pte);
-					if (small_empty && (big & 1ULL)) {
+					if (win_deferred) {
+						/*
+						 * At least one slot unmap in this window was
+						 * deferred while a sibling lane was inflight;
+						 * never snapshot sc->pt64k or arm fast_shape
+						 * until the unmap is actually applied.
+						 */
+						w->fast_shape = 0u;
+					} else if (small_empty && (big & 1ULL)) {
 						w->fast_shape = 2u;
 						w->fast_big = big;
 					} else if (small_empty && !(big & 1ULL) &&
@@ -5188,13 +5200,15 @@ void gsp_phys_verbatim_on_chan_alloc(const struct sema_channel_desc *desc)
 	is_gr_cand = (desc->raw_engine_type == 1u) &&
 		     (mode != 1u || (desc->h_tsg && desc->h_ctxshare));
 	/*
-	 * Windows WDDM VidMm paging CE channels (KMD VAS 0xff000870 or eng=9..11)
-	 * emit privileged NVC5B5_LAUNCH_DMA with SRC/DST_TYPE_PHYSICAL=1 to
-	 * update VRAM page tables and transfer allocations. Hardware AUTH=USER
-	 * CE lanes reject physical-mode DMA, so keep WDDM paging CE on
-	 * gsp_sema_service's physical CE executor, while promoting user-process
-	 * Vulkan/D3D12 async-CE transfer queues (non-KMD VAS, COPY3/COPY4
-	 * eng=12..13, 16384-entry GPFIFO) onto real physical CE lanes.
+	 * Windows WDDM VidMm paging CE channels (KMD VAS 0xff000870) emit
+	 * privileged NVC5B5_LAUNCH_DMA with SRC/DST_TYPE_PHYSICAL=1 to update
+	 * VRAM page tables and transfer allocations. Hardware AUTH=USER CE
+	 * lanes reject physical-mode DMA, so keep KMD paging CE on
+	 * gsp_sema_service's physical CE executor, while promoting all
+	 * user-process D3D11/D3D12/Vulkan CE transfer queues (non-KMD VAS,
+	 * COPY0..COPY4 eng=9..13, 16384+ entry GPFIFO — notably D3D11's
+	 * eng=10 COPY1 initial-data block-linear/3D texture upload queue and
+	 * eng=12 COPY3 async-CE queue) onto real physical CE lanes.
 	 */
 	is_ce_cand = (ce_mode != 0u) &&
 		     desc->h_vaspace != 0u &&
@@ -5203,9 +5217,12 @@ void gsp_phys_verbatim_on_chan_alloc(const struct sema_channel_desc *desc)
 		       desc->raw_engine_type <= (desc->vgpu->is_gb10b ? 18u : 13u)) ||
 		      (desc->vgpu->is_wddm_guest &&
 		       desc->h_vaspace != 0xff000870u &&
-		       desc->raw_engine_type >= 12u &&
-		       desc->raw_engine_type <= 13u &&
-		       desc->gpfifo_entries >= 16384u));
+		       ((desc->raw_engine_type >= 10u &&
+			 desc->raw_engine_type <= 13u &&
+			 desc->gpfifo_entries >= 32768u) ||
+			(desc->raw_engine_type >= 12u &&
+			 desc->raw_engine_type <= 13u &&
+			 desc->gpfifo_entries >= 16384u))));
 	if (!is_gr_cand && !is_ce_cand)
 		return;
 
@@ -9172,7 +9189,8 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 
 			/* Pre-submission incremental VAS mirror sync. */
 			mutex_lock(&lane->vas->mirror_lock);
-			if (lane->vas->nwins > 0 && lane->vas->last_sync_ns &&
+			if (!vgpu->is_wddm_guest &&
+			    lane->vas->nwins > 0 && lane->vas->last_sync_ns &&
 			    !READ_ONCE(lane->vas->unmap_deferred) &&
 			    !READ_ONCE(lane->vas->promote_pending)) {
 				u64 delta = perf_start_ns >=
@@ -9180,17 +9198,10 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 					    (perf_start_ns -
 					     lane->vas->last_sync_ns) : 0;
 
-				if (vgpu->is_wddm_guest &&
-				    lane->wddm_split_skip_sync &&
-				    lane->vas->synced_pte_gen ==
-				    (u64)atomic64_read(&verbatim_pte_gen) &&
-				    delta < 2000000ULL) {
-					skip_mirror = true;
-				} else if (!vgpu->is_wddm_guest && deb_ms &&
+				if (deb_ms &&
 				    delta < (u64)deb_ms * 1000000ULL) {
 					skip_mirror = true;
-				} else if (!vgpu->is_wddm_guest &&
-					   READ_ONCE(gsp_phys_verb_pte_smart) &&
+				} else if (READ_ONCE(gsp_phys_verb_pte_smart) &&
 					   lane->vas->synced_pte_gen ==
 					   (u64)atomic64_read(&verbatim_pte_gen) &&
 					   delta < (vgpu->is_gb10b ?
@@ -9373,7 +9384,14 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 			 */
 			n = min_t(u32, rem, min_t(u32, ring_cap, hfree - 1u));
 			append_tail = true;
-		} else if (rem >= 2u && hfree >= 1u) {
+		} else if (vgpu->is_wddm_guest && rem >= 2u && hfree >= 2u) {
+			/*
+			 * Reserve 1 host GPFIFO slot so verbatim_wddm_gpfifo_selfmod_cut()
+			 * can safely promote append_tail=true without exceeding hfree.
+			 */
+			n = min_t(u32, rem - 1u, min_t(u32, ring_cap, hfree - 1u));
+			append_tail = false;
+		} else if (!vgpu->is_wddm_guest && rem >= 2u && hfree >= 1u) {
 			n = min_t(u32, rem - 1u, min_t(u32, ring_cap, hfree));
 			append_tail = false;
 		} else {
@@ -9455,9 +9473,6 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 				n = cut;
 				append_tail = true;
 				use_pipe = false;
-				lane->wddm_split_skip_sync = true;
-			} else {
-				lane->wddm_split_skip_sync = false;
 			}
 		}
 
@@ -9636,7 +9651,6 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 							    lane->h_channel,
 							    miss_va);
 					WRITE_ONCE(lane->burst_active, false);
-					lane->wddm_split_skip_sync = false;
 					lane->vas->last_sync_ns = 0;
 					mutex_unlock(&verbatim_lock);
 					usleep_range(500, 1000);
@@ -9807,6 +9821,11 @@ bool gsp_phys_verbatim_tick(struct nv_vgpu_device *vgpu, u32 h_client,
 			u32 max_out = (lane->hw.gp_fifo_entries > 4u) ?
 				      (lane->hw.gp_fifo_entries -
 				       (append_tail ? 2u : 1u)) : n;
+			u32 free_lim = hfree > (append_tail ? 1u : 0u) ?
+				       (hfree - (append_tail ? 1u : 0u)) : 0u;
+
+			if (max_out > free_lim)
+				max_out = free_lim;
 
 			wddm_stripped = verbatim_strip_wddm_sw_methods(
 				lane, submit_ents, submit_n, max_out,
