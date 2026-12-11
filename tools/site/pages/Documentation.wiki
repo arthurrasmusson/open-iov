@@ -1,6 +1,6 @@
 {{About message}}
 
-This is the complete documentation index of the Open-IOV wiki ('''2026-12-08, <code>master @ a224386c</code>, <code>v1.0.0-prerelease</code>'''). If you are new, start with '''[[Project Status]]''' and '''[[System Overview]]''', or build from first principles via '''[[Virtualization Fundamentals]]''' and '''[[Virtual I/O Internals]]'''. Each page links to its canonical source in the [https://github.com/arthurrasmusson/open-iov repository] ([https://git.vgpu.io/open-iov.git/ mirror]).
+This is the complete documentation index of the Open-IOV wiki ('''2026-12-11, <code>v1.0.0</code>'''). If you are new, start with '''[[Project Status]]''' and '''[[System Overview]]''', or build from first principles via '''[[Virtualization Fundamentals]]''' and '''[[Virtual I/O Internals]]'''. Each page links to its canonical source in the [https://github.com/arthurrasmusson/open-iov repository] ([https://git.vgpu.io/open-iov.git/ mirror]).
 
 == Start here &amp; first principles ==
 * [[Project Goals]]: mission, non-goals, and goal-by-goal status
@@ -35,7 +35,7 @@ This is the complete documentation index of the Open-IOV wiki ('''2026-12-08, <c
 * [[Graphics Execution]]: verbatim OpenGL 4.6, Vulkan 1.4, and DXVK-Native execution pipeline
 * [[OpenGL]]: stock guest NVIDIA OpenGL 4.6 on Turing and Blackwell
 * [[Vulkan]]: stock guest NVIDIA Vulkan 1.4 and DXVK-Native on Turing and Blackwell
-* [[DirectX]]: Windows WDDM / Direct3D 11 &amp; 12 target bring-up plan
+* [[DirectX]]: Windows 10 WDDM / Direct3D 11 &amp; 12, OpenGL, Vulkan, CUDA &amp; Looking Glass support (<code>v1.0.0</code> live)
 * [[Virtual Display]]: zero-copy BAR1 capture (<code>NVA080</code>) and host presentation without a physical head
 
 == Firmware interoperability ==

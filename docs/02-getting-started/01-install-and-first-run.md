@@ -1,17 +1,17 @@
 # Install and First Run
 
-> **Goal:** Build `vgsp.ko`, verify host unit/regression tests, create a virtual
-> GPU (`mdev`), and run **stock, unmodified NVIDIA drivers** inside a KVM/QEMU
-> guest on either **x86_64 Turing (`570.144`)** or **aarch64 Blackwell DGX
-> Spark GB10 (`580.196.07`)**, with zero VirtIO/software GPU fallback
-> (`-vga none`).
+> **Goal:** Build `vgsp.ko` (`1.0.0`), verify host unit/regression tests,
+> create a virtual GPU (`mdev`), and run **stock, unmodified NVIDIA Linux or
+> Windows 10 drivers** inside a KVM/QEMU guest on **x86_64 Turing (`570.144`
+> Linux / `572.83` Windows 10 WDDM)** or **aarch64 Blackwell DGX Spark GB10
+> (`580.196.07`)**, with zero VirtIO/software GPU fallback (`-vga none`).
 >
 > **Safety prerequisite:** Before claiming a physical host GPU for live
 > execution, read the supervised operational safety checklist and clean-release
 > rules in [`../eng-ops.md`](../eng-ops.md) (Part II) and
 > [`../RUNBOOK.md`](../RUNBOOK.md). Never enable `gsp_phys_repower`.
 
-Status: **2026-12-08 (`master @ a224386c`)**.
+Status: **`v1.0.0` (2026-12-11)**.
 
 ---
 
@@ -35,8 +35,11 @@ for the complete support ladder (including the community Rust RTX 3090 fork at
 
 ### Guest
 
-* Ubuntu 24.04 (`x86_64` or `aarch64`) running the **stock, unmodified NVIDIA
-  Linux driver** (`570.144` on Turing; `580.196.07` on GB10).
+* **Linux (`x86_64` or `aarch64`):** Ubuntu 24.04 running the **stock,
+  unmodified NVIDIA Linux driver** (`570.144` on Turing; `580.196.07` on GB10).
+* **Windows 10 (`x86_64` Turing):** Stock Windows 10 `x86_64` VM running the
+  **stock, WHQL-signed NVIDIA Windows driver (`572.83`)** with **Looking Glass
+  KVMFR** (`ivshmem-plain` + SPICE audio/input/clipboard, `-vga none`, OVMF).
 * **Zero Open-IOV code in the guest**: no patched drivers, no custom guest
   agent, and `-vga none` in QEMU so no VirtIO/QXL/software GPU exists in the VM.
 
@@ -45,9 +48,9 @@ for the complete support ladder (including the community Rust RTX 3090 fork at
 ## 2. Clone, Build & Verify (Rootless Fast Gate)
 
 ```bash
-# Clone from GitHub or the self-hosted mirror:
-git clone https://github.com/arthurrasmusson/open-iov.git
-# Mirror: git clone https://git.vgpu.io/open-iov.git
+# Clone release tag 1.0.0 from GitHub or the self-hosted mirror:
+git clone --branch 1.0.0 https://github.com/arthurrasmusson/open-iov.git
+# Mirror: git clone --branch 1.0.0 https://git.vgpu.io/open-iov.git
 cd open-iov
 
 # 1. Build vgsp.ko (auto-detects Linux 6.8 native mdev vs Linux 7.0 mdev_compat)
@@ -56,7 +59,7 @@ make kernel
 # 2. Build userspace library and host tests
 make userspace
 
-# 3. Run rootless static & regression suite (32/32 assertions must pass)
+# 3. Run rootless static & regression suite (36/36 assertions must pass)
 make test-fast
 
 # 4. Optional (for high-IOPS virtual NVMe / Engram LLM workloads):
@@ -86,18 +89,28 @@ real physical silicon, `vgsp.ko` claims exclusive ownership of the physical GPU
 (while the distribution `nvidia` driver remains installed and unmodified,
 temporarily unbound) and boots the physical GSP-RM session:
 
-* **Turing TU104 (`x86_64`):** Load with physical backend enabled
-  (`gsp_phys_gpu=1 gsp_phys_hazard_ack=1 gsp_phys_boot=1 gsp_phys_gddr6_vram=1
+* **Turing TU104 (`x86_64`, Linux & Windows 10):** Load with physical backend
+  enabled (`gsp_phys_gpu=1 gsp_phys_hazard_ack=1 gsp_phys_boot=1
+  gsp_phys_fw=nvidia/tu102/gsp/gsp-570.144.bin gsp_phys_gddr6_vram=1
   gsp_phys_perf_boost=1 gsp_phys_verbatim_gl=2 gsp_phys_verbatim_ce=1
-  gsp_phys_verbatim_cuda=1 bar1_mmu=1`), then create a Turing profile mdev
-  (`nvidia-vgpu-turing-2g` or `nvidia-vgpu-turing-4g`).
+  gsp_phys_verbatim_cuda=1 bar1_mmu=1`), adding `vdisp_display_fuse=1
+  vdisp_pci_dev=0x1e81 vdisp_pci_subdev=0x13a0` for Windows 10 WDDM virtual
+  display / Looking Glass guests, arm the RM-call ladder (`5 -> 3 -> 4` via
+  `/sys/kernel/debug/vgsp/gsp-phys-rm-call`), and create a Turing profile mdev
+  (`pci-nvidia-vgpu-turing-{1g,2g,4g}`).
 * **Blackwell GB10 (`aarch64`, DGX Spark):** Ensure `power/control=on` on
   `000f:00:00.0` & `000f:01:00.0`, extract `gb20b_boot_bundle.bin` via
-  `scripts/extract_gb20b_bundle.py`, load signed `vgsp.ko` with
+  `scripts/extract_gb20b_bundle.py`, load MOK-signed `vgsp.ko` with
   `gsp_phys_gpu=1 gsp_phys_hazard_ack=1 gsp_phys_boot=1
-  gsp_phys_fw=nvidia/580.178.04/gsp_ga10x.bin gsp_phys_verbatim_gl=1
-  gsp_phys_verbatim_cuda=1 gsp_phys_verbatim_ce=1`, and create an mdev from
-  `nvidia-vgpu-gb10-{4g,8g,16g,128g}`.
+  gsp_phys_fw=nvidia/580.178.04/gsp_ga10x.bin gsp_phys_verbatim_gl=2
+  gsp_phys_verbatim_cuda=1 gsp_phys_verbatim_ce=1 gsp_phys_verb_pte_smart=1`,
+  and create an mdev from `pci-nvidia-vgpu-gb10-{4g,8g,16g,128g}` (or
+  `nvidia-nvidia-vgpu-gb10-128g`).
+* **Multi-tenant validation (optional):** Run
+  `sudo python3 tools/test_multi_tenant.py --arch turing --mode all --vm-counts 1,2`
+  to verify global sysfs VRAM budget accounting, overcommit rejection,
+  post-teardown zero-scrub (`leaked_words=0`), 2-VM concurrent isolation, and
+  noisy-neighbor fault containment.
 
 > **Module parameter stability notice:** The `gsp_phys_*` bring-up parameters
 > are documented development controls while canonical defaults stabilize; see

@@ -1,14 +1,15 @@
 # Install and First Run
 
-> **Scope.** Build `vgsp.ko`, verify rootless host regressions, launch a pure
-> `-vga none` KVM guest on either **x86_64 Turing (`TU104`, Linux `6.8`)** or
-> **aarch64 Blackwell (`DGX Spark GB10`, Linux `7.0`)**, install the completely
-> unmodified stock NVIDIA guest driver, verify real hardware CUDA + OpenGL +
-> Vulkan execution, and cleanly hand the GPU back to the host without rebooting.
+> **Scope.** Build `vgsp.ko` (`1.0.0`), verify rootless host regressions, launch
+> a pure `-vga none` KVM guest on **x86_64 Turing (`TU104`, Linux `6.8`, Linux
+> & Windows 10 guests)** or **aarch64 Blackwell (`DGX Spark GB10`, Linux
+> `7.0`)**, install the completely unmodified stock NVIDIA guest driver, verify
+> real hardware CUDA + Direct3D 11/12 + OpenGL + Vulkan execution, and cleanly
+> hand the GPU back to the host without rebooting.
 > Canonical guide:
 > [`../docs/02-getting-started/01-install-and-first-run.md`](../docs/02-getting-started/01-install-and-first-run.md).
 
-Status: **2026-12-08 (`master @ a224386c`, `v1.0.0-prerelease`)**.
+Status: **`v1.0.0` (2026-12-11)**.
 
 ---
 
@@ -27,21 +28,24 @@ Status: **2026-12-08 (`master @ a224386c`, `v1.0.0-prerelease`)**.
   optional).
 
 ### Guest VM
-* Stock Ubuntu 24.04 (`x86_64` or `aarch64`) with **zero Open-IOV packages,
-  zero patches, and `-vga none`** (no VirtIO/QXL display fallback).
+* **Linux:** Stock Ubuntu 24.04 (`x86_64` or `aarch64`) with **zero Open-IOV
+  packages, zero patches, and `-vga none`**.
+* **Windows 10 (`x86_64` Turing):** Stock Windows 10 (`OVMF`, `-vga none`,
+  Looking Glass KVMFR `ivshmem-plain` + SPICE) with stock WHQL-signed NVIDIA
+  driver `572.83`.
 
 ---
 
-## 2. Clone, Build & Fast Rootless Verification
+## 2. Clone (`1.0.0`), Build & Fast Rootless Verification
 
 ```bash
-git clone https://github.com/arthurrasmusson/open-iov.git
-# Mirror: git clone https://git.vgpu.io/open-iov.git
+git clone --branch 1.0.0 https://github.com/arthurrasmusson/open-iov.git
+# Mirror: git clone --branch 1.0.0 https://git.vgpu.io/open-iov.git
 cd open-iov
 
 make kernel                     # builds kernel/vgsp.ko (native mdev or mdev_compat)
 make userspace                  # builds libiov.so + test binaries
-make test-fast                  # 32/32 rootless static + regression assertions
+make test-fast                  # 36/36 rootless static + regression assertions
 
 # Optional: zero-coroutine multi-queue io_uring vhost-user-blk daemon
 make -C tools/vhost-blk-uring

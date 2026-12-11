@@ -28,11 +28,11 @@
  },
  "Community": {
   "file": "Community.wiki",
-  "new_revid": 24431,
-  "old_revid": 24407,
-  "source_sha": "e5c55cdc3d6eaa7f",
-  "summary": "Update Luke Hubbard Rust fork URL to luke/open-iov-rs",
-  "timestamp": "2026-12-09T23:06:21Z",
+  "new_revid": 24443,
+  "old_revid": 24431,
+  "source_sha": "adaf975b6a424183",
+  "summary": "Open-IOV vGSP 1.0.0 release: Windows 10 WDDM (D3D11/12/GL/VK/CUDA, Crysis Remastered & Unigine Heaven), multi-tenant VRAM quotas & zero-scrub, 1.0.0 install steps",
+  "timestamp": "2026-12-11T19:43:24Z",
   "title": "Community"
  },
  "Developer Onboarding and Contributing": {
@@ -46,20 +46,20 @@
  },
  "DirectX": {
   "file": "DirectX.wiki",
-  "new_revid": 24362,
-  "old_revid": 24118,
-  "source_sha": "f280963098747b38",
-  "summary": "2026-12-08 v1.0.0-prerelease docs overhaul, PlantUML diagrams, split P2PDMA/RoCE & vhost-blk-uring pages (0c809a3a)",
-  "timestamp": "2026-12-08T22:24:10Z",
+  "new_revid": 24433,
+  "old_revid": 24362,
+  "source_sha": "cd1fb21c5a73d033",
+  "summary": "Open-IOV vGSP 1.0.0 release: Windows 10 WDDM (D3D11/12/GL/VK/CUDA, Crysis Remastered & Unigine Heaven), multi-tenant VRAM quotas & zero-scrub, 1.0.0 install steps",
+  "timestamp": "2026-12-11T19:42:54Z",
   "title": "DirectX"
  },
  "Documentation": {
   "file": "Documentation.wiki",
-  "new_revid": 24430,
-  "old_revid": 24410,
-  "source_sha": "92054f78ed08f8e7",
-  "summary": "Update Luke Hubbard Rust fork URL to luke/open-iov-rs",
-  "timestamp": "2026-12-09T23:06:19Z",
+  "new_revid": 24444,
+  "old_revid": 24430,
+  "source_sha": "55e0e51a560c47b5",
+  "summary": "Open-IOV vGSP 1.0.0 release: Windows 10 WDDM (D3D11/12/GL/VK/CUDA, Crysis Remastered & Unigine Heaven), multi-tenant VRAM quotas & zero-scrub, 1.0.0 install steps",
+  "timestamp": "2026-12-11T19:43:25Z",
   "title": "Documentation"
  },
  "Error Codes": {
@@ -73,20 +73,20 @@
  },
  "FAQ": {
   "file": "FAQ.wiki",
-  "new_revid": 24423,
-  "old_revid": 24367,
-  "source_sha": "e51d632f07de8676",
-  "summary": "Update Luke Hubbard Rust fork URL to luke/open-iov-rs",
-  "timestamp": "2026-12-09T23:06:14Z",
+  "new_revid": 24438,
+  "old_revid": 24423,
+  "source_sha": "b1c0321d5c15efee",
+  "summary": "Open-IOV vGSP 1.0.0 release: Windows 10 WDDM (D3D11/12/GL/VK/CUDA, Crysis Remastered & Unigine Heaven), multi-tenant VRAM quotas & zero-scrub, 1.0.0 install steps",
+  "timestamp": "2026-12-11T19:43:01Z",
   "title": "FAQ"
  },
  "GMMU Multi-Tenant Protection": {
   "file": "GMMU-Multi-Tenant-Protection.wiki",
-  "new_revid": 24368,
-  "old_revid": 23969,
-  "source_sha": "90680b592e1adc7a",
-  "summary": "2026-12-08 v1.0.0-prerelease docs overhaul, PlantUML diagrams, split P2PDMA/RoCE & vhost-blk-uring pages (0c809a3a)",
-  "timestamp": "2026-12-08T22:24:18Z",
+  "new_revid": 24437,
+  "old_revid": 24368,
+  "source_sha": "58f5cf080a125130",
+  "summary": "Open-IOV vGSP 1.0.0 release: Windows 10 WDDM (D3D11/12/GL/VK/CUDA, Crysis Remastered & Unigine Heaven), multi-tenant VRAM quotas & zero-scrub, 1.0.0 install steps",
+  "timestamp": "2026-12-11T19:42:59Z",
   "title": "GMMU Multi-Tenant Protection"
  },
  "GPU Software Bill Of Materials (SBOM)": {
@@ -163,11 +163,11 @@
  },
  "Hardware and Software Matrix": {
   "file": "Hardware-Software-Matrix.wiki",
-  "new_revid": 24424,
-  "old_revid": 24374,
-  "source_sha": "83b238922e35e706",
-  "summary": "Update Luke Hubbard Rust fork URL to luke/open-iov-rs",
-  "timestamp": "2026-12-09T23:06:15Z",
+  "new_revid": 24435,
+  "old_revid": 24424,
+  "source_sha": "e49076a37eb83e76",
+  "summary": "Open-IOV vGSP 1.0.0 release: Windows 10 WDDM (D3D11/12/GL/VK/CUDA, Crysis Remastered & Unigine Heaven), multi-tenant VRAM quotas & zero-scrub, 1.0.0 install steps",
+  "timestamp": "2026-12-11T19:42:57Z",
   "title": "Hardware and Software Matrix"
  },
  "High Assurance Platform + AI and Collaboration": {
@@ -181,11 +181,11 @@
  },
  "Install and First Run": {
   "file": "Install-and-First-Run.wiki",
-  "new_revid": 24377,
-  "old_revid": 23982,
-  "source_sha": "f6278387ab5ede84",
-  "summary": "2026-12-08 v1.0.0-prerelease docs overhaul, PlantUML diagrams, split P2PDMA/RoCE & vhost-blk-uring pages (0c809a3a)",
-  "timestamp": "2026-12-08T22:24:32Z",
+  "new_revid": 24434,
+  "old_revid": 24377,
+  "source_sha": "e0037c3edd1d1036",
+  "summary": "Open-IOV vGSP 1.0.0 release: Windows 10 WDDM (D3D11/12/GL/VK/CUDA, Crysis Remastered & Unigine Heaven), multi-tenant VRAM quotas & zero-scrub, 1.0.0 install steps",
+  "timestamp": "2026-12-11T19:42:55Z",
   "title": "Install and First Run"
  },
  "Interfaces and Stability": {
@@ -226,11 +226,11 @@
  },
  "Main Page": {
   "file": "Main-Page.wiki",
-  "new_revid": 24429,
-  "old_revid": 24421,
-  "source_sha": "535da3a40b4c1021",
-  "summary": "Update Luke Hubbard Rust fork URL to luke/open-iov-rs",
-  "timestamp": "2026-12-09T23:06:18Z",
+  "new_revid": 24441,
+  "old_revid": 24429,
+  "source_sha": "6577577e9ebea1c5",
+  "summary": "Open-IOV vGSP 1.0.0 release: Windows 10 WDDM (D3D11/12/GL/VK/CUDA, Crysis Remastered & Unigine Heaven), multi-tenant VRAM quotas & zero-scrub, 1.0.0 install steps",
+  "timestamp": "2026-12-11T19:43:05Z",
   "title": "Main Page"
  },
  "MediaWiki:Sidebar": {
@@ -253,11 +253,11 @@
  },
  "Open-IOV:About": {
   "file": "Open-IOV-About.wiki",
-  "new_revid": 24406,
-  "old_revid": 24028,
-  "source_sha": "fdaf7c012fbb0335",
-  "summary": "2026-12-08 v1.0.0-prerelease refresh (0c809a3a)",
-  "timestamp": "2026-12-08T22:25:12Z",
+  "new_revid": 24442,
+  "old_revid": 24406,
+  "source_sha": "d09a8cc055432d05",
+  "summary": "Open-IOV vGSP 1.0.0 release: Windows 10 WDDM (D3D11/12/GL/VK/CUDA, Crysis Remastered & Unigine Heaven), multi-tenant VRAM quotas & zero-scrub, 1.0.0 install steps",
+  "timestamp": "2026-12-11T19:43:22Z",
   "title": "Open-IOV:About"
  },
  "OpenGL": {
@@ -280,11 +280,11 @@
  },
  "Performance": {
   "file": "Performance.wiki",
-  "new_revid": 24385,
-  "old_revid": 24303,
-  "source_sha": "2680eb9967998780",
-  "summary": "2026-12-08 v1.0.0-prerelease docs overhaul, PlantUML diagrams, split P2PDMA/RoCE & vhost-blk-uring pages (0c809a3a)",
-  "timestamp": "2026-12-08T22:24:44Z",
+  "new_revid": 24436,
+  "old_revid": 24385,
+  "source_sha": "730c1a429467aa66",
+  "summary": "Open-IOV vGSP 1.0.0 release: Windows 10 WDDM (D3D11/12/GL/VK/CUDA, Crysis Remastered & Unigine Heaven), multi-tenant VRAM quotas & zero-scrub, 1.0.0 install steps",
+  "timestamp": "2026-12-11T19:42:58Z",
   "title": "Performance"
  },
  "Physical GPU Backend and Guest Wiring": {
@@ -298,29 +298,29 @@
  },
  "Project Goals": {
   "file": "Project-Goals.wiki",
-  "new_revid": 24425,
-  "old_revid": 24387,
-  "source_sha": "d1f3303f7663714a",
-  "summary": "Update Luke Hubbard Rust fork URL to luke/open-iov-rs",
-  "timestamp": "2026-12-09T23:06:15Z",
+  "new_revid": 24439,
+  "old_revid": 24425,
+  "source_sha": "dd3d2377d31e66d7",
+  "summary": "Open-IOV vGSP 1.0.0 release: Windows 10 WDDM (D3D11/12/GL/VK/CUDA, Crysis Remastered & Unigine Heaven), multi-tenant VRAM quotas & zero-scrub, 1.0.0 install steps",
+  "timestamp": "2026-12-11T19:43:02Z",
   "title": "Project Goals"
  },
  "Project Plan": {
   "file": "Project-Plan.wiki",
-  "new_revid": 24426,
-  "old_revid": 24388,
-  "source_sha": "969b8056381bbc7f",
-  "summary": "Update Luke Hubbard Rust fork URL to luke/open-iov-rs",
-  "timestamp": "2026-12-09T23:06:16Z",
+  "new_revid": 24440,
+  "old_revid": 24426,
+  "source_sha": "c770f4770532d2b5",
+  "summary": "Open-IOV vGSP 1.0.0 release: Windows 10 WDDM (D3D11/12/GL/VK/CUDA, Crysis Remastered & Unigine Heaven), multi-tenant VRAM quotas & zero-scrub, 1.0.0 install steps",
+  "timestamp": "2026-12-11T19:43:04Z",
   "title": "Project Plan"
  },
  "Project Status": {
   "file": "Project-Status.wiki",
-  "new_revid": 24427,
-  "old_revid": 24389,
-  "source_sha": "87ae37128562f616",
-  "summary": "Update Luke Hubbard Rust fork URL to luke/open-iov-rs",
-  "timestamp": "2026-12-09T23:06:16Z",
+  "new_revid": 24432,
+  "old_revid": 24427,
+  "source_sha": "c5a18184fbdf4dc4",
+  "summary": "Open-IOV vGSP 1.0.0 release: Windows 10 WDDM (D3D11/12/GL/VK/CUDA, Crysis Remastered & Unigine Heaven), multi-tenant VRAM quotas & zero-scrub, 1.0.0 install steps",
+  "timestamp": "2026-12-11T19:42:52Z",
   "title": "Project Status"
  },
  "Projects": {

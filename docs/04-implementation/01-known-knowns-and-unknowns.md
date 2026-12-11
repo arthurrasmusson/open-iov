@@ -17,18 +17,30 @@ listed as an unknown-unknown has a *method* by which we will discover it.
 
 ---
 
-## 1. Known-knowns (verified, 2026-12-08, `master @ a224386c`)
+## 1. Known-knowns (verified, `v1.0.0`, 2026-12-11)
 
 ### 1.1 Device and platform
 
-* **Dual-architecture unmodified Linux guests run end to end on physical silicon:**
-  * **Reference x86_64 Turing (`TU104`, Linux `6.8`, stock `570.144`, `-vga none`):**
-    Physical host PMA **GDDR6 VRAM** (`300.6 GB/s` D2D), `PERF_BOOST_SET_2X`
+* **Dual-architecture unmodified Linux AND Windows 10 guests run end to end on physical silicon:**
+  * **Reference x86_64 Turing — Linux (`TU104`, Linux `6.8`, stock `570.144`, `-vga none`):**
+    Physical host PMA **GDDR6 VRAM** (`300.6–318.3 GB/s` D2D), `PERF_BOOST_SET_2X`
     P0 boost (`21.79 TFLOPS` FP16 GEMM), 15/15 CUDA 12.8 PASS (`bad=0`), vLLM
     CUDA Graphs (`104/439 tok/s`), OpenGL 4.6 (`~244 FPS` DOOM), Vulkan 1.4
     (`~89 FPS` DOOM), Half-Life 2 DXVK-Native (`93–114 FPS`), host demand-paged
     BAR1 GMMU (`kernel/bar1_mmu.c`), zero-copy 1080p60 BAR1 virtual display
-    capture, and clean `229 ms` GSP-RM suspend & host `nvidia` rebind.
+    capture, **multi-tenant Rung 5 PASS** (6/6 sysfs global VRAM budget,
+    post-teardown zero-scrub `leaked_words=0`, 2-VM concurrent `10,101 GFLOP/s`
+    & noisy-neighbor containment), and clean `229 ms` GSP-RM suspend & host
+    `nvidia` rebind.
+  * **Supported x86_64 Turing — Windows 10 WDDM (`TU104`, stock WHQL `572.83`
+    `nvlddmkm.sys`, Looking Glass KVMFR, `-vga none`):**
+    Direct3D 11 & 12, OpenGL 4.6, Vulkan 1.4, and CUDA 12.8 on physical GDDR6
+    PMA (128 GR0 lanes, 256 MiB PMA ctx arena, multi-VAS `gddr6_state_gen`
+    reconciliation, non-KMD user COPY1/async-CE physical promotion, packet-boundary
+    self-mod GPFIFO sync cuts). Verified with Unigine Heaven 4.0 D3D11
+    (`60–77 FPS`) & OpenGL (`38+ FPS`) and Crysis Remastered (Medium, `1280×800`)
+    full Mission 1 desktop-to-beach gameplay & `RESTART LEVEL` with `0`
+    graphical glitches and `0` GPU/MMU faults.
   * **Supported aarch64 Blackwell (`DGX Spark GB10 / GB20B SM 12.1`, Linux `7.0`
     via in-module `kernel/mdev_compat.c`, MOK-signed, stock `580.196.07`):**
     SEC2 EMEM COT v2 boot, eager golden GR0 init (ELPG intact), 0FB coherent
@@ -38,11 +50,11 @@ listed as an unknown-unknown has a *method* by which we will discover it.
     SM 12.1 FP8 **64.65–67.28 TFLOPS** (**101.1%** BM), simultaneous triple
     coexistence (OpenGL + Vulkan + PyTorch, `0` faults), and clean `11 ms` host
     rebind.
-  * **Multi-node 2× DGX Spark `DeepSeek-V4.1-Flash-1017` (`TP=2`):** VFIO
+  * **Multi-node 2× DGX Spark `DeepSeek-V4.1-Flash` (`TP=2`):** VFIO
     dual-rail ConnectX-7 RoCE (`216.85 Gb/s` = 100% BM) + `tools/vhost-blk-uring`
     (`179k–351k` 4 KiB IOPS) achieves **96%–103%** of bare-metal 8k/32k prefill
     and **113%–144%** of bare-metal decode with `smoke.py` 3/3 PASS and `0`
-    GPU/MMU faults (`master @ a224386c`).
+    GPU/MMU faults (`v1.0.0`).
 * The guest **boots 100% unmodified**: zero guest code, zero driver patches,
   and `-vga none` (zero software/VirtIO GPU fallback).
 * The host distribution `nvidia` driver stays installed and unmodified; it is
@@ -108,34 +120,37 @@ it**, **rough cost**.
 
 ### 2.1 Execution forwarding & verbatim execution: SOLVED; Hardening is Now Primary
 
-**Solved (2026-12-03..08):** Both engine topology and full physical execution
-are solved across compute and 3D graphics on Turing (`TU104`) and Blackwell
-(`GB10`). The **Verbatim Execution Plane** (`kernel/gsp_phys_verbatim.c`)
-replays guest CUDA, OpenGL 4.6, Vulkan 1.4, and DXVK-Native pushbuffers directly
-on 28 GR0 / 32 CE physical lanes with mirrored 4-level/5-level GMMU page tables,
+**Solved (`v1.0.0`, 2026-12-03..11):** Engine topology, full physical execution
+across compute and 3D graphics (CUDA, OpenGL 4.6, Vulkan 1.4, DXVK-Native, and
+Windows 10 WDDM Direct3D 11/12), global VRAM budget enforcement, post-teardown
+zero-scrub, and noisy-neighbor containment are verified across Turing (`TU104`)
+and Blackwell (`GB10`). The **Verbatim Execution Plane**
+(`kernel/gsp_phys_verbatim.c`) replays guest pushbuffers directly on up to
+128 GR0 / 32 CE physical lanes with mirrored 4-level/5-level GMMU page tables,
 physical GDDR6 PMA / 0FB unified memory, pinned USERD/GPFIFO/PT caches, and
-64-deep pipelining: reaching bare-metal parity on single-node and 2-node
-workloads.
+64-deep pipelining.
 
-**Open engineering frontiers (2026-12-08):**
+**Open engineering frontiers (post-`1.0.0`):**
 
-1. **Security & adversarial hardening:** Fuzzing guest GSP-RM RPCs, pushbuffer
-   sanitizers, and GMMU page-table mirrors; strict fault containment and
-   per-channel reset recovery; formal third-party security audit before
-   untrusted multi-tenant production use.
-2. **Strict multi-tenant enforcement:** Hard concurrent VRAM quotas, fair-share
-   cross-VM GPU scheduling, and end-to-end multi-tenant GMMU enforcement
+1. **Formal third-party security audit & adversarial fuzzing:** Continuous
+   fuzzing of guest GSP-RM RPCs, pushbuffer sanitizers, and GMMU page-table
+   mirrors, plus independent security auditing before exposing hosts to hostile
+   untrusted multi-tenant guests.
+2. **Multi-tenant scheduling refinements:** Extending verified VRAM quotas,
+   post-teardown zero-scrub, and 2-VM compute containment to multi-VM 3D
+   graphics (M-GL5) and weighted TSG fair-share policies
    ([`../03-architecture/14-multi-tenant-gmmu-protection.md`](../03-architecture/14-multi-tenant-gmmu-protection.md)).
 3. **Discrete-VRAM `dma-buf` / PCI P2PDMA export:** Guest
    `CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED` currently reports `0` (not needed for
    0FB unified-memory RoCE; required for discrete-VRAM GPUDirect RDMA over
    `ibv_reg_dmabuf_mr`, see [`../03-architecture/15-p2pdma-and-roce-rdma.md`](../03-architecture/15-p2pdma-and-roce-rdma.md)).
-4. **Windows guests (WDDM / DirectX 11/12)** and **non-KVM hypervisor
-   transports** (Xen, Qubes OS Air, OpenXT/Argo).
+4. **Windows 11 / Blackwell Windows & non-KVM hypervisor transports:** Expanding
+   verified Windows 10 WDDM Turing support to Windows 11 and Blackwell, plus
+   Xen, Qubes OS Air, and OpenXT/Argo transports.
 5. **Runtime profile-driven GPU portability:** Expanding beyond Turing TU104
    and Blackwell GB10 (plus community RTX 3090 Rust fork) across Ampere, Ada
-   Lovelace, Hopper, and Blackwell via declarative runtime profiles rather than
-   compile-time tables.
+   Lovelace, Hopper, and PCIe Blackwell via declarative runtime profiles rather
+   than compile-time tables.
 
 ### 2.2 Server-owned page tables
 

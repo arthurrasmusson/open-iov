@@ -6,11 +6,13 @@
 > (covering multi-mdev isolation, per-tenant GMMU page directories, and
 > PagedAttention / KV-cache separation for vLLM / High Assurance Platform + AI).
 
-Status: **2026-12-08 (`master @ a224386c`)**; **Layer 1 (KVM + IOMMU/SMMU)**
-is hardware-enforced today and multi-mdev coexistence works; **Layer 2/3
-hardening** (adversarial RPC/pushbuffer/GMMU fuzzing, hard concurrent VRAM
-quotas, fair-share GPU scheduling, and formal third-party audit) remains
-required before untrusted multi-tenant production deployment.
+Status: **`v1.0.0` (2026-12-11)**; **Layer 1 (KVM + IOMMU/SMMU)** is
+hardware-enforced, and **Layer 2/3 multi-tenant controls** (sysfs global VRAM
+budget + overcommit rejection, per-tenant GDDR6 PMA / VAS / TSG isolation,
+post-teardown VRAM zero-scrub `leaked_words=0`, and 2-VM noisy-neighbor fault
+containment) are verified live via `tools/test_multi_tenant.py`. Independent
+third-party security auditing and continuous adversarial fuzzing remain
+recommended before exposing hosts to hostile untrusted multi-tenant guests.
 
 ![Open-IOV Multi-Tenant Isolation Model: Defense-in-Depth Across IOMMU, mdev and GMMU](diagrams/rendered/Open-IOV-Multi-Tenant-Isolation.png)
 
@@ -18,11 +20,11 @@ required before untrusted multi-tenant production deployment.
 
 ## 1. Three-Layer Isolation Architecture
 
-| Layer | Enforcer | Guarantee | Current State (2026-12-08) |
+| Layer | Enforcer | Guarantee | Current State (`v1.0.0`, 2026-12-11) |
 |---|---|---|---|
 | **Layer 1: Hypervisor & Platform Silicon** | KVM (VT-x / AMD-V / ARM EL2), EPT/Stage-2, Platform IOMMU / ARM SMMUv3 + VFIO Containers | Hardware-enforced separation of guest CPU state and guest RAM DMA domains | `[live]` enforced by silicon |
-| **Layer 2: `vgsp.ko` Mediation Boundary** | Per-mdev state, VFIO pin bounds, O(1) ownership hash (`verbatim_page_ht`), `GSP_VERBATIM_AP_PT`/`LANE` unmap segregation, carveout isolation (`0x20801360`), method/kind sanitization | Prevents guest-crafted RPCs, page tables, or pushbuffers from naming pages outside the owning VM's VFIO container or corrupting peer state | `[wip]` core boundaries live; adversarial fuzzing & formal audit required |
-| **Layer 3: Physical GPU Hardware** | Disjoint host GMMU Page Directories (`PDB A != PDB B`), disjoint physical GDDR6 PMA / 0FB allocations, separate host TSGs & ContextShares | Engines executing Tenant A's channels cannot address Tenant B's weights, activations, KV cache, or framebuffers | `[wip]` disjoint VAS/TSGs live; strict cross-VM quotas & fair-share scheduler in progress |
+| **Layer 2: `vgsp.ko` Mediation Boundary** | Per-mdev state, global sysfs VRAM budget enforcement (overcommit rejected), VFIO pin bounds, O(1) ownership hash (`verbatim_page_ht`), `GSP_VERBATIM_AP_PT`/`LANE` unmap segregation, carveout isolation (`0x20801360`), method/kind sanitization | Prevents guest-crafted RPCs, page tables, or pushbuffers from naming pages outside the owning VM's VFIO container or exceeding allocated VRAM | `[live]` verified (`test_multi_tenant.py` 6/6 sysfs + containment PASS); formal audit & fuzzing ongoing |
+| **Layer 3: Physical GPU Hardware** | Disjoint host GMMU Page Directories (`PDB A != PDB B`), disjoint physical GDDR6 PMA / 0FB allocations, synchronous post-teardown VRAM zero-scrub, separate host TSGs & ContextShares | Engines executing Tenant A's channels cannot address Tenant B's weights, activations, KV cache, or framebuffers, and released VRAM is zeroed before reuse | `[live]` verified (2-VM concurrent `10,101 GFLOP/s`, `mismatches=0`, zero-scrub `leaked_words=0`, 32-stream noisy-neighbor PASS) |
 
 ---
 

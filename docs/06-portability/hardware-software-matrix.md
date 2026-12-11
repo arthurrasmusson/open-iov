@@ -14,11 +14,11 @@
 | **Target** | architecture designed for it; bring-up in progress |
 | **Out of scope** | not planned |
 
-## 2. Host platforms (2026-12-08, `master @ a224386c`)
+## 2. Host platforms (`v1.0.0`, 2026-12-11)
 
 | Platform | Status | Notes |
 |---|---|---|
-| x86_64 + NVIDIA Turing (`TU104`, RTX 2080 / 2080 SUPER / 2080 Ti) | **Reference** | Linux `6.8` (native `mdev.ko`), stock guest `570.144` (CUDA `12.8`), Host PMA GDDR6 VRAM (`300.6 GB/s`), P0 boost, OpenGL 4.6, Vulkan 1.4, DXVK-Native, PyTorch, vLLM CUDA Graphs, 1080p60 virtual display |
+| x86_64 + NVIDIA Turing (`TU104`, RTX 2080 / 2080 SUPER / 2080 Ti) | **Reference** | Linux `6.8` (native `mdev.ko`), stock Linux `570.144` & Windows 10 WHQL `572.83` guests, Host PMA GDDR6 VRAM (`300.6–318.3 GB/s`), P0 boost, Direct3D 11/12, OpenGL 4.6, Vulkan 1.4, DXVK-Native, CUDA 12.8, PyTorch, vLLM CUDA Graphs, Looking Glass & 1080p60 virtual display, multi-tenant VRAM quotas + zero-scrub + 2-VM isolation |
 | aarch64 + NVIDIA Blackwell `GB10` (`GB20B` / DGX Spark, `10de:2e12`, SM 12.1) | **Supported** | Linux `7.0.0-1019-nvidia` (in-module `kernel/mdev_compat.c`, Secure Boot MOK-signed), SEC2 EMEM COT v2 + `580.178.04/gsp_ga10x.bin`, 0FB unified memory, 5-level 57-bit GMMU v3 + 2 MiB `PD0.big` + ARM SMMUv3 up to 128 GiB, stock guest `580.196.07` (CUDA `13.0`), OpenGL 4.6 + Vulkan 1.4 + PyTorch + 2× DGX Spark `DeepSeek-V4.1-Flash` `TP=2` RoCE/`vhost-blk-uring` bare-metal parity |
 | x86_64 + NVIDIA RTX 3090 (Ampere `GA102`) | **Community Fork** | Rust community implementation by Luke Hubbard ([`luke/open-iov-rs`](https://github.com/luke/open-iov-rs)) |
 | x86_64 + Ampere / Ada consumer (in-tree `vgsp.ko`) | **Target** | Profile + measured hardware bring-up |
@@ -36,9 +36,9 @@ YAML profile loading (`config/`) remains a design target (see §6).
 
 | Guest | Status | Verified Capabilities |
 |---|---|---|
-| Linux `x86_64` (stock `nvidia.ko` `570.144`, `-vga none`) | **Reference** | 15/15 CUDA 12.8 (`bad=0`), PyTorch (`21.79 TFLOPS` / `300.6 GB/s`), vLLM CUDA Graphs (`104/439 tok/s`), OpenGL 4.6 (`~244 FPS` DOOM), Vulkan 1.4 (`~89 FPS` DOOM), Half-Life 2 DXVK-Native (`93–114 FPS`), zero faults |
+| Linux `x86_64` (stock `nvidia.ko` `570.144`, `-vga none`) | **Reference** | 15/15 CUDA 12.8 (`bad=0`), PyTorch (`21.79 TFLOPS` / `300.6–318.3 GB/s`), vLLM CUDA Graphs (`104/439 tok/s`), OpenGL 4.6 (`~244 FPS` DOOM), Vulkan 1.4 (`~89 FPS` DOOM), Half-Life 2 DXVK-Native (`93–114 FPS`), multi-tenant 2-VM concurrent isolation + zero-scrub (`leaked_words=0`), zero faults |
+| Windows 10 `x86_64` (stock WHQL `572.83` `nvlddmkm.sys`, `-vga none`, Looking Glass KVMFR) | **Supported** | Direct3D 11 & 12, OpenGL 4.6, Vulkan 1.4, CUDA 12.8; Unigine Heaven 4.0 D3D11 (`60–77 FPS`) & OpenGL (`38+ FPS`); Crysis Remastered (Medium, `1280×800`) full Mission 1 desktop-to-beach gameplay & `RESTART LEVEL` with `0` graphical glitches and `0` GPU/MMU faults |
 | Linux `aarch64` (stock `nvidia.ko` `580.196.07`, `virtio-iommu-pci`) | **Supported** | OpenGL 4.6 (`glmark2` 1,556 / 3,139 FPS peak), Vulkan 1.4 (`vkmark` 1,204 / 1,276 FPS peak), Geometry & Mesh Shaders, PyTorch SM 12.1 (`67.3 TFLOPS` FP8, 101% BM), simultaneous triple coexistence, 2-node `DeepSeek-V4.1-Flash` `TP=2` at 96%–103% BM prefill & 113%–144% BM decode |
-| Windows `x86_64` (stock WDDM `nvlddmkm.sys`, CUDA, DirectX 11/12) | **Target (next)** | Architecture is OS-agnostic; Windows bring-up starts next |
 | Other Unix (FreeBSD, ...) | Out of scope until demand | |
 
 **Guest rule:** the guest never contains Open-IOV code. No guest agent, no
@@ -164,8 +164,9 @@ commands are in the
 
 | Anchor Platform | Guest Driver (Observed) | Host Physical GSP Firmware (Observed) | Wire ABI Note |
 |---|---|---|---|
-| **Turing `TU104` (`x86_64`)** | Stock NVIDIA **`570.144`** (CUDA `12.8`, md5 `ed5b2fc0044df6052df1d5113754c499`) | `nvidia/570.144` (`gsp_tu10x.bin`); host oracle `570.211.01` | Observed `v03_00` GSP-RM RPC + Turing 4-level VER2 GMMU (2026-10..12) |
-| **Blackwell `GB10` (`aarch64`)** | Stock NVIDIA **`580.196.07`** open kernel modules (CUDA `13.0`) | `nvidia/580.178.04/gsp_ga10x.bin` (`.fwsignature_gb20y`) + `gb20b_boot_bundle.bin` | Observed `v03_00` GSP-RM RPC + SEC2 EMEM COT v2 + Blackwell 5-level VER3 GMMU + `CA6F` GPFIFO (2026-12) |
+| **Turing `TU104` (`x86_64` Linux)** | Stock NVIDIA **`570.144`** (CUDA `12.8`, md5 `ed5b2fc0044df6052df1d5113754c499`) | `nvidia/tu102/gsp/gsp-570.144.bin`; host oracle `570.211.01` | Observed `v03_00` GSP-RM RPC + Turing 4-level VER2 GMMU (2026-10..12) |
+| **Turing `TU104` (`x86_64` Windows 10)** | Stock WHQL NVIDIA **`572.83`** (`nvlddmkm.sys`, WDDM, CUDA `12.8`) | `nvidia/tu102/gsp/gsp-570.144.bin` | Observed `v03_00` GSP-RM RPC + WDDM VidMm paging + 128 GR0 lanes + user COPY1/async-CE promotion (2026-12) |
+| **Blackwell `GB10` (`aarch64` Linux)** | Stock NVIDIA **`580.196.07`** open kernel modules (CUDA `13.0`) | `nvidia/580.178.04/gsp_ga10x.bin` (`.fwsignature_gb20y`) + `gb20b_boot_bundle.bin` | Observed `v03_00` GSP-RM RPC + SEC2 EMEM COT v2 + Blackwell 5-level VER3 GMMU + `CA6F` GPFIFO (2026-12) |
 
 * **Versioned vendor-internal surface:** The RM ioctl / class / control and
   GMMU interfaces are internal to each driver/firmware family: **not**

@@ -2,38 +2,40 @@
 
 __NOTOC__
 <div style="border:1px solid #c8ccd1; background:#f8f9fa; padding:1.0em 1.3em; margin-bottom:1.1em;">
-'''Open-IOV (Open IO Virtualization - vGPU)''' is a GMMU hypervisor for demikernel / libos accelerators. It runs '''completely unmodified, stock NVIDIA drivers inside virtual machines''' with hardware-accelerated '''CUDA, PyTorch, vLLM, OpenGL 4.6, Vulkan 1.4, and DXVK''' on hardware you already own: '''no proprietary vGPU licenses, no guest driver patches, no host driver patches, no firmware patches, and no hypervisor forks.'''
+'''Open-IOV (Open IO Virtualization - vGPU)''' is a GMMU hypervisor for demikernel / libos accelerators. It runs '''completely unmodified, stock NVIDIA Linux and Windows drivers inside virtual machines''' with hardware-accelerated '''CUDA, PyTorch, vLLM, Direct3D 11/12, OpenGL 4.6, Vulkan 1.4, and DXVK''' on hardware you already own: '''no proprietary vGPU licenses, no guest driver patches, no host driver patches, no firmware patches, and no hypervisor forks.'''
 
 '''''Emulate the interface. Pass through the work. Never patch anyone.'''''
 
-'''Release status: <code>v1.0.0-prerelease</code> (2026-12-08, <code>master @ a224386c</code>).''' We are actively looking for developers, kernel engineers, and testers to run workloads, report bugs across cross-purpose virtualization stacks, audit the host/guest boundary, and help add support for new GPU generations and guest operating systems.
+'''Release status: <code>v1.0.0</code> (2026-12-11).''' Open-IOV 1.0.0 supports unmodified Linux (<code>570.144</code> Turing, <code>580.196.07</code> Blackwell GB10) and Windows 10 WDDM (<code>572.83</code> WHQL) guests, multi-tenant VRAM budget enforcement, post-teardown zero-scrub, noisy-neighbor containment, and bare-metal-parity multi-node LLM inference. Join us to extend support to more GPU generations, audit the host/guest boundary, and build new hypervisor transports.
 
 '''[[Open-IOV:About|About Open-IOV]]''' · '''[[Documentation|Documentation Index]]''' · '''[[Install and First Run|Quick Start]]''' · '''[[Developer Onboarding and Contributing|Contribute]]''' · '''[[Community|Community]]''' · '''[https://vgpu.io/blog/open-iov-vgsp/ Launch Blog]''' · '''[https://github.com/arthurrasmusson/open-iov GitHub]'''
 </div>
 
-[[File:Open-IOV-System-Architecture.png|thumb|center|860px|Open-IOV dual-architecture system map: unmodified guest NVIDIA drivers on Turing TU104 (x86_64) and Blackwell DGX Spark GB10 (aarch64) executing verbatim on physical silicon via vgsp.ko.]]
+[[File:Open-IOV-System-Architecture.png|thumb|center|860px|Open-IOV dual-architecture system map: unmodified Linux and Windows guest NVIDIA drivers on Turing TU104 (x86_64) and Blackwell DGX Spark GB10 (aarch64) executing verbatim on physical silicon via vgsp.ko.]]
 
-== Project status (2026-12-08, <code>master @ a224386c</code>) ==
+== Project status (<code>v1.0.0</code>, 2026-12-11) ==
 {| class="wikitable"
 ! Area !! State !! Verified Evidence
 |-
 | '''Virtual PCIe device, BAR0/1/3, MSI-X, VFIO mdev''' || '''Live''' || Native <code>mdev.ko</code> on Linux 6.8 (<code>x86_64</code>); in-module <code>mdev_compat.c</code> on Linux 7.0 (<code>aarch64</code>, Secure Boot MOK-signed); host demand-paged BAR1 GMMU (<code>bar1_mmu.c</code>).
 |-
-| '''GSP boot &amp; GSP-RM control plane''' || '''Live''' || Dual-mode Turing FWSEC/Booter (<code>570.144</code>) + Blackwell SEC2 EMEM COT v2 (<code>580.178.04</code> / <code>580.196.07</code>), pinned <code>cmdq</code>, <code>CONTINUATION_RECORD</code> (fn 71), clean 11-229 ms host rebind without rebooting.
+| '''GSP boot &amp; GSP-RM control plane''' || '''Live''' || Dual-mode Turing FWSEC/Booter (<code>570.144</code> Linux / <code>572.83</code> Windows 10) + Blackwell SEC2 EMEM COT v2 (<code>580.178.04</code> / <code>580.196.07</code>), pinned <code>cmdq</code>, <code>CONTINUATION_RECORD</code> (fn 71), clean 11-229 ms host rebind without rebooting.
 |-
-| '''CUDA, PyTorch &amp; vLLM compute''' || '''Live''' || '''Turing TU104:''' 15/15 CUDA 12.8 PASS (<code>bad=0</code>), 300.6 GB/s physical GDDR6 D2D, 21.79 TFLOPS FP16, vLLM 104 / 439 tok/s (CUDA Graphs). '''Blackwell GB10:''' 64.65-67.28 TFLOPS FP8 (101.1% BM), 36.58 TFLOPS BF16 (99.6% BM).
+| '''CUDA, PyTorch &amp; vLLM compute''' || '''Live''' || '''Turing TU104:''' 15/15 CUDA 12.8 PASS (<code>bad=0</code>), 300.6-318.3 GB/s physical GDDR6 D2D, 21.79 TFLOPS FP16, vLLM 104 / 439 tok/s (CUDA Graphs). '''Blackwell GB10:''' 64.65-67.28 TFLOPS FP8 (101.1% BM), 36.58 TFLOPS BF16 (99.6% BM).
 |-
-| '''OpenGL 4.6, Vulkan 1.4 &amp; DXVK-Native''' || '''Live''' || Pure <code>-vga none</code> (zero software fallback). '''Turing TU104 (1080p):''' DOOM OpenGL ~244 FPS, DOOM Vulkan ~89 FPS, Half-Life 2 DXVK 93-114 FPS, zero-copy 1080p60 BAR1 virtual display. '''Blackwell GB10:''' <code>glmark2</code> 1,556 (3,139 FPS peak), <code>vkmark</code> 1,204 (1,276 FPS peak), Geometry &amp; Mesh Shaders, simultaneous 3D + PyTorch (0 faults).
+| '''Linux OpenGL 4.6, Vulkan 1.4 &amp; DXVK-Native''' || '''Live''' || Pure <code>-vga none</code> (zero software fallback). '''Turing TU104 (1080p):''' DOOM OpenGL ~244 FPS, DOOM Vulkan ~89 FPS, Half-Life 2 DXVK 93-114 FPS, zero-copy 1080p60 BAR1 virtual display. '''Blackwell GB10:''' <code>glmark2</code> 1,556 (3,139 FPS peak), <code>vkmark</code> 1,204 (1,276 FPS peak), Geometry &amp; Mesh Shaders, simultaneous 3D + PyTorch (0 faults).
 |-
-| '''Multi-node RoCE RDMA &amp; <code>vhost-blk-uring</code> storage''' || '''Live''' || '''2x DGX Spark <code>DeepSeek-V4.1-Flash-1017</code> (<code>TP=2</code>):''' dual-rail VFIO ConnectX-7 RoCE '''216.85 Gb/s''' (100.0% BM), <code>tools/vhost-blk-uring</code> '''179k-351k''' random 4 KiB IOPS (up to 91% raw NVMe), 8k/32k prefill '''96%-103%''' BM (596-737 / 674-706 tok/s), decode '''113%-144%''' BM, <code>smoke.py</code> 3/3 PASS, 0 faults / 0 XIDs.
+| '''Windows 10 WDDM (Direct3D 11/12, GL, VK, CUDA)''' || '''Live''' || Stock WHQL <code>572.83</code> (<code>nvlddmkm.sys</code>) on Turing TU104 + Looking Glass KVMFR (<code>-vga none</code>, physical GDDR6 PMA, 128 GR0 lanes + user COPY1/async-CE promotion): '''Unigine Heaven 4.0''' D3D11 (60-77 FPS) &amp; OpenGL (38+ FPS); '''Crysis Remastered (Medium)''' full desktop-to-Mission-1 beach gameplay &amp; <code>RESTART LEVEL</code> with 0 graphical glitches and 0 GPU/MMU faults ('''[[DirectX]]''').
+|-
+| '''Multi-tenant VRAM quotas, zero-scrub &amp; containment''' || '''Live''' || <code>tools/test_multi_tenant.py</code> ALL PASS on TU104: 6/6 sysfs global VRAM budget &amp; overcommit rejection, post-teardown VRAM zero-scrub (<code>leaked_words=0</code>), 2-VM concurrent 10,101 GFLOP/s (245.1% scaling, <code>mismatches=0</code>), and 32-stream noisy-neighbor fault containment PASS. Independent formal audit &amp; fuzzing remain recommended before hostile untrusted multi-tenancy.
+|-
+| '''Multi-node RoCE RDMA &amp; <code>vhost-blk-uring</code> storage''' || '''Live''' || '''2x DGX Spark <code>DeepSeek-V4.1-Flash</code> (<code>TP=2</code>):''' dual-rail VFIO ConnectX-7 RoCE '''216.85 Gb/s''' (100.0% BM), <code>tools/vhost-blk-uring</code> '''179k-351k''' random 4 KiB IOPS (up to 91% raw NVMe), 8k/32k prefill '''96%-103%''' BM (588-737 / 674-706 tok/s), decode '''113%-144%''' BM, <code>smoke.py</code> 3/3 PASS, 0 faults / 0 XIDs.
 |-
 | '''Community GPU ports''' || '''Active''' || Ampere '''RTX 3090 (<code>GA102</code>)''' community Rust fork by Luke Hubbard: [https://github.com/luke/open-iov-rs <code>luke/open-iov-rs</code>].
 |-
-| '''Security hardening &amp; multi-tenant enforcement''' || '''In progress''' || Multi-mdev coexistence works and KVM + IOMMU/SMMU isolate guest RAM. Adversarial RPC/pushbuffer/GMMU fuzzing, hard concurrent VRAM quotas, fair-share GPU scheduling, and formal security audit remain required before untrusted multi-tenant production use.
-|-
 | '''Discrete-VRAM <code>dma-buf</code> / PCI P2PDMA''' || '''In progress''' || 0FB unified-memory RoCE runs at 100.0% bare metal without <code>dma-buf</code>. Guest <code>CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED</code> is currently 0; discrete-VRAM GPUDirect RDMA is on the roadmap.
 |-
-| '''Windows guests (WDDM / DirectX 11/12) &amp; Xen/Qubes''' || '''Target / Planned''' || Next OS and hypervisor transport milestones on the same unmodified-driver architecture.
+| '''Xen / Qubes OS Air / OpenXT (Argo) &amp; new GPU families''' || '''Planned''' || Transport-independent emulation core ready for non-KVM hypervisors and Ampere/Ada/Hopper/Blackwell PCIe profiles.
 |}
 
 Full dated status and open engineering frontiers: '''[[Project Status]]''' · '''[[Performance]]''' · '''[[The Execution Frontier]]'''.
@@ -60,7 +62,7 @@ Full dated status and open engineering frontiers: '''[[Project Status]]''' · ''
 
 == 3D graphics &amp; virtual display ==
 * '''[[Graphics Execution]]''': how unmodified OpenGL 4.6, Vulkan 1.4, and DXVK-Native run verbatim on physical silicon.
-* '''[[OpenGL]]''' · '''[[Vulkan]]''' · '''[[DirectX]]''' (Windows target) · '''[[Virtual Display]]''' (zero-copy BAR1 capture) · '''[[Looking Glass KVMFR]]'''.
+* '''[[OpenGL]]''' · '''[[Vulkan]]''' · '''[[DirectX]]''' (Windows 10 WDDM live) · '''[[Virtual Display]]''' (zero-copy BAR1 capture) · '''[[Looking Glass KVMFR]]'''.
 
 == Firmware tooling, ecosystem &amp; contributing ==
 * '''[[risc-v-gsp-rm-debugger]]''': host-side RISC-V firmware runtime workbench (dev-only) · '''[[GSP 570.144W Firmware Analysis]]''' · '''[[Address Reference]]'''.

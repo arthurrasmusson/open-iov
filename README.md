@@ -1,43 +1,48 @@
 # Open-IOV (`vgsp.ko`)
 
 **Open-IOV** is an open-source, clean-room virtualization layer for NVIDIA GPUs.
-It runs **completely unmodified, stock NVIDIA drivers inside virtual machines**
-with hardware-accelerated **CUDA, PyTorch, vLLM, OpenGL 4.6, Vulkan 1.4, and
-DXVK**, on hardware you already own, **without proprietary vGPU licenses,
-without guest driver patches, without host driver patches, without firmware
-patches, and without hypervisor forks**.
+It runs **completely unmodified, stock NVIDIA Linux and Windows drivers inside
+virtual machines** with hardware-accelerated **CUDA, PyTorch, vLLM, Direct3D
+11/12, OpenGL 4.6, Vulkan 1.4, and DXVK**, on hardware you already own,
+**without proprietary vGPU licenses, without guest driver patches, without host
+driver patches, without firmware patches, and without hypervisor forks**.
 
 > **Emulate the interface. Pass through the work. Never patch anyone.**
 
 Instead of emulating a GPU in software or modifying vendor drivers, Open-IOV
 adds a single standalone Linux host kernel module (**`vgsp.ko`**) implementing
 NVIDIA's **GPU System Processor (GSP)** and **GSP-RM** firmware interface over
-VFIO mediated devices (`mdev`), while mediating memory translation and
-executing guest command streams verbatim on physical host silicon at full P0
-boost clocks.
+VFIO mediated devices (`mdev`), while mediating memory translation, enforcing
+per-tenant VRAM budgets and post-teardown zero-scrub, and executing guest
+command streams verbatim on physical host silicon at full P0 boost clocks.
 
 ---
 
-## Current Status (2026-12-08, `master @ a224386c`)
+## Current Status (`v1.0.0`, 2026-12-11)
 
-Open-IOV is end-to-end validated on **two architectures** with unmodified stock
-Linux guests and pure `-vga none` (zero VirtIO/QXL/software-rendering fallback):
+Open-IOV **`1.0.0`** is end-to-end validated across **two GPU architectures
+and both Linux and Windows 10 guests**, with pure `-vga none` (zero
+VirtIO/QXL/software-rendering fallback):
 
 | Platform | Host / Guest Stack | Validated Workloads & Headline Results |
 |---|---|---|
-| **x86_64 Turing (`TU104`)**<br/>RTX 2080 SUPER Max-Q (`Reference`) | Linux `6.8`, native `mdev.ko`<br/>Stock guest NVIDIA `570.144` (CUDA `12.8`) | **300.6 GB/s** physical GDDR6 D2D · **21.79 TFLOPS** FP16 GEMM · **104 / 439 tok/s** vLLM Qwen2.5-0.5B (B=1/B=4 CUDA Graphs) · **15/15 PASS** CUDA battery · **~244 FPS** DOOM OpenGL 4.6 · **~89 FPS** DOOM Vulkan 1.4 · **93–114 FPS** Half-Life 2 (DXVK-Native, 1080p) · 0 faults · 229 ms clean host rebind |
+| **x86_64 Turing (`TU104`) — Linux**<br/>RTX 2080 SUPER Max-Q (`Reference`) | Linux `6.8`, native `mdev.ko`<br/>Stock guest NVIDIA `570.144` (CUDA `12.8`) | **300.6–318.3 GB/s** physical GDDR6 D2D · **21.79 TFLOPS** FP16 GEMM · **104 / 439 tok/s** vLLM Qwen2.5-0.5B (B=1/B=4 CUDA Graphs) · **15/15 PASS** CUDA battery · **~244 FPS** DOOM OpenGL 4.6 · **~89 FPS** DOOM Vulkan 1.4 · **93–114 FPS** Half-Life 2 (DXVK-Native, 1080p) · **Multi-tenant PASS** (6/6 sysfs VRAM budget, `leaked_words=0` zero-scrub, 2-VM concurrent `10,101 GFLOP/s` & noisy-neighbor containment) · 0 faults · 229 ms clean host rebind |
+| **x86_64 Turing (`TU104`) — Windows 10**<br/>RTX 2080 SUPER Max-Q (`Supported`) | Linux `6.8` host + Looking Glass KVMFR<br/>Stock signed WHQL `572.83` (`nvlddmkm.sys`, WDDM) | **Direct3D 11 & 12, OpenGL 4.6, Vulkan 1.4, CUDA 12.8** · **Unigine Heaven 4.0** D3D11 (`60–77 FPS`) & OpenGL (`38+ FPS`) · **Crysis Remastered (Medium)** full Windows desktop launch through Mission 1 intro, HALO drop, splashdown & Lingshan beach gameplay (`~70–75 FPS` menu/cutscenes, `RESTART LEVEL` stress-tested, `0` GPU/MMU faults) · 128 GR0 lanes + user COPY1/async-CE physical promotion · physical GDDR6 PMA coherence |
 | **aarch64 Blackwell (`GB10 / GB20B`)**<br/>NVIDIA DGX Spark SM 12.1 (`Supported`) | Linux `7.0`, in-module `mdev_compat.c`, Secure Boot MOK-signed<br/>Stock guest NVIDIA `580.196.07` (CUDA `13.0`) | **glmark2 1,556** (3,139 FPS phong) · **vkmark 1,204** (1,276 FPS effect2d) · Geometry & Mesh Shaders · **64.65–67.28 TFLOPS** FP8 GEMM (101% BM) · **385 FPS** simultaneous OpenGL + Vulkan + PyTorch · **11 ms** clean host rebind |
-| **Multi-Node 2× DGX Spark (`TP=2`)**<br/>Dual-Rail ConnectX-7 RoCE + `vhost-blk-uring` | 117 GiB 2 MiB THP guest RAM · `nvidia-vgpu-gb10-128g` · VFIO ConnectX-7 (`216.85 Gb/s`) | **DeepSeek-V4.1-Flash-1017 (`TP=2`):** 8k/32k prefill **96%–103%** of bare metal (`596–737` / `674–706 tok/s`, peak `772.8`) · C=1/C=2 decode **113%–144%** BM (`12.77` / `11.73` / `18.54 tok/s`) · `vhost-blk-uring` **179k–351k** random 4 KiB IOPS · `smoke.py` **3/3 PASS** · 0 faults / 0 XIDs |
+| **Multi-Node 2× DGX Spark (`TP=2`)**<br/>Dual-Rail ConnectX-7 RoCE + `vhost-blk-uring` | 117 GiB 2 MiB THP guest RAM · `nvidia-vgpu-gb10-128g` · VFIO ConnectX-7 (`216.85 Gb/s`) | **DeepSeek-V4.1-Flash (`TP=2`):** 8k/32k prefill **96%–103%** of bare metal (`588–737` / `674–706 tok/s`, peak `772.8`) · C=1/C=2 decode **113%–144%** BM (`12.77–16.15` / `11.73` / `18.54 tok/s`) · `vhost-blk-uring` **179k–351k** random 4 KiB IOPS · `smoke.py` **3/3 PASS** · 0 faults / 0 XIDs |
 | **Community Fork: RTX 3090 (`GA102`)** | Rust implementation by Luke Hubbard | [`luke/open-iov-rs`](https://github.com/luke/open-iov-rs); community Rust fork adding Ampere RTX 3090 support |
 
-**Honest limitations today:** `vgsp.ko` is an active engineering milestone and
-**requires further security hardening** (adversarial RPC/pushbuffer/GMMU
-fuzzing, strict fault containment, formal security auditing) before untrusted
-multi-tenant production deployment. Multi-mdev coexistence works, while hard
-concurrent VRAM quotas and fair-share scheduling remain active work; guest
-`CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED` is currently `0` (not needed for 0FB
-unified-memory RoCE); Windows WDDM/DirectX guests and Xen/Qubes transports are
-roadmap targets. See [`STATE-CURRENT.md`](STATE-CURRENT.md) and
+**Multi-tenant hardening & honest boundaries in `v1.0.0`:** `vgsp.ko` enforces
+global sysfs VRAM budget accounting across mixed mdev sizes (rejecting
+overcommit), per-tenant physical GDDR6 PMA / VAS / TSG isolation, synchronous
+post-teardown VRAM zero-scrubbing (`leaked_words=0` verified across sequential
+tenants), and noisy-neighbor containment (verified under 32-stream stress).
+Independent third-party security auditing and adversarial RPC/pushbuffer/GMMU
+fuzzing remain recommended before exposing hosts to hostile untrusted
+multi-tenant guests; guest `CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED` is currently
+`0` (not needed for 0FB unified-memory RoCE); Xen/Qubes transports and broader
+Ampere/Ada/Hopper/Blackwell PCIe profiles are post-`1.0.0` milestones. See
+[`STATE-CURRENT.md`](STATE-CURRENT.md) and
 [`docs/04-implementation/01-known-knowns-and-unknowns.md`](docs/04-implementation/01-known-knowns-and-unknowns.md).
 
 ---
@@ -77,18 +82,18 @@ Jump directly to the entry point built for your role:
 
 ---
 
-## Quick Start (Build & Host Verification)
+## Quick Start (`v1.0.0` Build & Host Verification)
 
 ```bash
-# Clone from GitHub or the self-hosted mirror:
-git clone https://github.com/arthurrasmusson/open-iov.git
-# Mirror: git clone https://git.vgpu.io/open-iov.git
+# Clone release tag 1.0.0 from GitHub or the self-hosted mirror:
+git clone --branch 1.0.0 https://github.com/arthurrasmusson/open-iov.git
+# Mirror: git clone --branch 1.0.0 https://git.vgpu.io/open-iov.git
 cd open-iov
 
 # Build host kernel module (works on x86_64 Linux 6.8 and aarch64 Linux 7.0)
 make kernel
 
-# Run fast rootless static & regression tests (32/32 assertions)
+# Run fast rootless static & regression tests (36/36 assertions)
 make test-fast
 
 # Optional: build zero-coroutine io_uring vhost-user-blk daemon
@@ -96,9 +101,10 @@ make -C tools/vhost-blk-uring
 ```
 
 For supervised physical-GPU claim, mdev creation, QEMU launch (`-vga none`),
-stock guest NVIDIA driver setup (`570.144` on Turing / `580.196.07` on DGX
-Spark GB10), Secure Boot MOK signing on Linux 7.0, and clean host driver
-hand-back, follow
+stock guest NVIDIA driver setup (Linux `570.144` / Windows 10 WHQL `572.83` +
+Looking Glass on Turing; Linux `580.196.07` on DGX Spark GB10), Secure Boot MOK
+signing on Linux 7.0, multi-tenant validation (`tools/test_multi_tenant.py`),
+and clean host driver hand-back, follow
 [docs/02-getting-started/01-install-and-first-run.md](docs/02-getting-started/01-install-and-first-run.md)
 and [docs/eng-ops.md](docs/eng-ops.md) (Part II).
 

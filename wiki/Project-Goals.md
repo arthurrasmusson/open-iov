@@ -4,7 +4,7 @@
 > [`../docs/01-orientation/01-purpose-and-scope.md`](../docs/01-orientation/01-purpose-and-scope.md)
 > and [`../docs/README.md`](../docs/README.md).
 
-Status: **2026-12-08 (`master @ a224386c`, `v1.0.0-prerelease`)**. Tags:
+Status: **`v1.0.0` (2026-12-11)**. Tags:
 `[live]` verified with unmodified guest drivers; `[wip]` active engineering;
 `[target]` next milestone; `[planned]` roadmap; `[non-goal]` out of scope.
 
@@ -39,9 +39,9 @@ Concretely, Open-IOV delivers a single standalone host kernel module
 | **OpenGL 4.6, Vulkan 1.4 & DXVK** | Stock NVIDIA OpenGL & Vulkan ICDs render real hardware pixels (`-vga none`, zero software fallback) | `[live]` - TU104: `~244 FPS` DOOM GL, `~89 FPS` DOOM VK, `93–114 FPS` Half-Life 2 DXVK, 1080p60 virtual display; GB10: `glmark2` 1,556, `vkmark` 1,204, Geometry & Mesh Shaders, triple coexistence |
 | **Bare-metal-class multi-node AI inference** | Distributed tensor-parallel LLM serving inside VMs matches bare-metal throughput | `[live]`; 2× DGX Spark `DeepSeek-V4.1-Flash` (`TP=2`, dual CX-7 RoCE `216.85 Gb/s` + `vhost-blk-uring` up to `351k` IOPS): **96%–103%** BM prefill, **113%–144%** BM decode, `0` faults |
 | **Security hardening & audit** | Host/guest boundary withstands adversarial RPC, pushbuffer, and GMMU fuzzing | `[wip]`: top pre-production priority; formal fuzzing, strict fault containment, and third-party audit active |
-| **Multi-tenant enforcement** | Multiple VMs share one GPU with hard VRAM quotas, fair-share scheduling, and GMMU isolation | `[wip]`: multi-mdev coexistence works; hard quotas & fair-share scheduling active ([`GMMU-Multi-Tenant-Protection.md`](GMMU-Multi-Tenant-Protection.md)) |
+| **Multi-tenant enforcement** | Multiple VMs share one GPU with hard VRAM quotas, zero-scrub, and noisy-neighbor containment | `[live]` on TU104 (`test_multi_tenant.py` 6/6 sysfs, `leaked_words=0`, 2-VM `10,101 GFLOP/s`, 32-stream containment PASS); formal audit & multi-VM 3D active ([`GMMU-Multi-Tenant-Protection.md`](GMMU-Multi-Tenant-Protection.md)) |
 | **Discrete-VRAM `dma-buf` / PCI P2PDMA** | Guest `CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED=1` for discrete GPUDirect RDMA | `[wip]`: unified-memory RoCE already 100% BM ([`P2PDMA-and-RoCE-RDMA.md`](P2PDMA-and-RoCE-RDMA.md)) |
-| **Windows guests (WDDM / DirectX)** | Stock signed `nvlddmkm.sys` runs DirectX 11/12 & CUDA in Windows VMs | `[target]`: next OS bring-up ([`DirectX.md`](DirectX.md)) |
+| **Windows guests (WDDM / DirectX)** | Stock signed `nvlddmkm.sys` runs DirectX 11/12, OpenGL, Vulkan & CUDA in Windows VMs | `[live]`: Windows 10 WHQL `572.83` + Looking Glass on TU104 (Unigine Heaven D3D11/GL + Crysis Remastered Medium, `0` glitches, `0` faults; [`DirectX.md`](DirectX.md)) |
 | **Broader GPU & driver portability** | Ampere, Ada Lovelace, Hopper, Blackwell via declarative profiles + verified ladder | `[wip]`: Turing + Blackwell GB10 live in `master`; community RTX 3090 Rust fork (`luke/open-iov-rs`) |
 | **Hypervisor portability** | KVM today; Xen, Qubes OS Air, OpenXT (Argo), Cloud Hypervisor without core forks | `[planned]`: transport boundary isolated from emulation core |
 | **Video (NVENC/NVDEC) & Live Migration** | Hardware video engines and stateful VM migration | `[planned]`, see [`Migration-Protocol.md`](Migration-Protocol.md) |

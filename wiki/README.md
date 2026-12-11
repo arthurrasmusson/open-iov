@@ -10,10 +10,10 @@
 
 ---
 
-## Published Wiki Pages (`2026-12-08`, `master @ a224386c`)
+## Published Wiki Pages (`v1.0.0`, `2026-12-11`)
 
 ### Start Here & Fundamentals
-- [Project Status](Project-Status.md): dated, honest state of the project (`v1.0.0-prerelease`)
+- [Project Status](Project-Status.md): dated, honest state of the project (`v1.0.0`)
 - [Project Goals](Project-Goals.md): mission, non-goals, and goal-by-goal status
 - [Project Plan](Project-Plan.md): phases, gates, and next milestones
 - [Install and First Run](Install-and-First-Run.md): build, load, stock guest drivers (`TU104` & `GB10`)

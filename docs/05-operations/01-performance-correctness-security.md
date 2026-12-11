@@ -17,39 +17,51 @@ Rung 4  SUSTAINED         workloads run for hours; faults/errors recoverable
 Rung 5  MULTI-TENANT      N VMs, isolation + fairness + no cross-talk
 ```
 
-**Current rung (2026-12-08, `master @ a224386c`):** **Rungs 1–4 are green**
-across both **x86_64 Turing (`TU104`, stock `570.144`)** and **aarch64
-Blackwell (`DGX Spark GB10 / SM 12.1`, Linux `7.0`, stock `580.196.07`)** on
-pure `-vga none` guests (zero software/VirtIO fallback), with **bare-metal
-parity A/B benchmarks published** for 2-node `DeepSeek-V4.1-Flash-1017`
-(`TP=2`):
+**Current rung (`v1.0.0`, 2026-12-11):** **Rungs 1–5 are green on Turing
+`TU104`** (Linux `570.144` single- and multi-tenant + Windows 10 WHQL `572.83`),
+and **Rungs 1–4 are green on Blackwell `DGX Spark GB10`** (`aarch64`, Linux
+`7.0`, stock `580.196.07`, including 2-node `DeepSeek-V4.1-Flash` `TP=2`
+bare-metal A/B parity), all on pure `-vga none` guests (zero software/VirtIO
+fallback):
 
-* **Turing TU104 (RTX 2080 SUPER Max-Q, 2 GiB vGPU, stock `570.144`, 2026-12-05):**
-  GDDR6 D2D **300.6 GB/s** · PyTorch FP16 4096² **21.79 TFLOPS** (FP32
+* **Turing TU104 — Linux (RTX 2080 SUPER Max-Q, stock `570.144`, `v1.0.0`):**
+  GDDR6 D2D **300.6–318.3 GB/s** · PyTorch FP16 4096² **21.79 TFLOPS** (FP32
   `max_abs_err=3.815e-05` PASS) · vLLM `Qwen2.5-0.5B` CUDA Graphs **104.0 /
   439.0 tok/s** (B=1/B=4) · CUDA 12.8 **15/15 PASS** (`bad=0`) · DOOM OpenGL
   **~244 FPS**, DOOM Vulkan **~89 FPS**, Half-Life 2 DXVK-Native **93–114 FPS**
-  (1080p) · 0 faults · clean 229 ms host rebind.
-* **Blackwell GB10 (DGX Spark `aarch64`, Linux `7.0`, stock `580.196.07`, 2026-12-07..08):**
+  (1080p) · **Rung 5 Multi-Tenant (`tools/test_multi_tenant.py`):** 6/6 sysfs
+  global VRAM budget & overcommit rejection, post-teardown zero-scrub
+  **`leaked_words=0`**, 2-VM concurrent **`10,101.1 GFLOP/s`** (`245.1%`
+  scaling, agg D2D `351.75 GB/s`, Jain `0.787`, `mismatches=0`), 32-stream
+  noisy-neighbor fault containment PASS · 0 faults · clean 229 ms host rebind.
+* **Turing TU104 — Windows 10 WDDM (RTX 2080 SUPER Max-Q, stock WHQL `572.83`,
+  Looking Glass KVMFR, `v1.0.0`):**
+  Direct3D 11 & 12, OpenGL 4.6, Vulkan 1.4, CUDA 12.8 · Unigine Heaven 4.0
+  D3D11 (`60–77 FPS`) & OpenGL (`38+ FPS`) · Crysis Remastered (Medium,
+  `1280×800`) full `6m 44s` desktop-to-Mission-1 beach gameplay + `RESTART
+  LEVEL` stress test with **0 graphical glitches and 0 GPU/MMU faults**
+  (`3.3 GB` GDDR6 promoted).
+* **Blackwell GB10 (DGX Spark `aarch64`, Linux `7.0`, stock `580.196.07`, `v1.0.0`):**
   OpenGL 4.6 `glmark2` **1,556** (3,139 FPS phong) · Vulkan 1.4 `vkmark`
   **1,204** (1,276 FPS effect2d) · Geometry & Mesh Shaders · simultaneous
   OpenGL (`385 FPS`) + Vulkan + PyTorch CUDA Graphs (`max_err=0.000000`, `0`
   faults) · clean 11 ms host rebind.
-* **Multi-Node 2× DGX Spark Same-Day Bare-Metal A/B (`DeepSeek-V4.1-Flash-1017`,
+* **Multi-Node 2× DGX Spark Same-Day Bare-Metal A/B (`DeepSeek-V4.1-Flash`,
   `TP=2`, dual-rail ConnectX-7 VFIO RoCE `216.85 Gb/s` = 100% BM,
-  `tools/vhost-blk-uring` `179k–351k` 4 KiB IOPS, 2026-12-08):**
-  `smoke.py` **3/3 PASS** · Prefill 8k **596–737 tok/s** (**96%–101%** BM) ·
+  `tools/vhost-blk-uring` `179k–351k` 4 KiB IOPS, `v1.0.0`):**
+  `smoke.py` **3/3 PASS** · Prefill 8k **588–737 tok/s** (**96%–101%** BM) ·
   Prefill 32k **674–706 tok/s** (peak `772.8`, **98%–103%** BM) · Decode `C=1`
-  code **12.77** (**134%** BM), `C=1` prose **11.73** (**144%** BM), `C=2` code
-  **18.54 tok/s agg** (**113%** BM) · FP8 4096³ **64.65–67.28 TFLOPS**
-  (**101.1%** BM) · BF16 **36.13–36.58 TFLOPS** (**99.6%** BM) · 0 GPU/MMU
-  faults · 0 XIDs. *(Hardware caveat: both bare-metal and VM runs experienced
-  identical host-level `SW Power Capping`; see
+  code **12.77–16.15** (**134%+** BM), `C=1` prose **11.73** (**144%** BM),
+  `C=2` code **18.54 tok/s agg** (**113%** BM) · FP8 4096³ **64.65–67.28
+  TFLOPS** (**101.1%** BM) · BF16 **36.13–36.58 TFLOPS** (**99.6%** BM) ·
+  0 GPU/MMU faults · 0 XIDs. *(Hardware caveat: both bare-metal and VM runs
+  experienced identical host-level `SW Power Capping`; see
   [`../03-architecture/15-p2pdma-and-roce-rdma.md`](../03-architecture/15-p2pdma-and-roce-rdma.md) and [`../03-architecture/16-vhost-blk-uring-storage.md`](../03-architecture/16-vhost-blk-uring-storage.md).)*
-* **Rung 5 (Multi-tenant) & Security Hardening (active):** Multi-mdev
-  coexistence works; hard concurrent VRAM quotas, fair-share GPU scheduling,
-  adversarial RPC/pushbuffer/GMMU fuzzing, and formal security audit remain
-  active gates before untrusted multi-tenant production use.
+* **Ongoing Security Hardening (post-`1.0.0`):** While VRAM quotas, per-tenant
+  GDDR6/VAS/TSG isolation, post-teardown zero-scrub, and noisy-neighbor
+  containment are verified in `v1.0.0`, independent formal security auditing
+  and adversarial RPC/pushbuffer/GMMU fuzzing remain recommended before
+  exposing hosts to hostile untrusted multi-tenant guests.
 
 The **reply-fidelity gate** applies to every emulated control: a control whose
 reply fields the driver consumes is not implemented until the reply is

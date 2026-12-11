@@ -1,5 +1,72 @@
 # Open-IOV Current State
 
+> **Snapshot: 2026-12-11 (`v1.0.0` release, `master @ dd55bd3` + release docs,
+> mirrored identically on both `github` (`github.com/arthurrasmusson/open-iov`)
+> and `vgpu` (`git.vgpu.io/open-iov.git`); supersedes the 2026-12-08 entry
+> below).**
+> **Open-IOV (`vgsp.ko`) `1.0.0` is released: unmodified stock NVIDIA Linux
+> (`570.144` Turing, `580.196.07` Blackwell GB10) AND Windows 10 WDDM
+> (`572.83` WHQL) drivers execute directly on physical RTX and Blackwell GB10
+> silicon with multi-tenant VRAM budget enforcement, post-teardown zero-scrub,
+> noisy-neighbor fault containment, Direct3D 11/12 + OpenGL 4.6 + Vulkan 1.4 +
+> CUDA 12.8/13.0, and 2-node 128 GiB `DeepSeek-V4.1-Flash` (`TP=2`) inference
+> over dual-rail ConnectX-7 RoCE + `vhost-blk-uring`, with `0` GPU/MMU faults.**
+>
+> - **Windows 10 WDDM Physical RTX Support (`x86_64` Turing `TU104`, stock WHQL
+>   `572.83` `nvlddmkm.sys`, Looking Glass KVMFR, `master @ dd55bd3`,
+>   2026-12-11):**
+>   * **APIs verified on physical GDDR6 PMA:** Direct3D 11, Direct3D 12,
+>     OpenGL 4.6, Vulkan 1.4, and CUDA 12.8 — completely stock Microsoft/NVIDIA
+>     signed `nvlddmkm.sys`, zero guest patches, `-vga none`, Looking Glass
+>     KVMFR (`vsync=yes`, `doubleBuffer=yes`, SPICE audio/input/clipboard).
+>   * **Kernel engineering landed in `1.0.0`:** multi-VAS GDDR6 residency
+>     coherence (`gddr6_state_gen` + deferred promote reconciliation), 128 GR0
+>     physical lanes + 256 MiB Turing PMA context arena, promotion of non-KMD
+>     user D3D11/D3D12/Vulkan CE queues (`eng=10..13`, including D3D11 COPY1
+>     block-linear/3D LUT texture uploads) onto physical CE lanes, zero-init of
+>     `struct svc_memset_op`, packet-boundary self-modifying GPFIFO sync cuts
+>     with host GPFIFO slot reservation, and `win_deferred` fast-shape hazard
+>     protection.
+>   * **Workloads verified (0 GPU/MMU faults):**
+>     - **Unigine Heaven 4.0:** Direct3D 11 (`60–77 FPS` tessellated) and
+>       OpenGL (`38+ FPS`), repeated API switching with `faults: seen=0`.
+>     - **Crysis Remastered (Medium settings, `1280×800` fullscreen):** full
+>       `6m 44s` showcase from Windows 10 desktop launch through Mission 1
+>       intro, C-17, HALO jump + Night Vision, splashdown, swimming ashore, and
+>       Lingshan beach (`CHECKPOINT REACHED`), plus `RESTART LEVEL` stress test,
+>       zero graphical glitches and `faults: seen=0` (`3.3 GB` GDDR6 promoted).
+>       Capture verified on `files.vgpu.io/files/crysis-remastered-win10-vgsp-medium-20261211`
+>       (`SHA-256: db383977455bacc13249a0355cdd04caa705f0f6079efecf1325fd9c243590ee`).
+> - **Multi-Tenant Isolation, Security Hardening & Scaling (`tools/test_multi_tenant.py`
+>   on `master @ dd55bd3`, Turing `TU104`, 2026-12-11):**
+>   * **Global VRAM budget enforcement (6/6 PASS):** mixed `4g`/`2g`/`1g`
+>     budget tracking, 6 concurrent `1g` mdevs, overcommit and 7th-mdev
+>     creation rejected by kernel, clean restore on removal.
+>   * **Post-teardown VRAM zero-scrub (PASS):** Tenant A writes 64 MiB magic
+>     canary -> teardown -> Tenant B scans 64 MiB -> **`leaked_words=0`**.
+>   * **Concurrent 2-VM execution & noisy-neighbor containment (PASS):**
+>     1-VM baseline **`4,121.4 GFLOP/s`**, D2D **`318.33 GB/s`**; 2-VM
+>     concurrent **`10,101.1 GFLOP/s`** (`245.1%` aggregate scaling), agg D2D
+>     **`351.75 GB/s`**, Jain fairness `0.787`, zero canary mismatches on both
+>     VMs; 32-stream noisy-neighbor fault-injection stress leaves sibling
+>     victim VM1 (`mismatches=0`) and post-stress VM0 (`mismatches=0`) intact.
+> - **2× DGX Spark GB10 Regression Verification on `master @ dd55bd3` (2026-12-11):**
+>   * Rebuilt & MOK-signed `vgsp.ko` (`dd55bd3`) on both `spark-0` and
+>     `spark-1` (`Linux 7.0.0-1019-nvidia` `aarch64`), serving
+>     `DeepSeek-V4.1-Flash` (`s016-ci`, `TP=2`, dual ConnectX-7 RoCE +
+>     `vhost-blk-uring`): `smoke.py` **3/3 PASS** (`text`, `tools`, `vision`),
+>     `PREFILL 8192` **`588.4 tok/s` median / `661.3 tok/s` warm** (`658.1 /
+>     736.3 tok/s` warm on `c179e8a`), `DECODE code` **`10.82–16.15 tok/s`**,
+>     **`faults: seen=0`** on both Sparks, `0` XIDs.
+> - **Host acceptance suite:** `make test-fast` **36 / 36 PASSED** (`00-static.sh`
+>   27/27, `01-build.sh` 9/9).
+> - **Honest post-`1.0.0` frontiers:** Independent third-party security audit &
+>   adversarial RPC/pushbuffer/GMMU fuzzing for hostile untrusted multi-tenancy;
+>   discrete-VRAM guest `dma-buf` / PCI P2PDMA export (`CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED`);
+>   Xen / Qubes OS Air / OpenXT (Argo) transports; broader native GPU profiles
+>   (Ampere, Ada Lovelace, Hopper, PCIe Blackwell; community RTX 3090 Rust fork
+>   at `github.com/luke/open-iov-rs`); NVENC/NVDEC and live migration.
+>
 > **Snapshot: 2026-12-08 ~17:00 (comprehensive docs/wiki/blog refresh; code tip
 > `master @ a224386ce0ae72a16937f1de2385badd60d6281e`, mirrored identically on
 > both `github` (`github.com/arthurrasmusson/open-iov`) and `vgpu`

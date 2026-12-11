@@ -1,7 +1,7 @@
 {{About message}}
 
-== Join the Open-IOV <code>v1.0.0-prerelease</code> Community ==
-Open-IOV is in '''<code>v1.0.0-prerelease</code>''' and actively seeking '''developers, kernel engineers, security researchers, and testers''' to run real workloads, file bug reports across diverse Linux/AI/graphics virtualization setups, harden the host/guest boundary, and help port additional GPU generations (Ampere, Ada Lovelace, Hopper, Blackwell) and guest operating systems (Windows WDDM / DirectX).
+== Join the Open-IOV <code>v1.0.0</code> Community ==
+Open-IOV '''<code>v1.0.0</code>''' is live and actively welcoming '''developers, kernel engineers, security researchers, and testers''' to run real Linux and Windows workloads, file bug reports across diverse AI/graphics virtualization setups, audit and fuzz the host/guest boundary, and help port additional GPU generations (Ampere, Ada Lovelace, Hopper, Blackwell) and hypervisor transports (Xen / Qubes OS Air / OpenXT).
 
 * '''GitHub (code, issues &amp; PRs):''' [https://github.com/arthurrasmusson/open-iov github.com/arthurrasmusson/open-iov]
 * '''Self-hosted Git mirror:''' [https://git.vgpu.io/open-iov.git/ git.vgpu.io/open-iov]

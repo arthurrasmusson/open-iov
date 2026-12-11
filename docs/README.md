@@ -24,11 +24,11 @@ RoCE, and zero-coroutine `io_uring` virtual storage.
 ## 1. What is Open-IOV?
 
 Open-IOV is an open-source virtualization layer for NVIDIA GPUs. It runs
-**completely unmodified, stock NVIDIA drivers inside virtual machines** with
-hardware-accelerated **CUDA, PyTorch, vLLM, OpenGL 4.6, Vulkan 1.4, and DXVK**
-on hardware you already own, without proprietary vGPU licenses, without
-patching the guest driver, host driver, or GPU firmware, and without forking
-QEMU, KVM, or Xen.
+**completely unmodified, stock NVIDIA Linux and Windows drivers inside virtual
+machines** with hardware-accelerated **CUDA, PyTorch, vLLM, Direct3D 11/12,
+OpenGL 4.6, Vulkan 1.4, and DXVK** on hardware you already own, without
+proprietary vGPU licenses, without patching the guest driver, host driver, or
+GPU firmware, and without forking QEMU, KVM, or Xen.
 
 It achieves this through a single standalone host kernel module (**`vgsp.ko`**)
 built on one principle:
@@ -46,8 +46,8 @@ built on one principle:
   huge-leaf PTEs) onto host hardware virtual address spaces, backs guest
   allocations from coherent physical **GDDR6 VRAM** (Turing host PMA) or
   **0FB unified LPDDR5X** (Blackwell GB10), and replays guest pushbuffers
-  verbatim on physical GR0 (28 lanes) and CE (32 lanes) hardware channels at
-  full P0 boost clocks.
+  verbatim on physical GR0 (up to 128 lanes) and CE (32 lanes) hardware
+  channels at full P0 boost clocks.
 
 ![Open-IOV End-to-End Dual-Architecture System Map](../wiki/diagrams/rendered/Open-IOV-System-Architecture.png)
 
@@ -58,22 +58,22 @@ and
 
 ---
 
-## 2. Where Is the Project Today? (2026-12-08, `master @ a224386c`)
+## 2. Where Is the Project Today? (`v1.0.0`, 2026-12-11)
 
 A dated operational snapshot is maintained in
 [`../STATE-CURRENT.md`](../STATE-CURRENT.md).
 
-| Area | State | Verified Evidence (`master @ a224386c`) |
+| Area | State | Verified Evidence (`v1.0.0`) |
 |---|---|---|
 | Emulated PCIe device, BARs, MSI-X, VFIO mdev | ✅ Working | Native `mdev.ko` on Linux `6.8` (`x86_64`) and self-contained `kernel/mdev_compat.c` on Linux `7.0` (`aarch64`, Secure Boot MOK-signed) |
-| GSP boot & GSP-RM control plane | ✅ Working | Dual-mode Turing FWSEC/Booter (`570.144`) + Blackwell SEC2 EMEM COT v2 (`580.178.04`/`580.196.07`), pinned `cmdq`, `CONTINUATION_RECORD` (fn 71), clean 11–229 ms host rebind |
-| Memory translation & physical VRAM | ✅ Working | Host demand-paged BAR1 GMMU (`bar1_mmu.c`), Turing coherent host PMA **GDDR6** (`300.6 GB/s`), Blackwell 5-level 57-bit **GMMU v3** + 2 MiB `PD0.big` huge-leaf PTEs + ARM SMMUv3 `sg_table` up to **128 GiB** |
+| GSP boot & GSP-RM control plane | ✅ Working | Dual-mode Turing FWSEC/Booter (`570.144` Linux / `572.83` Windows) + Blackwell SEC2 EMEM COT v2 (`580.178.04`/`580.196.07`), pinned `cmdq`, `CONTINUATION_RECORD` (fn 71), clean 11–229 ms host rebind |
+| Memory translation & physical VRAM | ✅ Working | Host demand-paged BAR1 GMMU (`bar1_mmu.c`), Turing coherent host PMA **GDDR6** (`300.6–318.3 GB/s`), Blackwell 5-level 57-bit **GMMU v3** + 2 MiB `PD0.big` huge-leaf PTEs + ARM SMMUv3 `sg_table` up to **128 GiB** |
 | CUDA compute & AI frameworks | ✅ Working | TU104: **15/15 PASS** CUDA 12.8 (`bad=0`), PyTorch **21.79 TFLOPS** FP16, vLLM **104 / 439 tok/s** CUDA Graphs. GB10: PyTorch **64.65–67.28 TFLOPS** FP8 (**101.1%** BM), BF16 **36.58 TFLOPS** (**99.6%** BM) |
-| OpenGL 4.6, Vulkan 1.4 & DXVK-Native | ✅ Working | TU104 (`-vga none`, 1080p): DOOM OpenGL **~244 FPS**, DOOM Vulkan **~89 FPS**, Half-Life 2 DXVK **93–114 FPS**, zero-copy 1080p60 BAR1 virtual display. GB10: `glmark2` **1,556** (3,139 FPS peak), `vkmark` **1,204** (1,276 FPS peak), Geometry & Mesh Shaders, simultaneous 3D + PyTorch (`0` faults) |
-| Multi-node RoCE & high-IOPS virtual storage | ✅ Working | 2× DGX Spark `DeepSeek-V4.1-Flash-1017` (`TP=2`, dual-rail ConnectX-7 VFIO RoCE **`216.85 Gb/s`** = 100% BM, `tools/vhost-blk-uring` **179k–351k** 4 KiB IOPS): 8k/32k prefill **96%–103%** BM, C=1/C=2 decode **113%–144%** BM, `smoke.py` 3/3 PASS, 0 faults |
-| Multi-tenant isolation & security hardening | 🟡 In progress | Multi-mdev coexistence works and KVM/IOMMU isolate guest RAM; adversarial RPC/pushbuffer/GMMU fuzzing, hard concurrent VRAM quotas, fair-share GPU scheduling, and formal security audit remain required before untrusted production use |
-| Discrete-VRAM `dma-buf` / PCI P2PDMA export | 🟡 In progress | 0FB unified-memory RoCE (`B12X_ROCENANTE` / `NCCL 2.30.7`) runs at 100% bare metal; guest `CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED` is currently `0` |
-| Windows guests (WDDM / DirectX 11/12) | 🔴 Target (next) | Architecture is OS-agnostic; Windows bring-up starts next |
+| Linux OpenGL 4.6, Vulkan 1.4 & DXVK-Native | ✅ Working | TU104 (`-vga none`, 1080p): DOOM OpenGL **~244 FPS**, DOOM Vulkan **~89 FPS**, Half-Life 2 DXVK **93–114 FPS**, zero-copy 1080p60 BAR1 virtual display. GB10: `glmark2` **1,556** (3,139 FPS peak), `vkmark` **1,204** (1,276 FPS peak), Geometry & Mesh Shaders, simultaneous 3D + PyTorch (`0` faults) |
+| Windows 10 guests (WDDM / Direct3D 11 & 12 / OpenGL / Vulkan / CUDA) | ✅ Working | Stock signed WHQL `572.83` (`nvlddmkm.sys`) on TU104 + Looking Glass KVMFR (`-vga none`, physical GDDR6 PMA): **Unigine Heaven 4.0** D3D11 (`60–77 FPS`) & OpenGL (`38+ FPS`), **Crysis Remastered (Medium)** full Mission 1 desktop-to-beach gameplay & `RESTART LEVEL` with **0 graphical glitches and 0 GPU/MMU faults** |
+| Multi-tenant isolation, VRAM quotas & zero-scrub | ✅ Working | `test_multi_tenant.py` **ALL PASS** on TU104: 6/6 sysfs global VRAM budget & overcommit rejection, post-teardown zero-scrub **`leaked_words=0`**, 2-VM concurrent **`10,101 GFLOP/s`** (`mismatches=0`), 32-stream noisy-neighbor containment PASS. Independent formal security audit & adversarial fuzzing remain recommended before hostile untrusted multi-tenancy |
+| Multi-node RoCE & high-IOPS virtual storage | ✅ Working | 2× DGX Spark `DeepSeek-V4.1-Flash` (`TP=2`, dual-rail ConnectX-7 VFIO RoCE **`216.85 Gb/s`** = 100% BM, `tools/vhost-blk-uring` **179k–351k** 4 KiB IOPS): 8k/32k prefill **96%–103%** BM, C=1/C=2 decode **113%–144%** BM, `smoke.py` 3/3 PASS, 0 faults |
+| Discrete-VRAM `dma-buf` / PCI P2PDMA export | 🟡 Roadmap | 0FB unified-memory RoCE (`B12X_ROCENANTE` / `NCCL 2.30.7`) runs at 100% bare metal; guest `CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED` is currently `0` |
 | Non-KVM hypervisor transports (Xen / Qubes / OpenXT) | 🔴 Roadmap | Emulation core is transport-independent; KVM/VFIO is reference today |
 
 ---
@@ -151,8 +151,8 @@ Choose the track that matches what you need to understand or build:
 |---|---|---|---|---|
 | Guest driver | Vendor vGPU build | Stock driver | Paravirt / Mesa | **Unmodified stock NVIDIA driver** |
 | Guest CUDA / PyTorch / vLLM | Yes (licensed) | Yes (1 VM only) | No native CUDA | **Yes (bare-metal parity verified)** |
-| Guest OpenGL 4.6 / Vulkan 1.4 | Yes (licensed) | Yes (1 VM only) | Limited / no NV ICD | **Yes (244 FPS GL / 114 FPS HL2 / GB10 3D)** |
-| Multi-VM GPU sharing | Yes (per-VM fee) | No (1 VM = 1 GPU) | Yes | **Designed for it (multi-mdev live; quotas WIP)** |
+| Guest OpenGL 4.6 / Vulkan 1.4 / Direct3D 11 & 12 | Yes (licensed) | Yes (1 VM only) | Limited / no NV ICD | **Yes (Linux GL/VK/DXVK + Win10 D3D11/12/GL/VK)** |
+| Multi-VM GPU sharing | Yes (per-VM fee) | No (1 VM = 1 GPU) | Yes | **Yes (sysfs VRAM quotas, zero-scrub, 2-VM verified)** |
 | Host / guest / firmware patches | Vendor stack | None | Guest paravirt driver | **None** |
 | License | Commercial / closed | Free | Open | **BSD-3-Clause (kernel GPL-2.0)** |
 

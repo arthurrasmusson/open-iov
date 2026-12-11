@@ -7,7 +7,7 @@
 > [`../docs/06-portability/hardware-software-matrix.md`](../docs/06-portability/hardware-software-matrix.md)
 > and [`../docs/06-portability/03-device-validation-and-porting-sequence.md`](../docs/06-portability/03-device-validation-and-porting-sequence.md).
 
-Status: **2026-12-08 (`master @ a224386c`, `v1.0.0-prerelease`)**.
+Status: **`v1.0.0` (2026-12-11)**.
 
 ---
 
@@ -25,9 +25,9 @@ Status: **2026-12-08 (`master @ a224386c`, `v1.0.0-prerelease`)**.
 
 ## 2. Host Platforms
 
-| Platform | Status | Verified Stack & Capabilities (2026-12-08) |
+| Platform | Status | Verified Stack & Capabilities (`v1.0.0`, 2026-12-11) |
 |---|---|---|
-| **`x86_64` + NVIDIA Turing (`TU104`: RTX 2080 / 2080 SUPER / 2080 Ti)** | **Reference** | Linux `6.8` (native `mdev.ko`), stock `570.144` (CUDA `12.8`), Host PMA GDDR6 VRAM (`300.6 GB/s`), P0 boost, OpenGL 4.6, Vulkan 1.4, DXVK-Native (Half-Life 2), 15/15 CUDA, PyTorch, vLLM CUDA Graphs, 1080p60 zero-copy BAR1 virtual display, `229 ms` clean host rebind |
+| **`x86_64` + NVIDIA Turing (`TU104`: RTX 2080 / 2080 SUPER / 2080 Ti)** | **Reference** | Linux `6.8` (native `mdev.ko`), stock Linux `570.144` & Windows 10 WHQL `572.83` guests, Host PMA GDDR6 VRAM (`300.6–318.3 GB/s`), P0 boost, Direct3D 11/12, OpenGL 4.6, Vulkan 1.4, DXVK-Native, 15/15 CUDA, PyTorch, vLLM CUDA Graphs, Looking Glass & 1080p60 zero-copy BAR1 display, multi-tenant VRAM quotas + zero-scrub + 2-VM isolation, `229 ms` clean host rebind |
 | **`aarch64` + NVIDIA Blackwell `GB10` (`GB20B` / DGX Spark, `10de:2e12`, SM `12.1`)** | **Supported** | Linux `7.0.0-1019-nvidia` (`kernel/mdev_compat.c`, MOK Secure Boot signed), SEC2 EMEM COT v2 + `580.178.04/gsp_ga10x.bin`, 0FB unified memory, 5-level 57-bit GMMU v3 + 2 MiB `PD0.big` + ARM SMMUv3 up to 128 GiB, stock guest `580.196.07` (CUDA `13.0`), OpenGL 4.6 + Vulkan 1.4 + PyTorch + 2× DGX Spark `DeepSeek-V4.1-Flash` `TP=2` RoCE & `vhost-blk-uring` bare-metal parity, `11 ms` clean host rebind |
 | **`x86_64` + NVIDIA RTX 3090 (Ampere `GA102`)** | **Community Fork** | Rust community fork by Luke Hubbard ([`luke/open-iov-rs`](https://github.com/luke/open-iov-rs)), see [`Projects.md`](Projects.md) |
 | **`x86_64` + Ampere / Ada Lovelace consumer (in-tree `vgsp.ko`)** | **Target** | Profile + measured hardware bring-up; contributors welcome |
@@ -40,9 +40,9 @@ Status: **2026-12-08 (`master @ a224386c`, `v1.0.0-prerelease`)**.
 
 | Guest OS | Status | Verified Capabilities (Pure `-vga none`, Zero Guest Patches) |
 |---|---|---|
-| **Linux `x86_64`** (Ubuntu 24.04, stock `nvidia 570.144`) | **Reference** | 15/15 CUDA 12.8, PyTorch, vLLM CUDA Graphs, OpenGL 4.6 (`~244 FPS` DOOM), Vulkan 1.4 (`~89 FPS` DOOM), Half-Life 2 DXVK-Native (`93–114 FPS`), 0 faults |
+| **Linux `x86_64`** (Ubuntu 24.04, stock `nvidia 570.144`) | **Reference** | 15/15 CUDA 12.8, PyTorch, vLLM CUDA Graphs, OpenGL 4.6 (`~244 FPS` DOOM), Vulkan 1.4 (`~89 FPS` DOOM), Half-Life 2 DXVK-Native (`93–114 FPS`), multi-tenant 2-VM concurrent isolation + zero-scrub (`leaked_words=0`), 0 faults |
+| **Windows 10 `x86_64`** (stock WHQL `572.83` `nvlddmkm.sys`, Looking Glass KVMFR) | **Supported** | Direct3D 11 & 12, OpenGL 4.6, Vulkan 1.4, CUDA 12.8; Unigine Heaven 4.0 D3D11 (`60–77 FPS`) & OpenGL (`38+ FPS`); Crysis Remastered (Medium, `1280×800`) full Mission 1 desktop-to-beach gameplay & `RESTART LEVEL` with `0` graphical glitches and `0` faults ([`DirectX.md`](DirectX.md)) |
 | **Linux `aarch64`** (Ubuntu 24.04, stock `nvidia 580.196.07`, `virtio-iommu-pci`) | **Supported** | OpenGL 4.6 (`glmark2` 1,556 / 3,139 FPS peak), Vulkan 1.4 (`vkmark` 1,204 / 1,276 FPS peak), Geometry & Mesh Shaders, PyTorch SM 12.1 (`67.3 TFLOPS` FP8), simultaneous triple coexistence, 2-node DeepSeek-V4.1-Flash `TP=2` bare-metal parity |
-| **Windows `x86_64`** (stock WDDM `nvlddmkm.sys`, CUDA, DirectX 11/12) | **Target (next)** | Architecture is OS-agnostic; bring-up starts next ([`DirectX.md`](DirectX.md)) |
 
 ---
 
@@ -67,8 +67,9 @@ Status: **2026-12-08 (`master @ a224386c`, `v1.0.0-prerelease`)**.
 
 | Anchor | Guest Driver (Observed) | Host GSP Firmware (Observed) | Observation Window |
 |---|---|---|---|
-| **Turing `TU104`** | Stock NVIDIA **`570.144`** (CUDA `12.8`) | `nvidia/570.144` (`gsp_tu10x.bin`) | 2026-10 through 2026-12 |
-| **Blackwell `GB10`** | Stock NVIDIA **`580.196.07`** open modules (CUDA `13.0`) | `nvidia/580.178.04/gsp_ga10x.bin` (`.fwsignature_gb20y`) + `gb20b_boot_bundle.bin` | 2026-12 |
+| **Turing `TU104` (Linux)** | Stock NVIDIA **`570.144`** (CUDA `12.8`) | `nvidia/tu102/gsp/gsp-570.144.bin` | 2026-10 through 2026-12 |
+| **Turing `TU104` (Windows 10)** | Stock WHQL NVIDIA **`572.83`** (`nvlddmkm.sys`, CUDA `12.8`) | `nvidia/tu102/gsp/gsp-570.144.bin` | 2026-12 |
+| **Blackwell `GB10` (Linux)** | Stock NVIDIA **`580.196.07`** open modules (CUDA `13.0`) | `nvidia/580.178.04/gsp_ga10x.bin` (`.fwsignature_gb20y`) + `gb20b_boot_bundle.bin` | 2026-12 |
 
 Currently, `vgsp.ko` selects Turing vs. Blackwell runtime behavior from PCI
 device ID (`nv_vgpu_find_parent_gpu()` / `is_gb10b`); wiring declarative YAML

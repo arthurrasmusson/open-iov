@@ -1,8 +1,8 @@
 {{About message}}
 
-'''Open-IOV (<code>vgsp.ko</code>)''' is an open-source, clean-room virtualization layer for NVIDIA GPUs. It runs '''completely unmodified, stock NVIDIA drivers inside virtual machines''' with hardware-accelerated '''CUDA, PyTorch, vLLM, OpenGL 4.6, Vulkan 1.4, and DXVK''' on hardware you already own: without proprietary vGPU licenses, without patching the guest driver, the host driver, the hypervisor, or the GPU firmware.
+'''Open-IOV (<code>vgsp.ko</code>)''' is an open-source, clean-room virtualization layer for NVIDIA GPUs. It runs '''completely unmodified, stock NVIDIA Linux and Windows drivers inside virtual machines''' with hardware-accelerated '''CUDA, PyTorch, vLLM, Direct3D 11/12, OpenGL 4.6, Vulkan 1.4, and DXVK''' on hardware you already own: without proprietary vGPU licenses, without patching the guest driver, the host driver, the hypervisor, or the GPU firmware.
 
-Open-IOV is currently in '''<code>v1.0.0-prerelease</code>''' (2026-12-08, <code>master @ a224386c</code>), validated end to end on both x86_64 Turing (<code>TU104</code>, Linux 6.8) and aarch64 Blackwell (<code>DGX Spark GB10</code>, Linux 7.0), including bare-metal-parity multi-node <code>DeepSeek-V4.1-Flash-1017</code> (<code>TP=2</code>) inference.
+Open-IOV '''<code>v1.0.0</code>''' (2026-12-11) is validated end to end across x86_64 Turing (<code>TU104</code>, Linux 6.8 — unmodified Linux <code>570.144</code> single-/multi-tenant &amp; Windows 10 WHQL <code>572.83</code> WDDM) and aarch64 Blackwell (<code>DGX Spark GB10</code>, Linux 7.0 — including bare-metal-parity multi-node <code>DeepSeek-V4.1-Flash</code> <code>TP=2</code> inference).
 
 == Mission ==
 Make NVIDIA GPUs fully virtualizable, by anyone, for any hypervisor, without modifying NVIDIA software, firmware, or hardware.

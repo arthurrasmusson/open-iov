@@ -5,7 +5,7 @@
 > [`../docs/09-reference/glossary-and-faq.md`](../docs/09-reference/glossary-and-faq.md);
 > the docs tree wins on disagreement.
 
-Status: **2026-12-08 (`master @ a224386c`, `v1.0.0-prerelease`)**.
+Status: **`v1.0.0` (2026-12-11)**.
 
 ---
 
@@ -13,11 +13,11 @@ Status: **2026-12-08 (`master @ a224386c`, `v1.0.0-prerelease`)**.
 
 **What does Open-IOV (`vgsp.ko`) actually do?**
 Open-IOV is an open-source Linux host VFIO mediated-device (`mdev`) driver that
-runs **completely unmodified, stock NVIDIA drivers inside virtual machines** on
-hardware you already own, with hardware-accelerated CUDA, PyTorch, vLLM,
-OpenGL 4.6, Vulkan 1.4, and DXVK, without proprietary vGPU licenses, without
-guest/host driver patches, without firmware patches, and without hypervisor
-forks. See [`System-Overview.md`](System-Overview.md).
+runs **completely unmodified, stock NVIDIA Linux and Windows drivers inside
+virtual machines** on hardware you already own, with hardware-accelerated CUDA,
+PyTorch, vLLM, Direct3D 11/12, OpenGL 4.6, Vulkan 1.4, and DXVK, without
+proprietary vGPU licenses, without guest/host driver patches, without firmware
+patches, and without hypervisor forks. See [`System-Overview.md`](System-Overview.md).
 
 **Is this a replacement for vLLM on bare metal?**
 No. Continuous batching on a bare-metal host remains the right answer when
@@ -39,65 +39,75 @@ Boot).
 
 ---
 
-## 2. Current Capability & Performance (`v1.0.0-prerelease`)
+## 2. Current Capability & Performance (`v1.0.0`)
 
 **Does CUDA, PyTorch, and vLLM actually execute on real silicon today?**
 Yes, end to end, with zero faults and verified outputs on two architectures:
-* **Turing `TU104` (RTX 2080 SUPER Max-Q, `x86_64`, stock `570.144`):**
-  `15/15 PASS` CUDA 12.8 (`bad=0`), `300.6 GB/s` physical GDDR6 D2D,
-  `21.79 TFLOPS` FP16 GEMM, `104.0 / 439.0 tok/s` vLLM `Qwen2.5-0.5B` with CUDA
-  Graphs enabled.
+* **Turing `TU104` (RTX 2080 SUPER Max-Q, `x86_64`, stock `570.144` Linux /
+  `572.83` Windows 10):** `15/15 PASS` CUDA 12.8 (`bad=0`), `300.6–318.3 GB/s`
+  physical GDDR6 D2D, `21.79 TFLOPS` FP16 GEMM, `104.0 / 439.0 tok/s` vLLM
+  `Qwen2.5-0.5B` with CUDA Graphs enabled, plus Windows 10 CUDA 12.8.
 * **Blackwell `GB10` (NVIDIA DGX Spark, `aarch64`, Linux `7.0`, stock
   `580.196.07`):** `64.65–67.28 TFLOPS` FP8 GEMM (`101.1%` bare metal),
   `36.58 TFLOPS` BF16 (`99.6%` bare metal), and simultaneous OpenGL + Vulkan +
   PyTorch CUDA Graphs in one VM with `0` faults.
 
-**Can I run real OpenGL, Vulkan, and 3D games inside the guest?**
+**Can I run real Direct3D, OpenGL, Vulkan, and 3D games inside the guest?**
 Yes, on pure `-vga none` guests (zero VirtIO/QXL/software-rendering fallback):
-* **Turing `TU104` (1080p):** DOOM OpenGL 4.6 (`~244 FPS`), DOOM Vulkan 1.4
-  (`~89 FPS`), Half-Life 2 via DXVK-Native (`93–114 FPS`), captured zero-copy
-  from BAR1 at 1080p60 (`Virtual-Display.md`).
+* **Turing `TU104` — Linux (1080p):** DOOM OpenGL 4.6 (`~244 FPS`), DOOM Vulkan
+  1.4 (`~89 FPS`), Half-Life 2 via DXVK-Native (`93–114 FPS`), captured
+  zero-copy from BAR1 at 1080p60 (`Virtual-Display.md`).
+* **Turing `TU104` — Windows 10 WDDM (`572.83` + Looking Glass KVMFR):**
+  Direct3D 11 & 12, OpenGL 4.6, Vulkan 1.4; **Unigine Heaven 4.0** D3D11
+  (`60–77 FPS`) & OpenGL (`38+ FPS`); **Crysis Remastered (Medium)** full
+  desktop-to-Mission-1 beach gameplay & `RESTART LEVEL` with `0` graphical
+  glitches and `0` faults.
 * **Blackwell `GB10` (`1280×720`):** `glmark2` score `1,556` (`3,139 FPS`
   phong), `vkmark` score `1,204` (`1,276 FPS` effect2d), Geometry & Mesh
   Shaders, all coexisting with live PyTorch.
-See [`Graphics-Execution.md`](Graphics-Execution.md), [`OpenGL.md`](OpenGL.md),
-and [`Vulkan.md`](Vulkan.md).
+See [`Graphics-Execution.md`](Graphics-Execution.md), [`DirectX.md`](DirectX.md),
+[`OpenGL.md`](OpenGL.md), and [`Vulkan.md`](Vulkan.md).
 
 **How fast is it compared to bare metal on multi-node LLM serving?**
-On **2× DGX Spark** running **DeepSeek-V4.1-Flash-1017 (`TP=2`)** over
+On **2× DGX Spark** running **DeepSeek-V4.1-Flash (`TP=2`)** over
 dual-rail VFIO ConnectX-7 RoCE (`216.85 Gb/s` = `100.0%` BM) and
 `tools/vhost-blk-uring` (`179k–351k` random 4 KiB `O_DIRECT` IOPS), same-day
-A/B benchmarks on `master @ a224386c` measure **96%–103%** of bare-metal
-prefill (`8k: 596–737 tok/s`, `32k: 674–706 tok/s`, peak `772.8`),
-**113%–144%** of bare-metal decode (`C=1` code `12.77`, prose `11.73`, `C=2`
-code `18.54 tok/s`), `smoke.py` `3/3 PASS`, and `0` faults / `0` XIDs. See
-[`Performance.md`](Performance.md), [`P2PDMA-and-RoCE-RDMA.md`](P2PDMA-and-RoCE-RDMA.md),
-and [`Vhost-Blk-Uring-Storage.md`](Vhost-Blk-Uring-Storage.md).
+A/B benchmarks measure **96%–103%** of bare-metal prefill (`8k: 588–737 tok/s`,
+`32k: 674–706 tok/s`, peak `772.8`), **113%–144%** of bare-metal decode
+(`C=1` code `12.77–16.15`, prose `11.73`, `C=2` code `18.54 tok/s`), `smoke.py`
+`3/3 PASS`, and `0` faults / `0` XIDs. See [`Performance.md`](Performance.md),
+[`P2PDMA-and-RoCE-RDMA.md`](P2PDMA-and-RoCE-RDMA.md), and
+[`Vhost-Blk-Uring-Storage.md`](Vhost-Blk-Uring-Storage.md).
 
 **Is it ready for untrusted multi-tenant production hosting today?**
-**Not yet.** Open-IOV is in **`v1.0.0-prerelease`**. While KVM + IOMMU/SMMU
-isolate guest RAM and multi-mdev coexistence works, `vgsp.ko` still requires
-adversarial fuzzing of guest GSP-RM RPCs, pushbuffer sanitizers, and GMMU
-mirrors, strict per-channel fault reset containment, hard concurrent VRAM
-quotas, fair-share GPU scheduling, and a formal third-party security audit
-before exposing hosts to untrusted multi-tenant guests.
+**`v1.0.0` includes verified multi-tenant isolation controls** — global sysfs
+VRAM budget enforcement (overcommit rejected), per-tenant GDDR6 PMA / VAS / TSG
+isolation, synchronous post-teardown VRAM zero-scrub (`leaked_words=0`), 2-VM
+concurrent execution (`10,101 GFLOP/s`), and 32-stream noisy-neighbor fault
+containment (`tools/test_multi_tenant.py` ALL PASS). Before exposing hosts to
+**hostile untrusted** multi-tenant guests, however, independent third-party
+security auditing and continuous adversarial RPC/pushbuffer/GMMU fuzzing remain
+recommended.
 
 ---
 
 ## 3. Compatibility & Roadmap
 
 **Which GPUs are supported?**
-* **In-tree `master`:** Turing `TU104` (RTX 2080 / 2080 SUPER / 2080 Ti,
-  `Reference`) and Blackwell `GB10 / GB20B` (DGX Spark `aarch64`, `Supported`).
+* **In-tree `v1.0.0`:** Turing `TU104` (RTX 2080 / 2080 SUPER / 2080 Ti,
+  `Reference` — Linux & Windows 10) and Blackwell `GB10 / GB20B` (DGX Spark
+  `aarch64`, `Supported`).
 * **Community fork:** RTX 3090 (Ampere `GA102`) in Rust by Luke Hubbard
   ([`luke/open-iov-rs`](https://github.com/luke/open-iov-rs)).
 * **Targets (help wanted!):** Ampere, Ada Lovelace, Hopper, and additional
   Blackwell cards. See [`Hardware-Software-Matrix.md`](Hardware-Software-Matrix.md).
 
-**Will it support Windows guests (WDDM / DirectX)?**
-Yes, Windows WDDM (`nvlddmkm.sys`, DirectX 11/12 & CUDA) is the next OS
-bring-up target on the exact same unmodified-driver architecture. See
-[`DirectX.md`](DirectX.md).
+**Does it support Windows guests (WDDM / DirectX)?**
+**Yes!** Open-IOV `1.0.0` runs completely unmodified, WHQL-signed NVIDIA
+Windows 10 drivers (`572.83` `nvlddmkm.sys`) with Direct3D 11 & 12, OpenGL 4.6,
+Vulkan 1.4, CUDA 12.8, and Looking Glass KVMFR on Turing `TU104` (verified with
+Unigine Heaven and Crysis Remastered on Medium settings with `0` glitches and
+`0` faults). See [`DirectX.md`](DirectX.md).
 
 **Does it support Xen / Qubes OS Air / OpenXT (Argo)?**
 Designed for them. The emulation core is decoupled from the KVM/VFIO transport;
@@ -128,9 +138,9 @@ Yes, under BSD-3-Clause / GPL-2.0 with zero licensing fees. See
 [`High-Assurance-Platform-AI-and-Collaboration.md`](High-Assurance-Platform-AI-and-Collaboration.md).
 
 **How can I test, report bugs, or help add a new GPU?**
-Open-IOV is in `v1.0.0-prerelease` and actively welcomes developers and testers
-across compute, graphics, storage, networking, and new GPU/OS ports. Start at
-[`Developer-Onboarding.md`](Developer-Onboarding.md),
+Open-IOV `1.0.0` actively welcomes developers, security auditors, and testers
+across Linux, Windows, compute, graphics, storage, networking, and new GPU
+ports. Start at [`Developer-Onboarding.md`](Developer-Onboarding.md),
 [`Install-and-First-Run.md`](Install-and-First-Run.md), and our
 [GitHub repository](https://github.com/arthurrasmusson/open-iov) /
 [Discord](https://discord.gg/Rb9K9DYxKK).
