@@ -204,6 +204,7 @@ struct nv_vgpu_device {
 	u64 *gddr6_bar1_epoch;
 	u32 gddr6_blk_count;
 	atomic_t gddr6_active_blks;
+	atomic64_t gddr6_state_gen;
 
 	/* Per-vGPU GB10B mid-batch non-stall IRQ rate limiter */
 	u64 verbatim_last_mid_irq_ns;
