@@ -1,5 +1,68 @@
 # Open-IOV Current State
 
+> **Snapshot: 2026-12-11 (`v1.0.1` release, `master`, mirrored identically on
+> both `github` (`github.com/arthurrasmusson/open-iov`) and `vgpu`
+> (`git.vgpu.io/open-iov.git`); supersedes the `v1.0.0` entry below).**
+> **Open-IOV (`vgsp.ko`) `1.0.1` adds in-tree C support for NVIDIA GeForce RTX
+> 3090 (Ampere `GA102`, `10de:2204`, `24 GiB` GDDR6X) and NVIDIA GeForce RTX
+> 5090 (Blackwell PCIe `GB202`, `10de:2b85`, `32 GiB` GDDR7) ported from Luke
+> Hubbard's Rust fork [`luke/open-iov-rs`](https://github.com/luke/open-iov-rs),
+> fixes a multi-VM `gsp-sema-svc` VFIO-close UAF race (`vfio_io_rwsem` +
+> `get_device`/`put_device`), and passes full zero-regression verification on
+> Turing Linux + Windows 10 WDDM and 2× DGX Spark Blackwell `GB10` (`0` faults).**
+>
+> - **New GPU Support in `v1.0.1` (Experimental — Community Physical Hardware Validation Needed):**
+>   * **RTX 3090 (`GA102`, `10de:2204`):** `enum vgsp_gpu_arch` runtime dispatch;
+>     VBIOS FWSEC V3 (RSA3K PKC) descriptor parsing; GA102 BROM RSA3K engine +
+>     `nvfw` `booter_load-570.144.bin`/`booter_unload-570.144.bin` on SEC2;
+>     `bootloader-570.144.bin`, `.fwsignature_ga10x`, `CORE_RESUME` handoff,
+>     `GR_LMEM_TPC_SIZE = 0x4b0000`, Ampere engine classes
+>     (`0xc56f/0xc7b5/0xc797/0xc7c0`), `nvidia-vgpu-ga102-{2g,4g,8g,12g,20g}`
+>     profiles (`22 GiB` guest budget), `32 GiB` Host PMA cap, ReBAR `256 MiB`
+>     guest BAR1 clamp (`bar_init.c` + `0x20801803`), and slice-patched live
+>     `GET_GSP_STATIC_INFO`.
+>   * **RTX 5090 (`GB202`, `10de:2b85`):** FSP EMEM ch0 COT v2 physical + guest
+>     boot (`0x8f2ac0/ac4/c00/c04/c80/c84`, `THERM_I2CS_SCRATCH 0xad00bc == 0xff`,
+>     `fmc-570.144.bin` ELF32 ECDSA P-384, vidmem-only FRTS `0x01c00000`,
+>     `.fwsignature_gb20x`), `UNLOADING_GUEST_DRIVER` + RISC-V halt teardown
+>     (no legacy Booter Unload), `XAL_EP_BAR0_WINDOW` (`0x10fd40`) PRAMIN
+>     window, SCI timer (`0x118f54/58`, `0x118df4/df8`), `NV_EP_PCFGM`
+>     (`0x92000`), 5-level 57-bit Blackwell GMMU v3 over discrete GDDR7 Host PMA
+>     (`0x000000fffffff000ULL` VID / `0x000ffffffffff000ULL` SYS), Blackwell-A
+>     classes (`0xca6f/0xcab5/0xcd97/0xcdc0`), and
+>     `nvidia-vgpu-gb202-{4g,8g,16g,28g}` profiles (`30 GiB` guest budget).
+>   * **Testing status:** Physical RTX 3090 and RTX 5090 silicon is not yet in
+>     our lab; community hardware owners can follow
+>     [`docs/06-portability/04-rtx-3090-5090-testing-guide.md`](docs/06-portability/04-rtx-3090-5090-testing-guide.md)
+>     to validate Stage A (host boot + clean teardown) and Stage B (guest VM).
+> - **Multi-VM Teardown Race Fix (`kernel/gsp_sema_service.c`, `kernel/main.c`):**
+>   * Caught during live Turing multi-tenant cycling: `svc_thread` now holds a
+>     device reference (`get_device`/`put_device`) across each per-vGPU pass, and
+>     `svc_read`/`svc_write` synchronize against `nv_vgpu_vfio_dev_close()` via
+>     per-vGPU `vfio_io_rwsem` so `vfio_dma_rw()` can never race VFIO container
+>     teardown.
+> - **Full `v1.0.1` Zero-Regression Verification (2026-12-11):**
+>   * **Static & build acceptance:** `make test-fast` **40 / 40 PASSED**
+>     (`00-static.sh` 31/31, `01-build.sh` 9/9).
+>   * **Turing `TU104` Linux Multi-Tenant (`tools/test_multi_tenant.py`):**
+>     **ALL PASS** — 6/6 sysfs global VRAM budget (20 mdev types registered);
+>     1-VM baseline **`3,987.4 GFLOP/s`**, D2D **`313.60 GB/s`**; post-teardown
+>     GDDR6 zero-scrub **`leaked_words=0`**; 1-VM bench **`4,531.4 GFLOP/s`** /
+>     `302.45 GB/s` (Jain `1.000`); 2-VM concurrent **`4,481.8 GFLOP/s`**
+>     (`2,208.1` + `2,273.7`, Jain `0.9998`, `0` canary mismatches); 32-stream
+>     noisy-neighbor containment PASS; clean WPR2 teardown & host `nvidia` rebind.
+>   * **Turing `TU104` Windows 10 WDDM (stock WHQL `572.83`):** **ALL PASS** —
+>     `nvidia-smi.exe` (`572.83` / `CUDA 12.8`, `dwm.exe` + `explorer.exe`),
+>     `d3d_test.exe` (`D3D11CreateDevice fl=0xb100`, `cuInit rc=0`),
+>     `step_probe.exe` (`0xffcc6633`), `step_tri.exe` HLSL (`0xff40ee20`),
+>     `step_cuda2.exe` (`VERIFY=PASS` 256/256), clean WPR2 teardown & rebind.
+>   * **2× DGX Spark Blackwell `GB10` (`aarch64` Linux `7.0.0-1019-nvidia`,
+>     MOK-signed `vgsp.ko` sha256 `74ae4cc7...`):** `DeepSeek-V4.1-Flash`
+>     (`s016-ci`, `TP=2`, dual ConnectX-7 RoCE + `vhost-blk-uring`) — `smoke.py`
+>     **3/3 PASS** (`text`, `tools`, `vision`), `PREFILL 8192` **`641.2 tok/s`
+>     median / `672.0 tok/s` warm**, 256-token DSpark decode PASS (~15 tok/s
+>     end-to-end), **`faults: seen=0`** on both `spark-0` and `spark-1`.
+>
 > **Snapshot: 2026-12-11 (`v1.0.0` release, `master @ dd55bd3` + release docs,
 > mirrored identically on both `github` (`github.com/arthurrasmusson/open-iov`)
 > and `vgpu` (`git.vgpu.io/open-iov.git`); supersedes the 2026-12-08 entry

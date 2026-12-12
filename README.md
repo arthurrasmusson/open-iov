@@ -18,19 +18,25 @@ command streams verbatim on physical host silicon at full P0 boost clocks.
 
 ---
 
-## Current Status (`v1.0.0`, 2026-12-11)
+## Current Status (`v1.0.1`, 2026-12-11)
 
-Open-IOV **`1.0.0`** is end-to-end validated across **two GPU architectures
-and both Linux and Windows 10 guests**, with pure `-vga none` (zero
-VirtIO/QXL/software-rendering fallback):
+Open-IOV **`1.0.1`** extends the `1.0.0` baseline (end-to-end validated on
+Turing Linux + Windows 10 WDDM and 2× DGX Spark Blackwell GB10, pure `-vga none`)
+with **in-tree C support for NVIDIA GeForce RTX 3090 (`GA102`) and RTX 5090
+(`GB202`)** ported from the community Rust implementation
+[`luke/open-iov-rs`](https://github.com/luke/open-iov-rs) (currently
+**Experimental — community physical hardware validation needed**; see
+[`docs/06-portability/04-rtx-3090-5090-testing-guide.md`](docs/06-portability/04-rtx-3090-5090-testing-guide.md)),
+plus a multi-VM VFIO close/teardown race fix in `gsp-sema-svc`:
 
 | Platform | Host / Guest Stack | Validated Workloads & Headline Results |
 |---|---|---|
-| **x86_64 Turing (`TU104`) — Linux**<br/>RTX 2080 SUPER Max-Q (`Reference`) | Linux `6.8`, native `mdev.ko`<br/>Stock guest NVIDIA `570.144` (CUDA `12.8`) | **300.6–318.3 GB/s** physical GDDR6 D2D · **21.79 TFLOPS** FP16 GEMM · **104 / 439 tok/s** vLLM Qwen2.5-0.5B (B=1/B=4 CUDA Graphs) · **15/15 PASS** CUDA battery · **~244 FPS** DOOM OpenGL 4.6 · **~89 FPS** DOOM Vulkan 1.4 · **93–114 FPS** Half-Life 2 (DXVK-Native, 1080p) · **Multi-tenant PASS** (6/6 sysfs VRAM budget, `leaked_words=0` zero-scrub, 2-VM concurrent `10,101 GFLOP/s` & noisy-neighbor containment) · 0 faults · 229 ms clean host rebind |
+| **x86_64 Turing (`TU104`) — Linux**<br/>RTX 2080 SUPER Max-Q (`Reference`) | Linux `6.8`, native `mdev.ko`<br/>Stock guest NVIDIA `570.144` (CUDA `12.8`) | **300.6–318.3 GB/s** physical GDDR6 D2D · **21.79 TFLOPS** FP16 GEMM · **104 / 439 tok/s** vLLM Qwen2.5-0.5B (B=1/B=4 CUDA Graphs) · **15/15 PASS** CUDA battery · **~244 FPS** DOOM OpenGL 4.6 · **~89 FPS** DOOM Vulkan 1.4 · **93–114 FPS** Half-Life 2 (DXVK-Native, 1080p) · **Multi-tenant PASS** (6/6 sysfs VRAM budget, `leaked_words=0` zero-scrub, 2-VM concurrent `4,482–10,101 GFLOP/s` & noisy-neighbor containment) · 0 faults · 229 ms clean host rebind |
 | **x86_64 Turing (`TU104`) — Windows 10**<br/>RTX 2080 SUPER Max-Q (`Supported`) | Linux `6.8` host + Looking Glass KVMFR<br/>Stock signed WHQL `572.83` (`nvlddmkm.sys`, WDDM) | **Direct3D 11 & 12, OpenGL 4.6, Vulkan 1.4, CUDA 12.8** · **Unigine Heaven 4.0** D3D11 (`60–77 FPS`) & OpenGL (`38+ FPS`) · **Crysis Remastered (Medium)** full Windows desktop launch through Mission 1 intro, HALO drop, splashdown & Lingshan beach gameplay (`~70–75 FPS` menu/cutscenes, `RESTART LEVEL` stress-tested, `0` GPU/MMU faults) · 128 GR0 lanes + user COPY1/async-CE physical promotion · physical GDDR6 PMA coherence |
 | **aarch64 Blackwell (`GB10 / GB20B`)**<br/>NVIDIA DGX Spark SM 12.1 (`Supported`) | Linux `7.0`, in-module `mdev_compat.c`, Secure Boot MOK-signed<br/>Stock guest NVIDIA `580.196.07` (CUDA `13.0`) | **glmark2 1,556** (3,139 FPS phong) · **vkmark 1,204** (1,276 FPS effect2d) · Geometry & Mesh Shaders · **64.65–67.28 TFLOPS** FP8 GEMM (101% BM) · **385 FPS** simultaneous OpenGL + Vulkan + PyTorch · **11 ms** clean host rebind |
 | **Multi-Node 2× DGX Spark (`TP=2`)**<br/>Dual-Rail ConnectX-7 RoCE + `vhost-blk-uring` | 117 GiB 2 MiB THP guest RAM · `nvidia-vgpu-gb10-128g` · VFIO ConnectX-7 (`216.85 Gb/s`) | **DeepSeek-V4.1-Flash (`TP=2`):** 8k/32k prefill **96%–103%** of bare metal (`588–737` / `674–706 tok/s`, peak `772.8`) · C=1/C=2 decode **113%–144%** BM (`12.77–16.15` / `11.73` / `18.54 tok/s`) · `vhost-blk-uring` **179k–351k** random 4 KiB IOPS · `smoke.py` **3/3 PASS** · 0 faults / 0 XIDs |
-| **Community Fork: RTX 3090 (`GA102`)** | Rust implementation by Luke Hubbard | [`luke/open-iov-rs`](https://github.com/luke/open-iov-rs); community Rust fork adding Ampere RTX 3090 support |
+| **x86_64 Ampere (`GA102`) — RTX 3090**<br/>`10de:2204`, `24 GiB` GDDR6X (`Experimental`) | In-tree `vgsp.ko` (`v1.0.1`), `570.144`<br/>Ported from [`luke/open-iov-rs`](https://github.com/luke/open-iov-rs) | FWSEC V3 RSA3K PKC BROM + `nvfw` Booter Load/Unload + `CORE_RESUME`, `0xc56f/0xc7b5/0xc797/0xc7c0`, `ga102-2g..20g` profiles, `32 GiB` Host PMA, ReBAR `256 MiB` BAR1 clamp — **awaiting community physical RTX 3090 validation** ([testing guide](docs/06-portability/04-rtx-3090-5090-testing-guide.md)) |
+| **x86_64 Blackwell PCIe (`GB202`) — RTX 5090**<br/>`10de:2b85`, `32 GiB` GDDR7 (`Experimental`) | In-tree `vgsp.ko` (`v1.0.1`), `570.144`<br/>Ported from [`luke/open-iov-rs`](https://github.com/luke/open-iov-rs) | FSP EMEM ch0 COT v2 (`fmc-570.144.bin` ECDSA P-384), `0xca6f/0xcab5/0xcd97/0xcdc0`, 5-level 57-bit GMMU v3 over discrete GDDR7 Host PMA, `XAL_EP_BAR0_WINDOW` (`0x10fd40`), `gb202-4g..28g` profiles — **awaiting community physical RTX 5090 validation** ([testing guide](docs/06-portability/04-rtx-3090-5090-testing-guide.md)) |
 
 **Multi-tenant hardening & honest boundaries in `v1.0.0`:** `vgsp.ko` enforces
 global sysfs VRAM budget accounting across mixed mdev sizes (rejecting
@@ -82,18 +88,18 @@ Jump directly to the entry point built for your role:
 
 ---
 
-## Quick Start (`v1.0.0` Build & Host Verification)
+## Quick Start (`v1.0.1` Build & Host Verification)
 
 ```bash
-# Clone release tag 1.0.0 from GitHub or the self-hosted mirror:
-git clone --branch 1.0.0 https://github.com/arthurrasmusson/open-iov.git
-# Mirror: git clone --branch 1.0.0 https://git.vgpu.io/open-iov.git
+# Clone release tag 1.0.1 from GitHub or the self-hosted mirror:
+git clone --branch 1.0.1 https://github.com/arthurrasmusson/open-iov.git
+# Mirror: git clone --branch 1.0.1 https://git.vgpu.io/open-iov.git
 cd open-iov
 
 # Build host kernel module (works on x86_64 Linux 6.8 and aarch64 Linux 7.0)
 make kernel
 
-# Run fast rootless static & regression tests (36/36 assertions)
+# Run fast rootless static & regression tests (40/40 assertions)
 make test-fast
 
 # Optional: build zero-coroutine io_uring vhost-user-blk daemon
