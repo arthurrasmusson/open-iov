@@ -3296,6 +3296,7 @@ static_assert(GSP_PHYS_RMCALL_GR_DATA_BOUNCE_VA0 >=
 	struct gsp_phys_boot_chunk logrm;	/* LOGRM task log */
 
 	/* Blackwell SoC GB10B (10de:2e12) contiguous SEC2-EMEM COT staging */
+	enum vgsp_gpu_arch arch;
 	bool is_gb10b;
 	void *gb10b_fmc_va;
 	dma_addr_t gb10b_fmc_dma;
@@ -3312,6 +3313,16 @@ static_assert(GSP_PHYS_RMCALL_GR_DATA_BOUNCE_VA0 >=
 	u8 gb10b_cot_hash[48];
 	u8 gb10b_cot_sig[384];
 	u8 gb10b_cot_pkey[384];
+	/* GB202 (RTX 5090) NotifyOpSurf DMA page */
+	void *gb202_notify_va;
+	dma_addr_t gb202_notify_dma;
+	/* GA102 (RTX 3090) staged SEC2 Booter Load DMA image & BROM params */
+	void *ga102_booter_va;
+	dma_addr_t ga102_booter_dma;
+	u32 ga102_booter_size;
+	u32 ga102_pmc_boot0;
+	u32 ga102_app_ver;
+	struct gsp_phys_ga10x_brom_params ga102_brom;
 	/* GB20B 0FB 512 MiB IOVA-contiguous sysmem heap (GSP_ARGUMENTS_CACHED +72/+80). */
 	struct sg_table gb10b_sysheap_sgt;
 	struct page **gb10b_sysheap_blocks;
@@ -4011,6 +4022,8 @@ int gsp_phys_boot_prime(struct gsp_phys_boot *boot, struct pci_dev *pdev,
 		     GSP_PHYS_PAGE_SIZE;
 
 	boot_stage.dryrun = dryrun;
+	boot_stage.arch = VGSP_ARCH_TU104;
+	boot_stage.is_gb10b = false;
 	/*
 	 * Borrow the claim's pci_dev for the debugfs RM-client ladder (chunk
 	 * alloc/free). Valid for as long as the staging lives: gsp_phys_gpu.c
@@ -4515,7 +4528,11 @@ static int gsp_phys_seq_core_resume(struct gsp_phys_boot *boot,
 
 	pr_info("vgsp-boot: stage 3e sequencer CORE_RESUME: reset GSP into RISC-V, libos args 0x%llx, start SEC2 (GSP-RM reload)\n",
 		(u64)boot->libos_args_dma);
-	ret = gsp_phys_falcon_reset(bar0, GSP_PHYS_GSP_BASE);
+	if (boot_stage.arch == VGSP_ARCH_GA102)
+		ret = gsp_phys_ga10x_reset_gsp_riscv(bar0,
+						     boot_stage.ga102_pmc_boot0);
+	else
+		ret = gsp_phys_falcon_reset(bar0, GSP_PHYS_GSP_BASE);
 	if (ret) {
 		pr_err("vgsp-boot: stage 3e sequencer CORE_RESUME: GSP falcon reset failed (%d)\n",
 		       ret);
@@ -4549,11 +4566,22 @@ static int gsp_phys_seq_core_resume(struct gsp_phys_boot *boot,
 		       m0);
 		return -EIO;
 	}
-	riscv = readl(bar0 + GSP_PHYS_RISCV_STATUS);
-	if (!(riscv & GSP_PHYS_RISCV_ACTIVE)) {
-		pr_err("vgsp-boot: stage 3e sequencer CORE_RESUME: RISC-V core not active (RISCV_STATUS=0x%08x)\n",
-		       riscv);
-		return -ENODEV;
+	if (boot_stage.arch == VGSP_ARCH_GA102) {
+		writel(boot_stage.ga102_app_ver,
+		       bar0 + GSP_PHYS_GSP_BASE + GSP_PHYS_FALCON_OS);
+		riscv = readl(bar0 + GSP_PHYS_GA102_GSP_RISCV_CPUCTL);
+		if (!(riscv & GSP_PHYS_GA102_RISCV_ACTIVE_BIT)) {
+			pr_err("vgsp-boot: stage 3e sequencer CORE_RESUME: GA102 RISC-V not active (0x111388=0x%08x)\n",
+			       riscv);
+			return -ENODEV;
+		}
+	} else {
+		riscv = readl(bar0 + GSP_PHYS_RISCV_STATUS);
+		if (!(riscv & GSP_PHYS_RISCV_ACTIVE)) {
+			pr_err("vgsp-boot: stage 3e sequencer CORE_RESUME: RISC-V core not active (RISCV_STATUS=0x%08x)\n",
+			       riscv);
+			return -ENODEV;
+		}
 	}
 	gsp_phys_scratch14_log(bar0, "sequencer-resume-done");
 	pr_info("vgsp-boot: stage 3e sequencer CORE_RESUME complete: SEC2 M0=0, SEC2 M1=0x%08x, RISCV_STATUS=0x%08x\n",
@@ -8577,12 +8605,65 @@ static int gsp_phys_preinit_rpcs(void __iomem *bar0, struct pci_dev *pdev)
 	u64 sys_timer_offset_ns;
 	int ret;
 
-	sys_timer_offset_ns = gsp_phys_timer_set_current_time(bar0);
+	if (boot_stage.arch == VGSP_ARCH_GB202) {
+		/*
+		 * GB202 (Blackwell PCIe) uses PGC6_SCI_SEC_TIMER (0x118f54/58)
+		 * and PGC6_SCI_SYS_TIMER_OFFSET (0x118df4/df8).
+		 */
+		u32 hi2 = readl(bar0 + 0x00118f58u);
+		u32 lo = 0, hi = 0;
+		u64 wall_ns = ktime_get_real_ns(), sec_ns = 0;
+		int k;
+
+		for (k = 0; k < 8 && (hi2 & 0xffff0000u) != 0xbadf0000u; k++) {
+			hi = hi2;
+			lo = readl(bar0 + 0x00118f54u);
+			hi2 = readl(bar0 + 0x00118f58u);
+			if (hi == hi2)
+				break;
+		}
+		sec_ns = ((u64)hi << 32) | lo;
+		if ((lo & 0xffff0000u) != 0xbadf0000u &&
+		    (hi & 0xffff0000u) != 0xbadf0000u && wall_ns > sec_ns) {
+			sys_timer_offset_ns = wall_ns - sec_ns;
+			writel((u32)(sys_timer_offset_ns >> 32),
+			       bar0 + 0x00118df8u);
+			writel((u32)sys_timer_offset_ns | 1u,
+			       bar0 + 0x00118df4u);
+		} else {
+			sys_timer_offset_ns = 0;
+		}
+	} else {
+		sys_timer_offset_ns = gsp_phys_timer_set_current_time(bar0);
+	}
 
 	info = kzalloc(sizeof(*info), GFP_KERNEL);
 	if (!info)
 		return -ENOMEM;
 	gsp_phys_preinit_fill_system_info(info, pdev, bar0, sys_timer_offset_ns);
+	if (boot_stage.arch == VGSP_ARCH_GB202) {
+		u32 devcap2 = 0, atomics_mask = 0;
+		u8 *raw = (u8 *)info;
+
+		info->pci_config_mirror_base = cpu_to_le32(0x00092000u);
+		put_unaligned_le64((u64)boot_stage.gb202_notify_dma, raw + 48);
+		if (!pcie_capability_read_dword(pdev, PCI_EXP_DEVCAP2, &devcap2)) {
+			if (devcap2 & PCI_EXP_DEVCAP2_ATOMIC_COMP32)
+				atomics_mask |= 0x03u;
+			if (devcap2 & PCI_EXP_DEVCAP2_ATOMIC_COMP64)
+				atomics_mask |= 0x0cu;
+			if (devcap2 & PCI_EXP_DEVCAP2_ATOMIC_COMP128)
+				atomics_mask |= 0x30u;
+		}
+		put_unaligned_le32(atomics_mask, raw + 100);
+		/* Match OpenRM 570.144 GB202 ACPI_METHOD_DATA unsupported sentinels */
+		put_unaligned_le32(1u, raw + 160);
+		put_unaligned_le32(0xffffu, raw + 164);
+		put_unaligned_le32(0x40u, raw + 168);
+		put_unaligned_le32(0x59u, raw + 236);
+		put_unaligned_le32(0x59u, raw + 828);
+		raw[912] = 0; /* bClockBoostSupported */
+	}
 	pr_info("vgsp-boot: pre-boot GSP_SET_SYSTEM_INFO (fn%u) prepared: gpuPhys=0x%llx fb=0x%llx inst=0x%llx io=0x%llx dbf=0x%llx mirror=0x%x/0x%x ids=%08x:%08x:%08x maxUserVa=0x%llx pageSize=0x%llx flr=%u behindBridge=%u l1ss=0x%x lnkCap=0x%x primary=%u sysTimerOffsetNs=0x%llx\n",
 		GSP_PHYS_RPC_FUNC_GSP_SET_SYSTEM_INFO,
 		le64_to_cpu(info->gpu_phys_addr),
@@ -8659,8 +8740,8 @@ static int gsp_phys_preinit_rpcs(void __iomem *bar0, struct pci_dev *pdev)
 	 * requiring a client-owned-buffer GPU_PROMOTE_CTX. The rest of the
 	 * profile is byte-identical.
 	 */
-	if (boot_stage.is_gb10b) {
-		/* Exact 37-entry stock 580 GB10B registry profile (captured live). */
+	if (boot_stage.is_gb10b || boot_stage.arch == VGSP_ARCH_GB202) {
+		/* Exact 37-entry stock Blackwell registry profile (GB10B / GB202). */
 		static const struct {
 			const char *name;
 			u32 val;
@@ -8720,16 +8801,22 @@ static int gsp_phys_preinit_rpcs(void __iomem *bar0, struct pci_dev *pdev)
 		for (k = 0; k < nent; k++) {
 			size_t nlen = strlen(gb10b_reg[k].name) + 1u;
 			u8 *e = rbuf + 8u + k * 16u;
+			u32 rval = gb10b_reg[k].val;
 
+			if (boot_stage.arch == VGSP_ARCH_GB202 &&
+			    !strcmp(gb10b_reg[k].name,
+				    "PreserveVideoMemoryAllocations"))
+				rval = 0u;
 			put_unaligned_le32(off, e + 0);
 			e[4] = 1u; /* REGISTRY_TABLE_ENTRY_TYPE_DWORD */
-			put_unaligned_le32(gb10b_reg[k].val, e + 8);
+			put_unaligned_le32(rval, e + 8);
 			put_unaligned_le32(4u, e + 12);
 			memcpy(rbuf + off, gb10b_reg[k].name, nlen);
 			off += nlen;
 		}
-		pr_info("vgsp-boot: pre-boot SET_REGISTRY (fn%u) GB10B stock 580 profile: size=%u numEntries=%u\n",
-			GSP_PHYS_RPC_FUNC_SET_REGISTRY, total, nent);
+		pr_info("vgsp-boot: pre-boot SET_REGISTRY (fn%u) %s profile: size=%u numEntries=%u\n",
+			GSP_PHYS_RPC_FUNC_SET_REGISTRY,
+			vgsp_arch_name(boot_stage.arch), total, nent);
 		ret = gsp_phys_queue_tx_submit(bar0,
 					       GSP_PHYS_RPC_FUNC_SET_REGISTRY,
 					       rbuf, total);
@@ -8822,14 +8909,14 @@ int gsp_phys_boot_rm_unload(void __iomem *bar0)
 		gsp_phys_rmcall_perf_clear_locked(bar0);
 
 	/*
-	 * On GB20B (580.178.04), destroy our host RM client (and all child
+	 * On Blackwell (GB10B / GB202), destroy our host RM client (and all child
 	 * channels/TSGs/VASes) BEFORE UNLOADING_GUEST_DRIVER so GSP-RM has no
-	 * live host channels left open when it suspends the RISC-V processor.
+	 * live host channels left open when it suspends/halts the RISC-V core.
 	 */
-	if (boot_stage.is_gb10b && boot_stage.rmcall_client) {
+	if (vgsp_arch_is_blackwell(boot_stage.arch) && boot_stage.rmcall_client) {
 		gsp_phys_rmcall_free_locked(bar0, boot_stage.rmcall_client,
 					    boot_stage.rmcall_client,
-					    "GB10B host rm-call client pre-unload");
+					    "Blackwell host rm-call client pre-unload");
 		boot_stage.rmcall_client = 0;
 	}
 
@@ -8851,11 +8938,12 @@ int gsp_phys_boot_rm_unload(void __iomem *bar0)
 	boot_stage.rm_unload_submitted = true;
 
 	/*
-	 * On GB20B (580.178.04), drain the status queue for the fn 47 reply
-	 * (and log any intervening events/sequencer) before waiting on
-	 * MAILBOX0 == 0x80000000, matching NV_RM_RPC_UNLOADING_GUEST_DRIVER.
+	 * On Blackwell (GB10B / GB202), drain the status queue for the fn 47 reply
+	 * (and any intervening async events) so GSP-RM proceeds to suspend/halt.
+	 * On GB202 (570.144), GSP-FMC ACR halts RISC-V (0x111388 bit 4) and clears
+	 * WPR2_HI directly; gsp_phys_gb202_quiesce() owns that wait immediately after.
 	 */
-	if (boot_stage.is_gb10b) {
+	if (vgsp_arch_is_blackwell(boot_stage.arch)) {
 		struct gsp_phys_status_queue sq;
 		struct gsp_phys_rx_record rec;
 		int wret;
@@ -8866,12 +8954,17 @@ int gsp_phys_boot_rm_unload(void __iomem *bar0)
 					    GSP_PHYS_RPC_FUNC_UNLOADING_GUEST_DRIVER,
 					    false, 0, 5000, &rec);
 		if (!wret) {
-			pr_info("vgsp-boot: GB10B UNLOADING_GUEST_DRIVER reply: rpc_result=%u seqNum=%u\n",
+			pr_info("vgsp-boot: %s UNLOADING_GUEST_DRIVER reply: rpc_result=%u seqNum=%u\n",
+				vgsp_arch_name(boot_stage.arch),
 				rec.rpc_result, rec.seq_num);
 			gsp_phys_rx_record_free(&rec);
 		} else {
-			pr_info("vgsp-boot: GB10B UNLOADING_GUEST_DRIVER status wait=%d (continuing to suspend wait)\n",
-				wret);
+			pr_info("vgsp-boot: %s UNLOADING_GUEST_DRIVER status wait=%d (continuing to suspend/halt wait)\n",
+				vgsp_arch_name(boot_stage.arch), wret);
+		}
+		if (boot_stage.arch == VGSP_ARCH_GB202) {
+			ret = 0;
+			goto out;
 		}
 	}
 
@@ -8898,9 +8991,10 @@ int gsp_phys_boot_rm_unload(void __iomem *bar0)
 				GSP_PHYS_FALCON_MAILBOX0);
 	}
 
-	if (boot_stage.is_gb10b) {
-		pr_info("vgsp-boot: GB10B UNLOADING_GUEST_DRIVER done: GSP-RM suspended (MAILBOX0=0x%08x) after %u ms\n",
-			mailbox, jiffies_to_msecs(jiffies - start));
+	if (boot_stage.is_gb10b || boot_stage.arch == VGSP_ARCH_GA102) {
+		pr_info("vgsp-boot: %s UNLOADING_GUEST_DRIVER done: GSP-RM suspended (MAILBOX0=0x%08x) after %u ms\n",
+			vgsp_arch_name(boot_stage.arch), mailbox,
+			jiffies_to_msecs(jiffies - start));
 		ret = 0;
 		goto out;
 	}
@@ -11611,27 +11705,48 @@ static int gsp_phys_rmcall_stage1(void __iomem *bar0)
  */
 static inline u32 gsp_phys_rmcall_class_channel(void)
 {
-	return boot_stage.is_gb10b ? 0xca6fu : GSP_PHYS_RMCALL_CLASS_CHANNEL;
+	switch (boot_stage.arch) {
+	case VGSP_ARCH_GA102: return 0xc56fu; /* AMPERE_CHANNEL_GPFIFO_A */
+	case VGSP_ARCH_GB10B:
+	case VGSP_ARCH_GB202: return 0xca6fu; /* BLACKWELL_CHANNEL_GPFIFO_B */
+	default:              return GSP_PHYS_RMCALL_CLASS_CHANNEL; /* 0xc46f */
+	}
 }
 
 static inline u32 gsp_phys_rmcall_class_ce(void)
 {
-	return boot_stage.is_gb10b ? 0xcab5u : GSP_PHYS_RMCALL_CLASS_CE;
+	switch (boot_stage.arch) {
+	case VGSP_ARCH_GA102: return 0xc7b5u; /* AMPERE_DMA_COPY_B */
+	case VGSP_ARCH_GB10B:
+	case VGSP_ARCH_GB202: return 0xcab5u; /* BLACKWELL_DMA_COPY_B */
+	default:              return GSP_PHYS_RMCALL_CLASS_CE; /* 0xc5b5 */
+	}
 }
 
 static inline u32 gsp_phys_rmcall_class_gr_3d(void)
 {
-	return boot_stage.is_gb10b ? 0xce97u : GSP_PHYS_RMCALL_CLASS_GR_3D;
+	switch (boot_stage.arch) {
+	case VGSP_ARCH_GA102: return 0xc797u; /* AMPERE_B (3D) */
+	case VGSP_ARCH_GB10B: return 0xce97u; /* BLACKWELL_B (3D) */
+	case VGSP_ARCH_GB202: return 0xcd97u; /* BLACKWELL_A (3D) */
+	default:              return GSP_PHYS_RMCALL_CLASS_GR_3D; /* 0xc597 */
+	}
 }
 
 static inline u32 gsp_phys_rmcall_class_compute(void)
 {
-	return boot_stage.is_gb10b ? 0xcec0u : GSP_PHYS_RMCALL_CLASS_COMPUTE;
+	switch (boot_stage.arch) {
+	case VGSP_ARCH_GA102: return 0xc7c0u; /* AMPERE_COMPUTE_B */
+	case VGSP_ARCH_GB10B: return 0xcec0u; /* BLACKWELL_COMPUTE_B */
+	case VGSP_ARCH_GB202: return 0xcdc0u; /* BLACKWELL_COMPUTE_A */
+	default:              return GSP_PHYS_RMCALL_CLASS_COMPUTE; /* 0xc5c0 */
+	}
 }
 
 static inline u32 gsp_phys_rmcall_pdb_num_entries(void)
 {
-	return boot_stage.is_gb10b ? 1u : GSP_PHYS_RMCALL_PDB_NUM_ENTRIES;
+	return vgsp_arch_is_blackwell(boot_stage.arch) ? 1u :
+	       GSP_PHYS_RMCALL_PDB_NUM_ENTRIES;
 }
 
 static inline u32 gsp_phys_rmcall_pdb_aperture_flag(void)
@@ -60774,7 +60889,7 @@ static int gsp_phys_gb10b_golden_init(void)
 	u32 gr = 0, gs = 0;
 	int i, ret;
 
-	if (!boot_stage.is_gb10b)
+	if (!vgsp_arch_is_blackwell(boot_stage.arch))
 		return 0;
 	if (gb10b_gctx.golden_done)
 		return 0;
@@ -60897,26 +61012,30 @@ static int gsp_phys_gb10b_golden_init(void)
 		gcp.levels[4].aperture = cpu_to_le32(4u);
 		gcp.levels[4].page_shift = cpu_to_le32(0x15u);
 
-		greq = kvzalloc(40u + sizeof(gcp), GFP_KERNEL);
-		if (greq) {
-			u32 cmd = 0x20800a9fu, psz = sizeof(gcp);
+		{
+			u32 hdr_sz = boot_stage.is_gb10b ? 40u : 24u;
 
-			memcpy(greq + 0, &gsp_phys_backend_static.h_internal_client, 4);
-			memcpy(greq + 4, &gsp_phys_backend_static.h_internal_subdevice, 4);
-			memcpy(greq + 8, &cmd, 4);
-			memcpy(greq + 16, &psz, 4);
-			memcpy(greq + 40, &gcp, sizeof(gcp));
-			ret = gsp_phys_backend_rpc(GSP_PHYS_RMCALL_FUNC_GSP_RM_CONTROL,
-						   greq, 40u + sizeof(gcp),
-						   &grsp, &grsp_len, 2000);
-			kvfree(greq);
-			if (!ret && grsp && grsp_len >= 16u)
-				memcpy(&gst, (u8 *)grsp + 12, 4);
-			kvfree(grsp);
-			pr_info("vgsp-gb10b: global split-GVAS 0x20800a9f ret=%d st=0x%x\n",
-				ret, gst);
-			if (!ret && !gst)
-				gb10b_gctx.glob_vas_done = true;
+			greq = kvzalloc(hdr_sz + sizeof(gcp), GFP_KERNEL);
+			if (greq) {
+				u32 cmd = 0x20800a9fu, psz = sizeof(gcp);
+
+				memcpy(greq + 0, &gsp_phys_backend_static.h_internal_client, 4);
+				memcpy(greq + 4, &gsp_phys_backend_static.h_internal_subdevice, 4);
+				memcpy(greq + 8, &cmd, 4);
+				memcpy(greq + 16, &psz, 4);
+				memcpy(greq + hdr_sz, &gcp, sizeof(gcp));
+				ret = gsp_phys_backend_rpc(GSP_PHYS_RMCALL_FUNC_GSP_RM_CONTROL,
+							   greq, hdr_sz + sizeof(gcp),
+							   &grsp, &grsp_len, 2000);
+				kvfree(greq);
+				if (!ret && grsp && grsp_len >= 16u)
+					memcpy(&gst, (u8 *)grsp + 12, 4);
+				kvfree(grsp);
+				pr_info("vgsp-gb10b: global split-GVAS 0x20800a9f ret=%d st=0x%x\n",
+					ret, gst);
+				if (!ret && !gst)
+					gb10b_gctx.glob_vas_done = true;
+			}
 		}
 	}
 
@@ -63759,6 +63878,7 @@ int gsp_phys_gb10b_boot_prime(struct gsp_phys_boot *boot, struct pci_dev *pdev,
 	}
 
 	boot_stage.dryrun = dryrun;
+	boot_stage.arch = VGSP_ARCH_GB10B;
 	boot_stage.is_gb10b = true;
 	boot_stage.pdev = pdev;
 	boot_stage.fb_size = 0;
@@ -64162,6 +64282,814 @@ void gsp_phys_gb10b_quiesce(void __iomem *bar0)
 		readl(bar0 + GSP_PHYS_WPR2_ADDR_HI));
 }
 
+/* ============================================================
+ * Ampere GA102 (RTX 3090, 10de:2204) & Blackwell PCIe GB202
+ * (RTX 5090, 10de:2b85) physical host boot & teardown
+ * ============================================================ */
+
+#define GA102_FW_BOOTLOADER_PATH	"nvidia/ga102/gsp/bootloader-570.144.bin"
+#define GA102_FW_BOOTER_LOAD_PATH	"nvidia/ga102/gsp/booter_load-570.144.bin"
+#define GB202_FW_BOOTLOADER_PATH	"nvidia/gb202/gsp/bootloader-570.144.bin"
+#define GB202_FW_FMC_PATH		"nvidia/gb202/gsp/fmc-570.144.bin"
+
+#define GB202_THERM_I2CS_SCRATCH	0x00ad00bcu
+#define GB202_FSP_BOOT_COMPLETE_OK	0x000000ffu
+#define GB202_PFSP_EMEMC0		0x008f2ac0u
+#define GB202_PFSP_EMEMD0		0x008f2ac4u
+#define GB202_PFSP_QUEUE_HEAD0		0x008f2c00u
+#define GB202_PFSP_QUEUE_TAIL0		0x008f2c04u
+#define GB202_PFSP_MSGQ_HEAD0		0x008f2c80u
+#define GB202_PFSP_MSGQ_TAIL0		0x008f2c84u
+#define GB202_PBUS_FRTS_INSECURE_LO	0x000014f4u
+#define GB202_PBUS_FRTS_INSECURE_HI	0x000014f8u
+#define GB202_PBUS_FRTS_INSECURE_CFG	0x000014fcu
+#define GB202_FRTS_VIDMEM_OFFSET	0x01c00000ULL
+#define GB202_FRTS_SIZE			0x00100000u
+
+struct vgsp_riscv_boot_desc {
+	u32 version;
+	u32 app_version;
+	u32 manifest_off;
+	u32 monitor_data_off;
+	u32 monitor_code_off;
+	u32 image_off;
+	u32 image_size;
+};
+
+static int vgsp_parse_riscv_bootloader(const u8 *blob, size_t len,
+				       struct vgsp_riscv_boot_desc *out)
+{
+	u32 hoff, doff, dsz;
+
+	if (!blob || !out || len < 24 ||
+	    get_unaligned_le32(blob + 0) != 0x10deu)
+		return -EINVAL;
+	hoff = get_unaligned_le32(blob + 12);
+	doff = get_unaligned_le32(blob + 16);
+	dsz  = get_unaligned_le32(blob + 20);
+	if (doff <= hoff || !dsz || (u64)doff + dsz > len ||
+	    doff - hoff < 60u || (u64)hoff + 60u > len)
+		return -EINVAL;
+
+	memset(out, 0, sizeof(*out));
+	out->version          = get_unaligned_le32(blob + hoff + 0);
+	out->app_version      = get_unaligned_le32(blob + hoff + 28);
+	out->manifest_off     = get_unaligned_le32(blob + hoff + 32);
+	out->monitor_data_off = get_unaligned_le32(blob + hoff + 40);
+	out->monitor_code_off = get_unaligned_le32(blob + hoff + 48);
+	out->image_off        = doff;
+	out->image_size       = dsz;
+	if (out->version < 4u || out->monitor_code_off >= dsz ||
+	    out->monitor_data_off >= dsz || out->manifest_off >= dsz)
+		return -EINVAL;
+	return 0;
+}
+
+static int vgsp_parse_gb202_fmc_elf32(const u8 *buf, size_t len,
+				      u32 *img_off, u32 *img_sz,
+				      u32 *hash_off, u32 *sig_off,
+				      u32 *pk_off)
+{
+	u32 shoff, shentsz, shnum, shstrndx, shstr_off, shstr_sz, i;
+	const u8 *shstr;
+	bool got_img = false, got_hash = false, got_sig = false, got_pk = false;
+
+	if (!buf || len < 52 || memcmp(buf, "\x7f""ELF", 4) != 0 ||
+	    buf[4] != 1u || buf[5] != 1u)
+		return -EINVAL;
+	shoff    = get_unaligned_le32(buf + 32);
+	shentsz  = get_unaligned_le16(buf + 46);
+	shnum    = get_unaligned_le16(buf + 48);
+	shstrndx = get_unaligned_le16(buf + 50);
+	if (shentsz < 40u || !shnum || shnum > 64u || shstrndx >= shnum ||
+	    (u64)shoff + (u64)shentsz * shnum > len)
+		return -EINVAL;
+	shstr_off = get_unaligned_le32(buf + shoff + shstrndx * shentsz + 16);
+	shstr_sz  = get_unaligned_le32(buf + shoff + shstrndx * shentsz + 20);
+	if ((u64)shstr_off + shstr_sz > len)
+		return -EINVAL;
+	shstr = buf + shstr_off;
+
+	for (i = 0; i < shnum; i++) {
+		const u8 *sh = buf + shoff + i * shentsz;
+		u32 noff = get_unaligned_le32(sh + 0);
+		u32 off  = get_unaligned_le32(sh + 16);
+		u32 sz   = get_unaligned_le32(sh + 20);
+		const char *nm;
+
+		if (noff >= shstr_sz || (u64)off + sz > len)
+			continue;
+		nm = (const char *)(shstr + noff);
+		if (!strcmp(nm, "image") && sz > 0) {
+			*img_off = off;
+			*img_sz = sz;
+			got_img = true;
+		} else if (!strcmp(nm, "hash") && sz == 48u) {
+			*hash_off = off;
+			got_hash = true;
+		} else if (!strcmp(nm, "signature") && sz == 96u) {
+			*sig_off = off;
+			got_sig = true;
+		} else if (!strcmp(nm, "publickey") && sz == 97u) {
+			*pk_off = off;
+			got_pk = true;
+		}
+	}
+	return (got_img && got_hash && got_sig && got_pk) ? 0 : -EINVAL;
+}
+
+int gsp_phys_ga102_boot_prime(struct gsp_phys_boot *boot, struct pci_dev *pdev,
+			      void __iomem *bar0,
+			      const struct gsp_phys_boot_sources *src,
+			      bool dryrun)
+{
+	const struct firmware *fw_bl = NULL, *fw_load = NULL;
+	struct vgsp_riscv_boot_desc bl;
+	struct gsp_phys_nvfw_booter load_b;
+	u32 fuse_reg, fuse_val, fuse_ver = 0, bl_pages;
+	int ret;
+
+	if (!boot || !pdev || !bar0 || !src || !src->fw_image ||
+	    !src->fw_signature || !src->fw_image_size)
+		return -EINVAL;
+	if (!boot->initialized || !boot->wpr_meta_va || boot_stage.primed)
+		return boot_stage.primed ? -EBUSY : -EINVAL;
+
+	ret = request_firmware(&fw_bl, GA102_FW_BOOTLOADER_PATH, &pdev->dev);
+	if (ret) {
+		pr_err("vgsp-ga102: request_firmware(%s) failed: %d\n",
+		       GA102_FW_BOOTLOADER_PATH, ret);
+		return ret;
+	}
+	ret = vgsp_parse_riscv_bootloader(fw_bl->data, fw_bl->size, &bl);
+	if (ret) {
+		pr_err("vgsp-ga102: invalid bootloader %s (%d)\n",
+		       GA102_FW_BOOTLOADER_PATH, ret);
+		goto err_fw;
+	}
+
+	ret = request_firmware(&fw_load, GA102_FW_BOOTER_LOAD_PATH, &pdev->dev);
+	if (ret) {
+		pr_err("vgsp-ga102: request_firmware(%s) failed: %d\n",
+		       GA102_FW_BOOTER_LOAD_PATH, ret);
+		goto err_fw;
+	}
+	ret = gsp_phys_ga10x_parse_nvfw_booter(fw_load->data, fw_load->size,
+					       &load_b);
+	if (ret || load_b.ucode_id < 1u || load_b.ucode_id > 16u) {
+		pr_err("vgsp-ga102: invalid booter_load %s (%d)\n",
+		       GA102_FW_BOOTER_LOAD_PATH, ret);
+		ret = ret ? ret : -EINVAL;
+		goto err_fw;
+	}
+
+	fuse_reg = GSP_PHYS_GA102_FUSE_SEC2_UCODE1 + 4u * (load_b.ucode_id - 1u);
+	fuse_val = readl(bar0 + fuse_reg);
+	ret = gsp_phys_ga10x_decode_fuse_ver(fuse_val, &fuse_ver);
+	if (ret) {
+		pr_err("vgsp-ga102: SEC2 ucode fuse[0x%06x]=0x%08x PRI error\n",
+		       fuse_reg, fuse_val);
+		goto err_fw;
+	}
+
+	boot_stage.dryrun = dryrun;
+	boot_stage.arch = VGSP_ARCH_GA102;
+	boot_stage.is_gb10b = false;
+	boot_stage.pdev = pdev;
+	boot_stage.fb_size = boot->fb_size;
+	boot_stage.gsp_fw_rsvd_start = boot->gsp_fw_rsvd_start;
+	boot_stage.ga102_pmc_boot0 = readl(bar0 + 0x0000u);
+	boot_stage.ga102_app_ver = bl.app_version;
+	gsp_phys_rmcall_reset();
+
+	boot_stage.ga102_booter_size = ALIGN(load_b.data_size, 256u);
+	boot_stage.ga102_booter_va = dma_alloc_coherent(&pdev->dev,
+							boot_stage.ga102_booter_size,
+							&boot_stage.ga102_booter_dma,
+							GFP_KERNEL);
+	if (!boot_stage.ga102_booter_va) {
+		ret = -ENOMEM;
+		goto err;
+	}
+	ret = gsp_phys_ga10x_build_booter_img(fw_load->data, fw_load->size,
+					      &load_b, fuse_ver,
+					      boot_stage.ga102_booter_va,
+					      boot_stage.ga102_booter_size,
+					      &boot_stage.ga102_brom);
+	if (ret)
+		goto err;
+
+	bl_pages = DIV_ROUND_UP(bl.image_size, GSP_PHYS_PAGE_SIZE);
+	ret = gsp_phys_chunk_alloc(pdev, &boot_stage.fmc, bl_pages);
+	if (ret)
+		goto err;
+	{
+		u32 p_i, rem = bl.image_size, copied = 0;
+
+		for (p_i = 0; p_i < bl_pages && rem; p_i++) {
+			u32 n = min_t(u32, rem, GSP_PHYS_PAGE_SIZE);
+			void *dst = gsp_phys_chunk_page_va(&boot_stage.fmc, p_i);
+
+			memset(dst, 0, GSP_PHYS_PAGE_SIZE);
+			memcpy(dst, fw_bl->data + bl.image_off + copied, n);
+			copied += n;
+			rem -= n;
+		}
+	}
+
+	ret = gsp_phys_radix3_build(pdev, &boot_stage.radix3, src->fw_image,
+				    src->fw_image_size);
+	if (ret)
+		goto err;
+	ret = gsp_phys_chunk_alloc(pdev, &boot_stage.signature, 1);
+	if (ret)
+		goto err;
+	memcpy(gsp_phys_chunk_page_va(&boot_stage.signature, 0),
+	       src->fw_signature, GSP_PHYS_SIGNATURE_SIZE);
+
+	ret = gsp_phys_chunk_alloc(pdev, &boot_stage.login,
+				   GSP_PHYS_LOG_BUFFER_PAGES);
+	if (ret)
+		goto err;
+	gsp_phys_chunk_zero(&boot_stage.login);
+	gsp_phys_log_chunk_fill(&boot_stage.login);
+
+	ret = gsp_phys_chunk_alloc(pdev, &boot_stage.logrm,
+				   GSP_PHYS_LOG_BUFFER_PAGES);
+	if (ret)
+		goto err;
+	gsp_phys_chunk_zero(&boot_stage.logrm);
+	gsp_phys_log_chunk_fill(&boot_stage.logrm);
+
+	ret = gsp_phys_queue_init(pdev, &boot_stage.queue);
+	if (ret)
+		goto err;
+
+	gsp_phys_libos_args_fill(boot);
+	gsp_phys_gsp_args_fill(boot, &boot_stage.queue);
+
+	ret = gsp_phys_boot_meta_set_sysmem_ex(boot,
+					       (u64)gsp_phys_chunk_page_dma(&boot_stage.radix3.table, 0),
+					       src->fw_image_size,
+					       (u64)gsp_phys_chunk_page_dma(&boot_stage.fmc, 0),
+					       bl.image_size,
+					       bl.monitor_code_off,
+					       bl.monitor_data_off,
+					       bl.manifest_off,
+					       (u64)gsp_phys_chunk_page_dma(&boot_stage.signature, 0),
+					       GSP_PHYS_SIGNATURE_SIZE);
+	if (ret)
+		goto err;
+
+	release_firmware(fw_load);
+	release_firmware(fw_bl);
+	boot_stage.primed = true;
+	pr_info("vgsp-ga102: stage 3d primed (bl v%u sz=0x%x appVer=%u booter=0x%x fuseVer=%u)\n",
+		bl.version, bl.image_size, bl.app_version,
+		boot_stage.ga102_booter_size, fuse_ver);
+	return 0;
+
+err:
+	gsp_phys_boot_staging_free(pdev);
+err_fw:
+	if (fw_load)
+		release_firmware(fw_load);
+	if (fw_bl)
+		release_firmware(fw_bl);
+	return ret;
+}
+
+int gsp_phys_ga102_boot_run(struct gsp_phys_boot *boot, struct pci_dev *pdev,
+			    void __iomem *bar0)
+{
+	u32 mb0, mb1, rv_ctl;
+	unsigned long deadline;
+	int ret;
+
+	if (!boot || !pdev || !bar0 || !boot_stage.primed ||
+	    boot_stage.arch != VGSP_ARCH_GA102 || boot_stage.dryrun)
+		return -EINVAL;
+	if (!gsp_phys_fwsec_wpr2_up(bar0)) {
+		pr_err("vgsp-ga102: WPR2 not up; refusing Booter Load\n");
+		return -EBUSY;
+	}
+
+	if (!boot_stage.preinit_submitted) {
+		ret = gsp_phys_preinit_rpcs(bar0, pdev);
+		if (ret)
+			return ret;
+		boot_stage.preinit_submitted = true;
+	}
+
+	ret = gsp_phys_ga10x_reset_gsp_riscv(bar0, boot_stage.ga102_pmc_boot0);
+	if (ret)
+		return ret;
+	writel(lower_32_bits((u64)boot->libos_args_dma),
+	       bar0 + GSP_PHYS_GSP_BASE + GSP_PHYS_FALCON_MAILBOX0);
+	writel(upper_32_bits((u64)boot->libos_args_dma),
+	       bar0 + GSP_PHYS_GSP_BASE + GSP_PHYS_FALCON_MAILBOX1);
+
+	ret = gsp_phys_ga10x_reset_falcon(bar0, GSP_PHYS_SEC2_BASE,
+					  GSP_PHYS_GA102_SEC2_RISCV_BASE,
+					  boot_stage.ga102_pmc_boot0);
+	if (ret)
+		return ret;
+
+	mb0 = lower_32_bits((u64)boot->wpr_meta_dma);
+	mb1 = upper_32_bits((u64)boot->wpr_meta_dma);
+	boot_stage.kicked = true;
+	ret = gsp_phys_ga10x_hs_exec_brom(bar0, GSP_PHYS_SEC2_BASE,
+					  GSP_PHYS_GA102_SEC2_RISCV_BASE,
+					  (u64)boot_stage.ga102_booter_dma,
+					  boot_stage.ga102_booter_size,
+					  &boot_stage.ga102_brom,
+					  &mb0, &mb1, 5000u);
+	if (ret || mb0 != 0u) {
+		pr_err("vgsp-ga102: SEC2 Booter Load failed ret=%d SEC2 MB0=0x%08x\n",
+		       ret, mb0);
+		return ret ? ret : -EIO;
+	}
+
+	writel(boot_stage.ga102_app_ver,
+	       bar0 + GSP_PHYS_GSP_BASE + GSP_PHYS_FALCON_OS);
+
+	deadline = jiffies + msecs_to_jiffies(200);
+	for (;;) {
+		rv_ctl = readl(bar0 + GSP_PHYS_GA102_GSP_RISCV_CPUCTL);
+		if (rv_ctl & GSP_PHYS_GA102_RISCV_ACTIVE_BIT)
+			break;
+		if (time_after_eq(jiffies, deadline)) {
+			pr_err("vgsp-ga102: GSP RISC-V not active (0x111388=0x%08x)\n",
+			       rv_ctl);
+			return -ETIMEDOUT;
+		}
+		usleep_range(1000, 2000);
+	}
+
+	boot_stage.riscv_active = true;
+	boot_stage.ran = true;
+	pr_info("vgsp-ga102: stage 3d Booter Load PASS (RISCV_CPUCTL=0x%08x WPR2_LO=0x%08x WPR2_HI=0x%08x)\n",
+		rv_ctl, readl(bar0 + GSP_PHYS_WPR2_ADDR_LO),
+		readl(bar0 + GSP_PHYS_WPR2_ADDR_HI));
+	return 0;
+}
+
+static int gsp_phys_gb202_fsp_send_cot(void __iomem *bar0,
+				       const struct gb10b_nvdm_payload_cot *cot)
+{
+	u32 pkt_bytes = 8u + (u32)sizeof(*cot);
+	u32 n_dw = pkt_bytes / 4u;
+	const __le32 *words = (const __le32 *)cot;
+	unsigned long deadline;
+	u32 i, ememc;
+
+	deadline = jiffies + msecs_to_jiffies(4000);
+	for (;;) {
+		if (readl(bar0 + GB202_PFSP_QUEUE_HEAD0) ==
+		    readl(bar0 + GB202_PFSP_QUEUE_TAIL0))
+			break;
+		if (time_after_eq(jiffies, deadline))
+			return -ETIMEDOUT;
+		usleep_range(100, 200);
+	}
+
+	/* EMEMC(0): offset=0, blk=0, AINCW=1 (BIT(24)) */
+	writel(BIT(24), bar0 + GB202_PFSP_EMEMC0);
+	writel(0xc0000000u, bar0 + GB202_PFSP_EMEMD0); /* MCTP SOM|EOM */
+	writel(0x1410de7eu, bar0 + GB202_PFSP_EMEMD0); /* NVDM COT */
+	for (i = 0; i < sizeof(*cot) / 4u; i++)
+		writel(le32_to_cpu(words[i]), bar0 + GB202_PFSP_EMEMD0);
+
+	ememc = readl(bar0 + GB202_PFSP_EMEMC0);
+	if ((((ememc >> 2) & 0x3fu) + (((ememc >> 8) & 0xffu) * 64u)) != n_dw) {
+		pr_err("vgsp-gb202: FSP EMEMC write count mismatch (reg=0x%08x want %u dwords)\n",
+		       ememc, n_dw);
+		return -EIO;
+	}
+	writel(pkt_bytes - 4u, bar0 + GB202_PFSP_QUEUE_TAIL0);
+	writel(0u, bar0 + GB202_PFSP_QUEUE_HEAD0);
+	return 0;
+}
+
+int gsp_phys_gb202_boot_prime(struct gsp_phys_boot *boot, struct pci_dev *pdev,
+			      void __iomem *bar0,
+			      const struct gsp_phys_boot_sources *src,
+			      bool dryrun)
+{
+	const struct firmware *fw_bl = NULL, *fw_fmc = NULL;
+	struct vgsp_riscv_boot_desc bl;
+	struct gb10b_fmc_boot_params *fmc_args;
+	u32 fmc_off = 0, fmc_sz = 0, hash_off = 0, sig_off = 0, pk_off = 0;
+	int ret;
+
+	if (!boot || !pdev || !bar0 || !src || !src->fw_image ||
+	    !src->fw_signature || !src->fw_image_size)
+		return -EINVAL;
+	if (!boot->initialized || !boot->wpr_meta_va || boot_stage.primed)
+		return boot_stage.primed ? -EBUSY : -EINVAL;
+
+	ret = request_firmware(&fw_bl, GB202_FW_BOOTLOADER_PATH, &pdev->dev);
+	if (ret) {
+		pr_err("vgsp-gb202: request_firmware(%s) failed: %d\n",
+		       GB202_FW_BOOTLOADER_PATH, ret);
+		return ret;
+	}
+	ret = vgsp_parse_riscv_bootloader(fw_bl->data, fw_bl->size, &bl);
+	if (ret) {
+		pr_err("vgsp-gb202: invalid bootloader %s (%d)\n",
+		       GB202_FW_BOOTLOADER_PATH, ret);
+		goto err_fw;
+	}
+
+	ret = request_firmware(&fw_fmc, GB202_FW_FMC_PATH, &pdev->dev);
+	if (ret) {
+		pr_err("vgsp-gb202: request_firmware(%s) failed: %d\n",
+		       GB202_FW_FMC_PATH, ret);
+		goto err_fw;
+	}
+	ret = vgsp_parse_gb202_fmc_elf32(fw_fmc->data, fw_fmc->size,
+					 &fmc_off, &fmc_sz, &hash_off,
+					 &sig_off, &pk_off);
+	if (ret) {
+		pr_err("vgsp-gb202: invalid FMC ELF32 %s (%d)\n",
+		       GB202_FW_FMC_PATH, ret);
+		goto err_fw;
+	}
+
+	boot_stage.dryrun = dryrun;
+	boot_stage.arch = VGSP_ARCH_GB202;
+	boot_stage.is_gb10b = false;
+	boot_stage.pdev = pdev;
+	boot_stage.fb_size = boot->fb_size;
+	boot_stage.gsp_fw_rsvd_start = boot->gsp_fw_rsvd_start;
+	gsp_phys_rmcall_reset();
+
+	/* ECDSA P-384 hash (48B), publickey (97B zero-padded in 384B), sig (96B zero-padded in 384B). */
+	memset(boot_stage.gb10b_cot_hash, 0, sizeof(boot_stage.gb10b_cot_hash));
+	memset(boot_stage.gb10b_cot_pkey, 0, sizeof(boot_stage.gb10b_cot_pkey));
+	memset(boot_stage.gb10b_cot_sig, 0, sizeof(boot_stage.gb10b_cot_sig));
+	memcpy(boot_stage.gb10b_cot_hash, fw_fmc->data + hash_off, 48u);
+	memcpy(boot_stage.gb10b_cot_pkey, fw_fmc->data + pk_off, 97u);
+	memcpy(boot_stage.gb10b_cot_sig, fw_fmc->data + sig_off, 96u);
+
+	boot_stage.gb10b_fmc_alloc = ALIGN(fmc_sz, GSP_PHYS_PAGE_SIZE);
+	boot_stage.gb10b_fmc_va = dma_alloc_coherent(&pdev->dev,
+						     boot_stage.gb10b_fmc_alloc,
+						     &boot_stage.gb10b_fmc_dma,
+						     GFP_KERNEL);
+	if (!boot_stage.gb10b_fmc_va) {
+		ret = -ENOMEM;
+		goto err;
+	}
+	memset(boot_stage.gb10b_fmc_va, 0, boot_stage.gb10b_fmc_alloc);
+	memcpy(boot_stage.gb10b_fmc_va, fw_fmc->data + fmc_off, fmc_sz);
+	boot_stage.gb10b_fmc_img_size = fmc_sz;
+
+	boot_stage.gb10b_boot_alloc = ALIGN(bl.image_size, GSP_PHYS_PAGE_SIZE);
+	boot_stage.gb10b_boot_va = dma_alloc_coherent(&pdev->dev,
+						      boot_stage.gb10b_boot_alloc,
+						      &boot_stage.gb10b_boot_dma,
+						      GFP_KERNEL);
+	if (!boot_stage.gb10b_boot_va) {
+		ret = -ENOMEM;
+		goto err;
+	}
+	memset(boot_stage.gb10b_boot_va, 0, boot_stage.gb10b_boot_alloc);
+	memcpy(boot_stage.gb10b_boot_va, fw_bl->data + bl.image_off,
+	       bl.image_size);
+	boot_stage.gb10b_boot_img_size = bl.image_size;
+	boot_stage.gb10b_boot_app_ver = bl.app_version;
+
+	boot_stage.gb10b_fmc_args_alloc = GSP_PHYS_PAGE_SIZE;
+	boot_stage.gb10b_fmc_args_va = dma_alloc_coherent(&pdev->dev,
+							  boot_stage.gb10b_fmc_args_alloc,
+							  &boot_stage.gb10b_fmc_args_dma,
+							  GFP_KERNEL);
+	boot_stage.gb202_notify_va = dma_alloc_coherent(&pdev->dev,
+							GSP_PHYS_PAGE_SIZE,
+							&boot_stage.gb202_notify_dma,
+							GFP_KERNEL);
+	if (!boot_stage.gb10b_fmc_args_va || !boot_stage.gb202_notify_va) {
+		ret = -ENOMEM;
+		goto err;
+	}
+	memset(boot_stage.gb10b_fmc_args_va, 0, boot_stage.gb10b_fmc_args_alloc);
+	memset(boot_stage.gb202_notify_va, 0, GSP_PHYS_PAGE_SIZE);
+
+	ret = gsp_phys_radix3_build(pdev, &boot_stage.radix3, src->fw_image,
+				    src->fw_image_size);
+	if (ret)
+		goto err;
+	ret = gsp_phys_chunk_alloc(pdev, &boot_stage.signature, 1);
+	if (ret)
+		goto err;
+	memcpy(gsp_phys_chunk_page_va(&boot_stage.signature, 0),
+	       src->fw_signature, GSP_PHYS_SIGNATURE_SIZE);
+
+	ret = gsp_phys_chunk_alloc(pdev, &boot_stage.login,
+				   GSP_PHYS_LOG_BUFFER_PAGES);
+	if (ret)
+		goto err;
+	gsp_phys_chunk_zero(&boot_stage.login);
+	gsp_phys_log_chunk_fill(&boot_stage.login);
+
+	ret = gsp_phys_chunk_alloc(pdev, &boot_stage.logrm,
+				   GSP_PHYS_LOG_BUFFER_PAGES);
+	if (ret)
+		goto err;
+	gsp_phys_chunk_zero(&boot_stage.logrm);
+	gsp_phys_log_chunk_fill(&boot_stage.logrm);
+
+	ret = gsp_phys_queue_init(pdev, &boot_stage.queue);
+	if (ret)
+		goto err;
+
+	/* Populate LIBOS3 7 task log buffers + RMARGS (matches GB10B/GB202 LIBOS3). */
+	{
+		static const struct {
+			u64 id8;
+			size_t sz;
+		} extra_logs[5] = {
+			{ 0x004c4f47494e5452ULL, 0x10000 }, /* LOGINTR */
+			{ 0x004c4f474d4e4f43ULL, 0x10000 }, /* LOGMNOC */
+			{ 0x00004c4f47444247ULL, 0x10000 }, /* LOGDBG  */
+			{ 0x004c4f47524f4f54ULL, 0x01000 }, /* LOGROOT */
+			{ 0x004c4f474b524e4cULL, 0x10000 }, /* LOGKRNL */
+		};
+		struct gsp_phys_libos_arg *args = boot->libos_args_va;
+		u32 k, ai = 0;
+
+		for (k = 0; k < 5; k++) {
+			__le64 *buf;
+
+			boot_stage.gb10b_logs_sz[k] = extra_logs[k].sz;
+			boot_stage.gb10b_logs_va[k] = dma_alloc_coherent(
+				&pdev->dev, extra_logs[k].sz,
+				&boot_stage.gb10b_logs_dma[k], GFP_KERNEL);
+			if (!boot_stage.gb10b_logs_va[k]) {
+				ret = -ENOMEM;
+				goto err;
+			}
+			memset(boot_stage.gb10b_logs_va[k], 0, extra_logs[k].sz);
+			buf = boot_stage.gb10b_logs_va[k];
+			buf[1] = cpu_to_le64((u64)boot_stage.gb10b_logs_dma[k]);
+		}
+
+		memset(boot->libos_args_va, 0, boot->libos_args_size);
+		args[ai].id8 = cpu_to_le64(GSP_PHYS_LIBOS_ID_LOGINIT);
+		args[ai].pa = cpu_to_le64((u64)gsp_phys_chunk_page_dma(&boot_stage.login, 0));
+		args[ai].size = cpu_to_le64(GSP_PHYS_LOG_BUFFER_SIZE);
+		args[ai].kind = GSP_PHYS_LIBOS_KIND_CONTIGUOUS;
+		args[ai].loc = GSP_PHYS_LIBOS_LOC_SYSMEM;
+		ai++;
+
+		args[ai].id8 = cpu_to_le64(extra_logs[0].id8);
+		args[ai].pa = cpu_to_le64((u64)boot_stage.gb10b_logs_dma[0]);
+		args[ai].size = cpu_to_le64(extra_logs[0].sz);
+		args[ai].kind = GSP_PHYS_LIBOS_KIND_CONTIGUOUS;
+		args[ai].loc = GSP_PHYS_LIBOS_LOC_SYSMEM;
+		ai++;
+
+		args[ai].id8 = cpu_to_le64(GSP_PHYS_LIBOS_ID_LOGRM);
+		args[ai].pa = cpu_to_le64((u64)gsp_phys_chunk_page_dma(&boot_stage.logrm, 0));
+		args[ai].size = cpu_to_le64(GSP_PHYS_LOG_BUFFER_SIZE);
+		args[ai].kind = GSP_PHYS_LIBOS_KIND_CONTIGUOUS;
+		args[ai].loc = GSP_PHYS_LIBOS_LOC_SYSMEM;
+		ai++;
+
+		for (k = 1; k < 5; k++) {
+			args[ai].id8 = cpu_to_le64(extra_logs[k].id8);
+			args[ai].pa = cpu_to_le64((u64)boot_stage.gb10b_logs_dma[k]);
+			args[ai].size = cpu_to_le64(extra_logs[k].sz);
+			args[ai].kind = GSP_PHYS_LIBOS_KIND_CONTIGUOUS;
+			args[ai].loc = GSP_PHYS_LIBOS_LOC_SYSMEM;
+			ai++;
+		}
+
+		args[ai].id8 = cpu_to_le64(GSP_PHYS_LIBOS_ID_RMARGS);
+		args[ai].pa = cpu_to_le64((u64)boot->gsp_args_dma);
+		args[ai].size = cpu_to_le64((u64)boot->gsp_args_size);
+		args[ai].kind = GSP_PHYS_LIBOS_KIND_CONTIGUOUS;
+		args[ai].loc = GSP_PHYS_LIBOS_LOC_SYSMEM;
+	}
+
+	gsp_phys_gsp_args_fill(boot, &boot_stage.queue);
+
+	ret = gsp_phys_boot_meta_set_sysmem_ex(boot,
+					       (u64)gsp_phys_chunk_page_dma(&boot_stage.radix3.table, 0),
+					       src->fw_image_size,
+					       (u64)boot_stage.gb10b_boot_dma,
+					       bl.image_size,
+					       bl.monitor_code_off,
+					       bl.monitor_data_off,
+					       bl.manifest_off,
+					       (u64)gsp_phys_chunk_page_dma(&boot_stage.signature, 0),
+					       GSP_PHYS_SIGNATURE_SIZE);
+	if (ret)
+		goto err;
+
+	fmc_args = boot_stage.gb10b_fmc_args_va;
+	fmc_args->boot_target = cpu_to_le32(1u); /* COHERENT_SYSTEM */
+	fmc_args->gsp_rm_desc_size = cpu_to_le32(256u);
+	fmc_args->gsp_rm_desc_offset = cpu_to_le64((u64)boot->wpr_meta_dma);
+	fmc_args->wpr_carveout_offset = 0;
+	fmc_args->wpr_carveout_size = 0;
+	fmc_args->b_is_gsp_rm_boot = 1u;
+	fmc_args->gsp_rm_target = cpu_to_le32(1u);
+	fmc_args->boot_args_offset = cpu_to_le64((u64)boot->libos_args_dma);
+
+	release_firmware(fw_fmc);
+	release_firmware(fw_bl);
+	boot_stage.primed = true;
+	pr_info("vgsp-gb202: stage 3d primed (bl v%u sz=0x%x appVer=%u fmc=0x%x)\n",
+		bl.version, bl.image_size, bl.app_version, fmc_sz);
+	return 0;
+
+err:
+	gsp_phys_boot_staging_free(pdev);
+err_fw:
+	if (fw_fmc)
+		release_firmware(fw_fmc);
+	if (fw_bl)
+		release_firmware(fw_bl);
+	return ret;
+}
+
+int gsp_phys_gb202_boot_run(struct gsp_phys_boot *boot, struct pci_dev *pdev,
+			    void __iomem *bar0)
+{
+	struct gb10b_nvdm_payload_cot *cot;
+	unsigned long deadline;
+	u32 reg, m0, m1, cpuctl, boot_lo, boot_hi;
+	int ret;
+
+	if (!boot || !pdev || !bar0 || !boot_stage.primed ||
+	    boot_stage.arch != VGSP_ARCH_GB202 || boot_stage.dryrun)
+		return -EINVAL;
+
+	/* 1. Wait for FSP secure boot complete (NV_THERM_I2CS_SCRATCH == 0xff). */
+	deadline = jiffies + msecs_to_jiffies(5000);
+	for (;;) {
+		if (readl(bar0 + GB202_THERM_I2CS_SCRATCH) ==
+		    GB202_FSP_BOOT_COMPLETE_OK)
+			break;
+		if (time_after_eq(jiffies, deadline)) {
+			pr_err("vgsp-gb202: FSP secure boot timeout (0xad00bc=0x%08x)\n",
+			       readl(bar0 + GB202_THERM_I2CS_SCRATCH));
+			return -ETIMEDOUT;
+		}
+		usleep_range(1000, 2000);
+	}
+
+	/* 2. Queue pre-boot async init RPCs (SCI timer + fn72 pcfgm=0x92000 + fn73). */
+	if (!boot_stage.preinit_submitted) {
+		ret = gsp_phys_preinit_rpcs(bar0, pdev);
+		if (ret)
+			return ret;
+		boot_stage.preinit_submitted = true;
+	}
+
+	/* 3. Send 868B single-packet COT v2 (vidmem FRTS only) via FSP EMEM ch0. */
+	cot = kzalloc(sizeof(*cot), GFP_KERNEL);
+	if (!cot)
+		return -ENOMEM;
+	cot->version = cpu_to_le16(2u);
+	cot->size = cpu_to_le16((u16)sizeof(*cot));
+	cot->gsp_fmc_sysmem_offset = cpu_to_le64((u64)boot_stage.gb10b_fmc_dma);
+	cot->frts_sysmem_offset = 0;
+	cot->frts_sysmem_size = 0;
+	cot->frts_vidmem_offset = cpu_to_le64(GB202_FRTS_VIDMEM_OFFSET);
+	cot->frts_vidmem_size = cpu_to_le32(GB202_FRTS_SIZE);
+	memcpy(cot->hash384, boot_stage.gb10b_cot_hash, 48u);
+	memcpy(cot->public_key, boot_stage.gb10b_cot_pkey, 384u);
+	memcpy(cot->signature, boot_stage.gb10b_cot_sig, 384u);
+	cot->gsp_boot_args_sysmem_offset =
+		cpu_to_le64((u64)boot_stage.gb10b_fmc_args_dma);
+
+	boot_stage.kicked = true;
+	ret = gsp_phys_gb202_fsp_send_cot(bar0, cot);
+	kfree(cot);
+	if (ret)
+		return ret;
+
+	/* 4. Wait for FSP MSGQ OK response. */
+	deadline = jiffies + msecs_to_jiffies(4000);
+	for (;;) {
+		u32 mh = readl(bar0 + GB202_PFSP_MSGQ_HEAD0);
+		u32 mt = readl(bar0 + GB202_PFSP_MSGQ_TAIL0);
+
+		if (mh != mt) {
+			u32 pkt_sz = (mt - mh) + 4u;
+			u32 n_dw = min_t(u32, pkt_sz / 4u, 8u);
+			u32 resp[8] = { 0 };
+			u32 i;
+
+			writel(BIT(25), bar0 + GB202_PFSP_EMEMC0);
+			for (i = 0; i < n_dw; i++)
+				resp[i] = readl(bar0 + GB202_PFSP_EMEMD0);
+			writel(mh, bar0 + GB202_PFSP_MSGQ_TAIL0);
+			writel(mh, bar0 + GB202_PFSP_MSGQ_HEAD0);
+			pr_info("vgsp-gb202: FSP MSGQ response (%u B): dw1=0x%08x cmd=0x%x err=0x%x\n",
+				pkt_sz, resp[1], resp[3], resp[4]);
+			if (n_dw < 5 || ((resp[1] >> 24) & 0xffu) != 0x15u ||
+			    resp[3] != 0x14u || resp[4] != 0u)
+				return -EIO;
+			break;
+		}
+		if (time_after_eq(jiffies, deadline)) {
+			pr_err("vgsp-gb202: FSP MSGQ response timeout\n");
+			return -ETIMEDOUT;
+		}
+		usleep_range(200, 500);
+	}
+
+	/* 5. Wait for GSP PRIV target mask release (HWCFG2 != 0xbadf41xx). */
+	deadline = jiffies + msecs_to_jiffies(5000);
+	for (;;) {
+		reg = readl(bar0 + GB10B_PGSP_HWCFG2);
+		if (reg != 0u && (reg & 0xffffff00u) != 0xbadf4100u)
+			break;
+		if (time_after_eq(jiffies, deadline))
+			return -ETIMEDOUT;
+		usleep_range(500, 1000);
+	}
+
+	/* 6. Wait for RISCV_BR_PRIV_LOCKDOWN == 0 (bit 13 clear) with clean MB0. */
+	boot_lo = lower_32_bits((u64)boot_stage.gb10b_fmc_args_dma);
+	boot_hi = upper_32_bits((u64)boot_stage.gb10b_fmc_args_dma);
+	deadline = jiffies + msecs_to_jiffies(5000);
+	for (;;) {
+		m0 = readl(bar0 + GB10B_PGSP_MAILBOX0);
+		m1 = readl(bar0 + GB10B_PGSP_MAILBOX1);
+		if (m0 != 0u && (m0 != boot_lo || m1 != boot_hi)) {
+			pr_err("vgsp-gb202: GSP-FMC error MB0=0x%08x MB1=0x%08x\n",
+			       m0, m1);
+			return -EIO;
+		}
+		reg = readl(bar0 + GB10B_PGSP_HWCFG2);
+		if (!(reg & GB10B_PGSP_HWCFG2_LOCKDOWN))
+			break;
+		if (time_after_eq(jiffies, deadline))
+			return -ETIMEDOUT;
+		usleep_range(500, 1000);
+	}
+
+	/* 7. Write FALCON_OS, confirm RISC-V active, and harvest ACR WPR rsvdStart. */
+	writel(boot_stage.gb10b_boot_app_ver, bar0 + GB10B_PGSP_FALCON_OS);
+	cpuctl = readl(bar0 + GB10B_PRISCV_CPUCTL);
+	boot_stage.riscv_active = !!(cpuctl & GB10B_PRISCV_ACTIVE_STAT);
+	if (!boot_stage.riscv_active) {
+		pr_err("vgsp-gb202: GSP RISC-V inactive after FSP-COT (0x111388=0x%08x)\n",
+		       cpuctl);
+		return -ETIMEDOUT;
+	}
+	if (boot->wpr_meta_va) {
+		const __le64 *wm = boot->wpr_meta_va;
+		u64 rsvd = le64_to_cpu(wm[11]);
+
+		if (rsvd) {
+			boot->gsp_fw_rsvd_start = rsvd;
+			boot_stage.gsp_fw_rsvd_start = rsvd;
+		}
+	}
+	boot_stage.ran = true;
+	pr_info("vgsp-gb202: stage 3d FSP-COT PASS (RISCV=0x%08x WPR2_LO=0x%08x WPR2_HI=0x%08x rsvd=0x%llx)\n",
+		cpuctl, readl(bar0 + GSP_PHYS_WPR2_ADDR_LO),
+		readl(bar0 + GSP_PHYS_WPR2_ADDR_HI),
+		boot_stage.gsp_fw_rsvd_start);
+	return 0;
+}
+
+int gsp_phys_gb202_quiesce(void __iomem *bar0)
+{
+	unsigned long deadline;
+	u32 cpuctl = 0, wpr_hi = 0;
+
+	if (!bar0)
+		return 0;
+	if (boot_stage.kicked) {
+		deadline = jiffies + msecs_to_jiffies(5000);
+		for (;;) {
+			cpuctl = readl(bar0 + GB10B_PRISCV_CPUCTL);
+			wpr_hi = gsp_phys_fwsec_wpr2_hi_val(bar0);
+			if ((cpuctl & BIT(4)) && wpr_hi == 0u)
+				break;
+			if (time_after_eq(jiffies, deadline))
+				break;
+			usleep_range(1000, 2000);
+		}
+	}
+	/* Clear NV_PBUS_SW_FRTS_INSECURE_* scratch registers. */
+	writel(0u, bar0 + GB202_PBUS_FRTS_INSECURE_CFG);
+	writel(0u, bar0 + GB202_PBUS_FRTS_INSECURE_HI);
+	writel(0u, bar0 + GB202_PBUS_FRTS_INSECURE_LO);
+
+	wpr_hi = gsp_phys_fwsec_wpr2_hi_val(bar0);
+	pr_info("vgsp-gb202: release quiesce: RISCV_CPUCTL=0x%08x WPR2_HI=0x%x\n",
+		cpuctl, wpr_hi);
+	return wpr_hi ? -EIO : 0;
+}
+
 void gsp_phys_boot_quiesce(void __iomem *bar0)
 {
 	if (!bar0)
@@ -64169,6 +65097,21 @@ void gsp_phys_boot_quiesce(void __iomem *bar0)
 
 	if (!boot_stage.kicked)
 		return;
+
+	if (boot_stage.arch == VGSP_ARCH_GA102) {
+		u32 rv = readl(bar0 + 0x111388u);
+		u32 mb0 = readl(bar0 + GSP_PHYS_GSP_BASE + GSP_PHYS_FALCON_MAILBOX0);
+
+		if ((rv & BIT(7)) && mb0 != GSP_PHYS_LIBOS_PROCESSOR_SUSPENDED) {
+			pr_err("vgsp-boot: GA102 quiesce: refusing reset while RISC-V ACTIVE without suspend (rv=0x%08x mb0=0x%08x)\n",
+			       rv, mb0);
+			return;
+		}
+		pr_info("vgsp-boot: GA102 release: quiescing GSP falcon after confirmed suspend\n");
+		gsp_phys_ga10x_reset_falcon(bar0, GSP_PHYS_GSP_BASE, 0x111000u,
+					    readl(bar0 + 0x0u));
+		return;
+	}
 
 	pr_info("vgsp-boot: release: stage 3d issued a Booter Load kick (RISC-V active=%u); quiescing the GSP falcon before the WPR2 teardown\n",
 		boot_stage.riscv_active);
@@ -64218,6 +65161,14 @@ void gsp_phys_boot_staging_free(struct pci_dev *pdev)
 		dma_free_coherent(&pdev->dev, boot_stage.gb10b_fmc_args_alloc,
 				  boot_stage.gb10b_fmc_args_va,
 				  boot_stage.gb10b_fmc_args_dma);
+	if (boot_stage.gb202_notify_va)
+		dma_free_coherent(&pdev->dev, GSP_PHYS_PAGE_SIZE,
+				  boot_stage.gb202_notify_va,
+				  boot_stage.gb202_notify_dma);
+	if (boot_stage.ga102_booter_va)
+		dma_free_coherent(&pdev->dev, boot_stage.ga102_booter_size,
+				  boot_stage.ga102_booter_va,
+				  boot_stage.ga102_booter_dma);
 	gsp_phys_gb10b_sysheap_free(pdev);
 	{
 		u32 k;
@@ -64887,7 +65838,7 @@ static u32 gsp_phys_hw_doorbell_val(u32 token)
 {
 	u32 runlist_id = (token >> 16) & 0x7fu;
 
-	if (boot_stage.is_gb10b)
+	if (boot_stage.arch != VGSP_ARCH_TU104)
 		return token;
 	return ((runlist_id << 16) & 0x007f0000u) | (token & 0xfffu);
 }
@@ -65067,12 +66018,12 @@ static int gsp_phys_hw_pde2_locked(void __iomem *bar0, u32 h_vas,
 	struct gsp_phys_rmcall_update_pde2_params p;
 	u32 rpc = 0, status = 0;
 
-	if (boot_stage.is_gb10b) {
+	if (vgsp_arch_is_blackwell(boot_stage.arch)) {
 		struct gsp_phys_hw_vas *vas = gsp_phys_hw_vas_find_locked(h_vas);
 
 		if (!vas) {
-			pr_err("vgsp-verbatim: GB10B v3 PDE install missing VAS hVas=0x%x (%s)\n",
-			       h_vas, what);
+			pr_err("vgsp-verbatim: %s v3 PDE install missing VAS hVas=0x%x (%s)\n",
+			       vgsp_arch_name(boot_stage.arch), h_vas, what);
 			return -ENOENT;
 		}
 		return gsp_phys_hw_v3_install_pt(vas, (u64)pde_index, pt_pa,
@@ -65098,14 +66049,12 @@ static int gsp_phys_hw_inval_tlb_locked(void __iomem *bar0, u32 h_vas,
 	struct gsp_phys_hw_dma_inval_tlb_params p;
 	u32 rpc = 0, status = 0;
 
-	if (boot_stage.is_gb10b) {
+	if (vgsp_arch_is_blackwell(boot_stage.arch)) {
 		/*
-		 * On GB10B EXTERNALLY_OWNED VASes, NV0080_CTRL_CMD_DMA_INVALIDATE_TLB
-		 * sees pWalk->pRoot == NULL and returns NV_OK without touching HW.
-		 * Commit a direct Blackwell PF MMU invalidate (ALL_VA | ALL_PDB |
-		 * SYS_MEMBAR | ACK_GLOBALLY | CACHE_LEVEL_ALL | TRIGGER) on
-		 * NV_VIRTUAL_FUNCTION_PRIV_MMU_INVALIDATE (0x00b830b0) and poll
-		 * TRIGGER clear — matching kgmmuCommitTlbInvalidate_GB100.
+		 * On Blackwell (GB10B / GB202) EXTERNALLY_OWNED VASes,
+		 * NV0080_CTRL_CMD_DMA_INVALIDATE_TLB sees pWalk->pRoot == NULL
+		 * and returns NV_OK without touching HW. Commit a direct
+		 * Blackwell PF MMU invalidate on 0x00b830b0 and poll TRIGGER clear.
 		 */
 		u32 reg;
 		int i;
@@ -65182,7 +66131,7 @@ static int gsp_phys_status_drain_quiet_locked(void)
 
 bool gsp_phys_hw_verbatim_ready(void)
 {
-	if (boot_stage.is_gb10b)
+	if (vgsp_arch_is_blackwell(boot_stage.arch))
 		return gsp_phys_gpu_claimed() && boot_stage.rm_init_done &&
 		       !boot_stage.rm_unload_submitted &&
 		       boot_stage.pdev != NULL;
@@ -65204,6 +66153,26 @@ bool gsp_phys_hw_verbatim_ready(void)
 bool gsp_phys_hw_is_gb10b(void)
 {
 	return boot_stage.is_gb10b;
+}
+
+enum vgsp_gpu_arch gsp_phys_hw_arch(void)
+{
+	return boot_stage.arch;
+}
+
+bool gsp_phys_hw_is_ga102(void)
+{
+	return boot_stage.arch == VGSP_ARCH_GA102;
+}
+
+bool gsp_phys_hw_is_gb202(void)
+{
+	return boot_stage.arch == VGSP_ARCH_GB202;
+}
+
+bool gsp_phys_hw_is_blackwell(void)
+{
+	return vgsp_arch_is_blackwell(boot_stage.arch);
 }
 
 struct device *gsp_phys_hw_dma_dev(void)
@@ -65284,7 +66253,7 @@ int gsp_phys_hw_vas_create(u32 vas_slot, struct gsp_phys_hw_vas *out)
 		goto err_unlock;
 	}
 
-	if (boot_stage.is_gb10b && !boot_stage.rmcall_client) {
+	if (vgsp_arch_is_blackwell(boot_stage.arch) && !boot_stage.rmcall_client) {
 		void *kgr_buf;
 		u32 krpc = 0, kst = 0;
 
@@ -65333,11 +66302,11 @@ int gsp_phys_hw_vas_create(u32 vas_slot, struct gsp_phys_hw_vas *out)
 
 		memset(&vas_p, 0, sizeof(vas_p));
 		vas_p.index = cpu_to_le32(GSP_PHYS_RMCALL_VAS_INDEX_GPU_NEW);
-		if (boot_stage.is_gb10b) {
+		if (vgsp_arch_is_blackwell(boot_stage.arch)) {
 			/*
-			 * GB10B 0FB 5-level GMMU v3: host owns PD4..PD0 directly
-			 * (EXTERNALLY_OWNED BIT(3) | ALLOW_ZERO_ADDRESS BIT(8) = 0x108),
-			 * 512 TiB VA space (aarch64 guest CUDA tensors map at ~241 TiB).
+			 * Blackwell (GB10B / GB202) 5-level GMMU v3: host owns
+			 * PD4..PD0 directly (EXTERNALLY_OWNED BIT(3) |
+			 * ALLOW_ZERO_ADDRESS BIT(8) = 0x108), 512 TiB VA space.
 			 */
 			vas_p.flags = cpu_to_le32(BIT(3) | BIT(8));
 			vas_p.va_size = cpu_to_le64(0x0002000000000000ULL);
@@ -65351,10 +66320,10 @@ int gsp_phys_hw_vas_create(u32 vas_slot, struct gsp_phys_hw_vas *out)
 		ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
 					    boot_stage.rmcall_device, h_vas,
 					    GSP_PHYS_RMCALL_CLASS_VASPACE,
-					    boot_stage.is_gb10b ? (void *)vas_buf :
-								  (void *)&vas_p,
-					    boot_stage.is_gb10b ? sizeof(vas_buf) :
-								  sizeof(vas_p),
+					    vgsp_arch_is_blackwell(boot_stage.arch) ?
+						(void *)vas_buf : (void *)&vas_p,
+					    vgsp_arch_is_blackwell(boot_stage.arch) ?
+						sizeof(vas_buf) : sizeof(vas_p),
 					    false, NULL,
 					    "verbatim FERMI_VASPACE_A", true,
 					    &rpc, &status);
@@ -65536,7 +66505,7 @@ static void gsp_phys_hw_lane_fill_ptes(struct gsp_phys_hw_lane *hw)
 	put_unaligned_le64(gsp_phys_rmcall_pte((u64)hw->c[GSP_PHYS_HW_C_SEM].dma),
 			   ctl + ((hw->va_sem >> 12) & 0x1ffu) * 8);
 
-	if (boot_stage.is_gb10b && hw->ctxpt_pages) {
+	if (vgsp_arch_is_blackwell(boot_stage.arch) && hw->ctxpt_pages) {
 		gsp_phys_hw_gb10b_map_chunk(hw, hw->va_base + GSP_PHYS_GB10B_OFF_UNR,
 					    &gb10b_gctx.unr, 0x095u);
 		gsp_phys_hw_gb10b_map_chunk(hw, hw->va_base + GSP_PHYS_GB10B_OFF_PRIV,
@@ -65649,7 +66618,7 @@ static void gsp_phys_hw_lane_free_chunks(struct gsp_phys_hw_lane *hw)
 		u32 pages = (i == GSP_PHYS_HW_C_RING && hw->ring_pages) ?
 			    hw->ring_pages :
 			    (i == GSP_PHYS_HW_C_MTHDBUF && !hw->is_ce &&
-			     boot_stage.is_gb10b) ?
+			     vgsp_arch_is_blackwell(boot_stage.arch)) ?
 			    DIV_ROUND_UP(GSP_PHYS_GB10B_FAULT_SIZE,
 					 GSP_PHYS_PAGE_SIZE) : 1u;
 
@@ -65782,7 +66751,7 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	u32 hb, i, rpc = 0, status = 0, token = 0, aspace;
 	u32 entries, ch_flags, int_flags;
 	u64 first_va, last_va;
-	bool notif_sys = boot_stage.is_gb10b ||
+	bool notif_sys = vgsp_arch_is_blackwell(boot_stage.arch) ||
 			 (gsp_phys_rmcall_gr_notifier_sys_value() != 0);
 	bool shared_tsg = !!(cfg && cfg->shared_h_tsg && cfg->shared_h_ctxshare);
 	int ret;
@@ -65812,7 +66781,7 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 		out->va_base = GSP_PHYS_HW_VA_GR_EXT_BASE +
 			       (u64)(cfg->va_slot - GSP_PHYS_HW_GR_VA_SLOT_LOW_MAX) *
 			       GSP_PHYS_HW_VA_SLOT_STRIDE;
-	if (boot_stage.is_gb10b) {
+	if (vgsp_arch_is_blackwell(boot_stage.arch)) {
 		out->va_ring = out->va_base + GSP_PHYS_GB10B_OFF_CTL_BASE;
 		out->va_pb_tail = out->va_base + GSP_PHYS_GB10B_OFF_CTL_BASE + 0x8000ULL;
 		out->va_sem = out->va_base + GSP_PHYS_GB10B_OFF_CTL_BASE + 0x10000ULL;
@@ -65824,7 +66793,7 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	}
 
 	if (!shared_tsg) {
-		if (boot_stage.is_gb10b) {
+		if (vgsp_arch_is_blackwell(boot_stage.arch)) {
 			ret = gsp_phys_gb10b_gctx_init(boot_stage.pdev);
 			if (ret)
 				return ret;
@@ -65862,7 +66831,8 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 				out->gp_fifo_entries = 512u;
 				ret = gsp_phys_hw_pages_alloc(&out->c[i], 1u);
 			}
-		} else if (i == GSP_PHYS_HW_C_MTHDBUF && boot_stage.is_gb10b) {
+		} else if (i == GSP_PHYS_HW_C_MTHDBUF &&
+			   vgsp_arch_is_blackwell(boot_stage.arch)) {
 			ret = gsp_phys_hw_pages_alloc(&out->c[i],
 				DIV_ROUND_UP(GSP_PHYS_GB10B_FAULT_SIZE,
 					     GSP_PHYS_PAGE_SIZE));
@@ -65877,7 +66847,7 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 		if (ret)
 			goto err_chunks;
 	}
-	if (boot_stage.is_gb10b && !shared_tsg) {
+	if (vgsp_arch_is_blackwell(boot_stage.arch) && !shared_tsg) {
 		ret = gsp_phys_hw_pages_alloc(&out->gb10b_fault[0],
 				DIV_ROUND_UP(GSP_PHYS_GB10B_FAULT_SIZE, GSP_PHYS_PAGE_SIZE));
 		if (ret)
@@ -65925,7 +66895,8 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 
 		if (i == GSP_PHYS_HW_C_CTLPT ||
 		    i == GSP_PHYS_HW_C_RING ||
-		    (i == GSP_PHYS_HW_C_MTHDBUF && boot_stage.is_gb10b) ||
+		    (i == GSP_PHYS_HW_C_MTHDBUF &&
+		     vgsp_arch_is_blackwell(boot_stage.arch)) ||
 		    (i == GSP_PHYS_HW_C_NOTIF && !notif_sys))
 			continue;
 		scnprintf(what, sizeof(what), "verbatim slot%u %s",
@@ -65960,7 +66931,7 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 		/* (3) TSG fault-method buffer pair (2 x 12 KiB SYSMEM on GB10B; 2 x 8 KiB FBMEM on TU104) */
 		memset(&fbp, 0, sizeof(fbp));
 		for (i = 0; i < 2; i++) {
-			if (boot_stage.is_gb10b) {
+			if (vgsp_arch_is_blackwell(boot_stage.arch)) {
 				fbp.memdesc[i].base = cpu_to_le64((u64)out->gb10b_fault[i].dma);
 				fbp.memdesc[i].size = cpu_to_le64(GSP_PHYS_GB10B_FAULT_SIZE);
 				fbp.memdesc[i].alignment = cpu_to_le64(GSP_PHYS_PAGE_SIZE);
@@ -65998,7 +66969,7 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 		memset(&cs, 0, sizeof(cs));
 		cs.h_va_space = cpu_to_le32(cfg->h_vas);
 		cs.flags = cpu_to_le32(0);
-		cs.subctx_id = cpu_to_le32(boot_stage.is_gb10b ? 0u : 0xffffffffu);
+		cs.subctx_id = cpu_to_le32(vgsp_arch_is_blackwell(boot_stage.arch) ? 0u : 0xffffffffu);
 		rpc = 0;
 		status = 0;
 		ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
@@ -66011,8 +66982,8 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 			goto err_rm;
 		out->h_ctxshare = hb + 0x08u;
 
-		/* (5) Per-lane context buffers (MAIN/PM/PATCH: SYSMEM on GB10B, FBMEM on TU104) */
-		if (boot_stage.is_gb10b) {
+		/* (5) Per-lane context buffers (MAIN/PM/PATCH: SYSMEM on Blackwell, FBMEM on TU104/GA102) */
+		if (vgsp_arch_is_blackwell(boot_stage.arch)) {
 			out->main_size = GSP_PHYS_GB10B_MAIN_SIZE;
 			out->main_pa = (u64)out->gb10b_main.dma;
 			out->pm_size = GSP_PHYS_GB10B_PM_SIZE;
@@ -66097,10 +67068,10 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	}
 
 	/*
-	 * (8) Channel (0xc46f / 0xca6f): heap-allocated ChID, always sysmem
+	 * (8) Channel (0xc46f / 0xc56f / 0xca6f): heap-allocated ChID, always sysmem
 	 * instance & RAMFC so AUTH_LEVEL=USER can be verified in host RAM.
 	 */
-	if (boot_stage.is_gb10b) {
+	if (vgsp_arch_is_blackwell(boot_stage.arch)) {
 		u32 upage = ((1u + cfg->lane_slot) & 0x1ffu) << 12;
 
 		if (cfg->user_auth) {
@@ -66127,51 +67098,51 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	ch.flags = cpu_to_le32(ch_flags);
 	ch.h_context_share = cpu_to_le32(out->h_ctxshare);
 	ch.h_va_space = cpu_to_le32(0);
-	ch.engine_type = cpu_to_le32(boot_stage.is_gb10b ?
+	ch.engine_type = cpu_to_le32(vgsp_arch_is_blackwell(boot_stage.arch) ?
 				     GSP_PHYS_RMCALL_ENGINE_GR0 : 0u);
 	ch.internal_flags = cpu_to_le32(int_flags);
 	ch.instance_mem = gsp_phys_hw_sys_mem_desc(&out->c[GSP_PHYS_HW_C_INST],
 						   GSP_PHYS_PAGE_SIZE);
 	ch.ramfc_mem = gsp_phys_hw_sys_mem_desc(
-		boot_stage.is_gb10b ? &out->c[GSP_PHYS_HW_C_INST] :
-				      &out->c[GSP_PHYS_HW_C_RAMFC],
+		vgsp_arch_is_blackwell(boot_stage.arch) ? &out->c[GSP_PHYS_HW_C_INST] :
+							  &out->c[GSP_PHYS_HW_C_RAMFC],
 		0x200);
 	ch.userd_mem = gsp_phys_hw_sys_mem_desc(&out->c[GSP_PHYS_HW_C_USERD],
-						boot_stage.is_gb10b ? 0x200u :
-								      GSP_PHYS_PAGE_SIZE);
-	if (boot_stage.is_gb10b)
-		ch.userd_mem.cache_attrib = cpu_to_le32(1u); /* UNCACHED (matches stock 580) */
-	ch.h_userd_memory[0] = cpu_to_le32(boot_stage.is_gb10b ? 0u :
+						vgsp_arch_is_blackwell(boot_stage.arch) ? 0x200u :
+											  GSP_PHYS_PAGE_SIZE);
+	if (vgsp_arch_is_blackwell(boot_stage.arch))
+		ch.userd_mem.cache_attrib = cpu_to_le32(1u); /* UNCACHED */
+	ch.h_userd_memory[0] = cpu_to_le32(vgsp_arch_is_blackwell(boot_stage.arch) ? 0u :
 					   out->h_mem[GSP_PHYS_HW_C_USERD]);
 	ch.mthdbuf_mem = gsp_phys_hw_sys_mem_desc(&out->c[GSP_PHYS_HW_C_MTHDBUF],
-						  boot_stage.is_gb10b ?
+						  vgsp_arch_is_blackwell(boot_stage.arch) ?
 							GSP_PHYS_GB10B_FAULT_SIZE :
 							GSP_PHYS_PAGE_SIZE);
 	ch.error_notifier_mem.base = cpu_to_le64(out->notif_pa);
 	ch.error_notifier_mem.size = cpu_to_le64(GSP_PHYS_RMCALL_NOTIFIER_SIZE);
 	ch.error_notifier_mem.address_space = cpu_to_le32(aspace);
 	ch.error_notifier_mem.cache_attrib =
-		cpu_to_le32(boot_stage.is_gb10b ? 1u :
+		cpu_to_le32(vgsp_arch_is_blackwell(boot_stage.arch) ? 1u :
 			    GSP_PHYS_RMCALL_CACHE_UNCACHED);
 	rpc = 0;
 	status = 0;
 	ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client, out->h_tsg,
 				    hb + 0x0cu, gsp_phys_rmcall_class_channel(),
 				    &ch, sizeof(ch), false, NULL,
-				    boot_stage.is_gb10b ?
+				    vgsp_arch_is_blackwell(boot_stage.arch) ?
 					"verbatim BLACKWELL_CHANNEL_GPFIFO_B" :
-					"verbatim TURING_CHANNEL_GPFIFO_A",
+					"verbatim CHANNEL_GPFIFO_A",
 				    true, &rpc, &status);
 	if (ret)
 		goto err_rm;
 	out->h_channel = hb + 0x0cu;
 
 	if (!shared_tsg) {
-		u32 ctx_attr = boot_stage.is_gb10b ?
+		u32 ctx_attr = vgsp_arch_is_blackwell(boot_stage.arch) ?
 			       GSP_PHYS_GB10B_CTX_PHYS_ATTR :
 			       GSP_PHYS_RMCALL_GR_CTX_PHYS_ATTR_FB;
 
-		if (boot_stage.is_gb10b) {
+		if (vgsp_arch_is_blackwell(boot_stage.arch)) {
 			/*
 			 * Match stock 580.196.07 GB10B user GR0 channel:
 			 * exact 8-entry PROMOTE_CTX (MAIN/PATCH PA+VA+init=1;
@@ -66282,14 +67253,15 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 		}
 	}
 
-	/* (12) Child engine class objects on h_channel (3D before Compute on GB10B to match stock 580) */
-	if ((cfg->child_mask & GSP_PHYS_HW_CHILD_GR3D) && boot_stage.is_gb10b) {
+	/* (12) Child engine class objects on h_channel (3D before Compute on Blackwell) */
+	if ((cfg->child_mask & GSP_PHYS_HW_CHILD_GR3D) &&
+	    vgsp_arch_is_blackwell(boot_stage.arch)) {
 		rpc = 0;
 		status = 0;
 		ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client,
 				out->h_channel, hb + 0x14u,
 				gsp_phys_rmcall_class_gr_3d(), NULL, 0,
-				false, NULL, "verbatim BLACKWELL_B", true,
+				false, NULL, "verbatim BLACKWELL_3D", true,
 				&rpc, &status);
 		if (ret)
 			goto err_rm;
@@ -66301,14 +67273,16 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 		ret = gsp_phys_rmcall_alloc_gr_object_class(bar0,
 				gsp_phys_rmcall_class_compute(), hb + 0x10u,
 				out->h_channel,
-				boot_stage.is_gb10b ? "verbatim BLACKWELL_COMPUTE_B" :
-						      "verbatim TURING_COMPUTE_A",
+				vgsp_arch_is_blackwell(boot_stage.arch) ?
+					"verbatim BLACKWELL_COMPUTE" :
+					"verbatim COMPUTE",
 				&rpc, &status);
 		if (ret)
 			goto err_rm;
 		out->h_obj_compute = hb + 0x10u;
 	}
-	if ((cfg->child_mask & GSP_PHYS_HW_CHILD_GR3D) && !boot_stage.is_gb10b) {
+	if ((cfg->child_mask & GSP_PHYS_HW_CHILD_GR3D) &&
+	    !vgsp_arch_is_blackwell(boot_stage.arch)) {
 		rpc = 0;
 		status = 0;
 		ret = gsp_phys_rmcall_alloc_gr_object_class(bar0,
@@ -66339,7 +67313,8 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 		}
 	}
 	if (cfg->child_mask & GSP_PHYS_HW_CHILD_I2M) {
-		u32 i2m_cls = boot_stage.is_gb10b ? 0xcd40u : GSP_PHYS_HW_CLASS_I2M;
+			u32 i2m_cls = vgsp_arch_is_blackwell(boot_stage.arch) ?
+				      0xcd40u : GSP_PHYS_HW_CLASS_I2M;
 
 		rpc = 0;
 		status = 0;
@@ -66529,9 +67504,10 @@ int gsp_phys_hw_vas_commit_ptes(u32 h_vas, struct gsp_phys_hw_pde2_op *ops,
 
 	for (i = 0; i < n_ops; i++) {
 		char what[48];
+		bool bw = vgsp_arch_is_blackwell(boot_stage.arch);
 
 		ops[i].done = false;
-		if (boot_stage.is_gb10b && !ops[i].huge_pte &&
+		if (bw && !ops[i].huge_pte &&
 		    ops[i].pt_va && ops[i].leaf_ptes) {
 			memcpy(ops[i].pt_va, ops[i].leaf_ptes,
 			       GSP_PHYS_PAGE_SIZE);
@@ -66547,15 +67523,15 @@ int gsp_phys_hw_vas_commit_ptes(u32 h_vas, struct gsp_phys_hw_pde2_op *ops,
 			       h_vas, ops[i].pde_index, ret);
 			break;
 		}
-		/* Populate leaf PTEs strictly AFTER DMA_UPDATE_PDE_2 returns on TU104. */
-		if (!boot_stage.is_gb10b && ops[i].pt_va && ops[i].leaf_ptes)
+		/* Populate leaf PTEs strictly AFTER DMA_UPDATE_PDE_2 returns on VER2. */
+		if (!bw && ops[i].pt_va && ops[i].leaf_ptes)
 			memcpy(ops[i].pt_va, ops[i].leaf_ptes,
 			       GSP_PHYS_PAGE_SIZE);
 		ops[i].done = true;
 	}
 	dma_wmb();
 
-	if (!ret && (tlb_inval || (boot_stage.is_gb10b && n_ops > 0))) {
+	if (!ret && (tlb_inval || (vgsp_arch_is_blackwell(boot_stage.arch) && n_ops > 0))) {
 		ret = gsp_phys_hw_inval_tlb_locked(bar0, h_vas,
 						   "verbatim DMA_INVALIDATE_TLB");
 		if (ret)
@@ -66659,7 +67635,7 @@ int gsp_phys_hw_ring_submit(struct gsp_phys_hw_lane *hw,
 		bool gb10b_l2 = READ_ONCE(gsp_phys_verb_gb10b_l2flush) &&
 				!hw->is_ce;
 
-		half_off = boot_stage.is_gb10b ?
+		half_off = vgsp_arch_is_blackwell(boot_stage.arch) ?
 			   (READ_ONCE(gsp_phys_verb_gb10b_l2flush) ?
 			    ((tail_seq & 31u) * 128u) :
 			    ((tail_seq & 63u) * 64u)) :
@@ -66667,7 +67643,7 @@ int gsp_phys_hw_ring_submit(struct gsp_phys_hw_lane *hw,
 		p = (u32 *)(pb_base + half_off);
 		tail_va = hw->va_pb_tail + half_off;
 
-		if (boot_stage.is_gb10b) {
+		if (vgsp_arch_is_blackwell(boot_stage.arch)) {
 			/*
 			 * Blackwell 0xca6f/0xc96f PBDMA tail: SYS_MEMBAR +
 			 * semaphore release with RELEASE_WFI_EN (bit 20).
@@ -66871,14 +67847,14 @@ int gsp_phys_hw_ce_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	u32 notif_index = GSP_PHYS_RMCALL_NOTIF_INDEX;
 	u32 hb, i, rpc = 0, status = 0, token = 0, aspace;
 	u32 entries, ch_flags, int_flags;
-	bool notif_sys = boot_stage.is_gb10b ||
+	bool notif_sys = vgsp_arch_is_blackwell(boot_stage.arch) ||
 			 (gsp_phys_rmcall_gr_notifier_sys_value() != 0);
 	int ret;
 
 	if (!cfg || !out || cfg->lane_slot >= GSP_PHYS_HW_CE_SLOT_MAX ||
 	    cfg->va_slot >= GSP_PHYS_HW_CE_VA_SLOT_MAX ||
 	    !cfg->h_vas || cfg->ce_engine_type < GSP_PHYS_RMCALL_ENGINE_COPY0 ||
-	    cfg->ce_engine_type > (boot_stage.is_gb10b ? 18u : 13u))
+	    cfg->ce_engine_type > (vgsp_arch_is_blackwell(boot_stage.arch) ? 18u : 13u))
 		return -EINVAL;
 	if (!gsp_phys_hw_verbatim_ready())
 		return -EAGAIN;
@@ -66989,8 +67965,8 @@ int gsp_phys_hw_ce_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 		aspace = GSP_PHYS_RMCALL_ADDR_FBMEM;
 	}
 
-	/* (5) USER CE channel (0xc46f / 0xca6f, DENY_PHYSICAL_MODE_CE, h_ctxshare=0). */
-	if (boot_stage.is_gb10b) {
+	/* (5) USER CE channel (0xc46f / 0xc56f / 0xca6f, DENY_PHYSICAL_MODE_CE, h_ctxshare=0). */
+	if (vgsp_arch_is_blackwell(boot_stage.arch)) {
 		u32 upage = ((1u + GSP_PHYS_HW_LANE_SLOT_MAX + cfg->lane_slot) & 0x1ffu) << 12;
 
 		if (cfg->user_auth) {
@@ -67022,15 +67998,15 @@ int gsp_phys_hw_ce_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	ch.instance_mem = gsp_phys_hw_sys_mem_desc(&out->c[GSP_PHYS_HW_C_INST],
 						   GSP_PHYS_PAGE_SIZE);
 	ch.ramfc_mem = gsp_phys_hw_sys_mem_desc(
-		boot_stage.is_gb10b ? &out->c[GSP_PHYS_HW_C_INST] :
-				      &out->c[GSP_PHYS_HW_C_RAMFC],
+		vgsp_arch_is_blackwell(boot_stage.arch) ? &out->c[GSP_PHYS_HW_C_INST] :
+							  &out->c[GSP_PHYS_HW_C_RAMFC],
 		0x200);
 	ch.userd_mem = gsp_phys_hw_sys_mem_desc(&out->c[GSP_PHYS_HW_C_USERD],
-						boot_stage.is_gb10b ? 0x200u :
-								      GSP_PHYS_PAGE_SIZE);
-	if (boot_stage.is_gb10b)
-		ch.userd_mem.cache_attrib = cpu_to_le32(1u); /* UNCACHED (matches stock 580) */
-	ch.h_userd_memory[0] = cpu_to_le32(boot_stage.is_gb10b ? 0u :
+						vgsp_arch_is_blackwell(boot_stage.arch) ? 0x200u :
+											  GSP_PHYS_PAGE_SIZE);
+	if (vgsp_arch_is_blackwell(boot_stage.arch))
+		ch.userd_mem.cache_attrib = cpu_to_le32(1u); /* UNCACHED */
+	ch.h_userd_memory[0] = cpu_to_le32(vgsp_arch_is_blackwell(boot_stage.arch) ? 0u :
 					   out->h_mem[GSP_PHYS_HW_C_USERD]);
 	ch.mthdbuf_mem = gsp_phys_hw_sys_mem_desc(&out->c[GSP_PHYS_HW_C_MTHDBUF],
 						  GSP_PHYS_PAGE_SIZE);
@@ -67038,22 +68014,22 @@ int gsp_phys_hw_ce_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 	ch.error_notifier_mem.size = cpu_to_le64(GSP_PHYS_RMCALL_NOTIFIER_SIZE);
 	ch.error_notifier_mem.address_space = cpu_to_le32(aspace);
 	ch.error_notifier_mem.cache_attrib =
-		cpu_to_le32(boot_stage.is_gb10b ? 1u :
+		cpu_to_le32(vgsp_arch_is_blackwell(boot_stage.arch) ? 1u :
 			    GSP_PHYS_RMCALL_CACHE_UNCACHED);
 	rpc = 0;
 	status = 0;
 	ret = gsp_phys_rmcall_alloc(bar0, boot_stage.rmcall_client, out->h_tsg,
 				    hb + 0x0cu, gsp_phys_rmcall_class_channel(),
 				    &ch, sizeof(ch), false, NULL,
-				    boot_stage.is_gb10b ?
+				    vgsp_arch_is_blackwell(boot_stage.arch) ?
 					"verbatim CE BLACKWELL_CHANNEL_GPFIFO_B" :
-					"verbatim CE TURING_CHANNEL_GPFIFO_A",
+					"verbatim CE CHANNEL_GPFIFO_A",
 				    true, &rpc, &status);
 	if (ret)
 		goto err_rm;
 	out->h_channel = hb + 0x0cu;
 
-	/* (6) Child CE class (0xc5b5 / 0xcab5) matching guest engineType. */
+	/* (6) Child CE class (0xc5b5 / 0xc7b5 / 0xcab5) matching guest engineType. */
 	ce_p.version = cpu_to_le32(1u);
 	ce_p.engine_type = cpu_to_le32(cfg->ce_engine_type);
 	rpc = 0;
@@ -67062,9 +68038,9 @@ int gsp_phys_hw_ce_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 				    out->h_channel, hb + 0x1cu,
 				    gsp_phys_rmcall_class_ce(), &ce_p,
 				    sizeof(ce_p), false, NULL,
-				    boot_stage.is_gb10b ?
+				    vgsp_arch_is_blackwell(boot_stage.arch) ?
 					"verbatim CE BLACKWELL_DMA_COPY_B" :
-					"verbatim CE TURING_DMA_COPY_A",
+					"verbatim CE DMA_COPY",
 				    true, &rpc, &status);
 	if (ret)
 		goto err_rm;
@@ -67099,7 +68075,8 @@ int gsp_phys_hw_ce_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 					cfg->lane_slot, mret, mstatus);
 		}
 		if (cfg->child_mask & GSP_PHYS_HW_CHILD_I2M) {
-			u32 i2m_cls = boot_stage.is_gb10b ? 0xcd40u : GSP_PHYS_HW_CLASS_I2M;
+		u32 i2m_cls = vgsp_arch_is_blackwell(boot_stage.arch) ?
+			      0xcd40u : GSP_PHYS_HW_CLASS_I2M;
 
 			mrpc = 0;
 			mstatus = 0;
@@ -67271,7 +68248,7 @@ void gsp_phys_hw_ce_lane_destroy(struct gsp_phys_hw_lane *hw)
 
 #define GSP_PHYS_GDDR6_PMA_LOW_GUARD	0x04000000ULL		/* 64 MiB bottom guard */
 #define GSP_PHYS_GDDR6_PMA_TOP_GUARD	0x14000000ULL		/* 64 MiB GSP heap guard + 256 MiB 128-lane GR ctx arena */
-#define GSP_PHYS_GDDR6_MAX_BYTES	(8ULL << 30)		/* up to 8 GiB total PMA arena */
+#define GSP_PHYS_GDDR6_MAX_BYTES	(32ULL << 30)		/* up to 32 GiB total PMA arena (TU104/GA102/GB202) */
 #define GSP_PHYS_GDDR6_MAX_SLICES	32u			/* max concurrent isolated vGPU slices */
 #define GSP_PHYS_GDDR6_BOUNCE_PAGES	64u			/* 256 KiB */
 #define GSP_PHYS_GDDR6_BOUNCE_BYTES	(GSP_PHYS_GDDR6_BOUNCE_PAGES * GSP_PHYS_PAGE_SIZE)
@@ -67410,10 +68387,14 @@ static int gsp_phys_gddr6_mig_init_locked(void)
 		u64 dma = (u64)gddr6_pool.mig_bounce.dma +
 			  (u64)s * GSP_PHYS_PAGE_SIZE;
 
-		sys_ptes[s] = cpu_to_le64(0xdULL | ((dma >> 12) << 8));
+		sys_ptes[s] = vgsp_arch_is_blackwell(boot_stage.arch) ?
+			cpu_to_le64(0x00dULL | (dma & 0x000ffffffffff000ULL)) :
+			cpu_to_le64(0xdULL | ((dma >> 12) << 8));
 	}
-	sys_ptes[256] = cpu_to_le64(0xdULL |
-				    (((u64)gddr6_pool.mig_pb.dma >> 12) << 8));
+	sys_ptes[256] = vgsp_arch_is_blackwell(boot_stage.arch) ?
+		cpu_to_le64(0x00dULL |
+			    ((u64)gddr6_pool.mig_pb.dma & 0x000ffffffffff000ULL)) :
+		cpu_to_le64(0xdULL | (((u64)gddr6_pool.mig_pb.dma >> 12) << 8));
 
 	memset(ops, 0, sizeof(ops));
 	ops[0].pde_index = 0u;
@@ -67725,7 +68706,9 @@ static int gsp_phys_gddr6_xfer_locked(u64 guest_fb_off, void *sys_buf,
 			for (s = 0; s < 512u; s++) {
 				u64 pa = host_win_pa + ((u64)s << 12);
 
-				pt[s] = cpu_to_le64(0x1ULL | ((pa >> 12) << 8));
+				pt[s] = vgsp_arch_is_blackwell(boot_stage.arch) ?
+					cpu_to_le64(0x001ULL | (pa & 0x000000fffffff000ULL)) :
+					cpu_to_le64(0x1ULL | ((pa >> 12) << 8));
 			}
 			dma_wmb();
 			ret = gsp_phys_hw_tlb_invalidate(

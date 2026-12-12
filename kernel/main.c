@@ -101,8 +101,9 @@ static ssize_t nv_vgpu_config_write(struct nv_vgpu_device *vgpu, const char __us
 int nv_vgpu_register_type_info(struct nv_vgpu_type_info *info);
 struct nv_vgpu_type_info *nv_vgpu_find_type_info(const char *name);
 
-struct mdev_type *nv_vgpu_mdev_types[16];
-struct nv_vgpu_type_info g_vgpu_type_infos[16];
+#define NV_VGPU_MAX_TYPES 32
+struct mdev_type *nv_vgpu_mdev_types[NV_VGPU_MAX_TYPES];
+struct nv_vgpu_type_info g_vgpu_type_infos[NV_VGPU_MAX_TYPES];
 int g_num_vgpu_types = 0;
 static DEFINE_MUTEX(g_vgpu_type_lock);
 
@@ -113,9 +114,18 @@ static DEFINE_MUTEX(g_vgpu_type_lock);
  */
 static u64 nv_vgpu_total_vram_budget_mb(struct pci_dev *pdev)
 {
-	if (pdev && pdev->device == 0x2e12)
+	if (!pdev)
+		return 6144ULL;
+	switch (pdev->device) {
+	case 0x2e12:
 		return 114688ULL;	/* GB10 121 GiB unified LPDDR5X */
-	return 6144ULL;			/* 8 GiB Turing discrete GDDR6 (reserving ~2 GiB GSP/WPR2) */
+	case 0x2204:
+		return 22528ULL;	/* GA102 RTX 3090 24 GiB GDDR6X (~2 GiB GSP/WPR2) */
+	case 0x2b85:
+		return 30720ULL;	/* GB202 RTX 5090 32 GiB GDDR7 (~2 GiB GSP/WPR2) */
+	default:
+		return 6144ULL;		/* 8 GiB Turing discrete GDDR6 (~2 GiB GSP/WPR2) */
+	}
 }
 
 /*
@@ -423,7 +433,7 @@ int nv_vgpu_register_type_info(struct nv_vgpu_type_info *info)
     }
     
     /* Add new */
-    if (g_num_vgpu_types >= 16) {
+    if (g_num_vgpu_types >= NV_VGPU_MAX_TYPES) {
         mutex_unlock(&g_vgpu_type_lock);
         return -ENOSPC;
     }
@@ -459,11 +469,17 @@ static struct pci_dev *nv_vgpu_find_parent_gpu(void)
 {
     struct pci_dev *pdev = NULL;
 
-    /* Prefer known validated GPUs first (TU104BM, GB10B), then any NVIDIA VGA/3D GPU */
+    /* Prefer known validated GPUs first (TU104BM, GA102, GB10B, GB202), then any NVIDIA VGA/3D GPU */
     pdev = pci_get_device(0x10de, 0x1ed3, NULL);
     if (pdev)
         return pdev;
+    pdev = pci_get_device(0x10de, 0x2204, NULL);
+    if (pdev)
+        return pdev;
     pdev = pci_get_device(0x10de, 0x2e12, NULL);
+    if (pdev)
+        return pdev;
+    pdev = pci_get_device(0x10de, 0x2b85, NULL);
     if (pdev)
         return pdev;
     while ((pdev = pci_get_device(0x10de, PCI_ANY_ID, pdev)) != NULL) {
@@ -484,10 +500,19 @@ static void nv_vgpu_create_static_types(void)
         { .name = "nvidia-vgpu-turing-1g", .description = "NVIDIA Turing vGPU (1 GiB)", .vdev_id = 0x10de1ed3, .pdev_id = 0x10de1ed3, .max_instances = 6, .vram_mb = 1024 },
         { .name = "nvidia-vgpu-turing-2g", .description = "NVIDIA Turing vGPU (2 GiB)", .vdev_id = 0x10de1ed3, .pdev_id = 0x10de1ed3, .max_instances = 3, .vram_mb = 2048 },
         { .name = "nvidia-vgpu-turing-4g", .description = "NVIDIA Turing vGPU (4 GiB)", .vdev_id = 0x10de1ed3, .pdev_id = 0x10de1ed3, .max_instances = 1, .vram_mb = 4096 },
+        { .name = "nvidia-vgpu-ga102-2g", .description = "NVIDIA RTX 3090 Ampere vGPU (2 GiB)", .vdev_id = 0x10de2204, .pdev_id = 0x10de2204, .max_instances = 11, .vram_mb = 2048 },
+        { .name = "nvidia-vgpu-ga102-4g", .description = "NVIDIA RTX 3090 Ampere vGPU (4 GiB)", .vdev_id = 0x10de2204, .pdev_id = 0x10de2204, .max_instances = 5, .vram_mb = 4096 },
+        { .name = "nvidia-vgpu-ga102-8g", .description = "NVIDIA RTX 3090 Ampere vGPU (8 GiB)", .vdev_id = 0x10de2204, .pdev_id = 0x10de2204, .max_instances = 2, .vram_mb = 8192 },
+        { .name = "nvidia-vgpu-ga102-12g", .description = "NVIDIA RTX 3090 Ampere vGPU (12 GiB)", .vdev_id = 0x10de2204, .pdev_id = 0x10de2204, .max_instances = 1, .vram_mb = 12288 },
+        { .name = "nvidia-vgpu-ga102-20g", .description = "NVIDIA RTX 3090 Ampere vGPU (20 GiB)", .vdev_id = 0x10de2204, .pdev_id = 0x10de2204, .max_instances = 1, .vram_mb = 20480 },
         { .name = "nvidia-vgpu-gb10-4g", .description = "NVIDIA GB10 Blackwell vGPU (4 GiB)", .vdev_id = 0x10de2e12, .pdev_id = 0x10de2e12, .max_instances = 16, .vram_mb = 4096 },
         { .name = "nvidia-vgpu-gb10-8g", .description = "NVIDIA GB10 Blackwell vGPU (8 GiB)", .vdev_id = 0x10de2e12, .pdev_id = 0x10de2e12, .max_instances = 12, .vram_mb = 8192 },
         { .name = "nvidia-vgpu-gb10-16g", .description = "NVIDIA GB10 Blackwell vGPU (16 GiB)", .vdev_id = 0x10de2e12, .pdev_id = 0x10de2e12, .max_instances = 6, .vram_mb = 16384 },
         { .name = "nvidia-vgpu-gb10-128g", .description = "NVIDIA GB10 Blackwell vGPU (128 GiB Unified)", .vdev_id = 0x10de2e12, .pdev_id = 0x10de2e12, .max_instances = 1, .vram_mb = 114688 },
+        { .name = "nvidia-vgpu-gb202-4g", .description = "NVIDIA RTX 5090 Blackwell vGPU (4 GiB)", .vdev_id = 0x10de2b85, .pdev_id = 0x10de2b85, .max_instances = 7, .vram_mb = 4096 },
+        { .name = "nvidia-vgpu-gb202-8g", .description = "NVIDIA RTX 5090 Blackwell vGPU (8 GiB)", .vdev_id = 0x10de2b85, .pdev_id = 0x10de2b85, .max_instances = 3, .vram_mb = 8192 },
+        { .name = "nvidia-vgpu-gb202-16g", .description = "NVIDIA RTX 5090 Blackwell vGPU (16 GiB)", .vdev_id = 0x10de2b85, .pdev_id = 0x10de2b85, .max_instances = 1, .vram_mb = 16384 },
+        { .name = "nvidia-vgpu-gb202-28g", .description = "NVIDIA RTX 5090 Blackwell vGPU (28 GiB)", .vdev_id = 0x10de2b85, .pdev_id = 0x10de2b85, .max_instances = 1, .vram_mb = 28672 },
         { .name = "nvidia-vgpu-pascal", .description = "NVIDIA Pascal vGPU", .vdev_id = 0x10de1db1, .pdev_id = 0x10de1db1, .max_instances = 1, .vram_mb = 512 },
     };
 
@@ -700,6 +725,7 @@ static int nv_vgpu_mdev_create(struct mdev_device *mdev)
  	/* Initialize VFIO device open/close tracking */
  	atomic_set(&vgpu->vfio_dev_open_count, 0);
  	init_waitqueue_head(&vgpu->vfio_dev_close_wait);
+	init_rwsem(&vgpu->vfio_io_rwsem);
 
 /* Set drvdata so we can retrieve it in remove */
 	dev_set_drvdata(&mdev->dev, vgpu);
@@ -867,6 +893,12 @@ static void nv_vgpu_vfio_dev_close(struct vfio_device *vdev)
 
 	pr_info("vgsp: VFIO device close\n");
 
+	/* Drain any in-flight kthread vfio_dma_rw() BEFORE VFIO core tears down
+	 * the container/group on close return. */
+	down_write(&vgpu->vfio_io_rwsem);
+	atomic_dec(&vgpu->vfio_dev_open_count);
+	up_write(&vgpu->vfio_io_rwsem);
+
 	if (vgpu->gsp_comm_ctx)
 		gsp_emu_clear_boot_state(vgpu->gsp_comm_ctx, "VFIO device close");
 	vgpu->is_wddm_guest = false;
@@ -881,7 +913,6 @@ static void nv_vgpu_vfio_dev_close(struct vfio_device *vdev)
 		}
 	}
 
-	atomic_dec(&vgpu->vfio_dev_open_count);
 	wake_up(&vgpu->vfio_dev_close_wait);
 }
 
@@ -1008,7 +1039,7 @@ static ssize_t nv_vgpu_vfio_dev_write(struct vfio_device *vdev, const char __use
 			return -EFAULT;
 
 		if (((u64)pos >= 0x88000 && (u64)pos < 0x89000) ||
-		    (vgpu->is_gb10b && (u64)pos == 0xbb0090ULL)) {
+		    (u64)pos == 0xbb0090ULL || (u64)pos == 0x810090ULL) {
 			/*
 			 * SESSION 153-CONTINUED-34: ANY write in the PCFG
 			 * window is a submission doorbell, not only the
@@ -1118,10 +1149,11 @@ static int nv_vgpu_fill_region_info(struct nv_vgpu_device *vgpu,
 		return 0;
 	case VFIO_PCI_BAR0_REGION_INDEX:
 		info->size = vgpu->bars[0].size ? vgpu->bars[0].size :
-			     (vgpu->is_gb10b ? NV_VGPU_BAR0_SIZE_GB10B :
+			     (vgsp_arch_is_blackwell(vgpu->arch) ?
+					       NV_VGPU_BAR0_SIZE_GB10B :
 					       (256 * 1024 * 1024));
 		info->flags = VFIO_REGION_INFO_FLAG_READ | VFIO_REGION_INFO_FLAG_WRITE;
-		if (!vgpu->is_gb10b)
+		if (!vgsp_arch_is_blackwell(vgpu->arch))
 			info->flags |= VFIO_REGION_INFO_FLAG_MMAP;
 		return 0;
 	case VFIO_PCI_BAR1_REGION_INDEX:
@@ -1219,20 +1251,21 @@ static long nv_vgpu_vfio_dev_ioctl(struct vfio_device *vdev, unsigned int cmd,
 		if (info.index == VFIO_PCI_BAR0_REGION_INDEX) {
 			info.offset = VFIO_PCI_INDEX_TO_OFFSET(info.index);
 			info.size = vgpu->bars[0].size ? vgpu->bars[0].size :
-				    (vgpu->is_gb10b ? NV_VGPU_BAR0_SIZE_GB10B :
+				    (vgsp_arch_is_blackwell(vgpu->arch) ?
+						      NV_VGPU_BAR0_SIZE_GB10B :
 						      (256 * 1024 * 1024));
 			/*
-			 * On GB10B (GB20B SoC), trap all BAR0 accesses so SEC2
-			 * EMEM COT v2 streaming writes are captured losslessly.
-			 * On Turing, advertise a sparse mmap that excludes only
-			 * the 4 KiB page [0x1000..0x2000) containing
-			 * NV_PBUS_BAR0_WINDOW (0x1700) so PRAMIN window switches
-			 * synchronously save/restore against emulated VIDMEM
-			 * (required by Windows WDDM kbusVerifyBar2), while the
-			 * rest of BAR0 stays direct-mapped at native speed.
+			 * On Blackwell (GB10B SEC2-COT and GB202 FSP-COT), trap
+			 * all BAR0 accesses so EMEM COT v2 streaming writes and
+			 * XAL_EP_BAR0_WINDOW (0x10fd40) are captured losslessly.
+			 * On Turing/Ampere, advertise a sparse mmap that excludes
+			 * only the 4 KiB page [0x1000..0x2000) containing
+			 * NV_PBUS_BAR0_WINDOW (0x1700) and [0xb81000..0xb82000)
+			 * containing CPU_INTR_LEAF/TOP, while the rest of BAR0
+			 * stays direct-mapped at native speed.
 			 */
 			info.flags = VFIO_REGION_INFO_FLAG_READ | VFIO_REGION_INFO_FLAG_WRITE;
-			if (!vgpu->is_gb10b) {
+			if (!vgsp_arch_is_blackwell(vgpu->arch)) {
 				struct {
 					struct vfio_region_info info;
 					struct vfio_region_info_cap_sparse_mmap sparse;
@@ -2155,7 +2188,8 @@ static int nv_vgpu_config_space_init(struct nv_vgpu_device *vgpu, struct pci_dev
 		nv_vgpu_info(vgpu, "vGPU identity override: device=0x%04x subsys=0x%04x:0x%04x",
 			     device_id, subsys_vendor, subsys_device);
 
-	vgpu->is_gb10b = (device_id == 0x2e12);
+	vgpu->arch = vgsp_arch_from_pci_dev(device_id);
+	vgpu->is_gb10b = (vgpu->arch == VGSP_ARCH_GB10B);
 	if (vgpu->is_gb10b) {
 		subsys_vendor = 0x10de;
 		subsys_device = 0x0000;
@@ -2328,6 +2362,31 @@ static int nv_vgpu_config_space_init(struct nv_vgpu_device *vgpu, struct pci_dev
 		return 0;
 	}
 
+	if (vgpu->arch == VGSP_ARCH_GB202) {
+		/*
+		 * GB202 (RTX 5090, 10de:2b85) capability chain matching real silicon
+		 * (dev_xtl_ep_pcfg_gpu.h):
+		 *   0x40 PM v3 -> 0x48 MSI (64-bit) -> 0x60 PCIe v2 (Gen4 x16,
+		 *   LinkCap@0x6c, LinkSta@0x72) -> 0xa0 MSI-X (32 vecs, BAR0+0x2000/0x3000)
+		 */
+		cfg[0x40] = 0x01; cfg[0x41] = 0x48; cfg[0x42] = 0x03; cfg[0x43] = 0x00;
+		cfg[0x48] = 0x05; cfg[0x49] = 0x60; cfg[0x4a] = 0x80; cfg[0x4b] = 0x00;
+
+		cfg[0x60] = 0x10; cfg[0x61] = 0xa0; cfg[0x62] = 0x02; cfg[0x63] = 0x00;
+		cfg[0x6a] = 0x10;
+		cfg[0x6c] = 0x04; cfg[0x6d] = 0x01; /* LinkCap: Gen4 x16 */
+		cfg[0x72] = 0x04; cfg[0x73] = 0x01; /* LinkSta: Gen4 x16 */
+
+		cfg[0xa0] = 0x11; cfg[0xa1] = 0x00; cfg[0xa2] = 0x1f; cfg[0xa3] = 0x00;
+		cfg[0xa4] = 0x00; cfg[0xa5] = 0x20; cfg[0xa6] = 0x00; cfg[0xa7] = 0x00;
+		cfg[0xa8] = 0x00; cfg[0xa9] = 0x30; cfg[0xaa] = 0x00; cfg[0xab] = 0x00;
+
+		vgpu->config_space_dirty = false;
+		nv_vgpu_info(vgpu, "GB202 PCI config space initialized (vendor=0x%04x, device=0x%04x, subsys=0x%04x:0x%04x, BAR0=64M, MSI-X@0xa0)",
+			     vendor_id, device_id, subsys_vendor, subsys_device);
+		return 0;
+	}
+
 	/* Power Management Capability (0x40) */
 	cfg[0x40] = 0x01;  /* Capability ID: Power Management */
 	cfg[0x41] = 0x48;  /* Next capability: MSI at 0x48 */
@@ -2397,13 +2456,13 @@ static int nv_vgpu_config_space_init(struct nv_vgpu_device *vgpu, struct pci_dev
 	cfg[0x81] = 0x00;
 	cfg[0x82] = 0x10;  /* Device Status */
 	cfg[0x83] = 0x00;
-	cfg[0x84] = 0x03;  /* Link Capabilities: MAX_SPEED 3:0 = 3 (8 GT/s) */
-	cfg[0x85] = 0x01;  /* ... MAX_WIDTH 9:4 = 0x10 (x16) -> 0x103 */
+	cfg[0x84] = (vgpu->arch == VGSP_ARCH_GA102) ? 0x04 : 0x03;  /* Link Capabilities: Gen4 on GA102, Gen3 on TU104 */
+	cfg[0x85] = 0x01;  /* ... MAX_WIDTH 9:4 = 0x10 (x16) */
 	cfg[0x86] = 0x00;
 	cfg[0x87] = 0x00;
 	cfg[0x88] = 0x00;  /* Link Control */
 	cfg[0x89] = 0x00;
-	cfg[0x8a] = 0x03;  /* Link Status: speed 3:0 = 3 (Gen3) */
+	cfg[0x8a] = (vgpu->arch == VGSP_ARCH_GA102) ? 0x04 : 0x03;  /* Link Status */
 	cfg[0x8b] = 0x01;  /* ... width 9:4 = 0x10 (x16) */
 	cfg[0x8c] = 0x00;  /* Slot Capabilities */
 	cfg[0x8d] = 0x00;
@@ -2448,7 +2507,7 @@ static int nv_vgpu_config_space_init(struct nv_vgpu_device *vgpu, struct pci_dev
 static ssize_t nv_vgpu_config_read(struct nv_vgpu_device *vgpu, char __user *buf, size_t count, loff_t *ppos)
 {
 	loff_t pos = *ppos;
-	loff_t limit = vgpu->is_gb10b ? 4096 : 256;
+	loff_t limit = vgsp_arch_is_blackwell(vgpu->arch) ? 4096 : 256;
 
 	if (pos >= limit)
 		return 0;
@@ -2499,7 +2558,8 @@ static ssize_t nv_vgpu_config_write(struct nv_vgpu_device *vgpu, const char __us
 		case 0x54: case 0x55: /* MSI Message Data */
 			vgpu->pci_config[pos] = val;
 			break;
-		case 0x6a: case 0x6b: /* MSI-X Message Control (TU104) */
+		case 0x6a: case 0x6b: /* MSI-X Message Control (TU104/GA102) */
+		case 0xa2: case 0xa3: /* MSI-X Message Control (GB202) */
 		case 0xb2: case 0xb3: /* MSI-X Message Control (GB10B) */
 			vgpu->pci_config[pos] = val;
 			break;

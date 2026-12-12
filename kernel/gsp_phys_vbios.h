@@ -49,9 +49,9 @@ struct gsp_phys_vbios {
 };
 
 /*
- * FWSEC falcon-ucode descriptor as found in the BIT. Only the V2 variant is
- * accepted: on this GPU generation the security falcon cannot boot the V3
- * (boot-from-HS) form, so a V3 descriptor is a hard stop.
+ * FWSEC falcon-ucode descriptor as found in the BIT.
+ * Supports both V2 (Turing generic SEC2 boot-loader) and V3 (Ampere GA10x
+ * boot-from-HS RSA3K PKC descriptor).
  */
 struct gsp_phys_fwsec_desc {
 	u32 app_id;
@@ -59,6 +59,9 @@ struct gsp_phys_fwsec_desc {
 	u32 desc_version;
 	u32 desc_size;
 	u32 desc_offset;		/* offset of the descriptor in the image */
+	u32 stored_size;		/* V3 raw stored image size */
+	u32 image_size;			/* V3 256B-aligned total image size */
+	u32 pkc_data_off;		/* V3 DMEM offset of RSA3K sig slot */
 	u32 imem_phys_base;
 	u32 imem_load_size;
 	u32 imem_virt_base;
@@ -69,6 +72,12 @@ struct gsp_phys_fwsec_desc {
 	u32 dmem_load_size;
 	u32 interface_offset;
 	u32 virtual_entry;
+	u16 engine_id_mask;		/* V3 BROM engine ID mask */
+	u8 ucode_id;			/* V3 BROM ucode ID (1..16) */
+	u8 sig_count;			/* V3 number of RSA3K signatures */
+	u16 sig_versions;		/* V3 bitmask of fuse versions */
+	u32 sig_offset;			/* V3 sig array offset in VBIOS copy */
+	u32 sig_total;			/* V3 sig array size in bytes */
 };
 
 int gsp_phys_vbios_read(struct gsp_phys_vbios *img, struct pci_dev *pdev,

@@ -107,6 +107,23 @@ int gsp_phys_gb10b_boot_run(struct gsp_phys_boot *boot, struct pci_dev *pdev,
 			    void __iomem *bar0);
 void gsp_phys_gb10b_quiesce(void __iomem *bar0);
 
+/* Ampere GA102 (RTX 3090, 10de:2204) BROM RSA3K Booter Load path. */
+int gsp_phys_ga102_boot_prime(struct gsp_phys_boot *boot, struct pci_dev *pdev,
+			      void __iomem *bar0,
+			      const struct gsp_phys_boot_sources *src,
+			      bool dryrun);
+int gsp_phys_ga102_boot_run(struct gsp_phys_boot *boot, struct pci_dev *pdev,
+			    void __iomem *bar0);
+
+/* Blackwell PCIe GB202 (RTX 5090, 10de:2b85) FSP-EMEM COT v2 boot & quiesce. */
+int gsp_phys_gb202_boot_prime(struct gsp_phys_boot *boot, struct pci_dev *pdev,
+			      void __iomem *bar0,
+			      const struct gsp_phys_boot_sources *src,
+			      bool dryrun);
+int gsp_phys_gb202_boot_run(struct gsp_phys_boot *boot, struct pci_dev *pdev,
+			    void __iomem *bar0);
+int gsp_phys_gb202_quiesce(void __iomem *bar0);
+
 /*
  * Backend session transport API (P0 skeleton; inert until the guest plane
  * forwards). The session state/refcount/owner live in gsp_phys_gpu.c; these
@@ -961,6 +978,10 @@ struct gsp_phys_hw_lane {
 
 bool gsp_phys_hw_verbatim_ready(void);
 bool gsp_phys_hw_is_gb10b(void);
+enum vgsp_gpu_arch gsp_phys_hw_arch(void);
+bool gsp_phys_hw_is_ga102(void);
+bool gsp_phys_hw_is_gb202(void);
+bool gsp_phys_hw_is_blackwell(void);
 struct device *gsp_phys_hw_dma_dev(void);
 int gsp_phys_hw_pt_alloc(struct gsp_phys_hw_pt *pt);
 void gsp_phys_hw_pt_free(struct gsp_phys_hw_pt *pt);

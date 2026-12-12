@@ -118,23 +118,30 @@ static inline bool bar1_pa_valid(u64 pa, int ap)
 	return pa != 0ULL || ap == BAR1_AP_FB;
 }
 
-static inline u64 gmmu_v2_addr_4k(u64 e, bool vid)
+static inline u64 gmmu_v2_addr_4k_v(const struct nv_vgpu_device *vgpu,
+				    u64 e, bool vid)
 {
+	if (vgpu && vgsp_arch_is_blackwell(vgpu->arch))
+		return vid ? (e & 0x000000fffffff000ULL) :
+			     (e & 0x000ffffffffff000ULL);
 	if (vid)
 		return ((e >> 8) & 0x01ffffffULL) << 12;
 	return ((e >> 8) & 0x3fffffffffffULL) << 12;
 }
 
-/*
- * Turing VER2 DUAL_PDE big-half (64 KiB page table, 32 entries = 256 bytes)
- * encodes addr >> 8 in bits 32:4 (VID, 29 bits) or bits 53:4 (SYS, 50 bits).
- */
-static inline u64 gmmu_v2_dual_pde_big_addr(u64 e, bool vid)
+static inline u64 gmmu_v2_dual_pde_big_addr_v(const struct nv_vgpu_device *vgpu,
+					      u64 e, bool vid)
 {
+	if (vgpu && vgsp_arch_is_blackwell(vgpu->arch))
+		return vid ? (e & 0x000000ffffffff00ULL) :
+			     (e & 0x000fffffffffff00ULL);
 	if (vid)
 		return ((e >> 4) & 0x1fffffffULL) << 8;
 	return ((e >> 4) & 0x3ffffffffffffULL) << 8;
 }
+
+#define gmmu_v2_addr_4k(e, vid) gmmu_v2_addr_4k_v(vgpu, (e), (vid))
+#define gmmu_v2_dual_pde_big_addr(e, vid) gmmu_v2_dual_pde_big_addr_v(vgpu, (e), (vid))
 
 /* ============================================================
  * Memory access & pin-list helpers
@@ -269,6 +276,26 @@ static bool bar1_validate_pd3(struct nv_vgpu_device *vgpu, const u64 pd3[4],
 	if (!bar1_pa_valid(pd2_pa, ap2)) {
 		diag->reason = "pd3_pa0";
 		return false;
+	}
+	if (vgsp_arch_is_blackwell(vgpu->arch)) {
+		/* Blackwell 57-bit VER3: root is PD4 -> read PD3[0] to obtain PD2. */
+		u64 v3_e3 = 0;
+
+		if (bar1_read_mem(vgpu, pd2_pa, (u32)ap2, &v3_e3, sizeof(v3_e3),
+				  true) || !v3_e3 || (v3_e3 & 1ULL)) {
+			diag->reason = "v3_pd3_e0";
+			return false;
+		}
+		ap2 = gmmu_v2_pde_ap(v3_e3);
+		if (ap2 < 0) {
+			diag->reason = "v3_pd3_ap";
+			return false;
+		}
+		pd2_pa = gmmu_v2_addr_4k(v3_e3, ap2 == BAR1_AP_FB);
+		if (!bar1_pa_valid(pd2_pa, ap2)) {
+			diag->reason = "v3_pd3_pa0";
+			return false;
+		}
 	}
 
 	/* Level PD2: 512 x 8B; PD2[0] valid non-leaf PDE, PD2[1..511] == 0. */

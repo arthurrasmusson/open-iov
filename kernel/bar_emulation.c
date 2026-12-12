@@ -347,8 +347,8 @@ int nv_vgpu_bar_emul_init(struct nv_vgpu_device *vgpu)
 		return -ENOMEM;
 
 	ctx->vgpu = vgpu;
-	ctx->bar0_shadow_size = vgpu->is_gb10b ? NV_VGPU_BAR0_SIZE_GB10B :
-						 NV_VGPU_BAR0_SIZE;
+	ctx->bar0_shadow_size = vgsp_arch_is_blackwell(vgpu->arch) ?
+				NV_VGPU_BAR0_SIZE_GB10B : NV_VGPU_BAR0_SIZE;
 	ctx->bar0_shadow = vzalloc(ctx->bar0_shadow_size);
 	if (!ctx->bar0_shadow) {
 		ret = -ENOMEM;
@@ -413,6 +413,84 @@ int nv_vgpu_bar_emul_init(struct nv_vgpu_device *vgpu)
 		return 0;
 	}
 
+	if (vgpu->arch == VGSP_ARCH_GB202) {
+		u64 fb = nv_vgpu_fb_emul_size(ctx->vgpu);
+		u32 scale = 0, mag;
+
+		while (scale < 15 && (fb >> (scale + 20)) > 0x3f)
+			scale++;
+		mag = (u32)(fb >> (scale + 20));
+		while (scale < 15 && mag > 1 && !(mag & 1u)) {
+			mag >>= 1;
+			scale++;
+		}
+
+		/*
+		 * GB202 (RTX 5090, 10de:2b85, 570.144) physical BAR0 seeds:
+		 * FSP-COT boot path (THERM_I2CS_SCRATCH=0xff, FSP EMEM ch0 idle),
+		 * unlocked GSP reset PLM, discrete VRAM size registers, and
+		 * NV_EP_PCFGM Gen4 x16 link caps at 0x92000.
+		 */
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x000000) = 0x1b2000a1;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x000004) = 0x00000000;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x000a00) = 0x1b2a1000;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x009430) = 0x00000010;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x100ce0) = ((mag & 0x3f) << 4) | (scale & 0xf);
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x1100f4) = 0x80000400;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x110100) = 0x00000010;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x110118) = 0x00000002;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x1103c4) = 0xfffff0ff;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x111668) = 0x00000001;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x118128) = 0x00000001;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x118234) = 0x000000ff;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x1183a4) = (u32)(fb >> 20);
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x82074c) = 0x00000001;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x8400f4) = 0x80000400;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x840100) = 0x00000010;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x840118) = 0x00000002;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x841668) = 0x00000001;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0xad00bc) = 0x000000ff;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0xB83010) = 0x00000800;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0xB83030) = 0x00000080;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0xB83110) = 0x00001000;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x003010) = 0x00000800;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x003030) = 0x00000080;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x003110) = 0x00001000;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x09206c) = 0x00000104;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x092070) = 0x01040000;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x088084) = 0x00000104;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x088088) = 0x01040000;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x000084) = 0x00000104;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x000088) = 0x01040000;
+
+		/* Load GB202 VBIOS PROM from firmware file or live physical PROM window. */
+		{
+			const struct firmware *vbios_fw;
+			int fw_ret = request_firmware(&vbios_fw, "gb202_vbios.bin",
+						      &vgpu->pdev->dev);
+			if (fw_ret == 0) {
+				u32 copy_size = min_t(u32, vbios_fw->size,
+						      NV_VGPU_VBIOS_MAX_SIZE);
+				memcpy((u8 *)ctx->bar0_shadow + NV_VGPU_PROM_WINDOW_OFFSET,
+				       vbios_fw->data, copy_size);
+				release_firmware(vbios_fw);
+				nv_vgpu_info(vgpu, "GB202 VBIOS loaded from gb202_vbios.bin (%u bytes)",
+					     copy_size);
+			} else if (vgpu->bars[0].vaddr &&
+				   vgpu->bars[0].size >= NV_VGPU_PROM_WINDOW_OFFSET + NV_VGPU_VBIOS_MAX_SIZE) {
+				memcpy_fromio((u8 *)ctx->bar0_shadow + NV_VGPU_PROM_WINDOW_OFFSET,
+					      (u8 __iomem *)vgpu->bars[0].vaddr + NV_VGPU_PROM_WINDOW_OFFSET,
+					      NV_VGPU_VBIOS_MAX_SIZE);
+				nv_vgpu_info(vgpu, "GB202 VBIOS copied from physical PROM window");
+			}
+		}
+
+		vgpu->bar_emul_ctx = ctx;
+		nv_vgpu_info(vgpu, "GB202 BAR0 emulation initialized (shadow=64MB, BOOT0=0x1b2000a1, fb=%lluMB)",
+			     (unsigned long long)(fb >> 20));
+		return 0;
+	}
+
 	/*
 	 * Seed PMC boot registers so the guest driver sees a REAL,
 	 * PHYSICAL, non-virtual TU104 GPU. Values captured from the host's
@@ -430,9 +508,31 @@ int nv_vgpu_bar_emul_init(struct nv_vgpu_device *vgpu)
 	 * driver's halmgrGetHalForGpu() fails and probe aborts with the
 	 * "does not include the required GPU System Processor (GSP)" error.
 	 */
-	*(u32 *)((u8 *)ctx->bar0_shadow + 0x000) = 0x164000a1;
-	*(u32 *)((u8 *)ctx->bar0_shadow + 0x004) = 0x00000000;
-	*(u32 *)((u8 *)ctx->bar0_shadow + 0xa00) = 0x164a1000;
+	if (vgpu->arch == VGSP_ARCH_GA102) {
+		u32 foff;
+		u64 fb = nv_vgpu_fb_emul_size(ctx->vgpu);
+
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x000) = 0xb72000a1;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x004) = 0x00000000;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0xa00) = 0x172a1000;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x1100f4) = 0x80000400;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x110118) = 0x00000002;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x111668) = 0x00000001;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x1183a4) = (u32)(fb >> 20);
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x82074c) = 0x00000001;
+		for (foff = 0x824140; foff < 0x824180; foff += 4)
+			*(u32 *)((u8 *)ctx->bar0_shadow + foff) = 0x00000001;
+		for (foff = 0x8241c0; foff < 0x824200; foff += 4)
+			*(u32 *)((u8 *)ctx->bar0_shadow + foff) = 0x00000002;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x8400f4) = 0x80000400;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x840100) = 0x00000010;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x840118) = 0x00000002;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x841668) = 0x00000001;
+	} else {
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x000) = 0x164000a1;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0x004) = 0x00000000;
+		*(u32 *)((u8 *)ctx->bar0_shadow + 0xa00) = 0x164a1000;
+	}
 
 	/*
 	 * r654n: optional NV_PMC_BOOT_1 override (VGPU field, bits 17:16).
@@ -511,7 +611,8 @@ int nv_vgpu_bar_emul_init(struct nv_vgpu_device *vgpu)
 	 *             attempted even though Level 0 PLM is disabled" when
 	 *             setting the GPU clock otherwise.
 	 */
-	*(u32 *)((u8 *)ctx->bar0_shadow + 0x1100f4) = 0x00000400;
+	*(u32 *)((u8 *)ctx->bar0_shadow + 0x1100f4) =
+		(vgpu->arch == VGSP_ARCH_GA102) ? 0x80000400 : 0x00000400;
 	*(u32 *)((u8 *)ctx->bar0_shadow + 0x009430) = 0x00000010;
 
 	/*
@@ -633,7 +734,9 @@ int nv_vgpu_bar_emul_init(struct nv_vgpu_device *vgpu)
 	 */
 	{
 		const struct firmware *vbios_fw;
-		int fw_ret = request_firmware(&vbios_fw, NV_VGPU_VBIOS_FW_NAME,
+		const char *vbios_name = (vgpu->arch == VGSP_ARCH_GA102) ?
+					 "ga102_vbios.bin" : NV_VGPU_VBIOS_FW_NAME;
+		int fw_ret = request_firmware(&vbios_fw, vbios_name,
 					      &vgpu->pdev->dev);
 		if (fw_ret == 0) {
 			u32 copy_size = min_t(u32, vbios_fw->size,
@@ -642,17 +745,23 @@ int nv_vgpu_bar_emul_init(struct nv_vgpu_device *vgpu)
 			if (NV_VGPU_PROM_WINDOW_OFFSET + copy_size <= ctx->bar0_shadow_size) {
 				memcpy((u8 *)ctx->bar0_shadow + NV_VGPU_PROM_WINDOW_OFFSET,
 				       vbios_fw->data, copy_size);
-				nv_vgpu_info(vgpu, "VBIOS loaded at BAR0+0x%x (%u bytes)",
-					     NV_VGPU_PROM_WINDOW_OFFSET, copy_size);
+				nv_vgpu_info(vgpu, "VBIOS loaded at BAR0+0x%x (%u bytes from %s)",
+					     NV_VGPU_PROM_WINDOW_OFFSET, copy_size, vbios_name);
 			} else {
 				nv_vgpu_warn(vgpu, "VBIOS too large for PROM window (%u bytes)",
 					     copy_size);
 			}
 			release_firmware(vbios_fw);
+		} else if (vgpu->arch == VGSP_ARCH_GA102 && vgpu->bars[0].vaddr &&
+			   vgpu->bars[0].size >= NV_VGPU_PROM_WINDOW_OFFSET + NV_VGPU_VBIOS_MAX_SIZE) {
+			memcpy_fromio((u8 *)ctx->bar0_shadow + NV_VGPU_PROM_WINDOW_OFFSET,
+				      (u8 __iomem *)vgpu->bars[0].vaddr + NV_VGPU_PROM_WINDOW_OFFSET,
+				      NV_VGPU_VBIOS_MAX_SIZE);
+			nv_vgpu_info(vgpu, "GA102 VBIOS copied from physical PROM window");
 		} else {
 			nv_vgpu_warn(vgpu, "VBIOS firmware %s not found (%d); "
 				     "guest GSP boot will fail at ROM parse",
-				     NV_VGPU_VBIOS_FW_NAME, fw_ret);
+				     vbios_name, fw_ret);
 		}
 	}
 
@@ -782,6 +891,60 @@ int nv_vgpu_bar_emul_read(struct nv_vgpu_device *vgpu, int bar_idx,
 		return 0;
 	}
 
+	if (vgpu->arch == VGSP_ARCH_GB202) {
+		/* NV_EP_PCFGM (BAR0+0x92000..0x92fff) mirrors PCI config space */
+		if (offset >= 0x92000ULL && offset + size <= 0x93000ULL) {
+			memcpy(val, vgpu->pci_config + (offset - 0x92000ULL), size);
+			return 0;
+		}
+		if (size == 4) {
+			/* Live monotonic PTIMER + SCI secure timer */
+			if (offset == 0x9400 || offset == 0x9410 ||
+			    offset == 0xbb0080 || offset == 0xbb0084 ||
+			    offset == 0x118f54 || offset == 0x118f58) {
+				u64 ns = ktime_get_ns();
+
+				*val32 = (offset == 0x9400 || offset == 0xbb0080 ||
+					  offset == 0x118f54) ?
+					 ((u32)ns & ~0x1fu) : (u32)(ns >> 32);
+				return 0;
+			}
+			/* FSP EMEM ch0 data port read (NV_PFSP_EMEMD(0) = 0x8f2ac4) */
+			if (offset == 0x8f2ac4) {
+				spin_lock_irqsave(&ctx->shadow_lock, flags);
+				{
+					u32 emem_off = (ctx->sec2_ememc & 0xfffcu);
+					u32 d = 0;
+
+					if (ctx->sec2_resp_active &&
+					    (emem_off / 4u) < ctx->sec2_resp_dwords)
+						d = ctx->sec2_resp[emem_off / 4u];
+					else if (emem_off + 4u <= sizeof(ctx->sec2_emem))
+						memcpy(&d, ctx->sec2_emem + emem_off, 4);
+					if (ctx->sec2_ememc & BIT(25)) { /* AINCR */
+						u32 next = (emem_off + 4u) & 0xfffcu;
+						ctx->sec2_ememc = (ctx->sec2_ememc & ~0xfffcu) | next;
+					}
+					*val32 = d;
+				}
+				spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+				return 0;
+			}
+			/* FSP EMEM ch0 control port read (NV_PFSP_EMEMC(0) = 0x8f2ac0) */
+			if (offset == 0x8f2ac0) {
+				spin_lock_irqsave(&ctx->shadow_lock, flags);
+				*val32 = ctx->sec2_ememc;
+				spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+				return 0;
+			}
+			/* Virtualized zero PCIe flush sysmem addr (never leak host PA) */
+			if (offset == 0x8a1d58 || offset == 0x8a1d5c) {
+				*val32 = 0;
+				return 0;
+			}
+		}
+	}
+
 	if (vgpu->is_gb10b && size == 4) {
 		static u32 gb10b_rd_log;
 
@@ -903,7 +1066,9 @@ int nv_vgpu_bar_emul_write(struct nv_vgpu_device *vgpu, int bar_idx,
 	 * BAR2/PRAMIN sequences (e.g. Windows WDDM kbusVerifyBar2 0x7ffc -> 0x30
 	 * -> 0x7ffc) see exact hardware PRAMIN persistence.
 	 */
-	if (!vgpu->is_gb10b && offset == 0x1700ULL && size == 4) {
+	if (!vgpu->is_gb10b && size == 4 &&
+	    (offset == 0x1700ULL ||
+	     (vgpu->arch == VGSP_ARCH_GB202 && offset == 0x10fd40ULL))) {
 		u32 w = *val32;
 		u32 new_base = w & 0xFFFFFFu;
 		u32 new_target = (w >> 24) & 0x3u;
@@ -1017,6 +1182,128 @@ int nv_vgpu_bar_emul_write(struct nv_vgpu_device *vgpu, int bar_idx,
 			en_clr = (u32 *)((u8 *)ctx->bar0_shadow + 0xB81610ULL);
 			en_set[idx] &= ~w;
 			en_clr[idx] = en_set[idx];
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			return 0;
+		}
+	}
+
+	if (vgpu->arch == VGSP_ARCH_GB202 && size == 4) {
+		u32 w = *val32;
+
+		if (offset == 0xB81640ULL) {
+			u32 vec = w & 0xfffu;
+
+			if (vec < 512u) {
+				u32 leaf_idx = vec / 32u;
+				u32 leaf_bit = vec % 32u;
+				u32 subtree  = vec / 64u;
+				u32 top_idx  = subtree / 32u;
+				u32 top_bit  = subtree % 32u;
+				u32 *leaf, *top;
+
+				spin_lock_irqsave(&ctx->shadow_lock, flags);
+				leaf = (u32 *)((u8 *)ctx->bar0_shadow + 0xB81000ULL);
+				top  = (u32 *)((u8 *)ctx->bar0_shadow + 0xB81600ULL);
+				leaf[leaf_idx] |= (1U << leaf_bit);
+				top[top_idx]   |= (1U << top_bit);
+				*(u32 *)((u8 *)ctx->bar0_shadow + 0xB81640ULL) = 0;
+				spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+				if (vgpu->gsp_comm_ctx)
+					gsp_emu_inject_completion_interrupt(
+						vgpu->gsp_comm_ctx, 0);
+			}
+			return 0;
+		}
+		if (offset == 0x110004ULL) {
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			*(u32 *)((u8 *)ctx->bar0_shadow + 0x110008ULL) &= ~w;
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			return 0;
+		}
+		/* SCI timer offset 0 write clears TRIGGER bit 0 */
+		if (offset == 0x118df4ULL) {
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			*(u32 *)((u8 *)ctx->bar0_shadow + 0x118df4ULL) = w & ~1u;
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			return 0;
+		}
+		/* FSP EMEM ch0 control port (NV_PFSP_EMEMC(0) = 0x8f2ac0) */
+		if (offset == 0x8f2ac0) {
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			ctx->sec2_ememc = w;
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			return 0;
+		}
+		/* FSP EMEM ch0 data port (NV_PFSP_EMEMD(0) = 0x8f2ac4) */
+		if (offset == 0x8f2ac4) {
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			{
+				u32 emem_off = (ctx->sec2_ememc & 0xfffcu);
+
+				if (emem_off + 4u <= sizeof(ctx->sec2_emem))
+					memcpy(ctx->sec2_emem + emem_off, &w, 4);
+				if (ctx->sec2_ememc & BIT(24)) { /* AINCW */
+					u32 next = (emem_off + 4u) & 0xfffcu;
+					ctx->sec2_ememc = (ctx->sec2_ememc & ~0xfffcu) | next;
+				}
+			}
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			return 0;
+		}
+		/* FSP EMEM ch0 command queue head (NV_PFSP_QUEUE_HEAD(0) = 0x8f2c00): trigger! */
+		if (offset == 0x8f2c00) {
+			u32 tail, dw0 = 0, dw1 = 0;
+			u64 fmc_args_gpa = 0;
+			u64 fb_sz = nv_vgpu_fb_emul_size(vgpu);
+			bool got_cot = false;
+
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			tail = *(u32 *)((u8 *)ctx->bar0_shadow + 0x8f2c04);
+			*(u32 *)((u8 *)ctx->bar0_shadow + 0x8f2c00) = tail;
+			if (tail >= 16u && tail + 4u <= sizeof(ctx->sec2_emem)) {
+				memcpy(&dw0, ctx->sec2_emem + 0, 4);
+				memcpy(&dw1, ctx->sec2_emem + 4, 4);
+				if (dw1 == 0x1410de7eu && tail + 4u >= 868u) {
+					memcpy(&fmc_args_gpa,
+					       ctx->sec2_emem + 860u, 8);
+					ctx->gb10b_fmc_args_gpa = fmc_args_gpa;
+					ctx->gb10b_cot_pending = true;
+					got_cot = true;
+				}
+			}
+			ctx->sec2_resp[0] = 0xc0000000u;
+			ctx->sec2_resp[1] = 0x1510de7eu;
+			ctx->sec2_resp[2] = 0x00000000u;
+			ctx->sec2_resp[3] = 0x00000014u;
+			ctx->sec2_resp[4] = 0x00000000u;
+			ctx->sec2_resp_dwords = 5u;
+			ctx->sec2_resp_active = true;
+			*(u32 *)((u8 *)ctx->bar0_shadow + 0x8f2c80) = 0x00000000u;
+			*(u32 *)((u8 *)ctx->bar0_shadow + 0x8f2c84) = 0x00000010u;
+			if (got_cot) {
+				u32 wpr2_lo = (fb_sz >= 0x200000ULL) ?
+					      (u32)(((fb_sz - 0x200000ULL) >> 12) << 4) : 0;
+				u32 wpr2_hi = (fb_sz >= 0x100000ULL) ?
+					      (u32)(((fb_sz - 0x100000ULL) >> 12) << 4) : 0x100000u;
+
+				*(u32 *)((u8 *)ctx->bar0_shadow + 0x1fa824) = wpr2_lo;
+				*(u32 *)((u8 *)ctx->bar0_shadow + 0x1fa828) = wpr2_hi;
+				*(u32 *)((u8 *)ctx->bar0_shadow + 0x111388) = 0x00000080u;
+				*(u32 *)((u8 *)ctx->bar0_shadow + 0x110040) = 0x00000000u;
+				*(u32 *)((u8 *)ctx->bar0_shadow + 0x110044) = 0x00000000u;
+			}
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			nv_vgpu_info(vgpu, "GB202 FSP COT kick: head=0x%x tail=0x%x dw0=0x%08x dw1=0x%08x cot=%u fmc_args_gpa=0x%llx",
+				     w, tail, dw0, dw1, got_cot, fmc_args_gpa);
+			return 0;
+		}
+		/* FSP MSGQ ack (0x8f2c80/0x8f2c84) */
+		if (offset == 0x8f2c80 || offset == 0x8f2c84) {
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			*(u32 *)((u8 *)ctx->bar0_shadow + offset) = w;
+			if (*(u32 *)((u8 *)ctx->bar0_shadow + 0x8f2c80) ==
+			    *(u32 *)((u8 *)ctx->bar0_shadow + 0x8f2c84))
+				ctx->sec2_resp_active = false;
 			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
 			return 0;
 		}

@@ -2,6 +2,7 @@
 #define GSP_PHYS_GPU_H
 
 #include <linux/types.h>
+#include "nvidia-vgpu-vfio.h"
 
 struct nv_vgpu_device;
 
@@ -10,6 +11,7 @@ struct nv_vgpu_device;
  * Claim is disabled unless the gsp_phys_gpu module parameter is set.
  */
 bool gsp_phys_gpu_claimed(void);
+enum vgsp_gpu_arch gsp_phys_gpu_arch(void);
 int gsp_phys_gpu_claim(void);
 void gsp_phys_gpu_release(void);
 void __iomem *gsp_phys_gpu_bar0(void);

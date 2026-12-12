@@ -14,23 +14,25 @@
 | **Target** | architecture designed for it; bring-up in progress |
 | **Out of scope** | not planned |
 
-## 2. Host platforms (`v1.0.0`, 2026-12-11)
+## 2. Host platforms (`v1.0.1`, 2026-12-11)
 
 | Platform | Status | Notes |
 |---|---|---|
 | x86_64 + NVIDIA Turing (`TU104`, RTX 2080 / 2080 SUPER / 2080 Ti) | **Reference** | Linux `6.8` (native `mdev.ko`), stock Linux `570.144` & Windows 10 WHQL `572.83` guests, Host PMA GDDR6 VRAM (`300.6–318.3 GB/s`), P0 boost, Direct3D 11/12, OpenGL 4.6, Vulkan 1.4, DXVK-Native, CUDA 12.8, PyTorch, vLLM CUDA Graphs, Looking Glass & 1080p60 virtual display, multi-tenant VRAM quotas + zero-scrub + 2-VM isolation |
 | aarch64 + NVIDIA Blackwell `GB10` (`GB20B` / DGX Spark, `10de:2e12`, SM 12.1) | **Supported** | Linux `7.0.0-1019-nvidia` (in-module `kernel/mdev_compat.c`, Secure Boot MOK-signed), SEC2 EMEM COT v2 + `580.178.04/gsp_ga10x.bin`, 0FB unified memory, 5-level 57-bit GMMU v3 + 2 MiB `PD0.big` + ARM SMMUv3 up to 128 GiB, stock guest `580.196.07` (CUDA `13.0`), OpenGL 4.6 + Vulkan 1.4 + PyTorch + 2× DGX Spark `DeepSeek-V4.1-Flash` `TP=2` RoCE/`vhost-blk-uring` bare-metal parity |
-| x86_64 + NVIDIA RTX 3090 (Ampere `GA102`) | **Community Fork** | Rust community implementation by Luke Hubbard ([`luke/open-iov-rs`](https://github.com/luke/open-iov-rs)) |
-| x86_64 + Ampere / Ada consumer (in-tree `vgsp.ko`) | **Target** | Profile + measured hardware bring-up |
+| x86_64 + NVIDIA RTX 3090 (Ampere `GA102`, `10de:2204`, `24 GiB` GDDR6X) | **Experimental (Community Testing Needed)** | In-tree `vgsp.ko` (`v1.0.1`, `570.144`) ported from [`luke/open-iov-rs`](https://github.com/luke/open-iov-rs): FWSEC V3 RSA3K PKC BROM, `nvfw` Booter Load/Unload, `CORE_RESUME`, `0xc56f/0xc7b5/0xc797/0xc7c0`, `ga102-2g..20g` profiles, `32 GiB` Host PMA, ReBAR `256 MiB` BAR1 clamp. Needs physical RTX 3090 validation — see [04-rtx-3090-5090-testing-guide.md](04-rtx-3090-5090-testing-guide.md) |
+| x86_64 + NVIDIA RTX 5090 (Blackwell PCIe `GB202`, `10de:2b85`, `32 GiB` GDDR7) | **Experimental (Community Testing Needed)** | In-tree `vgsp.ko` (`v1.0.1`, `570.144`) ported from [`luke/open-iov-rs`](https://github.com/luke/open-iov-rs): FSP EMEM ch0 COT v2 (`fmc-570.144.bin` ECDSA P-384), `0xca6f/0xcab5/0xcd97/0xcdc0`, 5-level 57-bit GMMU v3 over discrete GDDR7 Host PMA, `XAL_EP_BAR0_WINDOW` (`0x10fd40`), `gb202-4g..28g` profiles. Needs physical RTX 5090 validation — see [04-rtx-3090-5090-testing-guide.md](04-rtx-3090-5090-testing-guide.md) |
+| x86_64 + Ada Lovelace consumer (in-tree `vgsp.ko`) | **Target** | Profile + measured hardware bring-up |
 | x86_64 + Hopper / datacenter | **Target** | Requires MIG-aware policy for multi-tenancy |
 | aarch64 + Grace-Hopper (`GH200`) / Grace-Blackwell (`GB200`/`GB300`) | **Target** | Builds directly on the verified GB10 aarch64 / Linux 7.0 / 5-level GMMU v3 port |
 | Other NVIDIA generations | **Experimental** | Bring-up path documented in §5 |
 
 The design direction is that **each new host platform should require
-configuration + verification, not new code.** Today `vgsp.ko` supports both
-Turing (`TU104`) and Blackwell (`GB10B`) from a single C codebase via runtime
-PCI device detection (`nv_vgpu_find_parent_gpu()` / `is_gb10b`), while external
-YAML profile loading (`config/`) remains a design target (see §6).
+configuration + verification, not new code.** Today `vgsp.ko` supports
+Turing (`TU104`), Ampere (`GA102`), Blackwell SoC (`GB10B`), and Blackwell PCIe
+(`GB202`) from a single C codebase via runtime PCI device detection
+(`enum vgsp_gpu_arch` / `nv_vgpu_find_parent_gpu()`), while external YAML
+profile loading (`config/`) remains a design target (see §6).
 
 ## 3. Guest operating systems
 

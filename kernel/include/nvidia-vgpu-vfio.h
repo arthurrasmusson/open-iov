@@ -31,6 +31,70 @@ struct vm_area_struct;
 
 #define NV_VGPU_BAR0_SIZE (16 * 1024 * 1024)
 #define NV_VGPU_BAR0_SIZE_GB10B (64 * 1024 * 1024)
+#define NV_VGPU_BAR0_SIZE_GB202 (64 * 1024 * 1024)
+
+/*
+ * Physical / virtual GPU silicon family supported by vgsp.ko.
+ * Orthogonal axes:
+ *   - is_blackwell (GB10B | GB202): 57-bit GMMU v3, 64 MiB BAR0, CA6F GPFIFO
+ *   - is_0fb       (GB10B only):    unified LPDDR5X (no discrete GDDR BAR1)
+ *   - has_fb       (TU104 | GA102 | GB202): discrete GDDR6/6X/7 Host PMA
+ */
+enum vgsp_gpu_arch {
+	VGSP_ARCH_TU104 = 0,	/* Turing TU104/TU102 (RTX 2080/S/Ti, 0x1ed3) */
+	VGSP_ARCH_GA102 = 1,	/* Ampere GA102 (RTX 3090, 0x2204) */
+	VGSP_ARCH_GB10B = 2,	/* Blackwell SoC GB10/GB20B (DGX Spark, 0x2e12) */
+	VGSP_ARCH_GB202 = 3,	/* Blackwell PCIe GB202 (RTX 5090, 0x2b85) */
+};
+
+static inline enum vgsp_gpu_arch vgsp_arch_from_pci_dev(u16 dev_id)
+{
+	switch (dev_id) {
+	case 0x2204u:
+		return VGSP_ARCH_GA102;
+	case 0x2e12u:
+		return VGSP_ARCH_GB10B;
+	case 0x2b85u:
+		return VGSP_ARCH_GB202;
+	default:
+		return VGSP_ARCH_TU104;
+	}
+}
+
+static inline bool vgsp_arch_is_ga102(enum vgsp_gpu_arch a)
+{
+	return a == VGSP_ARCH_GA102;
+}
+
+static inline bool vgsp_arch_is_gb10b(enum vgsp_gpu_arch a)
+{
+	return a == VGSP_ARCH_GB10B;
+}
+
+static inline bool vgsp_arch_is_gb202(enum vgsp_gpu_arch a)
+{
+	return a == VGSP_ARCH_GB202;
+}
+
+static inline bool vgsp_arch_is_blackwell(enum vgsp_gpu_arch a)
+{
+	return a == VGSP_ARCH_GB10B || a == VGSP_ARCH_GB202;
+}
+
+static inline bool vgsp_arch_is_0fb(enum vgsp_gpu_arch a)
+{
+	return a == VGSP_ARCH_GB10B;
+}
+
+static inline const char *vgsp_arch_name(enum vgsp_gpu_arch a)
+{
+	switch (a) {
+	case VGSP_ARCH_GA102: return "GA102";
+	case VGSP_ARCH_GB10B: return "GB10B";
+	case VGSP_ARCH_GB202: return "GB202";
+	default:              return "TU104";
+	}
+}
 /*
  * BAR1 (VRAM aperture) and the emulated framebuffer size. These two move
  * together: the guest derives its BAR1 size from fbLength
@@ -139,6 +203,7 @@ struct nv_vgpu_device {
 	void *gsp_comm_ctx;
 	void *bar_emul_ctx;
 	void *mm_ctx;
+	enum vgsp_gpu_arch arch;
 	bool is_gb10b;
 	bool is_wddm_guest;
 	u32 nonstall_vec_gr0;
@@ -166,6 +231,7 @@ struct nv_vgpu_device {
  	/* VFIO device open/close tracking */
  	atomic_t vfio_dev_open_count;
  	wait_queue_head_t vfio_dev_close_wait;
+	struct rw_semaphore vfio_io_rwsem;
 
  	/* VFIO device registration state */
  	bool vfio_dev_registered;

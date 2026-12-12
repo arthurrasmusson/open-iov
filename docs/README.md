@@ -58,12 +58,12 @@ and
 
 ---
 
-## 2. Where Is the Project Today? (`v1.0.0`, 2026-12-11)
+## 2. Where Is the Project Today? (`v1.0.1`, 2026-12-11)
 
 A dated operational snapshot is maintained in
 [`../STATE-CURRENT.md`](../STATE-CURRENT.md).
 
-| Area | State | Verified Evidence (`v1.0.0`) |
+| Area | State | Verified Evidence (`v1.0.1`) |
 |---|---|---|
 | Emulated PCIe device, BARs, MSI-X, VFIO mdev | ✅ Working | Native `mdev.ko` on Linux `6.8` (`x86_64`) and self-contained `kernel/mdev_compat.c` on Linux `7.0` (`aarch64`, Secure Boot MOK-signed) |
 | GSP boot & GSP-RM control plane | ✅ Working | Dual-mode Turing FWSEC/Booter (`570.144` Linux / `572.83` Windows) + Blackwell SEC2 EMEM COT v2 (`580.178.04`/`580.196.07`), pinned `cmdq`, `CONTINUATION_RECORD` (fn 71), clean 11–229 ms host rebind |
@@ -138,7 +138,7 @@ Choose the track that matches what you need to understand or build:
 | 28 | [GPUBreach-Class Audit](05-operations/05-gpubreach-audit.md) | Threat model & host-boundary security audit |
 | 29 | [Guest Frame Path, Looking Glass & Host Display](05-operations/06-guest-frame-path-and-looking-glass.md) & [Host `graphical.target` Guide](05-operations/08-graphical-target-looking-glass.md) | Zero-copy BAR1 capture, Looking Glass KVMFR, Intel-only host display |
 | 30 | [Defensive Operations Runbook](RUNBOOK.md) & [Engineering Operations](eng-ops.md) | Incident playbooks, tooling admission rules, Part II live hardware safety |
-| 31 | [Hardware and Software Matrix](06-portability/hardware-software-matrix.md) & [Device Porting Sequence](06-portability/03-device-validation-and-porting-sequence.md) | Reference / Supported / Target platforms and porting workflow |
+| 31 | [Hardware and Software Matrix](06-portability/hardware-software-matrix.md), [Device Porting Sequence](06-portability/03-device-validation-and-porting-sequence.md) & [RTX 3090/5090 Testing Guide](06-portability/04-rtx-3090-5090-testing-guide.md) | Reference / Supported / Experimental platforms, porting workflow & 3090/5090 physical bring-up steps |
 | 32 | [Developer Onboarding & Standards](07-developers/onboarding-and-standards.md), [Dev Environment](07-developers/02-development-and-analysis-environment.md), [Testing & CI](07-developers/04-testing-and-ci.md) | Contributor pathways, coding rules, test pyramid |
 | 33 | [High Assurance Platform + AI and Collaboration](08-ecosystem/high-assurance-platform-ai-and-collaboration.md) | Compartmentalized AI edge architecture & collaboration models |
 | 34 | [Glossary and FAQ](09-reference/glossary-and-faq.md) & [Legal and Licensing](09-reference/legal-and-licensing.md) | Terminology, common questions, BSD-3-Clause / GPL-2.0 / CC-BY-4.0 policy |
