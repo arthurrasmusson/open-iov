@@ -170,6 +170,10 @@ void gsp_emu_clear_boot_state(struct gsp_emu_context *ctx, const char *reason)
 	gsp_emu_shadow_write32(ctx, GSP_EMU_REG_WPR2_ADDR_LO, 0);
 	gsp_emu_shadow_write32(ctx, GSP_EMU_REG_WPR2_ADDR_HI, 0);
 	gsp_emu_shadow_write32(ctx, GSP_EMU_REG_RISCV_STATUS, 0);
+	if (ctx->vgpu && ctx->vgpu->arch == VGSP_ARCH_GB202)
+		gsp_emu_shadow_write32(ctx, 0x111388u, 0x10u); /* RISCV_CPUCTL_HALTED */
+	else if (ctx->vgpu && ctx->vgpu->arch == VGSP_ARCH_GA102)
+		gsp_emu_shadow_write32(ctx, 0x111388u, 0);
 	gsp_emu_shadow_write32(ctx, GSP_EMU_REG_GSP_MAILBOX0, 0);
 	gsp_emu_shadow_write32(ctx, GSP_EMU_REG_GSP_MAILBOX1, 0);
 
@@ -409,12 +413,13 @@ static void gsp_emu_poll_boot(struct gsp_emu_context *ctx)
 	}
 
 	/*
-	 * GB10B (GB20B SoC): guest boots GSP via SEC2 EMEM COT v2 (captured in
-	 * bar_emulation.c). Read fmc_args.boot_args_offset (+0x30) from guest
-	 * RAM here on the kthread (safe to sleep for vfio_dma_rw), publish
-	 * libos_args_gpa into MAILBOX0/1, and kick gsp_rm_emu_on_booter_done().
+	 * Blackwell (GB10B SEC2-COT and GB202 FSP-COT): guest boots GSP via
+	 * EMEM COT v2 (captured in bar_emulation.c). Read fmc_args.boot_args_offset
+	 * (+0x30) from guest RAM here on the kthread (safe to sleep for vfio_dma_rw),
+	 * publish libos_args_gpa, and kick gsp_rm_emu_on_gb10b_cot_done().
 	 */
-	if (ctx->vgpu && ctx->vgpu->is_gb10b && ctx->vgpu->bar_emul_ctx) {
+	if (ctx->vgpu && vgsp_arch_is_blackwell(ctx->vgpu->arch) &&
+	    ctx->vgpu->bar_emul_ctx) {
 		struct nv_vgpu_bar_emul_ctx *bctx = ctx->vgpu->bar_emul_ctx;
 
 		if (READ_ONCE(bctx->gb10b_cot_pending)) {
@@ -519,6 +524,11 @@ static void gsp_emu_poll_boot(struct gsp_emu_context *ctx)
 	    ctx->boot_stage == GSP_BOOT_STAGE_FWSEC_DONE) {
 		gsp_emu_shadow_write32(ctx, GSP_EMU_REG_SEC2_MAILBOX0, 0);
 		gsp_emu_shadow_write32(ctx, GSP_EMU_REG_RISCV_STATUS, 0x1);
+		if (ctx->vgpu && ctx->vgpu->arch == VGSP_ARCH_GA102) {
+			gsp_emu_shadow_write32(ctx, 0x111388u, 0x80u); /* ACTIVE_STAT */
+			gsp_emu_shadow_write32(ctx, 0x111668u,
+				gsp_emu_shadow_read32(ctx, 0x111668u) | 0x1u);
+		}
 		gsp_emu_shadow_write32(ctx, GSP_EMU_REG_SEC2_CPUCTL,
 				       GSP_EMU_CPUCTL_HALTED);
 		ctx->boot_stage = GSP_BOOT_STAGE_BOOTER_DONE;
@@ -937,8 +947,8 @@ static int gsp_emu_thread_fn(void *data)
         /* Keep the guest-visible GPU timer advancing (RM timed waits) */
         gsp_emu_tick_ptimer(ctx);
 
-        /* Read doorbell (skip legacy PV doorbell on GB10B; 0x110c00 is GSP-RM cmdq doorbell) */
-        doorbell_val = (ctx->vgpu && ctx->vgpu->is_gb10b) ? 0 :
+        /* Read doorbell (skip legacy PV doorbell on Blackwell; 0x110c00 is GSP-RM cmdq doorbell) */
+        doorbell_val = (ctx->vgpu && vgsp_arch_is_blackwell(ctx->vgpu->arch)) ? 0 :
                        gsp_emu_read_doorbell(ctx);
 
         /* Watch GSP falcon boot registers (physical GSP boot tracing) */
@@ -984,7 +994,7 @@ static int gsp_emu_thread_fn(void *data)
             } else if (ctx->poll_count < GSP_EMU_POLL_BUSY_US) {
                 udelay(1);
                 ctx->poll_count++;
-            } else if (ctx->vgpu && ctx->vgpu->is_gb10b) {
+            } else if (ctx->vgpu && vgsp_arch_is_blackwell(ctx->vgpu->arch)) {
                 if (ktime_get_ns() - ctx->gb10b_last_rm_ns < 50000000ULL)
                     usleep_range(50, 150);
                 else

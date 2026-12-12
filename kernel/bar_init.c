@@ -93,8 +93,14 @@ int nv_vgpu_bar_init(struct nv_vgpu_device *vgpu)
 		 * the whole emulated FB as BAR1 for this test; default 0
 		 * keeps the historical 256 MiB aperture (CUDA-safe).
 		 */
+		/*
+		 * Clamp guest BAR1 aperture to 256 MiB when bar1_full=0 so hosts
+		 * with Resizable BAR (ReBAR: 24/32 GiB physical BAR1 on GA102/GB202)
+		 * never expose a BAR1 region larger than the emulated vidmem shadow.
+		 */
 		vgpu->bars[1].size = nv_vgpu_bar1_full ?
-				     nv_vgpu_fb_emul_size(vgpu) : bar_size;
+				     nv_vgpu_fb_emul_size(vgpu) :
+				     min_t(u64, bar_size, 256ULL * 1024 * 1024);
 		/* Emulated vidmem: a dedicated host-RAM buffer backing the guest's
 		 * VRAM aperture. Do NOT map the host GPU's real BAR1 - guest VRAM
 		 * accesses must hit our own clean buffer, not the (broken) host

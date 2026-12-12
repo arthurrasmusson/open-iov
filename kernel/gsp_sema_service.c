@@ -2374,25 +2374,47 @@ static void svc_retry_enqueue(u64 va, u32 len, u32 want)
 
 static int svc_read(struct nv_vgpu_device *vgpu, u64 gpa, void *buf, size_t len)
 {
+	int ret;
+
 	/* Fast direct shmem read when guest RAM backing is registered (avoids
 	 * vfio_dma_rw kthread_use_mm / CR3 TLB flush overhead and QEMU mm lock
 	 * contention). Falls back to vfio_dma_rw otherwise. */
 	if (WARN_ON_ONCE(in_atomic()))
 		return -EINVAL;
+	if (!vgpu || atomic_read(&vgpu->vfio_dev_open_count) <= 0)
+		return -ENODEV;
 	if (gsp_phys_guest_ram_active_vgpu(vgpu) &&
 	    !gsp_phys_gpa_read_vgpu_direct(vgpu, gpa, buf, len))
 		return 0;
-	return vfio_dma_rw(&vgpu->vfio_dev, gpa, buf, len, false);
+	down_read(&vgpu->vfio_io_rwsem);
+	if (atomic_read(&vgpu->vfio_dev_open_count) <= 0) {
+		up_read(&vgpu->vfio_io_rwsem);
+		return -ENODEV;
+	}
+	ret = vfio_dma_rw(&vgpu->vfio_dev, gpa, buf, len, false);
+	up_read(&vgpu->vfio_io_rwsem);
+	return ret;
 }
 
 static int svc_write(struct nv_vgpu_device *vgpu, u64 gpa, void *buf, size_t len)
 {
+	int ret;
+
 	if (WARN_ON_ONCE(in_atomic()))
 		return -EINVAL;
+	if (!vgpu || atomic_read(&vgpu->vfio_dev_open_count) <= 0)
+		return -ENODEV;
 	if (gsp_phys_guest_ram_active_vgpu(vgpu) &&
 	    !gsp_phys_gpa_write_vgpu_direct(vgpu, gpa, buf, len))
 		return 0;
-	return vfio_dma_rw(&vgpu->vfio_dev, gpa, buf, len, true);
+	down_read(&vgpu->vfio_io_rwsem);
+	if (atomic_read(&vgpu->vfio_dev_open_count) <= 0) {
+		up_read(&vgpu->vfio_io_rwsem);
+		return -ENODEV;
+	}
+	ret = vfio_dma_rw(&vgpu->vfio_dev, gpa, buf, len, true);
+	up_read(&vgpu->vfio_io_rwsem);
+	return ret;
 }
 
 static u32 svc_cur_vas;
@@ -9465,8 +9487,9 @@ static void svc_scan_pass(struct nv_vgpu_device *vgpu, u8 *buf,
 	for (gpa = 0; gpa < svc_pa_max(); gpa += SVC_SCAN_CHUNK) {
 		u32 po;
 
-		if (READ_ONCE(svc_sess_flush))
-			break;	/* ISSUE-0002: a flush is waiting on this scan */
+		if (READ_ONCE(svc_sess_flush) ||
+		    atomic_read(&vgpu->vfio_dev_open_count) <= 0)
+			break;	/* ISSUE-0002 / VFIO close: abort scan immediately */
 		if (svc_read(vgpu, gpa, buf, SVC_SCAN_CHUNK))
 			continue;
 
@@ -35018,8 +35041,9 @@ static void svc_pb_discover(struct nv_vgpu_device *vgpu)
 	for (gpa = 0; gpa < svc_pa_max(); gpa += SVC_SCAN_CHUNK) {
 		u32 o;
 
-		if (READ_ONCE(svc_sess_flush))
-			break;	/* ISSUE-0002: a flush is waiting on this scan */
+		if (READ_ONCE(svc_sess_flush) ||
+		    atomic_read(&vgpu->vfio_dev_open_count) <= 0)
+			break;	/* ISSUE-0002 / VFIO close: abort scan immediately */
 		if (svc_read(vgpu, gpa, buf, SVC_SCAN_CHUNK))
 			continue;
 		for (o = 0; o < SVC_SCAN_CHUNK; o += SEMA_PAGE_SIZE)
@@ -36747,9 +36771,12 @@ static int svc_ring_class_of(struct nv_vgpu_device *vgpu,
 		return SVC_RING_CLASS_NONE;
 	cls &= 0xffff;
 	if (cls == SVC_GR_INIT_CLASS_A || cls == SVC_GR_INIT_CLASS_B ||
+	    cls == 0xc7c0u || cls == 0xc797u ||
+	    cls == 0xcdc0u || cls == 0xcd97u ||
 	    cls == 0xcec0u || cls == 0xce97u)
 		return SVC_RING_CLASS_GR;
-	if (cls == SVC_CE_INIT_CLASS || cls == 0xc9b5u || cls == 0xcab5u)
+	if (cls == SVC_CE_INIT_CLASS || cls == 0xc7b5u ||
+	    cls == 0xc9b5u || cls == 0xcab5u)
 		return SVC_RING_CLASS_CE;
 	return SVC_RING_CLASS_NONE;
 }
@@ -65127,6 +65154,7 @@ static bool svc_ce_pool_page_maybe(struct nv_vgpu_device *vgpu,
 		if (((hdr >> 29) & 7) != 1 || ((hdr >> 16) & 0xfff) != 1 ||
 		    ((hdr & 0x1fff) << 2) != 0 ||
 		    ((cls & 0xffff) != SVC_CE_INIT_CLASS &&
+		     (cls & 0xffff) != 0xc7b5u &&
 		     (cls & 0xffff) != 0xc9b5u &&
 		     (cls & 0xffff) != 0xcab5u))
 			return false;
@@ -72672,7 +72700,8 @@ static int svc_thread(void *arg)
 
 			list_for_each_entry(d, &nv_vgpu_driver.devices, list) {
 				if (atomic_read(&d->vfio_dev_open_count) > 0 &&
-				    n_vgpus < SVC_MAX_GUESTS)
+				    n_vgpus < SVC_MAX_GUESTS &&
+				    get_device(&d->vfio_dev.device))
 					vgpus[n_vgpus++] = d;
 			}
 		}
@@ -72695,6 +72724,8 @@ static int svc_thread(void *arg)
 			bool hold_ddx, hold_verb, hold_rebuild;
 
 			vgpu = vgpus[g];
+			if (atomic_read(&vgpu->vfio_dev_open_count) <= 0)
+				continue;
 			WRITE_ONCE(svc_cur_vgpu, vgpu);
 			{
 				struct svc_guest_sess *gs = svc_guest_get(vgpu, true);
@@ -72905,12 +72936,12 @@ static int svc_thread(void *arg)
 				if (pumped) {
 					svc_last_pumped_ns = ktime_get_ns();
 					cond_resched();
-					continue;
+					goto pass_put;
 				}
 				if (svc.wddm_acq_held_any) {
 					svc.wddm_acq_held_any = 0;
 					usleep_range(50, 150);
-					continue;
+					goto pass_put;
 				}
 				if (any_inflight || any_busy) {
 					u64 idle_ns = ktime_get_ns() - svc_last_pumped_ns;
@@ -72926,7 +72957,7 @@ static int svc_thread(void *arg)
 							usleep_range(1500, 2500);
 					} else
 						msleep(2);
-					continue;
+					goto pass_put;
 				}
 			} else if (any_inflight) {
 				u64 now_ns = ktime_get_ns();
@@ -72970,7 +73001,7 @@ static int svc_thread(void *arg)
 
 			if (any_inflight) {
 				usleep_range(20, 60);
-				continue;
+				goto pass_put;
 			}
 			if (any_busy) {
 				for (g = 0; g < n_vgpus; g++)
@@ -72979,7 +73010,7 @@ static int svc_thread(void *arg)
 					cond_resched();
 				else
 					usleep_range(20, 60);
-				continue;
+				goto pass_put;
 			}
 		}
 
@@ -72989,13 +73020,15 @@ static int svc_thread(void *arg)
 				cond_resched();
 			else
 				msleep(1);
-			continue;
+			goto pass_put;
 		}
 
 		for (g = 0; g < n_vgpus; g++) {
 			bool gb10b_verb_idle;
 
 			vgpu = vgpus[g];
+			if (atomic_read(&vgpu->vfio_dev_open_count) <= 0)
+				continue;
 			WRITE_ONCE(svc_cur_vgpu, vgpu);
 			{
 				struct svc_guest_sess *gs = svc_guest_get(vgpu, false);
@@ -73069,6 +73102,10 @@ static int svc_thread(void *arg)
 		} else {
 			msleep(10);
 		}
+pass_put:
+		WRITE_ONCE(svc_cur_vgpu, NULL);
+		for (g = 0; g < n_vgpus; g++)
+			put_device(&vgpus[g]->vfio_dev.device);
 	}
 
 	/*

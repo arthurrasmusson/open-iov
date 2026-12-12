@@ -305,13 +305,19 @@ enum gsp_gddr6_blk_state {
 #define GSP_VERBATIM_CLASS_I2M		0xa140u
 #define GSP_VERBATIM_CLASS_I2M_BW	0xcd40u
 #define GSP_VERBATIM_CLASS_CE		0xc5b5u
+#define GSP_VERBATIM_CLASS_CE_AMP	0xc7b5u
 #define GSP_VERBATIM_CLASS_CE_BW_A	0xc9b5u
 #define GSP_VERBATIM_CLASS_CE_BW_B	0xcab5u
 #define GSP_VERBATIM_CLASS_GR3D		0xc597u
+#define GSP_VERBATIM_CLASS_GR3D_AMP	0xc797u
+#define GSP_VERBATIM_CLASS_GR3D_BW_A	0xcd97u
 #define GSP_VERBATIM_CLASS_GR3D_BW	0xce97u
 #define GSP_VERBATIM_CLASS_COMPUTE	0xc5c0u
+#define GSP_VERBATIM_CLASS_COMPUTE_AMP	0xc7c0u
+#define GSP_VERBATIM_CLASS_COMPUTE_BW_A	0xcdc0u
 #define GSP_VERBATIM_CLASS_COMPUTE_BW	0xcec0u
 #define GSP_VERBATIM_CLASS_CH_TURING	0xc46fu
+#define GSP_VERBATIM_CLASS_CH_AMPERE	0xc56fu
 #define GSP_VERBATIM_CLASS_CH_VOLTA	0xc36fu
 #define GSP_VERBATIM_CLASS_CH_BW_A	0xc96fu
 #define GSP_VERBATIM_CLASS_CH_BW_B	0xca6fu
@@ -319,6 +325,7 @@ enum gsp_gddr6_blk_state {
 static inline bool verbatim_is_ch_class(u32 cls)
 {
 	return cls == GSP_VERBATIM_CLASS_CH_TURING ||
+	       cls == GSP_VERBATIM_CLASS_CH_AMPERE ||
 	       cls == GSP_VERBATIM_CLASS_CH_VOLTA ||
 	       cls == GSP_VERBATIM_CLASS_CH_BW_A ||
 	       cls == GSP_VERBATIM_CLASS_CH_BW_B;
@@ -327,6 +334,7 @@ static inline bool verbatim_is_ch_class(u32 cls)
 static inline bool verbatim_is_ce_class(u32 cls)
 {
 	return cls == GSP_VERBATIM_CLASS_CE ||
+	       cls == GSP_VERBATIM_CLASS_CE_AMP ||
 	       cls == GSP_VERBATIM_CLASS_CE_BW_A ||
 	       cls == GSP_VERBATIM_CLASS_CE_BW_B;
 }
@@ -334,12 +342,16 @@ static inline bool verbatim_is_ce_class(u32 cls)
 static inline bool verbatim_is_gr3d_class(u32 cls)
 {
 	return cls == GSP_VERBATIM_CLASS_GR3D ||
+	       cls == GSP_VERBATIM_CLASS_GR3D_AMP ||
+	       cls == GSP_VERBATIM_CLASS_GR3D_BW_A ||
 	       cls == GSP_VERBATIM_CLASS_GR3D_BW;
 }
 
 static inline bool verbatim_is_compute_class(u32 cls)
 {
 	return cls == GSP_VERBATIM_CLASS_COMPUTE ||
+	       cls == GSP_VERBATIM_CLASS_COMPUTE_AMP ||
+	       cls == GSP_VERBATIM_CLASS_COMPUTE_BW_A ||
 	       cls == GSP_VERBATIM_CLASS_COMPUTE_BW;
 }
 
@@ -907,6 +919,8 @@ static void verbatim_fb_flip_one_vas_locked(struct gsp_verbatim_vas *vas,
  *
  * Caller MUST hold L2 (vas->mirror_lock) and NOT L2b (verbatim_gddr6_lock).
  */
+static inline u64 verbatim_gb10b_pte_low12(u64 guest_pte, bool is_huge);
+
 static void verbatim_fb_reconcile_one_vas_locked(struct gsp_verbatim_vas *vas)
 {
 	struct nv_vgpu_device *vgpu;
@@ -961,13 +975,21 @@ static void verbatim_fb_reconcile_one_vas_locked(struct gsp_verbatim_vas *vas)
 						g_pa, &host_fb_pa))
 					continue;
 				e = w->guest_pte[s];
-				kind = (u32)((le64_to_cpu(w->host_pte[s]) >> 56) &
-					     0xffu);
-				w->host_pte[s] = cpu_to_le64(
-					0x1ULL |
-					(e & 0x68ULL) |
-					((host_fb_pa >> 12) << 8) |
-					((u64)kind << 56));
+				if (vgsp_arch_is_blackwell(vgpu->arch)) {
+					w->host_pte[s] = cpu_to_le64(
+						0x1ULL |
+						(e & 0x0f28ULL) |
+						(host_fb_pa &
+						 0x000000fffffff000ULL));
+				} else {
+					kind = (u32)((le64_to_cpu(w->host_pte[s]) >> 56) &
+						     0xffu);
+					w->host_pte[s] = cpu_to_le64(
+						0x1ULL |
+						(e & 0x68ULL) |
+						((host_fb_pa >> 12) << 8) |
+						((u64)kind << 56));
+				}
 				if (w->pinned[s]) {
 					put_batch[n_put++] = w->pinned[s];
 					w->pinned[s] = NULL;
@@ -1000,13 +1022,19 @@ static void verbatim_fb_reconcile_one_vas_locked(struct gsp_verbatim_vas *vas)
 				    !pg)
 					continue;
 				e = w->guest_pte[s];
-				kind = (u32)((le64_to_cpu(w->host_pte[s]) >> 56) &
-					     0xffu);
-				w->host_pte[s] = cpu_to_le64(
-					pte_low |
-					(e & 0x60ULL) |
-					((hpa >> 12) << 8) |
-					((u64)kind << 56));
+				if (vgsp_arch_is_blackwell(vgpu->arch)) {
+					w->host_pte[s] = cpu_to_le64(
+						verbatim_gb10b_pte_low12(e, false) |
+						(hpa & 0x000ffffffffff000ULL));
+				} else {
+					kind = (u32)((le64_to_cpu(w->host_pte[s]) >> 56) &
+						     0xffu);
+					w->host_pte[s] = cpu_to_le64(
+						pte_low |
+						(e & 0x60ULL) |
+						((hpa >> 12) << 8) |
+						((u64)kind << 56));
+				}
 				w->pinned[s] = pg;
 				w->pinned_ap[s] = (u8)GSP_VERBATIM_AP_FB;
 				win_dirty = true;
@@ -2109,10 +2137,11 @@ static inline int verbatim_pte_ap(u64 e)
 	return -ENODEV; /* PEER (1) */
 }
 
-static inline u64 verbatim_entry_addr_ex(u64 e, bool vidmem, bool is_gb10b)
+static inline u64 verbatim_entry_addr_ex(u64 e, bool vidmem, bool is_v3)
 {
-	if (is_gb10b)
-		return e & 0x000ffffffffff000ULL;
+	if (is_v3)
+		return vidmem ? (e & 0x000000fffffff000ULL) :
+				(e & 0x000ffffffffff000ULL);
 	if (vidmem)
 		return ((e >> 8) & 0x01ffffffULL) << 12;
 	return ((e >> 8) & 0x3fffffffffffULL) << 12;
@@ -2124,10 +2153,11 @@ static inline u64 verbatim_entry_addr(u64 e, bool vidmem)
 }
 
 static inline u64 verbatim_dual_pde_big_addr_ex(u64 e, bool vidmem,
-						bool is_gb10b)
+						bool is_v3)
 {
-	if (is_gb10b)
-		return e & 0x000fffffffffff00ULL;
+	if (is_v3)
+		return vidmem ? (e & 0x000000ffffffff00ULL) :
+				(e & 0x000fffffffffff00ULL);
 	if (vidmem)
 		return ((e >> 4) & 0x1fffffffULL) << 8;
 	return ((e >> 4) & 0x3ffffffffffffULL) << 8;
@@ -2138,11 +2168,11 @@ static inline u64 verbatim_dual_pde_big_addr(u64 e, bool vidmem)
 	return verbatim_dual_pde_big_addr_ex(e, vidmem, false);
 }
 
-static inline bool verbatim_pte_is_sparse(u64 pte, bool is_gb10b)
+static inline bool verbatim_pte_is_sparse(u64 pte, bool is_v3)
 {
 	if (pte & 1ULL)
 		return false;
-	if (is_gb10b)
+	if (is_v3)
 		/*
 		 * Blackwell/Hopper GMMU v3 (gh100/dev_mmu.h):
 		 *   PCF=1 (0x08) = SPARSE
@@ -2155,16 +2185,17 @@ static inline bool verbatim_pte_is_sparse(u64 pte, bool is_gb10b)
 }
 
 static inline u64 verbatim_synth_4k_pte_ex(u64 big_pte, u32 sub_page_idx,
-					   bool is_gb10b)
+					   bool is_v3)
 {
 	u32 ap = (u32)((big_pte >> 1) & 3u);
 	bool vid = (ap == 0u);
-	u64 base = verbatim_entry_addr_ex(big_pte, vid, is_gb10b);
+	u64 base = verbatim_entry_addr_ex(big_pte, vid, is_v3);
 	u64 pa = base + (u64)sub_page_idx * 4096ULL;
 
-	if (is_gb10b)
+	if (is_v3)
 		return (big_pte & 0x0000000000000fffULL) |
-		       (pa & 0x000ffffffffff000ULL);
+		       (pa & (vid ? 0x000000fffffff000ULL :
+				    0x000ffffffffff000ULL));
 	return (big_pte & 0xff0000000000007fULL) |
 	       (((pa >> 12) & (vid ? 0x01ffffffULL : 0x3fffffffffffULL)) << 8);
 }
@@ -2699,7 +2730,7 @@ static int verbatim_guest_walk_va(struct nv_vgpu_device *vgpu,
 				  u64 pdb_pa, u32 pdb_entries, bool pdb_vidmem,
 				  u64 va, u64 *pa_out, u32 *ap_out)
 {
-	const bool is_gb10b = vgpu && vgpu->is_gb10b;
+	const bool is_gb10b = vgpu && vgsp_arch_is_blackwell(vgpu->arch);
 	u64 table = pdb_pa;
 	u32 tap = pdb_vidmem ? GSP_VERBATIM_AP_FB : GSP_VERBATIM_AP_SYS;
 	u32 root_bits, level, nlevels;
@@ -3114,6 +3145,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 					     bool allow_promote)
 {
 	const bool is_gb10b = vas->vgpu && vas->vgpu->is_gb10b;
+	const bool is_v3 = vas->vgpu && vgsp_arch_is_blackwell(vas->vgpu->arch);
 	struct gsp_verbatim_sync_scratch *sc = vas->scratch;
 	struct gsp_verbatim_unpin_vec unpins = { };
 	u32 n_new_ops = 0;
@@ -3168,7 +3200,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 	root_ap = vas->guest_pdb_vidmem ? GSP_VERBATIM_AP_FB :
 					  GSP_VERBATIM_AP_SYS;
 
-	if (is_gb10b) {
+	if (is_v3) {
 		u32 pd4_entries = min_t(u32, vas->guest_pdb_entries,
 					(u32)ARRAY_SIZE(sc->pd4));
 		u64 e4, pd3_pa;
@@ -3187,7 +3219,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 		ap3 = verbatim_pde_ap(e4);
 		if (ap3 < 0)
 			return 0;
-		pd3_pa = verbatim_entry_addr_ex(e4, false, true);
+		pd3_pa = verbatim_entry_addr_ex(e4, ap3 == GSP_VERBATIM_AP_FB, true);
 		if (!pd3_pa ||
 		    verbatim_guest_read_locked(vas->vgpu, vas, pd3_pa, (u32)ap3,
 					       sc->pd3, sizeof(sc->pd3), true))
@@ -3215,8 +3247,8 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 
 	/* ---- Phase 1: Walk guest PDB & stage diffs ---- */
 	for (i3 = 0; i3 < root_entries; i3++) {
-		const u64 host_va_limit = is_gb10b ? 0x0002000000000000ULL :
-						     GSP_VERBATIM_HOST_VA_LIMIT;
+		const u64 host_va_limit = is_v3 ? 0x0002000000000000ULL :
+						  GSP_VERBATIM_HOST_VA_LIMIT;
 		u64 e3 = sc->pd3[i3];
 		int ap2;
 		u64 pd2_pa;
@@ -3231,7 +3263,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 		if (ap2 < 0)
 			continue;
 		pd2_pa = verbatim_entry_addr_ex(e3, ap2 == (int)GSP_VERBATIM_AP_FB,
-						is_gb10b);
+						is_v3);
 		if (!verbatim_pa_valid(pd2_pa, ap2))
 			continue;
 		if (verbatim_guest_read_locked(vas->vgpu, vas,
@@ -3257,7 +3289,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 				continue;
 			pd1_pa = verbatim_entry_addr_ex(e2,
 					ap1 == (int)GSP_VERBATIM_AP_FB,
-					is_gb10b);
+					is_v3);
 			if (!verbatim_pa_valid(pd1_pa, ap1))
 				continue;
 			if (verbatim_guest_read_locked(vas->vgpu,
@@ -3283,7 +3315,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 					continue;
 				pd0_pa = verbatim_entry_addr_ex(e1,
 						ap0 == (int)GSP_VERBATIM_AP_FB,
-						is_gb10b);
+						is_v3);
 				if (!verbatim_pa_valid(pd0_pa, ap0))
 					continue;
 				if (verbatim_guest_read_locked(
@@ -3361,7 +3393,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 								u64 tpa = verbatim_dual_pde_big_addr_ex(
 									big,
 									bap == (int)GSP_VERBATIM_AP_FB,
-									is_gb10b);
+									is_v3);
 
 								if (verbatim_pa_valid(tpa, bap)) {
 									int cmp = -1;
@@ -3411,7 +3443,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 							u64 tpa = verbatim_entry_addr_ex(
 								small,
 								sap == (int)GSP_VERBATIM_AP_FB,
-								is_gb10b);
+								is_v3);
 							int cmp = -1;
 
 							if (tpa && (is_gb10b || (vas->vgpu && vas->vgpu->is_wddm_guest)) &&
@@ -3447,7 +3479,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 						u64 tpa = verbatim_entry_addr_ex(
 							small,
 							sap == (int)GSP_VERBATIM_AP_FB,
-							is_gb10b);
+							is_v3);
 
 						if (verbatim_pa_valid(tpa, sap) &&
 						    !verbatim_guest_read_locked(
@@ -3459,7 +3491,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 								if (sc->pt4k[s] & 1ULL) {
 									sc->eff_pte[s] = sc->pt4k[s];
 									any_valid = true;
-								} else if (verbatim_pte_is_sparse(sc->pt4k[s], is_gb10b)) {
+								} else if (verbatim_pte_is_sparse(sc->pt4k[s], is_v3)) {
 									/* Sparse PTE (VALID=0, VOL/PCF_SPARSE=1). */
 									sc->eff_pte[s] = 0x8ULL;
 									any_valid = true;
@@ -3473,7 +3505,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 						for (s = 0; s < 512u; s++) {
 							if (!sc->eff_pte[s]) {
 								sc->eff_pte[s] =
-									verbatim_synth_4k_pte_ex(big, s, is_gb10b);
+									verbatim_synth_4k_pte_ex(big, s, is_v3);
 								any_valid = true;
 							}
 						}
@@ -3493,7 +3525,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 							u64 tpa = verbatim_dual_pde_big_addr_ex(
 								big,
 								bap == (int)GSP_VERBATIM_AP_FB,
-								is_gb10b);
+								is_v3);
 
 							if (verbatim_pa_valid(tpa, bap) &&
 							    !verbatim_guest_read_locked(
@@ -3512,11 +3544,11 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 											s = k * 16u + j;
 											if (!sc->eff_pte[s]) {
 												sc->eff_pte[s] =
-													verbatim_synth_4k_pte_ex(bp, j, is_gb10b);
+													verbatim_synth_4k_pte_ex(bp, j, is_v3);
 												any_valid = true;
 											}
 										}
-									} else if (verbatim_pte_is_sparse(bp, is_gb10b)) {
+									} else if (verbatim_pte_is_sparse(bp, is_v3)) {
 										/* Sparse 64 KiB PTE (VALID=0, VOL/PCF_SPARSE=1). */
 										for (j = 0; j < 16u; j++) {
 											s = k * 16u + j;
@@ -3840,7 +3872,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 							u32 gblk_cnt = READ_ONCE(vas->vgpu->gddr6_blk_count);
 							u32 blk;
 
-							g_pa = verbatim_entry_addr(e, true);
+							g_pa = verbatim_entry_addr_ex(e, true, is_v3);
 							blk = (u32)(g_pa >> GSP_GDDR6_BLK_SHIFT);
 							if (g_pa >= gsp_phys_gddr6_min_off() &&
 							    gblk && blk < gblk_cnt &&
@@ -3868,22 +3900,28 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 									w->pinned_pa[s] = 0;
 									w->pinned_ap[s] = 0;
 								}
-								kind = verbatim_sanitize_kind(
-									(u32)((e >> 56) & 0xffu));
-								if (kind >= 0x01u && kind <= 0x05u)
-									vas->has_z_kind = true;
-								/*
-								 * Turing GMMU v2 VIDMEM leaf PTE:
-								 * VALID=1, AP=0 (VIDMEM), preserve
-								 * guest VOL(bit3)/PRIV(bit5)/RO(bit6)
-								 * so GDDR6 allocations use full L2
-								 * caching + 352 GB/s GDDR6 bandwidth.
-								 */
-								w->host_pte[s] = cpu_to_le64(
-									0x1ULL |
-									(e & 0x68ULL) |
-									((host_fb_pa >> 12) << 8) |
-									((u64)kind << 56));
+								if (is_v3) {
+									w->host_pte[s] = cpu_to_le64(
+										0x1ULL |
+										(e & 0x0f28ULL) |
+										(host_fb_pa &
+										 0x000000fffffff000ULL));
+								} else {
+									kind = verbatim_sanitize_kind(
+										(u32)((e >> 56) & 0xffu));
+									if (kind >= 0x01u && kind <= 0x05u)
+										vas->has_z_kind = true;
+									/*
+									 * Turing/Ampere GMMU v2 VIDMEM leaf PTE:
+									 * VALID=1, AP=0 (VIDMEM), preserve
+									 * guest VOL(bit3)/PRIV(bit5)/RO(bit6).
+									 */
+									w->host_pte[s] = cpu_to_le64(
+										0x1ULL |
+										(e & 0x68ULL) |
+										((host_fb_pa >> 12) << 8) |
+										((u64)kind << 56));
+								}
 								w->guest_pte[s] = e;
 								w->pinned[s] = NULL;
 								w->pinned_dma[s] = 0;
@@ -3901,7 +3939,7 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 									&hpa,
 									&pg);
 						} else {
-							g_pa = verbatim_entry_addr(e, false);
+							g_pa = verbatim_entry_addr_ex(e, false, is_v3);
 							prc = gsp_phys_gpa_to_hpa_pin_vgpu(
 									vas->vgpu,
 									g_pa,
@@ -3971,15 +4009,19 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 
 						if (is_gb10b) {
 							/*
-							 * Blackwell GMMU v3 4K SYSMEM leaf PTE:
-							 * preserve guest aperture (SYSMEM_COH=2 or
-							 * SYSMEM_NON_COH=3), PCF [7:3], KIND [11:8],
+							 * Blackwell GB10B 0FB GMMU v3 4K SYSMEM leaf PTE:
+							 * preserve guest aperture, PCF [7:3], KIND [11:8],
 							 * and ARM SMMUv3 IOVA [51:12].
 							 */
 							w->host_pte[s] = cpu_to_le64(
 								verbatim_gb10b_pte_low12(e, false) |
 								((u64)dev_dma &
 								 0x000ffffffffff000ULL));
+						} else if (is_v3) {
+							/* Blackwell GB202 discrete PCIe VER3 SYSMEM leaf PTE */
+							w->host_pte[s] = cpu_to_le64(
+								verbatim_gb10b_pte_low12(e, false) |
+								(hpa & 0x000ffffffffff000ULL));
 						} else {
 							kind = verbatim_sanitize_kind(
 								(u32)((e >> 56) & 0xffu));
@@ -4973,7 +5015,8 @@ static bool verbatim_promote_ce_cand_locked(struct gsp_verbatim_cand *cand)
 
 	ce_eng = cand->ce_engine_type ? cand->ce_engine_type :
 					cand->raw_engine_type;
-	if (ce_eng < 9u || ce_eng > (cand->vgpu && cand->vgpu->is_gb10b ? 18u : 13u))
+	if (ce_eng < 9u ||
+	    ce_eng > (cand->vgpu && vgsp_arch_is_blackwell(cand->vgpu->arch) ? 18u : 13u))
 		return false;
 
 	for (i = GSP_VERBATIM_MAX_GR_LANES; i < GSP_VERBATIM_MAX_LANES; i++) {
@@ -5214,7 +5257,8 @@ void gsp_phys_verbatim_on_chan_alloc(const struct sema_channel_desc *desc)
 		     desc->h_vaspace != 0u &&
 		     ((!desc->vgpu->is_wddm_guest &&
 		       desc->raw_engine_type >= 9u &&
-		       desc->raw_engine_type <= (desc->vgpu->is_gb10b ? 18u : 13u)) ||
+		       desc->raw_engine_type <=
+			       (vgsp_arch_is_blackwell(desc->vgpu->arch) ? 18u : 13u)) ||
 		      (desc->vgpu->is_wddm_guest &&
 		       desc->h_vaspace != 0xff000870u &&
 		       ((desc->raw_engine_type >= 10u &&
@@ -5344,7 +5388,7 @@ bool gsp_phys_verbatim_on_child_alloc(struct nv_vgpu_device *vgpu,
 	uint mode = READ_ONCE(gsp_phys_verbatim_gl);
 	u32 bit = verbatim_child_bit(class_id);
 	u32 ce_eng = 0;
-	u32 max_ce_eng = (vgpu && vgpu->is_gb10b) ? 18u : 13u;
+	u32 max_ce_eng = (vgpu && vgsp_arch_is_blackwell(vgpu->arch)) ? 18u : 13u;
 	struct gsp_verbatim_lane *lane;
 	struct gsp_verbatim_cand *cand;
 	bool promoted = false;

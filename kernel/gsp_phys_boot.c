@@ -544,6 +544,232 @@ err:
 	return -ENOMEM;
 }
 
+/*
+ * Stage 3b layout for Ampere GA102 (RTX 3090, 24 GiB GDDR6X).
+ * Matches kgspInitRm / kgspGetFwHeapSize on GA102:
+ *   - 22 MiB LibOS3 OS carveout + 8 MiB base + align_up(96 KiB * fb_gb, 1 MiB)
+ *     + 96 MiB client alloc, clamped to [88 MiB, min(280 MiB, prescrubbed_cap)]
+ *   - actual FMC bootloader size (0x6000 on 570.144)
+ *   - GSP_PHYS_WPR_META_FLAG_CLOCK_BOOST set
+ */
+int gsp_phys_boot_layout_init_ga102(struct gsp_phys_boot *boot,
+				    struct pci_dev *pdev, void __iomem *bar0,
+				    u64 fw_image_size, u64 bootloader_size)
+{
+	struct gsp_phys_wpr_meta *meta;
+	u64 usable_fb_size, fb_gb, per_gb, client_alloc, raw_heap;
+	u64 non_wpr_heap_size, wpr_meta_size, anterior, posterior;
+	u64 max_scrubbed, heap_cap, target_heap;
+	int ret;
+
+	if (!boot || !pdev || !bar0 || !fw_image_size)
+		return -EINVAL;
+	if (boot->initialized)
+		return 0;
+	if (!bootloader_size)
+		bootloader_size = 0x6000ULL;
+
+	BUILD_BUG_ON(sizeof(struct gsp_phys_wpr_meta) != 256);
+
+	ret = gsp_phys_fb_size_decode(bar0, fw_image_size, &usable_fb_size);
+	if (ret)
+		return ret;
+
+	boot->wpr_meta_size = GSP_PHYS_PAGE_SIZE;
+	boot->wpr_meta_va = dma_alloc_coherent(&pdev->dev, boot->wpr_meta_size,
+					       &boot->wpr_meta_dma, GFP_KERNEL);
+	if (!boot->wpr_meta_va)
+		goto err_oom;
+	boot->libos_args_size = GSP_PHYS_LIBOS_ARGS_SIZE;
+	boot->libos_args_va = dma_alloc_coherent(&pdev->dev,
+						 boot->libos_args_size,
+						 &boot->libos_args_dma,
+						 GFP_KERNEL);
+	if (!boot->libos_args_va)
+		goto err_oom;
+	boot->gsp_args_size = GSP_PHYS_GSP_ARGS_SIZE;
+	boot->gsp_args_va = dma_alloc_coherent(&pdev->dev, boot->gsp_args_size,
+					       &boot->gsp_args_dma, GFP_KERNEL);
+	if (!boot->gsp_args_va)
+		goto err_oom;
+
+	memset(boot->wpr_meta_va, 0, boot->wpr_meta_size);
+	memset(boot->libos_args_va, 0, boot->libos_args_size);
+	memset(boot->gsp_args_va, 0, boot->gsp_args_size);
+
+	meta = boot->wpr_meta_va;
+	meta->fb_size = usable_fb_size;
+	meta->vga_workspace_offset = usable_fb_size - GSP_PHYS_PRAMIN_SIZE;
+	meta->vga_workspace_size = GSP_PHYS_PRAMIN_SIZE;
+	meta->gsp_fw_wpr_end = gsp_phys_align_down(meta->vga_workspace_offset,
+						   GSP_PHYS_WPR_END_ALIGN);
+	meta->frts_size = GSP_PHYS_FRTS_SIZE;
+	meta->frts_offset = meta->gsp_fw_wpr_end - meta->frts_size;
+	meta->size_of_bootloader = bootloader_size;
+	meta->boot_bin_offset = gsp_phys_align_down(meta->frts_offset -
+						    bootloader_size,
+						    GSP_PHYS_BOOTBIN_ALIGN);
+	meta->size_of_radix3_elf = fw_image_size;
+	meta->gsp_fw_offset = gsp_phys_align_down(meta->boot_bin_offset -
+						  fw_image_size,
+						  GSP_PHYS_FW_ALIGN);
+
+	non_wpr_heap_size = GSP_PHYS_NON_WPR_HEAP_SIZE;
+	wpr_meta_size = GSP_PHYS_MB;
+	anterior = wpr_meta_size + non_wpr_heap_size;
+	posterior = gsp_phys_align_up(usable_fb_size - meta->gsp_fw_offset,
+				      GSP_PHYS_MB);
+	fb_gb = gsp_phys_align_up(usable_fb_size, 1ULL << 30) >> 30;
+	per_gb = gsp_phys_align_up(GSP_PHYS_FW_HEAP_PER_GB_FB * fb_gb,
+				   GSP_PHYS_MB);
+	client_alloc = gsp_phys_align_up((u64)GSP_PHYS_FW_HEAP_CLIENT_ALLOC,
+					 GSP_PHYS_MB);
+	raw_heap = (22ULL * GSP_PHYS_MB) + GSP_PHYS_FW_HEAP_BASE_RM_SIZE +
+		   per_gb + client_alloc;
+
+	if (anterior + posterior < GSP_PHYS_PRESCRUBBED_TOP_FB)
+		max_scrubbed = (GSP_PHYS_PRESCRUBBED_TOP_FB -
+				anterior - posterior) & ~(GSP_PHYS_MB - 1);
+	else
+		max_scrubbed = 280ULL * GSP_PHYS_MB;
+	heap_cap = min_t(u64, 280ULL * GSP_PHYS_MB, max_scrubbed);
+	target_heap = clamp_t(u64, raw_heap, 88ULL * GSP_PHYS_MB,
+			      max_t(u64, heap_cap, 88ULL * GSP_PHYS_MB));
+
+	if (meta->gsp_fw_offset < anterior + target_heap) {
+		ret = -ERANGE;
+		goto err;
+	}
+	meta->gsp_fw_heap_offset = gsp_phys_align_down(meta->gsp_fw_offset -
+						       target_heap,
+						       GSP_PHYS_MB);
+	meta->gsp_fw_heap_size = gsp_phys_align_down(meta->gsp_fw_offset -
+						     meta->gsp_fw_heap_offset,
+						     GSP_PHYS_MB);
+	meta->gsp_fw_wpr_start = meta->gsp_fw_heap_offset - wpr_meta_size;
+	meta->non_wpr_heap_size = non_wpr_heap_size;
+	meta->non_wpr_heap_offset = meta->gsp_fw_wpr_start - non_wpr_heap_size;
+	meta->gsp_fw_rsvd_start = meta->non_wpr_heap_offset;
+	meta->magic = GSP_PHYS_WPR_META_MAGIC;
+	meta->revision = GSP_PHYS_WPR_META_REVISION;
+	meta->flags = GSP_PHYS_WPR_META_FLAG_CLOCK_BOOST;
+	meta->verified = 0;
+
+	if (!gsp_phys_wpr_layout_valid(meta)) {
+		ret = -ERANGE;
+		goto err;
+	}
+
+	boot->fb_size = meta->fb_size;
+	boot->vga_workspace_offset = meta->vga_workspace_offset;
+	boot->vga_workspace_size = meta->vga_workspace_size;
+	boot->gsp_fw_wpr_end = meta->gsp_fw_wpr_end;
+	boot->frts_offset = meta->frts_offset;
+	boot->frts_size = meta->frts_size;
+	boot->boot_bin_offset = meta->boot_bin_offset;
+	boot->size_of_bootloader = meta->size_of_bootloader;
+	boot->gsp_fw_offset = meta->gsp_fw_offset;
+	boot->size_of_radix3_elf = meta->size_of_radix3_elf;
+	boot->gsp_fw_heap_offset = meta->gsp_fw_heap_offset;
+	boot->gsp_fw_heap_size = meta->gsp_fw_heap_size;
+	boot->gsp_fw_wpr_start = meta->gsp_fw_wpr_start;
+	boot->non_wpr_heap_offset = meta->non_wpr_heap_offset;
+	boot->non_wpr_heap_size = meta->non_wpr_heap_size;
+	boot->gsp_fw_rsvd_start = meta->gsp_fw_rsvd_start;
+	boot->initialized = true;
+
+	gsp_phys_wpr_meta_dump(meta);
+	pr_info("vgsp-boot: GA102 stage 3b complete: fb=%llu GiB heap=%llu MiB frts=0x%llx rsvdStart=0x%llx\n",
+		boot->fb_size >> 30, boot->gsp_fw_heap_size >> 20,
+		boot->frts_offset, boot->gsp_fw_rsvd_start);
+	return 0;
+
+err_oom:
+	ret = -ENOMEM;
+err:
+	gsp_phys_boot_layout_fini(boot, pdev);
+	return ret;
+}
+
+/*
+ * Stage 3b layout for Blackwell PCIe GB202 (RTX 5090, 32 GiB GDDR7).
+ * Matches kgspCalculateFbLayout_GH100 / gb202::encode_gb202_wpr_meta:
+ * GSP-FMC/ACR dynamically lays out WPR2 in FB from requested sizes; host reads
+ * total usable FB size from NV_USABLE_FB_SIZE_IN_MB (0x1183a4).
+ */
+int gsp_phys_boot_layout_init_gb202(struct gsp_phys_boot *boot,
+				    struct pci_dev *pdev, void __iomem *bar0,
+				    u64 fw_image_size)
+{
+	struct gsp_phys_wpr_meta *meta;
+	u32 fb_mb;
+	u64 fb_bytes;
+
+	if (!boot || !pdev || !bar0 || !fw_image_size)
+		return -EINVAL;
+	if (boot->initialized)
+		return 0;
+
+	memset(boot, 0, sizeof(*boot));
+	fb_mb = readl(bar0 + 0x001183a4u);
+	if (!fb_mb || (fb_mb & 0xffff0000u) == 0xbadf0000u || fb_mb > 131072u)
+		fb_mb = 32768u;
+	fb_bytes = (u64)fb_mb << 20;
+
+	boot->wpr_meta_size = GSP_PHYS_PAGE_SIZE;
+	boot->wpr_meta_va = dma_alloc_coherent(&pdev->dev, boot->wpr_meta_size,
+					       &boot->wpr_meta_dma, GFP_KERNEL);
+	if (!boot->wpr_meta_va)
+		goto err;
+	boot->libos_args_size = GSP_PHYS_LIBOS_ARGS_SIZE;
+	boot->libos_args_va = dma_alloc_coherent(&pdev->dev,
+						 boot->libos_args_size,
+						 &boot->libos_args_dma,
+						 GFP_KERNEL);
+	if (!boot->libos_args_va)
+		goto err;
+	boot->gsp_args_size = GSP_PHYS_GSP_ARGS_SIZE;
+	boot->gsp_args_va = dma_alloc_coherent(&pdev->dev, boot->gsp_args_size,
+					       &boot->gsp_args_dma, GFP_KERNEL);
+	if (!boot->gsp_args_va)
+		goto err;
+
+	memset(boot->wpr_meta_va, 0, boot->wpr_meta_size);
+	memset(boot->libos_args_va, 0, boot->libos_args_size);
+	memset(boot->gsp_args_va, 0, boot->gsp_args_size);
+
+	meta = boot->wpr_meta_va;
+	meta->magic = GSP_PHYS_WPR_META_MAGIC;
+	meta->revision = GSP_PHYS_WPR_META_REVISION;
+	meta->size_of_radix3_elf = fw_image_size;
+	meta->non_wpr_heap_size = 0x00220000ULL;	/* 2.125 MiB GB202 */
+	meta->gsp_fw_heap_size = 135ULL << 20;		/* 135 MiB for 32 GiB */
+	meta->frts_size = 0x00100000ULL;		/* 1 MiB FRTS */
+	meta->vga_workspace_size = 0x00020000ULL;	/* 128 KiB VGA */
+	meta->pmu_reserved_size = 0x01820000u;		/* GB202 PMU rsvd */
+	meta->flags = 0;
+
+	boot->fb_size = fb_bytes;
+	boot->size_of_radix3_elf = fw_image_size;
+	boot->gsp_fw_heap_size = meta->gsp_fw_heap_size;
+	boot->non_wpr_heap_size = meta->non_wpr_heap_size;
+	boot->frts_size = meta->frts_size;
+	/* Conservative pre-ACR reservation bound; updated post-FSP from meta */
+	boot->gsp_fw_rsvd_start = fb_bytes > (256ULL << 20) ?
+				  (fb_bytes - (256ULL << 20)) : 0ULL;
+	boot->initialized = true;
+
+	pr_info("vgsp-boot: GB202 stage 3b complete: fb=%u MiB wprMeta=0x%llx libosArgs=0x%llx gspArgs=0x%llx fwImage=0x%llx heap=%llu MiB\n",
+		fb_mb, (u64)boot->wpr_meta_dma, (u64)boot->libos_args_dma,
+		(u64)boot->gsp_args_dma, fw_image_size,
+		meta->gsp_fw_heap_size >> 20);
+	return 0;
+
+err:
+	gsp_phys_boot_layout_fini(boot, pdev);
+	return -ENOMEM;
+}
+
 void gsp_phys_boot_layout_fini(struct gsp_phys_boot *boot, struct pci_dev *pdev)
 {
 	if (!boot->initialized && !boot->wpr_meta_va && !boot->libos_args_va &&

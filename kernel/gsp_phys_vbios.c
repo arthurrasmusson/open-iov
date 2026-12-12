@@ -541,9 +541,73 @@ static int gsp_phys_vbios_parse_desc(const struct gsp_phys_vbios *img,
 	size = (vdesc >> 16) & 0xffff;
 
 	if (version == 3 && size >= GSP_PHYS_FALCON_UCODE_DESC_V3_SIZE) {
-		pr_err("vgsp-vbios: FWSEC appId=0x%x is a V3 (boot-from-HS) descriptor; this GPU generation boots FWSEC with the generic SEC2 boot-loader (V2) only - cannot proceed\n",
-		       app_id);
-		return -EOPNOTSUPP;
+		u32 stored_sz = 0, pkc_off = 0, iface_off = 0;
+		u32 imem_pb = 0, imem_ls = 0, imem_vb = 0;
+		u32 dmem_pb = 0, dmem_ls = 0;
+		u32 eng_mask = 0, sig_vers = 0;
+		u32 uid = 0, scnt = 0;
+		u32 img_sz, sig_off, sig_tot;
+		u64 img_start64;
+
+		if (desc_offset > img->size || size > img->size - desc_offset)
+			return -EINVAL;
+		if (!gsp_phys_img_read(img, desc_offset + 4, 4, &stored_sz) ||
+		    !gsp_phys_img_read(img, desc_offset + 8, 4, &pkc_off) ||
+		    !gsp_phys_img_read(img, desc_offset + 12, 4, &iface_off) ||
+		    !gsp_phys_img_read(img, desc_offset + 16, 4, &imem_pb) ||
+		    !gsp_phys_img_read(img, desc_offset + 20, 4, &imem_ls) ||
+		    !gsp_phys_img_read(img, desc_offset + 24, 4, &imem_vb) ||
+		    !gsp_phys_img_read(img, desc_offset + 28, 4, &dmem_pb) ||
+		    !gsp_phys_img_read(img, desc_offset + 32, 4, &dmem_ls) ||
+		    !gsp_phys_img_read(img, desc_offset + 36, 2, &eng_mask) ||
+		    !gsp_phys_img_read(img, desc_offset + 38, 1, &uid) ||
+		    !gsp_phys_img_read(img, desc_offset + 39, 1, &scnt) ||
+		    !gsp_phys_img_read(img, desc_offset + 40, 2, &sig_vers))
+			return -EIO;
+
+		sig_off = desc_offset + GSP_PHYS_FALCON_UCODE_DESC_V3_SIZE;
+		sig_tot = size - GSP_PHYS_FALCON_UCODE_DESC_V3_SIZE;
+		img_sz = ALIGN(stored_sz, 256u);
+		img_start64 = (u64)desc_offset + size;
+		if (!img_sz || img_start64 > img->size ||
+		    img_sz > img->size - img_start64 ||
+		    (u64)imem_ls + dmem_ls > img_sz ||
+		    (u64)imem_ls + pkc_off + 384u > img_sz ||
+		    iface_off >= dmem_ls || !scnt ||
+		    sig_tot < (u32)scnt * 384u) {
+			pr_err("vgsp-vbios: FWSEC V3 descriptor bounds check failed (stored=0x%x imem=0x%x dmem=0x%x pkc=0x%x scnt=%u sigTot=%u)\n",
+			       stored_sz, imem_ls, dmem_ls, pkc_off, scnt, sig_tot);
+			return -EINVAL;
+		}
+
+		memset(desc, 0, sizeof(*desc));
+		desc->app_id = app_id;
+		desc->target_id = target_id;
+		desc->desc_version = version;
+		desc->desc_size = size;
+		desc->desc_offset = desc_offset;
+		desc->stored_size = stored_sz;
+		desc->image_size = img_sz;
+		desc->pkc_data_off = pkc_off;
+		desc->interface_offset = iface_off;
+		desc->imem_phys_base = imem_pb;
+		desc->imem_load_size = imem_ls;
+		desc->imem_virt_base = imem_vb;
+		desc->dmem_offset = imem_ls;
+		desc->dmem_phys_base = dmem_pb;
+		desc->dmem_load_size = dmem_ls;
+		desc->engine_id_mask = eng_mask;
+		desc->ucode_id = uid;
+		desc->sig_count = scnt;
+		desc->sig_versions = sig_vers;
+		desc->sig_offset = sig_off;
+		desc->sig_total = sig_tot;
+
+		pr_info("vgsp-vbios: FWSEC V3 (boot-from-HS) appId=0x%x targetId=%u size=%u at 0x%x: img=0x%x imem=0x%x dmem=0x%x pkcOff=0x%x iface=0x%x ucodeId=%u engMask=0x%x sigs=%u vers=0x%x\n",
+			app_id, target_id, size, desc_offset, img_sz, imem_ls,
+			dmem_ls, pkc_off, iface_off, uid, eng_mask, scnt,
+			sig_vers);
+		return 0;
 	}
 	if (version != 2 || size < GSP_PHYS_FALCON_UCODE_DESC_V2_SIZE)
 		return 1;	/* not a usable descriptor; keep looking */

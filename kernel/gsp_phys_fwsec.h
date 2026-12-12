@@ -82,4 +82,72 @@ int gsp_phys_fwsec_dryrun_run(struct gsp_phys_boot *boot, struct pci_dev *pdev,
 int gsp_phys_fwsec_release(struct gsp_phys_boot *boot, struct pci_dev *pdev,
 			   void __iomem *bar0);
 
+/*
+ * Ampere GA102 (RTX 3090, 0x2204) BROM RSA3K heavy-secure execution,
+ * FWSEC-FRTS V3 bring-up, nvfw Booter Load/Unload parser, and teardown.
+ */
+#define GSP_PHYS_GA10X_DMEM_VA_INVALID		0xffffffffu
+#define GSP_PHYS_GA102_FUSE_GSP_DEBUG_DIS	0x0082074cu
+#define GSP_PHYS_GA102_FUSE_SEC2_UCODE1		0x00824140u
+#define GSP_PHYS_GA102_FUSE_GSP_UCODE1		0x008241c0u
+#define GSP_PHYS_GA102_GSP_RISCV_BASE		0x00111000u
+#define GSP_PHYS_GA102_SEC2_RISCV_BASE		0x00841000u
+#define GSP_PHYS_GA102_GSP_RISCV_CPUCTL		0x00111388u
+#define GSP_PHYS_GA102_GSP_RISCV_BCR_CTRL	0x00111668u
+#define GSP_PHYS_GA102_RISCV_ACTIVE_BIT		BIT(7)
+
+struct gsp_phys_ga10x_brom_params {
+	u32 code_off;
+	u32 imem_size;
+	u32 imem_pa;
+	u32 imem_va;
+	u32 data_off;
+	u32 dmem_size;
+	u32 dmem_pa;
+	u32 dmem_va;
+	u32 sig_dmem_addr;
+	u32 ucode_id;
+	u32 engine_id_mask;
+};
+
+struct gsp_phys_nvfw_booter {
+	u32 data_off;
+	u32 data_size;
+	u32 os_code_off;
+	u32 os_code_size;
+	u32 os_data_off;
+	u32 os_data_size;
+	u32 app_code_off;
+	u32 app_code_size;
+	u32 sig_off;
+	u32 sig_total;
+	u32 num_sigs;
+	u32 sig_size;
+	u32 patch_loc;
+	u32 fuse_ver;
+	u32 engine_id_mask;
+	u32 ucode_id;
+};
+
+int gsp_phys_ga10x_decode_fuse_ver(u32 fuse_val, u32 *out_ver);
+int gsp_phys_ga10x_reset_falcon(void __iomem *bar0, u32 falcon_base,
+				u32 riscv_base, u32 pmc_boot0);
+int gsp_phys_ga10x_reset_gsp_riscv(void __iomem *bar0, u32 pmc_boot0);
+int gsp_phys_ga10x_hs_exec_brom(void __iomem *bar0, u32 falcon_base,
+				u32 riscv_base, u64 image_dma, u32 image_size,
+				const struct gsp_phys_ga10x_brom_params *p,
+				u32 *mb0, u32 *mb1, u32 timeout_ms);
+int gsp_phys_ga10x_parse_nvfw_booter(const u8 *blob, size_t len,
+				     struct gsp_phys_nvfw_booter *out);
+int gsp_phys_ga10x_build_booter_img(const u8 *blob, size_t len,
+				    const struct gsp_phys_nvfw_booter *b,
+				    u32 fuse_ver, u8 *dst, size_t dst_len,
+				    struct gsp_phys_ga10x_brom_params *out_p);
+
+bool gsp_phys_fwsec_ga102_board_debug(void __iomem *bar0);
+int gsp_phys_fwsec_ga102_run(struct gsp_phys_boot *boot, struct pci_dev *pdev,
+			     void __iomem *bar0);
+int gsp_phys_fwsec_ga102_release(struct gsp_phys_boot *boot,
+				 struct pci_dev *pdev, void __iomem *bar0);
+
 #endif /* GSP_PHYS_FWSEC_H */

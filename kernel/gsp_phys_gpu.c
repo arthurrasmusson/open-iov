@@ -83,7 +83,9 @@
 
 #define GSP_PHYS_VENDOR			0x10de
 #define GSP_PHYS_DEVICE			0x1ed3
+#define GSP_PHYS_DEVICE_GA102		0x2204
 #define GSP_PHYS_DEVICE_GB10B		0x2e12
+#define GSP_PHYS_DEVICE_GB202		0x2b85
 
 static bool gsp_phys_gb10b_clk_boost = true;
 module_param_named(gsp_phys_gb10b_clk_boost, gsp_phys_gb10b_clk_boost,
@@ -99,18 +101,24 @@ MODULE_PARM_DESC(gsp_phys_gb10b_clk_boost,
  * overridden with gsp_phys_fw=<name, without /lib/firmware prefix>.
  */
 #define GSP_PHYS_FW_DEFAULT		"nvidia/570.211.01/gsp_tu10x.bin"
+#define GSP_PHYS_FW_DEFAULT_GA102	"nvidia/ga102/gsp/gsp-570.144.bin"
+#define GSP_PHYS_FW_FALLBACK_GA102	"nvidia/570.144/gsp_ga10x.bin"
 #define GSP_PHYS_FW_DEFAULT_GB10B	"nvidia/580.178.04/gsp_ga10x.bin"
+#define GSP_PHYS_FW_DEFAULT_GB202	"nvidia/gb202/gsp/gsp-570.144.bin"
+#define GSP_PHYS_FW_FALLBACK_GB202	"nvidia/570.144/gsp_ga10x.bin"
 
 /*
  * Signature section of the GSP-RM ELF the booter verifies against
- * (TU102/TU104 use tu10x; GB10B Blackwell SoC uses gb10y).
+ * (TU104=tu10x, GA102=ga10x, GB10B=gb20y, GB202=gb20x).
  */
 #define GSP_PHYS_FW_SIGNATURE_SECTION		".fwsignature_tu10x"
+#define GSP_PHYS_FW_SIGNATURE_SECTION_GA102	".fwsignature_ga10x"
 #define GSP_PHYS_FW_SIGNATURE_SECTION_GB10B	".fwsignature_gb20y"
+#define GSP_PHYS_FW_SIGNATURE_SECTION_GB202	".fwsignature_gb20x"
 
 static char *gsp_phys_fw_name;
 module_param_named(gsp_phys_fw, gsp_phys_fw_name, charp, 0644);
-MODULE_PARM_DESC(gsp_phys_fw, "GSP firmware image to load (default auto per GPU: tu10x or gb10b)");
+MODULE_PARM_DESC(gsp_phys_fw, "GSP firmware image to load (default auto per GPU: tu10x, ga102, gb10b, gb202)");
 
 /*
  * Second gate for the claim path: gsp_phys_gpu=1 alone is not enough.
@@ -868,6 +876,9 @@ MODULE_PARM_DESC(gsp_phys_rmcall_gr_lmem_tpc_size,
 
 unsigned int gsp_phys_rmcall_gr_lmem_tpc_size_value(void)
 {
+	if (gsp_phys_rmcall_gr_lmem_tpc_size_param == 0x320000u &&
+	    gsp_phys_gpu_arch() == VGSP_ARCH_GA102)
+		return 0x4b0000u; /* GA102 LMEM per TPC (prevents Xid 13 SKEDCHECK05) */
 	return gsp_phys_rmcall_gr_lmem_tpc_size_param;
 }
 EXPORT_SYMBOL_GPL(gsp_phys_rmcall_gr_lmem_tpc_size_value);
@@ -1620,6 +1631,7 @@ struct gsp_phys_gpu {
 	bool regions;
 	bool drv_registered;
 	bool claimed;
+	enum vgsp_gpu_arch arch;
 	bool is_gb10b;
 	/*
 	 * Extra runtime-PM usage reference held on the GPU for the duration
@@ -2775,27 +2787,59 @@ static const char *gsp_phys_fw_section_name(const struct firmware *fw,
  * rung. The image is the ELF the distribution driver would load
  * (nvidia/<version>/gsp_tu10x.bin).
  */
+enum vgsp_gpu_arch gsp_phys_gpu_arch(void)
+{
+	return phys.arch;
+}
+EXPORT_SYMBOL_GPL(gsp_phys_gpu_arch);
+
 static struct pci_dev *gsp_phys_find_gpu(void)
 {
+	static const u16 supported_devs[] = {
+		GSP_PHYS_DEVICE,
+		GSP_PHYS_DEVICE_GA102,
+		GSP_PHYS_DEVICE_GB10B,
+		GSP_PHYS_DEVICE_GB202,
+	};
 	struct pci_dev *pdev;
+	unsigned int i;
 
-	pdev = pci_get_device(GSP_PHYS_VENDOR, GSP_PHYS_DEVICE, NULL);
-	if (pdev)
-		return pdev;
-	return pci_get_device(GSP_PHYS_VENDOR, GSP_PHYS_DEVICE_GB10B, NULL);
+	for (i = 0; i < ARRAY_SIZE(supported_devs); i++) {
+		pdev = pci_get_device(GSP_PHYS_VENDOR, supported_devs[i], NULL);
+		if (pdev)
+			return pdev;
+	}
+	return NULL;
 }
 
 static const char *gsp_phys_effective_fw_name(void)
 {
 	if (gsp_phys_fw_name && gsp_phys_fw_name[0])
 		return gsp_phys_fw_name;
-	return phys.is_gb10b ? GSP_PHYS_FW_DEFAULT_GB10B : GSP_PHYS_FW_DEFAULT;
+	switch (phys.arch) {
+	case VGSP_ARCH_GA102:
+		return GSP_PHYS_FW_DEFAULT_GA102;
+	case VGSP_ARCH_GB10B:
+		return GSP_PHYS_FW_DEFAULT_GB10B;
+	case VGSP_ARCH_GB202:
+		return GSP_PHYS_FW_DEFAULT_GB202;
+	default:
+		return GSP_PHYS_FW_DEFAULT;
+	}
 }
 
 static const char *gsp_phys_effective_sig_section(void)
 {
-	return phys.is_gb10b ? GSP_PHYS_FW_SIGNATURE_SECTION_GB10B :
-			       GSP_PHYS_FW_SIGNATURE_SECTION;
+	switch (phys.arch) {
+	case VGSP_ARCH_GA102:
+		return GSP_PHYS_FW_SIGNATURE_SECTION_GA102;
+	case VGSP_ARCH_GB10B:
+		return GSP_PHYS_FW_SIGNATURE_SECTION_GB10B;
+	case VGSP_ARCH_GB202:
+		return GSP_PHYS_FW_SIGNATURE_SECTION_GB202;
+	default:
+		return GSP_PHYS_FW_SIGNATURE_SECTION;
+	}
 }
 
 static int gsp_phys_fw_load(void)
@@ -2807,6 +2851,21 @@ static int gsp_phys_fw_load(void)
 
 	ret = request_firmware(&phys.fw, fw_name,
 			       phys.pdev ? &phys.pdev->dev : NULL);
+	if (ret && (!gsp_phys_fw_name || !gsp_phys_fw_name[0])) {
+		const char *fb = NULL;
+
+		if (phys.arch == VGSP_ARCH_GA102)
+			fb = GSP_PHYS_FW_FALLBACK_GA102;
+		else if (phys.arch == VGSP_ARCH_GB202)
+			fb = GSP_PHYS_FW_FALLBACK_GB202;
+		if (fb) {
+			pr_info("vgsp-fw: %s unavailable (%d); trying fallback %s\n",
+				fw_name, ret, fb);
+			fw_name = fb;
+			ret = request_firmware(&phys.fw, fw_name,
+					       phys.pdev ? &phys.pdev->dev : NULL);
+		}
+	}
 	if (ret) {
 		pr_err("vgsp-fw: request_firmware(%s) failed: %d\n",
 		       fw_name, ret);
@@ -2957,7 +3016,8 @@ static int gsp_phys_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	 * backend staging (FWSEC/boot/ladder buffers) is DMA-coherent on this
 	 * device; a 64-bit dma_addr_t is what the PTE/PFN encoders assume.
 	 */
-	phys.is_gb10b = (pdev->device == GSP_PHYS_DEVICE_GB10B);
+	phys.arch = vgsp_arch_from_pci_dev(pdev->device);
+	phys.is_gb10b = (phys.arch == VGSP_ARCH_GB10B);
 	ret = dma_set_mask_and_coherent(&pdev->dev,
 					phys.is_gb10b ? DMA_BIT_MASK(40) :
 							DMA_BIT_MASK(64));
@@ -3029,9 +3089,9 @@ static int gsp_phys_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 	boot0 = readl(phys.bar0 + GSP_PHYS_BOOT_0);
 	boot1 = readl(phys.bar0 + GSP_PHYS_BOOT_1);
-	pr_info("vgsp: BAR0 len=0x%llx BAR1 len=0x%llx BAR3 len=0x%llx (gb10b=%u)\n",
+	pr_info("vgsp: BAR0 len=0x%llx BAR1 len=0x%llx BAR3 len=0x%llx (arch=%s gb10b=%u)\n",
 		(u64)phys.bar0_len, (u64)phys.bar1_len, (u64)phys.bar3_len,
-		phys.is_gb10b);
+		vgsp_arch_name(phys.arch), phys.is_gb10b);
 	pr_info("vgsp: BOOT0=0x%08x BOOT1=0x%08x BOOT42=0x%08x\n",
 		boot0, boot1, readl(phys.bar0 + 0xa00));
 	if (phys.is_gb10b) {
@@ -3041,6 +3101,13 @@ static int gsp_phys_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 			readl(phys.bar0 + 0x00840c00),
 			readl(phys.bar0 + 0x00840c04),
 			readl(phys.bar0 + 0x001100f4));
+	} else if (phys.arch == VGSP_ARCH_GB202) {
+		pr_info("vgsp: GB202 FSP THERM_SCRATCH=0x%08x FSP_QHEAD=0x%08x FSP_QTAIL=0x%08x WPR2_HI=0x%08x RISCV_CPUCTL=0x%08x\n",
+			readl(phys.bar0 + 0x00ad00bc),
+			readl(phys.bar0 + 0x008f2c00),
+			readl(phys.bar0 + 0x008f2c04),
+			readl(phys.bar0 + 0x001fa828),
+			readl(phys.bar0 + 0x00111388));
 	} else {
 		pr_info("vgsp: GSP_CPUCTL=0x%08x MAILBOX0=0x%08x MAILBOX1=0x%08x "
 			"ENGINE=0x%08x FALCON_OS=0x%08x\n",
@@ -3074,7 +3141,9 @@ static void gsp_phys_remove(struct pci_dev *pdev)
 
 static const struct pci_device_id gsp_phys_ids[] = {
 	{ PCI_DEVICE(GSP_PHYS_VENDOR, GSP_PHYS_DEVICE) },
+	{ PCI_DEVICE(GSP_PHYS_VENDOR, GSP_PHYS_DEVICE_GA102) },
 	{ PCI_DEVICE(GSP_PHYS_VENDOR, GSP_PHYS_DEVICE_GB10B) },
+	{ PCI_DEVICE(GSP_PHYS_VENDOR, GSP_PHYS_DEVICE_GB202) },
 	{ }
 };
 MODULE_DEVICE_TABLE(pci, gsp_phys_ids);
@@ -3465,6 +3534,94 @@ int gsp_phys_gpu_claim(void)
 						}
 					}
 				}
+			} else if (phys.arch == VGSP_ARCH_GB202 &&
+				   (gsp_phys_layout_enabled() ||
+				    gsp_phys_boot_requested())) {
+				if (gsp_phys_boot_layout_init_gb202(
+					    &phys.boot, phys.pdev, phys.bar0,
+					    phys.fw_image_size)) {
+					pr_warn("vgsp: GB202 boot layout/allocation failed; backend stays at rung 2\n");
+				} else if (boot || boot_dry) {
+					struct gsp_phys_boot_sources src;
+
+					if (!phys.fw_loaded || !phys.fw_image_size ||
+					    !phys.fw_sig_size) {
+						pr_err("vgsp: GB202 gsp_phys_boot=%u but firmware lacks .fwimage/%s\n",
+						       (unsigned int)boot,
+						       gsp_phys_effective_sig_section());
+					} else {
+						gsp_phys_fw_boot_sources(&src);
+						if (gsp_phys_gb202_boot_prime(
+							    &phys.boot,
+							    phys.pdev,
+							    phys.bar0, &src,
+							    boot_dry)) {
+							pr_warn("vgsp: GB202 stage 3d prime failed\n");
+						} else if (boot) {
+							if (gsp_phys_gb202_boot_run(
+								    &phys.boot,
+								    phys.pdev,
+								    phys.bar0)) {
+								pr_warn("vgsp: GB202 stage 3d FSP-COT boot failed\n");
+							} else {
+								pr_info("vgsp: GB202 stage 3d FSP-COT boot complete\n");
+								gsp_phys_boot_rmwait(
+									&phys.boot,
+									phys.bar0,
+									phys.bar0_len);
+							}
+						} else {
+							pr_info("vgsp: GB202 stage 3d dry-run prime complete\n");
+						}
+					}
+				}
+			} else if (phys.arch == VGSP_ARCH_GA102 &&
+				   (gsp_phys_layout_enabled() ||
+				    gsp_phys_boot_requested())) {
+				if (gsp_phys_boot_layout_init_ga102(
+					    &phys.boot, phys.pdev, phys.bar0,
+					    phys.fw_image_size, 0x6000ULL)) {
+					pr_warn("vgsp: GA102 boot layout/allocation failed; backend stays at rung 2\n");
+				} else if (boot || boot_dry) {
+					struct gsp_phys_boot_sources src;
+
+					if (!phys.fw_loaded || !phys.fw_image_size ||
+					    !phys.fw_sig_size) {
+						pr_err("vgsp: GA102 gsp_phys_boot=%u but firmware lacks .fwimage/%s\n",
+						       (unsigned int)boot,
+						       gsp_phys_effective_sig_section());
+					} else if (boot &&
+						   gsp_phys_fwsec_ga102_run(
+							   &phys.boot,
+							   phys.pdev,
+							   phys.bar0)) {
+						pr_warn("vgsp: GA102 stage 3c FWSEC-FRTS V3 failed\n");
+					} else {
+						gsp_phys_fw_boot_sources(&src);
+						if (gsp_phys_ga102_boot_prime(
+							    &phys.boot,
+							    phys.pdev,
+							    phys.bar0, &src,
+							    boot_dry)) {
+							pr_warn("vgsp: GA102 stage 3d prime failed\n");
+						} else if (boot) {
+							if (gsp_phys_ga102_boot_run(
+								    &phys.boot,
+								    phys.pdev,
+								    phys.bar0)) {
+								pr_warn("vgsp: GA102 stage 3d Booter Load failed\n");
+							} else {
+								pr_info("vgsp: GA102 stage 3d boot complete\n");
+								gsp_phys_boot_rmwait(
+									&phys.boot,
+									phys.bar0,
+									phys.bar0_len);
+							}
+						} else {
+							pr_info("vgsp: GA102 stage 3d dry-run prime complete\n");
+						}
+					}
+				}
 			} else if (gsp_phys_layout_enabled() ||
 				   gsp_phys_boot_requested() || fwsec_dry) {
 				if (!gsp_phys_layout_enabled() &&
@@ -3624,6 +3781,12 @@ void gsp_phys_gpu_release(void)
 				gsp_phys_gb10b_clks_release();
 				gsp_phys_gb10b_quiesce(phys.bar0);
 				wpr2_ret = 0;
+			} else if (phys.arch == VGSP_ARCH_GB202) {
+				wpr2_ret = gsp_phys_gb202_quiesce(phys.bar0);
+			} else if (phys.arch == VGSP_ARCH_GA102) {
+				gsp_phys_boot_quiesce(phys.bar0);
+				wpr2_ret = gsp_phys_fwsec_ga102_release(
+					&phys.boot, phys.pdev, phys.bar0);
 			} else {
 				gsp_phys_boot_quiesce(phys.bar0);
 				wpr2_ret = gsp_phys_fwsec_release(&phys.boot,

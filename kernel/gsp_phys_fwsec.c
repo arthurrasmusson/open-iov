@@ -28,6 +28,7 @@
 #include <linux/string.h>
 #include <linux/jiffies.h>
 #include <linux/crc32.h>
+#include <linux/firmware.h>
 #include "vgsp_compat.h"
 
 #include "gsp_phys_fwsec.h"
@@ -1756,6 +1757,751 @@ int gsp_phys_fwsec_release(struct gsp_phys_boot *boot, struct pci_dev *pdev,
 
 	pr_info("vgsp-fwsec: release: WPR2 down after teardown; hand-back is safe\n");
 	fwsec.touched = false;
+	return 0;
+}
+
+/* ============================================================
+ * Ampere GA102 (RTX 3090) BROM RSA3K execution & FWSEC V3
+ * ============================================================ */
+
+#define GA10X_FALCON_ENGINE_OFF		0x03c0u
+#define GA10X_FALCON_HWCFG2_OFF		0x00f4u
+#define GA10X_FALCON_RM_OFF		0x0084u
+#define GA10X_FALCON_CPUCTL_OFF		0x0100u
+#define GA10X_FALCON_CPUCTL_ALIAS_OFF	0x0130u
+#define GA10X_FALCON_BOOTVEC_OFF	0x0104u
+#define GA10X_FALCON_DMACTL_OFF		0x010cu
+#define GA10X_FALCON_DMATRFBASE_OFF	0x0110u
+#define GA10X_FALCON_DMATRFMOFFS_OFF	0x0114u
+#define GA10X_FALCON_DMATRFCMD_OFF	0x0118u
+#define GA10X_FALCON_DMATRFFBOFFS_OFF	0x011cu
+#define GA10X_FALCON_DMATRFBASE1_OFF	0x0128u
+#define GA10X_FALCON_FBIF_TRANSCFG0_OFF	0x0600u
+#define GA10X_FALCON_FBIF_CTL_OFF	0x0624u
+#define GA10X_FALCON_MAILBOX0_OFF	0x0040u
+#define GA10X_FALCON_MAILBOX1_OFF	0x0044u
+
+#define GA10X_RISCV_BROM_MOD_SEL_OFF	0x0180u
+#define GA10X_RISCV_BROM_UCODE_ID_OFF	0x0198u
+#define GA10X_RISCV_BROM_ENGIDMASK_OFF	0x019cu
+#define GA10X_RISCV_BROM_PARAADDR0_OFF	0x0210u
+#define GA10X_RISCV_BCR_CTRL_OFF	0x0668u
+
+#define GA10X_HWCFG2_RISCV_PRESENT	BIT(10)
+#define GA10X_HWCFG2_MEM_SCRUBBING	BIT(12)
+#define GA10X_CPUCTL_STARTCPU		BIT(1)
+#define GA10X_CPUCTL_HALTED		BIT(4)
+#define GA10X_CPUCTL_ALIAS_EN		BIT(6)
+#define GA10X_BCR_CTRL_VALID		BIT(0)
+#define GA10X_BCR_CTRL_CORE_RISCV	BIT(4)
+#define GA10X_BCR_CTRL_BOOT_RISCV	0x0111u
+#define GA10X_DMATRFCMD_FULL		BIT(0)
+#define GA10X_DMATRFCMD_IDLE		BIT(1)
+#define GA10X_DMATRFCMD_SEC		BIT(2)
+#define GA10X_DMATRFCMD_IMEM		BIT(4)
+#define GA10X_DMATRFCMD_SIZE_256B	(6u << 8)
+#define GA10X_DMATRFCMD_SET_DMTAG	BIT(16)
+#define GA10X_RSA3K_SIG_SIZE		384u
+#define GA10X_NVFW_MAGIC		0x10deu
+#define GA102_FW_BOOTER_UNLOAD		"nvidia/ga102/gsp/booter_unload-570.144.bin"
+
+static inline bool ga10x_is_pri_err(u32 v)
+{
+	return (v & 0xffff0000u) == 0xbadf0000u;
+}
+
+int gsp_phys_ga10x_decode_fuse_ver(u32 fuse_val, u32 *out_ver)
+{
+	if (!out_ver || ga10x_is_pri_err(fuse_val))
+		return -EIO;
+	*out_ver = fuse_val ? (u32)fls(fuse_val) : 0u;
+	return 0;
+}
+
+static int ga10x_reset_hw(void __iomem *bar0, u32 falcon_base, u32 pmc_boot0)
+{
+	u32 eng, i, hwcfg2;
+	unsigned long deadline;
+
+	eng = readl(bar0 + falcon_base + GA10X_FALCON_ENGINE_OFF);
+	if (ga10x_is_pri_err(eng))
+		return -EIO;
+	writel(eng | 1u, bar0 + falcon_base + GA10X_FALCON_ENGINE_OFF);
+	for (i = 0; i < 10; i++)
+		(void)readl(bar0 + falcon_base + GA10X_FALCON_ENGINE_OFF);
+
+	eng = readl(bar0 + falcon_base + GA10X_FALCON_ENGINE_OFF);
+	if (ga10x_is_pri_err(eng))
+		return -EIO;
+	writel(eng & ~1u, bar0 + falcon_base + GA10X_FALCON_ENGINE_OFF);
+	for (i = 0; i < 10; i++)
+		(void)readl(bar0 + falcon_base + GA10X_FALCON_ENGINE_OFF);
+
+	deadline = jiffies + msecs_to_jiffies(100);
+	for (;;) {
+		hwcfg2 = readl(bar0 + falcon_base + GA10X_FALCON_HWCFG2_OFF);
+		if (ga10x_is_pri_err(hwcfg2))
+			return -EIO;
+		if (!(hwcfg2 & GA10X_HWCFG2_MEM_SCRUBBING))
+			break;
+		if (time_after_eq(jiffies, deadline))
+			return -ETIMEDOUT;
+		usleep_range(50, 100);
+	}
+	writel(pmc_boot0, bar0 + falcon_base + GA10X_FALCON_RM_OFF);
+	return 0;
+}
+
+int gsp_phys_ga10x_reset_falcon(void __iomem *bar0, u32 falcon_base,
+				u32 riscv_base, u32 pmc_boot0)
+{
+	u32 hwcfg2, bcr;
+	unsigned long deadline;
+	int ret;
+
+	ret = ga10x_reset_hw(bar0, falcon_base, pmc_boot0);
+	if (ret)
+		return ret;
+	hwcfg2 = readl(bar0 + falcon_base + GA10X_FALCON_HWCFG2_OFF);
+	if (!(hwcfg2 & GA10X_HWCFG2_RISCV_PRESENT))
+		return 0;
+	bcr = readl(bar0 + riscv_base + GA10X_RISCV_BCR_CTRL_OFF);
+	if (ga10x_is_pri_err(bcr))
+		return -EIO;
+	if (!(bcr & GA10X_BCR_CTRL_CORE_RISCV))
+		return 0;
+	writel(0u, bar0 + riscv_base + GA10X_RISCV_BCR_CTRL_OFF);
+	deadline = jiffies + msecs_to_jiffies(100);
+	for (;;) {
+		bcr = readl(bar0 + riscv_base + GA10X_RISCV_BCR_CTRL_OFF);
+		if (ga10x_is_pri_err(bcr))
+			return -EIO;
+		if (bcr & GA10X_BCR_CTRL_VALID)
+			return 0;
+		if (time_after_eq(jiffies, deadline))
+			return -ETIMEDOUT;
+		usleep_range(20, 50);
+	}
+}
+
+int gsp_phys_ga10x_reset_gsp_riscv(void __iomem *bar0, u32 pmc_boot0)
+{
+	int ret = ga10x_reset_hw(bar0, GSP_PHYS_GSP_BASE, pmc_boot0);
+
+	if (ret)
+		return ret;
+	writel(GA10X_BCR_CTRL_BOOT_RISCV,
+	       bar0 + GSP_PHYS_GA102_GSP_RISCV_BCR_CTRL);
+	return 0;
+}
+
+static int ga10x_dma_xfer(void __iomem *bar0, u32 falcon_base, u32 dest,
+			  u32 mem_off, u64 src, u32 size, u32 cmd)
+{
+	unsigned long deadline;
+	u32 done = 0, v;
+
+	deadline = jiffies + msecs_to_jiffies(1000);
+	while (readl(bar0 + falcon_base + GA10X_FALCON_DMATRFCMD_OFF) &
+	       GA10X_DMATRFCMD_FULL) {
+		if (time_after_eq(jiffies, deadline))
+			return -ETIMEDOUT;
+		udelay(5);
+	}
+
+	writel((u32)((src >> 8) & 0xffffffffULL),
+	       bar0 + falcon_base + GA10X_FALCON_DMATRFBASE_OFF);
+	writel((u32)((src >> 40) & 0x1ffULL),
+	       bar0 + falcon_base + GA10X_FALCON_DMATRFBASE1_OFF);
+
+	while (done < size) {
+		deadline = jiffies + msecs_to_jiffies(1000);
+		while (readl(bar0 + falcon_base + GA10X_FALCON_DMATRFCMD_OFF) &
+		       GA10X_DMATRFCMD_FULL) {
+			if (time_after_eq(jiffies, deadline))
+				return -ETIMEDOUT;
+			udelay(5);
+		}
+		writel(dest & 0x00ffffffu,
+		       bar0 + falcon_base + GA10X_FALCON_DMATRFMOFFS_OFF);
+		writel(mem_off,
+		       bar0 + falcon_base + GA10X_FALCON_DMATRFFBOFFS_OFF);
+		writel(cmd, bar0 + falcon_base + GA10X_FALCON_DMATRFCMD_OFF);
+		done += 256u;
+		dest += 256u;
+		mem_off += 256u;
+	}
+
+	deadline = jiffies + msecs_to_jiffies(1000);
+	for (;;) {
+		v = readl(bar0 + falcon_base + GA10X_FALCON_DMATRFCMD_OFF);
+		if (ga10x_is_pri_err(v))
+			return -EIO;
+		if (v & GA10X_DMATRFCMD_IDLE)
+			return 0;
+		if (time_after_eq(jiffies, deadline))
+			return -ETIMEDOUT;
+		udelay(5);
+	}
+}
+
+int gsp_phys_ga10x_hs_exec_brom(void __iomem *bar0, u32 falcon_base,
+				u32 riscv_base, u64 image_dma, u32 image_size,
+				const struct gsp_phys_ga10x_brom_params *p,
+				u32 *mb0, u32 *mb1, u32 timeout_ms)
+{
+	u32 fbif_ctl, tc, cpuctl, dmem_cmd, dmem_off = 0;
+	u64 imem_src, dmem_src;
+	unsigned long deadline;
+	int ret;
+
+	if (!bar0 || !image_dma || !image_size || !p ||
+	    !p->imem_size || !p->dmem_size)
+		return -EINVAL;
+	if ((u64)p->code_off + p->imem_size > image_size ||
+	    (u64)p->data_off + p->dmem_size > image_size ||
+	    p->code_off < p->imem_va)
+		return -EINVAL;
+
+	fbif_ctl = readl(bar0 + falcon_base + GA10X_FALCON_FBIF_CTL_OFF);
+	writel(fbif_ctl | BIT(7), bar0 + falcon_base + GA10X_FALCON_FBIF_CTL_OFF);
+	writel(0u, bar0 + falcon_base + GA10X_FALCON_DMACTL_OFF);
+
+	tc = readl(bar0 + falcon_base + GA10X_FALCON_FBIF_TRANSCFG0_OFF);
+	writel((tc & ~7u) | 5u,
+	       bar0 + falcon_base + GA10X_FALCON_FBIF_TRANSCFG0_OFF);
+
+	imem_src = image_dma + p->code_off - p->imem_va;
+	ret = ga10x_dma_xfer(bar0, falcon_base, p->imem_pa, p->imem_va,
+			     imem_src, p->imem_size,
+			     GA10X_DMATRFCMD_SIZE_256B | GA10X_DMATRFCMD_IMEM |
+			     GA10X_DMATRFCMD_SEC);
+	if (ret)
+		return ret;
+
+	dmem_cmd = GA10X_DMATRFCMD_SIZE_256B;
+	dmem_src = image_dma + p->data_off;
+	if (p->dmem_va != GSP_PHYS_GA10X_DMEM_VA_INVALID) {
+		dmem_cmd |= GA10X_DMATRFCMD_SET_DMTAG;
+		dmem_src -= p->dmem_va;
+		dmem_off = p->dmem_va;
+	}
+	ret = ga10x_dma_xfer(bar0, falcon_base, p->dmem_pa, dmem_off,
+			     dmem_src, p->dmem_size, dmem_cmd);
+	if (ret)
+		return ret;
+
+	writel(p->sig_dmem_addr,
+	       bar0 + riscv_base + GA10X_RISCV_BROM_PARAADDR0_OFF);
+	writel(p->engine_id_mask,
+	       bar0 + riscv_base + GA10X_RISCV_BROM_ENGIDMASK_OFF);
+	writel(p->ucode_id & 0xffu,
+	       bar0 + riscv_base + GA10X_RISCV_BROM_UCODE_ID_OFF);
+	writel(1u, bar0 + riscv_base + GA10X_RISCV_BROM_MOD_SEL_OFF); /* RSA3K */
+
+	writel(p->imem_va, bar0 + falcon_base + GA10X_FALCON_BOOTVEC_OFF);
+	if (mb0)
+		writel(*mb0, bar0 + falcon_base + GA10X_FALCON_MAILBOX0_OFF);
+	if (mb1)
+		writel(*mb1, bar0 + falcon_base + GA10X_FALCON_MAILBOX1_OFF);
+
+	cpuctl = readl(bar0 + falcon_base + GA10X_FALCON_CPUCTL_OFF);
+	if (cpuctl & GA10X_CPUCTL_ALIAS_EN)
+		writel(GA10X_CPUCTL_STARTCPU,
+		       bar0 + falcon_base + GA10X_FALCON_CPUCTL_ALIAS_OFF);
+	else
+		writel(GA10X_CPUCTL_STARTCPU,
+		       bar0 + falcon_base + GA10X_FALCON_CPUCTL_OFF);
+
+	deadline = jiffies + msecs_to_jiffies(timeout_ms ? timeout_ms : 5000u);
+	for (;;) {
+		cpuctl = readl(bar0 + falcon_base + GA10X_FALCON_CPUCTL_OFF);
+		if (ga10x_is_pri_err(cpuctl))
+			return -EIO;
+		if (cpuctl & GA10X_CPUCTL_HALTED)
+			break;
+		if (time_after_eq(jiffies, deadline))
+			return -ETIMEDOUT;
+		usleep_range(500, 1000);
+	}
+
+	if (mb0)
+		*mb0 = readl(bar0 + falcon_base + GA10X_FALCON_MAILBOX0_OFF);
+	if (mb1)
+		*mb1 = readl(bar0 + falcon_base + GA10X_FALCON_MAILBOX1_OFF);
+	return 0;
+}
+
+int gsp_phys_ga10x_parse_nvfw_booter(const u8 *blob, size_t len,
+				     struct gsp_phys_nvfw_booter *out)
+{
+	u32 hoff, doff, dsz, sig_off, sig_tot, ploc_off, psig_off;
+	u32 meta_off, meta_sz, nsig_off, load_off, load_sz, num_apps;
+
+	if (!blob || !out || len < 24 ||
+	    get_unaligned_le32(blob + 0) != GA10X_NVFW_MAGIC)
+		return -EINVAL;
+	hoff = get_unaligned_le32(blob + 12);
+	doff = get_unaligned_le32(blob + 16);
+	dsz = get_unaligned_le32(blob + 20);
+	if (!dsz || (u64)doff + dsz > len || (u64)hoff + 36 > len)
+		return -EINVAL;
+
+	sig_off  = get_unaligned_le32(blob + hoff + 0);
+	sig_tot  = get_unaligned_le32(blob + hoff + 4);
+	ploc_off = get_unaligned_le32(blob + hoff + 8);
+	psig_off = get_unaligned_le32(blob + hoff + 12);
+	meta_off = get_unaligned_le32(blob + hoff + 16);
+	meta_sz  = get_unaligned_le32(blob + hoff + 20);
+	nsig_off = get_unaligned_le32(blob + hoff + 24);
+	load_off = get_unaligned_le32(blob + hoff + 28);
+	load_sz  = get_unaligned_le32(blob + hoff + 32);
+
+	if (!sig_tot || (u64)sig_off + sig_tot > len ||
+	    (u64)ploc_off + 4 > len || (u64)psig_off + 4 > len ||
+	    (u64)nsig_off + 4 > len || meta_sz < 12 ||
+	    (u64)meta_off + meta_sz > len || load_sz < 28 ||
+	    (u64)load_off + load_sz > len)
+		return -EINVAL;
+	if (get_unaligned_le32(blob + psig_off) != 0)
+		return -EINVAL;
+
+	memset(out, 0, sizeof(*out));
+	out->data_off = doff;
+	out->data_size = dsz;
+	out->sig_off = sig_off;
+	out->sig_total = sig_tot;
+	out->num_sigs = get_unaligned_le32(blob + nsig_off);
+	out->patch_loc = get_unaligned_le32(blob + ploc_off);
+	if (!out->num_sigs || (sig_tot % out->num_sigs) != 0)
+		return -EINVAL;
+	out->sig_size = sig_tot / out->num_sigs;
+
+	out->fuse_ver       = get_unaligned_le32(blob + meta_off + 0);
+	out->engine_id_mask = get_unaligned_le32(blob + meta_off + 4);
+	out->ucode_id       = get_unaligned_le32(blob + meta_off + 8);
+
+	out->os_code_off  = get_unaligned_le32(blob + load_off + 0);
+	out->os_code_size = get_unaligned_le32(blob + load_off + 4);
+	out->os_data_off  = get_unaligned_le32(blob + load_off + 8);
+	out->os_data_size = get_unaligned_le32(blob + load_off + 12);
+	num_apps          = get_unaligned_le32(blob + load_off + 16);
+	out->app_code_off  = get_unaligned_le32(blob + load_off + 20);
+	out->app_code_size = get_unaligned_le32(blob + load_off + 24);
+
+	if (num_apps != 1u ||
+	    (u64)out->os_code_off + out->os_code_size > dsz ||
+	    (u64)out->os_data_off + out->os_data_size > dsz ||
+	    (u64)out->app_code_off + out->app_code_size > dsz ||
+	    (u64)out->patch_loc + out->sig_size > dsz ||
+	    out->patch_loc < out->os_data_off ||
+	    (u64)(out->patch_loc - out->os_data_off) + out->sig_size > out->os_data_size)
+		return -EINVAL;
+	return 0;
+}
+
+int gsp_phys_ga10x_build_booter_img(const u8 *blob, size_t len,
+				    const struct gsp_phys_nvfw_booter *b,
+				    u32 fuse_ver, u8 *dst, size_t dst_len,
+				    struct gsp_phys_ga10x_brom_params *out_p)
+{
+	u32 sig_idx;
+	u64 sig_src;
+
+	if (!blob || !b || !dst || !out_p || dst_len < b->data_size)
+		return -EINVAL;
+	if (b->num_sigs == 1u) {
+		sig_idx = 0u;
+	} else {
+		if (fuse_ver > b->num_sigs - 1u)
+			return -EOPNOTSUPP;
+		sig_idx = (b->num_sigs - 1u) - fuse_ver;
+	}
+	sig_src = (u64)b->sig_off + (u64)sig_idx * b->sig_size;
+	if (sig_src + b->sig_size > len ||
+	    (u64)b->data_off + b->data_size > len)
+		return -EINVAL;
+
+	memset(dst, 0, dst_len);
+	memcpy(dst, blob + b->data_off, b->data_size);
+	memcpy(dst + b->patch_loc, blob + sig_src, b->sig_size);
+
+	memset(out_p, 0, sizeof(*out_p));
+	out_p->code_off = b->app_code_off;
+	out_p->imem_size = b->app_code_size;
+	out_p->imem_pa = 0;
+	out_p->imem_va = b->app_code_off;
+	out_p->data_off = b->os_data_off;
+	out_p->dmem_size = b->os_data_size;
+	out_p->dmem_pa = 0;
+	out_p->dmem_va = GSP_PHYS_GA10X_DMEM_VA_INVALID;
+	out_p->sig_dmem_addr = b->patch_loc - b->os_data_off;
+	out_p->ucode_id = b->ucode_id;
+	out_p->engine_id_mask = b->engine_id_mask;
+	return 0;
+}
+
+bool gsp_phys_fwsec_ga102_board_debug(void __iomem *bar0)
+{
+	u32 fuse = readl(bar0 + GSP_PHYS_GA102_FUSE_GSP_DEBUG_DIS);
+	bool dbg = !(fuse & BIT(0));
+
+	pr_info("vgsp-fwsec: GA102 SECURE_GSP_DEBUG_DIS[0x%06x]=0x%08x -> %s\n",
+		GSP_PHYS_GA102_FUSE_GSP_DEBUG_DIS, fuse,
+		dbg ? "DEBUG" : "production");
+	return dbg;
+}
+
+static int ga102_fwsec_v3_sig_off(u16 sig_versions, u32 fuse_ver,
+				  u32 sig_total, u32 *out_off)
+{
+	u32 want, vers = sig_versions, off = 0;
+
+	if (fuse_ver > 15u)
+		return -EOPNOTSUPP;
+	want = 1u << fuse_ver;
+	if (!(want & vers))
+		return -EOPNOTSUPP;
+	while (!(want & vers & 1u)) {
+		if (vers & 1u)
+			off += GA10X_RSA3K_SIG_SIZE;
+		vers >>= 1;
+		want >>= 1;
+	}
+	if (off + GA10X_RSA3K_SIG_SIZE > sig_total)
+		return -EINVAL;
+	*out_off = off;
+	return 0;
+}
+
+static int ga102_fwsec_v3_patch_cmd(u8 *img, const struct gsp_phys_fwsec_desc *d,
+				    u32 cmd_id, const void *payload,
+				    size_t payload_len)
+{
+	u8 *dmem = img + d->imem_load_size;
+	u32 if_off = d->interface_offset;
+	u32 count, i, mapper_off = 0, cmd_in_off;
+
+	if ((u64)if_off + 4 > d->dmem_load_size)
+		return -EINVAL;
+	count = dmem[if_off + 1];
+	for (i = 0; i < count; i++) {
+		u32 eoff = if_off + 4u + i * 8u;
+
+		if ((u64)eoff + 8 > d->dmem_load_size)
+			return -EINVAL;
+		if (get_unaligned_le32(dmem + eoff) ==
+		    GSP_PHYS_FWSEC_IFACE_ID_DMEMMAPPER) {
+			mapper_off = get_unaligned_le32(dmem + eoff + 4);
+			break;
+		}
+	}
+	if (!mapper_off || (u64)mapper_off + 0x38u > d->dmem_load_size)
+		return -EINVAL;
+	/* dmem_mapper: cmd_in_buffer_offset @ +0x18, init_cmd @ +0x34 */
+	cmd_in_off = get_unaligned_le32(dmem + mapper_off + 0x18u);
+	if (payload && payload_len) {
+		if ((u64)cmd_in_off + payload_len > d->dmem_load_size)
+			return -EINVAL;
+		memcpy(dmem + cmd_in_off, payload, payload_len);
+	}
+	put_unaligned_le32(cmd_id, dmem + mapper_off + 0x34u);
+	return 0;
+}
+
+static struct {
+	bool touched;
+	u32 pmc_boot0;
+	u32 gsp_ucode_id;
+	void *sb_va;
+	dma_addr_t sb_dma;
+	u32 sb_size;
+	struct gsp_phys_ga10x_brom_params sb_brom;
+} ga102_fwsec_state;
+
+int gsp_phys_fwsec_ga102_run(struct gsp_phys_boot *boot, struct pci_dev *pdev,
+			     void __iomem *bar0)
+{
+	struct gsp_phys_vbios vbios = { 0 };
+	struct gsp_phys_fwsec_desc desc = { 0 };
+	struct gsp_phys_fwsec_frts_cmd frts_cmd;
+	struct gsp_phys_ga10x_brom_params brom;
+	void *frts_va = NULL;
+	dma_addr_t frts_dma = 0;
+	u32 fuse_reg, fuse_val, fuse_ver = 0, sig_rel = 0;
+	u32 boot0, s0e, wpr_lo, wpr_hi, hwcfg2;
+	unsigned long deadline;
+	int ret;
+
+	if (!boot || !boot->initialized || !pdev || !bar0)
+		return -EINVAL;
+	if (gsp_phys_fwsec_wpr2_up(bar0)) {
+		pr_err("vgsp-fwsec: GA102 WPR2 already up before claim (HI=0x%08x); refusing\n",
+		       readl(bar0 + GSP_PHYS_WPR2_ADDR_HI));
+		return -EBUSY;
+	}
+	if (gsp_phys_fwsec_ga102_board_debug(bar0))
+		return -EPERM;
+
+	/* Wait for GFW boot completion (2050 ms). */
+	deadline = jiffies + msecs_to_jiffies(GSP_PHYS_GFW_BOOT_TIMEOUT_MS);
+	for (;;) {
+		u32 cpuctl = readl(bar0 + GSP_PHYS_GSP_BASE + GA10X_FALCON_CPUCTL_OFF);
+		u32 plm = readl(bar0 + GSP_PHYS_GFW_PLM);
+		u32 prog = readl(bar0 + GSP_PHYS_GFW_BOOT);
+
+		if ((cpuctl & GA10X_CPUCTL_HALTED) &&
+		    (plm & GSP_PHYS_GFW_PLM_LEVEL0) &&
+		    (prog & GSP_PHYS_GFW_BOOT_PROGRESS_MASK) ==
+		    GSP_PHYS_GFW_BOOT_COMPLETED)
+			break;
+		if (time_after_eq(jiffies, deadline)) {
+			pr_err("vgsp-fwsec: GA102 GFW boot timeout (CPUCTL=0x%x PLM=0x%x PROG=0x%x)\n",
+			       cpuctl, plm, prog);
+			return -ETIMEDOUT;
+		}
+		usleep_range(1000, 2000);
+	}
+
+	hwcfg2 = readl(bar0 + GSP_PHYS_GSP_BASE + GA10X_FALCON_HWCFG2_OFF);
+	if (!(hwcfg2 & GA10X_HWCFG2_RISCV_PRESENT)) {
+		pr_err("vgsp-fwsec: GA102 GSP lacks RISC-V (HWCFG2=0x%08x)\n", hwcfg2);
+		return -EOPNOTSUPP;
+	}
+
+	ret = gsp_phys_vbios_read(&vbios, pdev, bar0);
+	if (ret)
+		return ret;
+	ret = gsp_phys_vbios_parse_fwsec(&vbios, false, &desc);
+	if (ret || desc.desc_version != 3u) {
+		pr_err("vgsp-fwsec: GA102 VBIOS FWSEC V3 parse failed (ret=%d ver=%u)\n",
+		       ret, desc.desc_version);
+		gsp_phys_vbios_free(&vbios);
+		return ret ? ret : -EOPNOTSUPP;
+	}
+	if (desc.ucode_id < 1u || desc.ucode_id > 16u) {
+		gsp_phys_vbios_free(&vbios);
+		return -EINVAL;
+	}
+
+	fuse_reg = GSP_PHYS_GA102_FUSE_GSP_UCODE1 + 4u * (desc.ucode_id - 1u);
+	fuse_val = readl(bar0 + fuse_reg);
+	ret = gsp_phys_ga10x_decode_fuse_ver(fuse_val, &fuse_ver);
+	if (ret) {
+		pr_err("vgsp-fwsec: GA102 GSP fuse[0x%06x]=0x%08x PRI error\n",
+		       fuse_reg, fuse_val);
+		gsp_phys_vbios_free(&vbios);
+		return ret;
+	}
+	ret = ga102_fwsec_v3_sig_off(desc.sig_versions, fuse_ver,
+				     desc.sig_total, &sig_rel);
+	if (ret) {
+		pr_err("vgsp-fwsec: GA102 no RSA3K signature for fuse_ver=%u (vers=0x%x)\n",
+		       fuse_ver, desc.sig_versions);
+		gsp_phys_vbios_free(&vbios);
+		return ret;
+	}
+
+	frts_va = dma_alloc_coherent(&pdev->dev, desc.image_size, &frts_dma,
+				     GFP_KERNEL);
+	ga102_fwsec_state.sb_va = dma_alloc_coherent(&pdev->dev, desc.image_size,
+						     &ga102_fwsec_state.sb_dma,
+						     GFP_KERNEL);
+	if (!frts_va || !ga102_fwsec_state.sb_va) {
+		ret = -ENOMEM;
+		goto out_free;
+	}
+	ga102_fwsec_state.sb_size = desc.image_size;
+
+	/* Stage FRTS image + patch RSA3K sig + patch FRTS command. */
+	memset(frts_va, 0, desc.image_size);
+	memcpy(frts_va, vbios.data + desc.desc_offset + desc.desc_size,
+	       desc.stored_size);
+	memcpy((u8 *)frts_va + desc.imem_load_size + desc.pkc_data_off,
+	       vbios.data + desc.sig_offset + sig_rel, GA10X_RSA3K_SIG_SIZE);
+
+	/* Keep an identical copy patched for FWSEC-SB (cmd 0x19) for teardown. */
+	memcpy(ga102_fwsec_state.sb_va, frts_va, desc.image_size);
+
+	memset(&frts_cmd, 0, sizeof(frts_cmd));
+	frts_cmd.read_vbios_desc.version = 1u;
+	frts_cmd.read_vbios_desc.size = sizeof(frts_cmd.read_vbios_desc);
+	frts_cmd.read_vbios_desc.flags = GSP_PHYS_FWSEC_READ_VBIOS_FLAGS;
+	frts_cmd.frts_region_desc.version = 1u;
+	frts_cmd.frts_region_desc.size = sizeof(frts_cmd.frts_region_desc);
+	frts_cmd.frts_region_desc.frts_region_offset4k =
+		(u32)(boot->frts_offset >> 12);
+	frts_cmd.frts_region_desc.frts_region_size =
+		GSP_PHYS_FRTS_REGION_SIZE_4K;
+	frts_cmd.frts_region_desc.frts_region_media_type =
+		GSP_PHYS_FRTS_REGION_MEDIA_FB;
+
+	ret = ga102_fwsec_v3_patch_cmd(frts_va, &desc, GSP_PHYS_FWSEC_CMD_FRTS,
+				       &frts_cmd, sizeof(frts_cmd));
+	if (!ret)
+		ret = ga102_fwsec_v3_patch_cmd(ga102_fwsec_state.sb_va, &desc,
+					       GSP_PHYS_FWSEC_CMD_SB,
+					       &frts_cmd.read_vbios_desc,
+					       sizeof(frts_cmd.read_vbios_desc));
+	if (ret)
+		goto out_free;
+
+	memset(&brom, 0, sizeof(brom));
+	brom.code_off = 0;
+	brom.imem_size = desc.imem_load_size;
+	brom.imem_pa = desc.imem_phys_base;
+	brom.imem_va = desc.imem_virt_base;
+	brom.data_off = desc.imem_load_size;
+	brom.dmem_size = desc.dmem_load_size;
+	brom.dmem_pa = desc.dmem_phys_base;
+	brom.dmem_va = GSP_PHYS_GA10X_DMEM_VA_INVALID;
+	brom.sig_dmem_addr = desc.pkc_data_off;
+	brom.ucode_id = desc.ucode_id;
+	brom.engine_id_mask = desc.engine_id_mask;
+	ga102_fwsec_state.sb_brom = brom;
+
+	boot0 = readl(bar0 + GSP_PHYS_PMC_BOOT_0);
+	ga102_fwsec_state.pmc_boot0 = boot0;
+	ga102_fwsec_state.gsp_ucode_id = desc.ucode_id;
+
+	ret = gsp_phys_ga10x_reset_falcon(bar0, GSP_PHYS_GSP_BASE,
+					  GSP_PHYS_GA102_GSP_RISCV_BASE, boot0);
+	if (ret)
+		goto out_free;
+	ga102_fwsec_state.touched = true;
+	ret = gsp_phys_ga10x_hs_exec_brom(bar0, GSP_PHYS_GSP_BASE,
+					  GSP_PHYS_GA102_GSP_RISCV_BASE,
+					  (u64)frts_dma, desc.image_size,
+					  &brom, NULL, NULL,
+					  GSP_PHYS_FWSEC_HALT_TIMEOUT_MS);
+	if (ret)
+		goto out_free;
+
+	s0e = readl(bar0 + GSP_PHYS_VBIOS_SCRATCH_0E);
+	wpr_lo = gsp_phys_fwsec_wpr2_lo_val(bar0);
+	wpr_hi = gsp_phys_fwsec_wpr2_hi_val(bar0);
+	pr_info("vgsp-fwsec: GA102 FWSEC-FRTS done: scratch0E=0x%08x WPR2_LO=0x%x WPR2_HI=0x%x (expect LO=0x%llx)\n",
+		s0e, wpr_lo, wpr_hi, boot->frts_offset >> 12);
+	if ((s0e >> 16) != 0u || !wpr_hi || wpr_lo != (u32)(boot->frts_offset >> 12)) {
+		ret = -EIO;
+		goto out_free;
+	}
+
+	dma_free_coherent(&pdev->dev, desc.image_size, frts_va, frts_dma);
+	gsp_phys_vbios_free(&vbios);
+	return 0;
+
+out_free:
+	if (frts_va)
+		dma_free_coherent(&pdev->dev, desc.image_size, frts_va, frts_dma);
+	if (ret && ga102_fwsec_state.sb_va) {
+		dma_free_coherent(&pdev->dev, ga102_fwsec_state.sb_size,
+				  ga102_fwsec_state.sb_va,
+				  ga102_fwsec_state.sb_dma);
+		ga102_fwsec_state.sb_va = NULL;
+	}
+	gsp_phys_vbios_free(&vbios);
+	return ret;
+}
+
+int gsp_phys_fwsec_ga102_release(struct gsp_phys_boot *boot,
+				 struct pci_dev *pdev, void __iomem *bar0)
+{
+	const struct firmware *fw_ul = NULL;
+	struct gsp_phys_nvfw_booter ul;
+	struct gsp_phys_ga10x_brom_params ul_brom;
+	void *ul_va = NULL;
+	dma_addr_t ul_dma = 0;
+	u32 ul_sz = 0, fuse_reg, fuse_val, fuse_ver = 0;
+	u32 mb0 = 0xffu, mb1 = 0xffu, rv_ctl;
+	int ret = 0;
+
+	if (!ga102_fwsec_state.touched && !gsp_phys_fwsec_wpr2_up(bar0))
+		return 0;
+	if (!pdev || !bar0)
+		return -EINVAL;
+
+	if (gsp_phys_fwsec_wpr2_up(bar0)) {
+		if (ga102_fwsec_state.sb_va) {
+			gsp_phys_ga10x_reset_falcon(bar0, GSP_PHYS_GSP_BASE,
+						    GSP_PHYS_GA102_GSP_RISCV_BASE,
+						    ga102_fwsec_state.pmc_boot0);
+			(void)gsp_phys_ga10x_hs_exec_brom(bar0, GSP_PHYS_GSP_BASE,
+							  GSP_PHYS_GA102_GSP_RISCV_BASE,
+							  (u64)ga102_fwsec_state.sb_dma,
+							  ga102_fwsec_state.sb_size,
+							  &ga102_fwsec_state.sb_brom,
+							  NULL, NULL,
+							  GSP_PHYS_FWSEC_HALT_TIMEOUT_MS);
+		}
+
+		ret = request_firmware(&fw_ul, GA102_FW_BOOTER_UNLOAD, &pdev->dev);
+		if (ret) {
+			pr_err("vgsp-fwsec: GA102 request_firmware(%s) failed: %d\n",
+			       GA102_FW_BOOTER_UNLOAD, ret);
+			goto out_cleanup;
+		}
+		ret = gsp_phys_ga10x_parse_nvfw_booter(fw_ul->data, fw_ul->size, &ul);
+		if (ret || ul.ucode_id < 1u || ul.ucode_id > 16u) {
+			ret = ret ? ret : -EINVAL;
+			goto out_cleanup;
+		}
+		fuse_reg = GSP_PHYS_GA102_FUSE_SEC2_UCODE1 + 4u * (ul.ucode_id - 1u);
+		fuse_val = readl(bar0 + fuse_reg);
+		ret = gsp_phys_ga10x_decode_fuse_ver(fuse_val, &fuse_ver);
+		if (ret)
+			goto out_cleanup;
+		ul_sz = ALIGN(ul.data_size, 256u);
+		ul_va = dma_alloc_coherent(&pdev->dev, ul_sz, &ul_dma, GFP_KERNEL);
+		if (!ul_va) {
+			ret = -ENOMEM;
+			goto out_cleanup;
+		}
+		ret = gsp_phys_ga10x_build_booter_img(fw_ul->data, fw_ul->size,
+						      &ul, fuse_ver, ul_va,
+						      ul_sz, &ul_brom);
+		if (ret)
+			goto out_cleanup;
+		ret = gsp_phys_ga10x_reset_falcon(bar0, GSP_PHYS_SEC2_BASE,
+						  GSP_PHYS_GA102_SEC2_RISCV_BASE,
+						  ga102_fwsec_state.pmc_boot0);
+		if (ret)
+			goto out_cleanup;
+		ret = gsp_phys_ga10x_hs_exec_brom(bar0, GSP_PHYS_SEC2_BASE,
+						  GSP_PHYS_GA102_SEC2_RISCV_BASE,
+						  (u64)ul_dma, ul_sz, &ul_brom,
+						  &mb0, &mb1,
+						  GSP_PHYS_BOOTER_HALT_TIMEOUT_MS);
+		if (ret || mb0 != 0u) {
+			pr_err("vgsp-fwsec: GA102 booter_unload failed ret=%d SEC2 MB0=0x%08x\n",
+			       ret, mb0);
+			ret = ret ? ret : -EIO;
+			goto out_cleanup;
+		}
+	}
+
+out_cleanup:
+	if (ul_va)
+		dma_free_coherent(&pdev->dev, ul_sz, ul_va, ul_dma);
+	if (fw_ul)
+		release_firmware(fw_ul);
+	if (ga102_fwsec_state.sb_va) {
+		dma_free_coherent(&pdev->dev, ga102_fwsec_state.sb_size,
+				  ga102_fwsec_state.sb_va,
+				  ga102_fwsec_state.sb_dma);
+		ga102_fwsec_state.sb_va = NULL;
+	}
+	ga102_fwsec_state.touched = false;
+
+	rv_ctl = readl(bar0 + GSP_PHYS_GA102_GSP_RISCV_CPUCTL);
+	if (ret || gsp_phys_fwsec_wpr2_up(bar0) ||
+	    (!ga10x_is_pri_err(rv_ctl) && (rv_ctl & GSP_PHYS_GA102_RISCV_ACTIVE_BIT))) {
+		pr_err("vgsp-fwsec: GA102 release FAILED (ret=%d WPR2_HI=0x%08x RISCV=0x%08x)\n",
+		       ret, readl(bar0 + GSP_PHYS_WPR2_ADDR_HI), rv_ctl);
+		return ret ? ret : -EIO;
+	}
+	pr_info("vgsp-fwsec: GA102 release CLEAN (WPR2_HI=0x00000000 RISCV=0x%08x)\n",
+		rv_ctl);
 	return 0;
 }
 

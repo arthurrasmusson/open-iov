@@ -1919,6 +1919,47 @@ static void gsp_rm_apply_static_overlay(struct gsp_emu_context *ctx, u8 *buf)
 	kfree(snap);
 }
 
+static void gsp_rm_patch_slice_static_info(u8 *buf, u32 len, u64 fb_size)
+{
+	u64 val64;
+	u32 val32;
+
+	if (len < TU104_GSCI_SIZE || fb_size < 0x02000000ULL)
+		return;
+
+	/* Expose only the guest VM's isolated VRAM slice [0 .. fb_size - 1]. */
+	memset(buf + TU104_GSCI_OFF_fbRegionInfoParams, 0, 776);
+	val32 = 1;
+	memcpy(buf + TU104_GSCI_OFF_fbRegionInfoParams, &val32, 4);
+	{
+		struct tu104_fb_region *region =
+			(void *)(buf + TU104_GSCI_OFF_fbRegionInfoParams + 8);
+		val64 = 0;
+		memcpy(&region->base, &val64, 8);
+		val64 = fb_size - 1ULL;
+		memcpy(&region->limit, &val64, 8);
+		val64 = 0;
+		memcpy(&region->reserved, &val64, 8);
+		val32 = 0;
+		memcpy(&region->performance, &val32, 4);
+		region->supportCompressed = 0;
+		region->supportISO = 1;
+		region->bProtected = 0;
+	}
+	val32 = 0;
+	memcpy(buf + TU104_GSCI_OFF_sriovMaxGfid, &val32, 4);
+	val64 = fb_size;
+	memcpy(buf + TU104_GSCI_OFF_fb_length, &val64, 8);
+	val64 = fb_size - 0x00200000ULL;
+	memcpy(buf + TU104_GSCI_OFF_bar1PdeBase, &val64, 8);
+	val64 = fb_size - 0x001ff000ULL;
+	memcpy(buf + TU104_GSCI_OFF_bar2PdeBase, &val64, 8);
+	val64 = fb_size - 0x01000000ULL;
+	memcpy(buf + TU104_GSCI_OFF_fwWprLayoutOffset, &val64, 8);
+	val64 = fb_size - 0x00100000ULL;
+	memcpy(buf + TU104_GSCI_OFF_fwWprLayoutOffset + 8, &val64, 8);
+}
+
 static void gsp_rm_handle_get_static_info(struct gsp_emu_context *ctx,
 					   u32 sequence)
 {
@@ -1958,6 +1999,37 @@ static void gsp_rm_handle_get_static_info(struct gsp_emu_context *ctx,
 			rm->rpcs_replied++;
 		kfree(reply);
 		return;
+	}
+
+	if (ctx->vgpu &&
+	    (ctx->vgpu->arch == VGSP_ARCH_GA102 ||
+	     ctx->vgpu->arch == VGSP_ARCH_GB202)) {
+		struct gsp_phys_backend_static_config *snap =
+			kmalloc(sizeof(*snap), GFP_KERNEL);
+		int sret = snap ? gsp_phys_backend_static_wait(snap, 5000) : -ENOMEM;
+
+		if (!sret && snap && snap->raw_sci_len >= TU104_GSCI_SIZE) {
+			u64 fb_sz = nv_vgpu_fb_emul_size(ctx->vgpu);
+
+			gsp_rm_patch_slice_static_info(snap->raw_sci,
+						       snap->raw_sci_len,
+						       fb_sz);
+			nv_vgpu_info(ctx->vgpu,
+				     "vgsp-rm: %s GET_GSP_STATIC_INFO seq=%u -> live %u B patched to fb=%lluMB (name='%s')",
+				     vgsp_arch_name(ctx->vgpu->arch), sequence,
+				     snap->raw_sci_len,
+				     (unsigned long long)(fb_sz >> 20),
+				     snap->gpu_name);
+			if (gsp_rm_send(ctx, GSPRM_RPC_FUNC_GET_GSP_STATIC_INFO,
+					sequence, 0, snap->raw_sci,
+					snap->raw_sci_len))
+				nv_vgpu_err(ctx->vgpu, "vgsp-rm: GET_GSP_STATIC_INFO reply send failed");
+			else
+				rm->rpcs_replied++;
+			kfree(snap);
+			return;
+		}
+		kfree(snap);
 	}
 
 	reply = kzalloc(TU104_GSCI_SIZE, GFP_KERNEL);
@@ -3667,12 +3739,12 @@ static void gsp_rm_handle_copy_server_pdes(struct gsp_emu_context *ctx,
 			       rm->pt.levels[0].phys <
 			       nv_vgpu_fb_emul_size(ctx->vgpu));
 
-		if (ctx->vgpu->is_gb10b) {
+		if (vgsp_arch_is_blackwell(ctx->vgpu->arch)) {
 			/*
-			 * On GB10B 57-bit GMMU v3 (PD4..PD0), COPY_SERVER_PDES
-			 * can be invoked for partial sub-ranges starting at a
-			 * lower level (page_shift < 56, e.g. PD2=38). Only
-			 * register level[0] as the root PDB when it is the
+			 * On Blackwell (GB10B / GB202) 57-bit GMMU v3 (PD4..PD0),
+			 * COPY_SERVER_PDES can be invoked for partial sub-ranges
+			 * starting at a lower level (page_shift < 56, e.g. PD2=38).
+			 * Only register level[0] as the root PDB when it is the
 			 * true 57-bit PD4 root (page_shift == 56).
 			 */
 			if (rm->pt.levels[0].page_shift == 56) {
@@ -6247,9 +6319,12 @@ module_param_named(vgpu_ctrl_log, gsp_rm_vgpu_ctrl_log, bool, 0644);
 MODULE_PARM_DESC(vgpu_ctrl_log,
 	"Log every NVA080/NVA081/NVA084 control the guest RM forwards (default 1, read-only)");
 
-static bool gsp_rm_gb10b_ctrl_should_forward(u32 cmd)
+static bool gsp_rm_gb10b_ctrl_should_forward(u32 cmd, bool is_gb10b)
 {
 	u32 cls = (cmd >> 16) & 0xffffu;
+
+	if (!is_gb10b && (cmd == 0x20801303u || cmd == 0x20800a6cu))
+		return false;
 
 	/* Never forward host-disruptive or guest-DMA-mutating controls. */
 	switch (cmd) {
@@ -6307,7 +6382,8 @@ static bool gsp_rm_gb10b_ctrl_should_forward(u32 cmd)
 static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
 					   const u8 *elem, u32 sequence)
 {
-	const u32 hdr_sz = 40u; /* 580 rpc_gsp_rm_control_v03_00 header */
+	/* 580.178.04 (GB10B) uses a 40-byte control header; 570.144 (GA102/GB202) uses 24 bytes. */
+	const u32 hdr_sz = (ctx->vgpu && ctx->vgpu->is_gb10b) ? 40u : 24u;
 	struct gsp_rm_emu *rm = ctx->rm_emu;
 	const struct gsprm_rpc_header *rpc_hdr =
 		(const struct gsprm_rpc_header *)(elem + GSPRM_ELEM_HDR_SIZE);
@@ -6336,7 +6412,8 @@ static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
 			     req.paramsSize, avail_params, req.flags);
 	}
 
-	if (gsp_rm_gb10b_ctrl_should_forward(req.cmd) &&
+	if (gsp_rm_gb10b_ctrl_should_forward(req.cmd,
+					     ctx->vgpu && ctx->vgpu->is_gb10b) &&
 	    req.paramsSize <= 65000u)
 		snap = kmalloc(sizeof(*snap), GFP_KERNEL);
 
@@ -6403,6 +6480,30 @@ static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
 						if (ps)
 							memcpy(reply + hdr_sz,
 							       (u8 *)rsp + hdr_sz, ps);
+						/*
+						 * Clamp PCI BAR1 info (0x20801803) to the guest's
+						 * virtual BAR1 size (256 MiB) on discrete GA102/GB202
+						 * hosts where ReBAR expands physical BAR1 to 24/32 GiB.
+						 */
+						if (req.cmd == 0x20801803u && st == 0 &&
+						    ctx->vgpu && !ctx->vgpu->is_gb10b &&
+						    ps >= 48u && ctx->vgpu->bars[1].size) {
+							u32 bar_cnt = 0;
+
+							memcpy(&bar_cnt, reply + hdr_sz, 4);
+							if (bar_cnt >= 2u) {
+								u64 b1_sz = ctx->vgpu->bars[1].size;
+								u32 b1_mb = (u32)(b1_sz >> 20);
+
+								memcpy(reply + hdr_sz + 36u, &b1_mb, 4);
+								memcpy(reply + hdr_sz + 40u, &b1_sz, 8);
+							}
+						}
+						if (req.cmd == TU104_CTRL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO &&
+						    st == 0)
+							gsp_rm_kgr_snap_sanitize_ctxbuf(
+								ctx, req.cmd,
+								reply + hdr_sz, ps);
 						out_status = st;
 						out_params_size = ps;
 						forwarded = true;
@@ -6541,10 +6642,26 @@ static void gsp_rm_gb10b_handle_rm_control(struct gsp_emu_context *ctx,
 				memcpy(reply + 12, &out_status, 4);
 			}
 			memset(reply + hdr_sz, 0, out_params_size);
+		} else if (req.cmd == 0x20801303u && ctx->vgpu && !ctx->vgpu->is_gb10b) {
+			u32 fb_out_sz = out_params_size;
+
+			gsp_rm_handle_fb_get_info_v2(ctx, req_data + hdr_sz, copy_in,
+						     &out_status, reply + hdr_sz,
+						     &fb_out_sz);
+			memcpy(reply + 12, &out_status, 4);
+		} else if (req.cmd == 0x20800a6cu && ctx->vgpu && !ctx->vgpu->is_gb10b) {
+			u32 l2_out_sz = 0;
+
+			gsp_rm_handle_memsys_l2_invalidate_evict(ctx, req_data + hdr_sz,
+								 copy_in, &out_status,
+								 reply + hdr_sz,
+								 &l2_out_sz);
+			memcpy(reply + 12, &out_status, 4);
 		} else if ((req.cmd == 0xc36f0108u || req.cmd == 0xc36f0301u) &&
 			   out_params_size >= 4) {
-			/* Guest work-submit token for emulated Blackwell channels. */
-			u32 tok = 0x40000001u;
+			/* Guest work-submit token: Blackwell requires bit 30 RUNLIST_DOORBELL_ENABLE. */
+			u32 tok = (ctx->vgpu && vgsp_arch_is_blackwell(ctx->vgpu->arch)) ?
+				  0x40000001u : 0x00000001u;
 			memcpy(reply + hdr_sz, &tok, 4);
 		} else if (req.cmd == 0x20810107u && out_params_size >= 2) {
 			/*
@@ -6627,7 +6744,10 @@ static void gsp_rm_handle_rm_control(struct gsp_emu_context *ctx,
 	u64 t0 = ktime_get_ns();
 	bool beef;
 
-	if (ctx->vgpu && ctx->vgpu->is_gb10b) {
+	if (ctx->vgpu &&
+	    (ctx->vgpu->is_gb10b ||
+	     ctx->vgpu->arch == VGSP_ARCH_GA102 ||
+	     ctx->vgpu->arch == VGSP_ARCH_GB202)) {
 		gsp_rm_gb10b_handle_rm_control(ctx, elem, sequence);
 		return;
 	}
@@ -8678,6 +8798,8 @@ static void gsp_rm_handle_element(struct gsp_emu_context *ctx, const u8 *elem)
 			nv_vgpu_err(ctx->vgpu, "vgsp-rm: UNLOADING reply send failed");
 		else
 			rm->rpcs_replied++;
+		if (ctx->vgpu && ctx->vgpu->arch == VGSP_ARCH_GB202)
+			gsp_emu_clear_boot_state(ctx, "GB202 UNLOADING_GUEST_DRIVER");
 		return;
 
 	default:
@@ -9079,7 +9201,7 @@ void gsp_rm_emu_on_booter_done(struct gsp_emu_context *ctx)
 	if (!ctx->rm_emu || ctx->rm_emu->parsed)
 		return;
 
-	if (ctx->vgpu && ctx->vgpu->is_gb10b) {
+	if (ctx->vgpu && vgsp_arch_is_blackwell(ctx->vgpu->arch)) {
 		if (ctx->rm_emu->libos_args_gpa)
 			gsp_rm_emu_start_with_gpa(ctx, ctx->rm_emu->libos_args_gpa);
 		return;
