@@ -4,6 +4,20 @@
 > hardware or software combination is added. Support here means *tested and
 > documented*, not "should probably work".
 
+### RTX 3080 community test (GA102, 10de:2206)
+
+An EVGA RTX 3080 10 GiB stopped at stage 3e on Proxmox VE 9.3.1
+(kernel 7.0.14-31-pve). The test used `f50b359` with local changes
+to admit this device ID on the GA102 path. It used firmware 570.144.
+
+The dry run detected 10 GiB. Booter Load completed. The first status
+message for function `0x1002` reported two elements and 6,328 bytes.
+The parser rejected the message against a single 4,096-byte element.
+Booter Unload then failed with mailbox value `0x88`. A warm reboot
+restored the card. The test stopped before guest startup.
+
+This result applies to the modified revision only. The card remains unsupported.
+
 ## 1. Support ladder
 
 | Level | Meaning |
