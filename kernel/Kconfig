@@ -36,6 +36,18 @@ config VFIO_VGSP_MIGRATION
 	  Enable VFIO migration state serialization for vgsp mediated
 	  devices.
 
+config VFIO_VGSP_NOVA_CORE
+	bool "Enable upstream nova-core auxiliary-bus client backend"
+	default y
+	depends on AUXILIARY_BUS
+	help
+	  Allow vgsp.ko to attach as a 2nd-level auxiliary-bus client
+	  ("nova-core.vgsp") to the upstream Linux nova-core driver
+	  (drivers/gpu/nova-core/) rather than claiming the physical PCI
+	  function directly. When nova-core is absent (e.g. Linux 6.6-7.3),
+	  vgsp_phys_backend=auto transparently falls back to the built-in
+	  standalone physical backend.
+
 config VFIO_VGSP_EXP_HOST_VIDEO
 	bool "Experimental: host video output on a virtual vGSP PCI device"
 	default n

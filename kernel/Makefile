@@ -33,7 +33,13 @@ KVER ?= $(shell uname -r)
 KDIR ?= /lib/modules/$(KVER)/build
 
 VGSP_DEBUG ?= 0
+VGSP_NOVA_CORE ?= 1
 VGSP_EXP_HOST_VIDEO ?= 0
+
+ifeq ($(VGSP_NOVA_CORE),1)
+vgsp-y += vgsp_nova_core.o
+ccflags-y += -DCONFIG_VFIO_VGSP_NOVA_CORE=1
+endif
 
 ifeq ($(VGSP_EXP_HOST_VIDEO),1)
 vgsp-y += vgsp_host_video.o

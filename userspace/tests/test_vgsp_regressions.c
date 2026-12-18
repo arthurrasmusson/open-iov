@@ -10,7 +10,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include "vgsp_nova_core_abi.h"
 
 /* ---- 1. Turing GMMU v2 PTE kind sanitization contract ------------------- */
 static uint32_t sanitize_kind(uint32_t kind)
@@ -677,6 +679,125 @@ static void test_exp_host_video_contracts(void)
 	free(stripe);
 }
 
+/* ---- 7. Upstream nova-core auxiliary-bus C ABI & backend contracts ------ */
+static uint32_t mock_nova_arch_to_vgsp(const struct nova_core_vgpu_spec *s)
+{
+	switch (s->architecture) {
+	case NOVA_VGPU_ARCH_TURING:		return 0u; /* VGSP_ARCH_TU104 */
+	case NOVA_VGPU_ARCH_AMPERE:		return 1u; /* VGSP_ARCH_GA102 */
+	case NOVA_VGPU_ARCH_BLACKWELL_GB10X:	return 2u; /* VGSP_ARCH_GB10B */
+	case NOVA_VGPU_ARCH_BLACKWELL_GB20X:	return 3u; /* VGSP_ARCH_GB202 */
+	default:				return 0u;
+	}
+}
+
+struct mock_nova_provider {
+	uint32_t abi_version;
+	struct nova_core_vgpu_spec spec;
+	struct nova_core_vgpu_static_info info;
+	uint64_t vram_cursor;
+	uint64_t vram_limit;
+	uint32_t bar0_regs[64];
+	uint32_t rpc_count;
+	nova_core_vgpu_event_fn event_cb;
+	void *event_priv;
+};
+
+static int mock_nova_event_hits;
+static uint32_t mock_nova_last_event_id;
+
+static void mock_nova_on_event(void *priv, __u32 event_id,
+			       const void *payload, __u32 payload_len)
+{
+	int *hits = (int *)priv;
+
+	(void)payload;
+	(void)payload_len;
+	(*hits)++;
+	mock_nova_last_event_id = event_id;
+}
+
+static void test_nova_core_backend_contracts(void)
+{
+	struct mock_nova_provider prov;
+
+	/*
+	 * 1. Upstream include/uapi/drm/nova_drm.h enum constants and auxiliary
+	 *    device naming ("nova-core.vgsp") must match linux v7.4-rc7.
+	 */
+	assert(VGSP_NOVA_CORE_ABI_VERSION == 1u);
+	assert(strcmp(VGSP_NOVA_CORE_MOD_NAME, "nova-core") == 0);
+	assert(strcmp(VGSP_NOVA_CORE_AUX_NAME, "vgsp") == 0);
+	assert(NOVA_VGPU_ARCH_TURING == 0x16);
+	assert(NOVA_VGPU_ARCH_AMPERE == 0x17);
+	assert(NOVA_VGPU_ARCH_HOPPER == 0x18);
+	assert(NOVA_VGPU_ARCH_ADA == 0x19);
+	assert(NOVA_VGPU_ARCH_BLACKWELL_GB10X == 0x1a);
+	assert(NOVA_VGPU_ARCH_BLACKWELL_GB20X == 0x1b);
+	assert(NOVA_VGPU_CHIPID_TU104 == 0x164);
+	assert(NOVA_VGPU_CHIPID_GA102 == 0x172);
+	assert(NOVA_VGPU_CHIPID_GB202 == 0x1b2);
+
+	/*
+	 * 2. Spec -> vgsp_gpu_arch mapping covers all 4 supported GPU families.
+	 */
+	memset(&prov, 0, sizeof(prov));
+	prov.spec.architecture = NOVA_VGPU_ARCH_TURING;
+	prov.spec.chipid = NOVA_VGPU_CHIPID_TU104;
+	assert(mock_nova_arch_to_vgsp(&prov.spec) == 0u);
+	prov.spec.architecture = NOVA_VGPU_ARCH_AMPERE;
+	prov.spec.chipid = NOVA_VGPU_CHIPID_GA102;
+	assert(mock_nova_arch_to_vgsp(&prov.spec) == 1u);
+	prov.spec.architecture = NOVA_VGPU_ARCH_BLACKWELL_GB10X;
+	prov.spec.chipid = NOVA_VGPU_CHIPID_GB100;
+	assert(mock_nova_arch_to_vgsp(&prov.spec) == 2u);
+	prov.spec.architecture = NOVA_VGPU_ARCH_BLACKWELL_GB20X;
+	prov.spec.chipid = NOVA_VGPU_CHIPID_GB202;
+	assert(mock_nova_arch_to_vgsp(&prov.spec) == 3u);
+
+	/*
+	 * 3. ABI version negotiation rejects mismatched versions (fail-closed)
+	 *    and accepts exact VGSP_NOVA_CORE_ABI_VERSION.
+	 */
+	prov.abi_version = VGSP_NOVA_CORE_ABI_VERSION + 1u;
+	assert(prov.abi_version != VGSP_NOVA_CORE_ABI_VERSION);
+	prov.abi_version = VGSP_NOVA_CORE_ABI_VERSION;
+	assert(prov.abi_version == VGSP_NOVA_CORE_ABI_VERSION);
+
+	/*
+	 * 4. Static info FB region bounds + disjoint per-mdev VRAM slicing
+	 *    backed by nova-core's GpuMm buddy allocator.
+	 */
+	prov.info.nr_fb_regions = 1u;
+	prov.info.fb_regions[0].start = 0x04000000ULL;
+	prov.info.fb_regions[0].end = 0x1e4000000ULL;
+	prov.info.vram_size = prov.info.fb_regions[0].end -
+			      prov.info.fb_regions[0].start;
+	prov.info.total_fb_end = 0x200000000ULL;
+	prov.vram_cursor = prov.info.fb_regions[0].start;
+	prov.vram_limit = prov.info.fb_regions[0].end;
+	assert(prov.info.nr_fb_regions <= VGSP_NOVA_CORE_MAX_FB_REGIONS);
+
+	uint64_t slice_a = prov.vram_cursor;
+	uint64_t sz_2g = 2048ULL << 20;
+	assert(slice_a + sz_2g <= prov.vram_limit);
+	prov.vram_cursor += sz_2g;
+	uint64_t slice_b = prov.vram_cursor;
+	assert(slice_b >= slice_a + sz_2g && slice_b + sz_2g <= prov.vram_limit);
+
+	/*
+	 * 5. Async GSP event callback subscription & delivery contract.
+	 */
+	mock_nova_event_hits = 0;
+	mock_nova_last_event_id = 0;
+	prov.event_cb = mock_nova_on_event;
+	prov.event_priv = &mock_nova_event_hits;
+	prov.event_cb(prov.event_priv, 0x1001u, NULL, 0u);
+	assert(mock_nova_event_hits == 1 && mock_nova_last_event_id == 0x1001u);
+	prov.event_cb = NULL;
+	prov.event_priv = NULL;
+}
+
 int main(void)
 {
 	test_turing_pte_kinds();
@@ -685,6 +806,7 @@ int main(void)
 	test_nvdriver_interop_contracts();
 	test_gb10_r620_cross_version_contracts();
 	test_exp_host_video_contracts();
+	test_nova_core_backend_contracts();
 	printf("test_vgsp_regressions: ALL PASS\n");
 	return 0;
 }

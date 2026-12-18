@@ -181,5 +181,16 @@ bash -n "$HERE/t/08-host-video.sh" 2>/dev/null && \
     t_ok "host-video acceptance script (08-host-video.sh) parses" || \
     t_not_ok "host-video acceptance script (08-host-video.sh) parses" "syntax error or missing"
 
+# Upstream nova-core 2nd-level auxiliary-bus client backend (non-fork).
+[ -f "$REPO/kernel/vgsp_nova_core.c" ] && \
+    [ -f "$REPO/kernel/include/vgsp_nova_core.h" ] && \
+    [ -f "$REPO/kernel/include/vgsp_nova_core_abi.h" ] && \
+    [ -f "$REPO/patches/nova-core/0001-gpu-nova-core-add-C-API-and-auxiliary-device-for-2nd-level-vGPU-drivers.patch" ] && \
+    grep -q 'config VFIO_VGSP_NOVA_CORE' "$REPO/kernel/Kconfig" && \
+    grep -q 'auxiliary_driver_register' "$REPO/kernel/vgsp_nova_core.c" && \
+    grep -q 'vgsp_nova_core_pdev_uses_nova' "$REPO/kernel/gsp_phys_gpu.c" && \
+    t_ok "Upstream nova-core 2nd-level auxiliary-bus client, C ABI, and non-unbind guard present" || \
+    t_not_ok "Upstream nova-core 2nd-level auxiliary-bus client, C ABI, and non-unbind guard present" "missing"
+
 rm -rf "$REPO/scripts/__pycache__" "$REPO/tools/guest-diag/__pycache__" 2>/dev/null || true
 t_finish

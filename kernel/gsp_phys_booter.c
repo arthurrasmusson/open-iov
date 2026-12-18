@@ -38,6 +38,7 @@
 #include <linux/firmware.h>
 #include <linux/scatterlist.h>
 #include <linux/debugfs.h>
+#include "vgsp_nova_core.h"
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
 #include <linux/jiffies.h>
@@ -60138,6 +60139,8 @@ static int gsp_phys_state_show(struct seq_file *m, void *v)
 	void __iomem *bar0 = gsp_phys_gpu_bar0();
 	u32 wpr2_lo, wpr2_hi, riscv, gsp_cpuctl, sec2_cpuctl;
 	bool stat_valid, cmd_valid;
+
+	vgsp_nova_core_state_show(m);
 
 	if (!gsp_phys_gpu_claimed() || !bar0) {
 		seq_puts(m,

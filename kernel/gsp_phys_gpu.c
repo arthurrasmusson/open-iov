@@ -84,6 +84,7 @@
 #include "gsp_phys_fwsec.h"
 #include "gsp_sema_service.h"
 #include "vgsp_host_video.h"
+#include "vgsp_nova_core.h"
 
 #define GSP_PHYS_VENDOR			0x10de
 #define GSP_PHYS_DEVICE			0x1ed3
@@ -2887,6 +2888,8 @@ static const char *gsp_phys_fw_section_name(const struct firmware *fw,
  */
 enum vgsp_gpu_arch gsp_phys_gpu_arch(void)
 {
+	if (!phys.claimed && vgsp_nova_core_is_bound())
+		return vgsp_nova_core_arch();
 	return phys.arch;
 }
 
@@ -3513,6 +3516,15 @@ int gsp_phys_gpu_claim(void)
 	if (phys.claimed)
 		return 0;
 
+	if (vgsp_nova_core_mode() == VGSP_BACKEND_MODE_NOVA_CORE) {
+		if (vgsp_nova_core_is_bound()) {
+			pr_info("vgsp: using active upstream nova-core 2nd-level auxiliary backend\n");
+			return 0;
+		}
+		pr_err("vgsp: vgsp_phys_backend=nova-core requires an active nova-core.vgsp auxiliary device; refusing standalone PCI unbind\n");
+		return -ENODEV;
+	}
+
 	if (!gsp_phys_hazard_ack) {
 		pr_err("vgsp: REFUSED: claiming the physical GPU unbinds the distribution NVIDIA driver; on this host that can leave the dGPU unresponsive and hard-freeze the system (observed 2026-09-30, no crash record). Pass gsp_phys_hazard_ack=1 only with a reviewed recovery plan and no other work on the host.\n");
 		return -EPERM;
@@ -3522,6 +3534,19 @@ int gsp_phys_gpu_claim(void)
 	if (!pdev) {
 		pr_err("vgsp: supported physical GPU (10de:1ed3 or 10de:2e12) not found\n");
 		return -ENODEV;
+	}
+
+	if (vgsp_nova_core_is_bound_for(pdev)) {
+		pr_info("vgsp: %s already served via upstream nova-core auxiliary bus; skipping standalone PCI unbind\n",
+			pci_name(pdev));
+		pci_dev_put(pdev);
+		return 0;
+	}
+	if (vgsp_nova_core_pdev_uses_nova(pdev)) {
+		pr_err("vgsp: %s is bound to upstream nova-core without a nova-core.vgsp auxiliary device; refusing to unbind nova-core\n",
+		       pci_name(pdev));
+		pci_dev_put(pdev);
+		return -EBUSY;
 	}
 
 	/*
