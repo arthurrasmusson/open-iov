@@ -192,5 +192,18 @@ bash -n "$HERE/t/08-host-video.sh" 2>/dev/null && \
     t_ok "Upstream nova-core 2nd-level auxiliary-bus client, C ABI, and non-unbind guard present" || \
     t_not_ok "Upstream nova-core 2nd-level auxiliary-bus client, C ABI, and non-unbind guard present" "missing"
 
+# Opt-in #![no_std] Rust isolation core (VGSP_RUST=0 default, clean C fallback).
+[ -f "$REPO/kernel/rust/Cargo.toml" ] && \
+    [ -f "$REPO/kernel/rust/src/lib.rs" ] && \
+    [ -f "$REPO/kernel/rust/src/rpc.rs" ] && \
+    [ -f "$REPO/kernel/rust/src/gmmu.rs" ] && \
+    [ -f "$REPO/kernel/rust/src/vram.rs" ] && \
+    [ -f "$REPO/kernel/rust/src/nova_abi.rs" ] && \
+    [ -f "$REPO/kernel/include/vgsp_rust_iso.h" ] && \
+    grep -q '^VGSP_RUST ?= 0$' "$REPO/kernel/Makefile" && \
+    grep -q 'config VFIO_VGSP_RUST' "$REPO/kernel/Kconfig" && \
+    t_ok "Opt-in #![no_std] Rust isolation core (RPC/GMMU/VRAM/nova-core) present and OFF by default" || \
+    t_not_ok "Opt-in #![no_std] Rust isolation core (RPC/GMMU/VRAM/nova-core) present and OFF by default" "missing"
+
 rm -rf "$REPO/scripts/__pycache__" "$REPO/tools/guest-diag/__pycache__" 2>/dev/null || true
 t_finish

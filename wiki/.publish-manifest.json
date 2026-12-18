@@ -431,6 +431,15 @@
   "timestamp": "2026-12-08T22:24:46Z",
   "title": "RPC Message Format"
  },
+ "Rust Isolation Components": {
+  "file": "Rust-Isolation-Components.wiki",
+  "new_revid": 24562,
+  "old_revid": null,
+  "source_sha": "ad74b93ca4f4b917",
+  "summary": "Publish Rust Isolation Components architecture and verification guide (PR #2)",
+  "timestamp": "2026-12-18T07:38:45Z",
+  "title": "Rust Isolation Components"
+ },
  "System Overview": {
   "file": "System-Overview.wiki",
   "new_revid": 24511,

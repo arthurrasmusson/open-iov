@@ -98,4 +98,32 @@ else
     t_not_ok "default build (VGSP_NOVA_CORE=1) restored cleanly" "see $restore2_log"
 fi
 
+# Opt-in Rust isolation core tests & kernel build (skipped cleanly if rustc/cargo absent).
+if command -v cargo >/dev/null 2>&1 && command -v rustc >/dev/null 2>&1; then
+    rust_test_log=$(log_file "rust-cargo-test")
+    if ( cd "$REPO/kernel/rust" && cargo test --offline ) >"$rust_test_log" 2>&1; then
+        t_ok "Rust isolation crate unit tests (cargo test) PASS"
+    else
+        t_not_ok "Rust isolation crate unit tests (cargo test) PASS" "see $rust_test_log"
+    fi
+
+    rust_ko_log=$(log_file "build-kernel-rust1")
+    if ( cd "$REPO/kernel" && make clean && timeout -k 10 900 make -j"$(nproc)" VGSP_RUST=1 VGSP_DEBUG=0 W=1 ) >"$rust_ko_log" 2>&1; then
+        rust_warns=$(grep -iE 'warning:|error:' "$rust_ko_log" | grep -vE 'compiler differs|Skipping BTF' || true)
+        if [ -z "$rust_warns" ] && nm "$REPO/kernel/vgsp.ko" 2>/dev/null | grep -q 'vgsp_rs_nova_validate_spec'; then
+            t_ok "make VGSP_RUST=1 W=1 links #![no_std] Rust isolation core into vgsp.ko with 0 warnings"
+        else
+            t_not_ok "make VGSP_RUST=1 W=1 links #![no_std] Rust isolation core into vgsp.ko with 0 warnings" "see $rust_ko_log"
+        fi
+    else
+        t_not_ok "make VGSP_RUST=1 W=1 links #![no_std] Rust isolation core into vgsp.ko with 0 warnings" "see $rust_ko_log"
+    fi
+
+    # Restore clean default C build (VGSP_RUST=0).
+    ( cd "$REPO/kernel" && make clean && timeout -k 10 900 make -j"$(nproc)" VGSP_DEBUG=0 ) >/dev/null 2>&1 || true
+else
+    t_skip "Rust isolation crate unit tests (cargo test) PASS" "cargo/rustc not installed"
+    t_skip "make VGSP_RUST=1 W=1 links #![no_std] Rust isolation core into vgsp.ko with 0 warnings" "cargo/rustc not installed"
+fi
+
 t_finish

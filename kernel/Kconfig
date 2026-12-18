@@ -48,6 +48,17 @@ config VFIO_VGSP_NOVA_CORE
 	  vgsp_phys_backend=auto transparently falls back to the built-in
 	  standalone physical backend.
 
+config VFIO_VGSP_RUST
+	bool "Enable #![no_std] Rust isolation core for RPC/GMMU/VRAM/nova-core validation"
+	default n
+	depends on RUST
+	help
+	  Compile and link kernel/rust/ (vgsp-isolation #![no_std] crate)
+	  into vgsp.ko so guest GSP-RM RPC envelope validation, GMMU VER2/VER3
+	  PTE boundary checks, disjoint per-mdev VRAM interval allocation, and
+	  nova-core ABI validation execute in memory-safe Rust. Leave disabled
+	  on LTS kernels without a Rust toolchain; identical C fallbacks run.
+
 config VFIO_VGSP_EXP_HOST_VIDEO
 	bool "Experimental: host video output on a virtual vGSP PCI device"
 	default n

@@ -25,6 +25,8 @@ modules.order
 .tmp_versions/
 *.order
 *.symvers
+kernel/rust/target/
+kernel/rust/Cargo.lock
 
 # Built release packages
 /dist/
