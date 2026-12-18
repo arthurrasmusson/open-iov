@@ -1,7 +1,7 @@
 # Upstream Readiness
 
 **Updated 18 December 2026.** Live mirror of Open-IOV's tracked upstream Linux
-kernel readiness ledger ([`../docs/upstream.md`](../docs/upstream.md)).
+kernel readiness ledger ([`docs/upstream.md`](https://github.com/arthurrasmusson/open-iov/blob/feat/nova-core-adoption/docs/upstream.md)).
 
 ## Two Upstream Tracks Kept at Full Parity
 
@@ -27,5 +27,5 @@ kernel readiness ledger ([`../docs/upstream.md`](../docs/upstream.md)).
   4. Split `gsp_phys_booter.c` and `gsp_sema_service.c` into `<2,500`-line reviewable patches.
 
 See [Nova-Core Integration](Nova-Core-Integration.md) and
-[`../docs/upstream.md`](../docs/upstream.md) for the full gate table and
+[`docs/upstream.md`](https://github.com/arthurrasmusson/open-iov/blob/feat/nova-core-adoption/docs/upstream.md) for the full gate table and
 maintainer list.

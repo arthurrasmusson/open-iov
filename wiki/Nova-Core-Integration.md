@@ -7,7 +7,7 @@ as a **1st-level physical GPU/GSP owner** while keeping `vgsp.ko` as a
 **2nd-level VFIO mediated vGPU driver** (a user, never a fork, of `nova-core`).
 
 Canonical engineering specification:
-[`../docs/03-architecture/17-nova-core-integration.md`](../docs/03-architecture/17-nova-core-integration.md) ·
+[17-nova-core-integration.md (`feat/nova-core-adoption`)](https://github.com/arthurrasmusson/open-iov/blob/feat/nova-core-adoption/docs/03-architecture/17-nova-core-integration.md) ·
 Upstream readiness ledger: [Upstream Readiness](Upstream-Readiness.md) ·
 Tracking issue: [GitHub Issue #10](https://github.com/arthurrasmusson/open-iov/issues/10).
 
