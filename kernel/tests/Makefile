@@ -1,4 +1,4 @@
-obj-m += gsp_emulation_test.o
+obj-m += gsp_emulation_test.o nova_core_mock.o
 
 ccflags-y := -I$(PWD)/../ -I$(PWD)/../include
 

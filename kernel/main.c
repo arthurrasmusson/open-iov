@@ -37,6 +37,7 @@
 #include "gsp_phys_gpu.h"
 #include "gsp_phys_booter.h"
 #include "gsp_phys_verbatim.h"
+#include "vgsp_nova_core.h"
 
 #define NV_VERSION_STRING "550.163.01"
 
@@ -1901,12 +1902,22 @@ static int __init nv_vgpu_init(void)
 	}
 	pr_info("vgsp: class created\n");
 
+	/* Register optional 2nd-level nova-core auxiliary client before PCI lookup. */
+	ret = vgsp_nova_core_init();
+	if (ret) {
+		pr_err("vgsp: Failed to initialize nova-core auxiliary client: %d\n",
+		       ret);
+		goto err_class;
+	}
+
 	/* Find the target parent PCI device FIRST so mdev types match the host GPU. */
-	pdev = nv_vgpu_find_parent_gpu();
+	pdev = vgsp_nova_core_parent_pdev_get();
+	if (!pdev)
+		pdev = nv_vgpu_find_parent_gpu();
 	if (!pdev) {
 		pr_err("vgsp: Failed to find supported NVIDIA GPU for mdev parent registration\n");
 		ret = -ENODEV;
-		goto err_class;
+		goto err_nova;
 	}
 	pr_info("vgsp: found GPU %s (%04x:%04x)\n", pci_name(pdev), pdev->vendor, pdev->device);
 
@@ -1998,6 +2009,8 @@ err_types:
 err_put_pdev:
 	if (pdev)
 		pci_dev_put(pdev);
+err_nova:
+	vgsp_nova_core_exit();
 err_class:
 	class_destroy(nv_vgpu_driver.class);
 	vgsp_mdev_compat_exit();
@@ -2103,6 +2116,7 @@ static void __exit nv_vgpu_exit(void)
 	nv_vgpu_free_type_info();
 	pr_info("vgsp: %s: type info freed\n", __func__);
 
+	vgsp_nova_core_exit();
 	vgsp_mdev_compat_exit();
 
 	pr_info("vgsp: NVIDIA vGPU VFIO driver unloaded\n");

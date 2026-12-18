@@ -70,4 +70,32 @@ else
     t_ok "baseline vgsp.ko omits vgsp_exp_host_video parameter"
 fi
 
+# Verify nova-core auxiliary-bus client builds cleanly both enabled (default)
+# and compiled out (VGSP_NOVA_CORE=0) under W=1.
+if modinfo "$REPO/kernel/vgsp.ko" 2>/dev/null | grep -q 'vgsp_phys_backend'; then
+    t_ok "default vgsp.ko exposes vgsp_phys_backend (nova-core auxiliary client enabled)"
+else
+    t_not_ok "default vgsp.ko exposes vgsp_phys_backend (nova-core auxiliary client enabled)" "missing parameter"
+fi
+
+nova0_log=$(log_file "build-kernel-nova0")
+if ( cd "$REPO/kernel" && make clean && timeout -k 10 900 make -j"$(nproc)" VGSP_NOVA_CORE=0 VGSP_DEBUG=0 W=1 ) >"$nova0_log" 2>&1; then
+    nova0_warns=$(grep -iE 'warning:|error:' "$nova0_log" | grep -vE 'compiler differs|Skipping BTF' || true)
+    if [ -z "$nova0_warns" ] && ! modinfo "$REPO/kernel/vgsp.ko" 2>/dev/null | grep -q 'vgsp_phys_backend'; then
+        t_ok "make VGSP_NOVA_CORE=0 W=1 succeeds with 0 warnings and omits vgsp_phys_backend"
+    else
+        t_not_ok "make VGSP_NOVA_CORE=0 W=1 succeeds with 0 warnings and omits vgsp_phys_backend" "see $nova0_log"
+    fi
+else
+    t_not_ok "make VGSP_NOVA_CORE=0 W=1 succeeds with 0 warnings and omits vgsp_phys_backend" "see $nova0_log"
+fi
+
+# Restore default build (VGSP_NOVA_CORE=1 VGSP_EXP_HOST_VIDEO=0 VGSP_DEBUG=0).
+restore2_log=$(log_file "build-kernel-restore-default")
+if ( cd "$REPO/kernel" && make clean && timeout -k 10 900 make -j"$(nproc)" VGSP_DEBUG=0 ) >"$restore2_log" 2>&1; then
+    t_ok "default build (VGSP_NOVA_CORE=1) restored cleanly"
+else
+    t_not_ok "default build (VGSP_NOVA_CORE=1) restored cleanly" "see $restore2_log"
+fi
+
 t_finish

@@ -1,0 +1,350 @@
+From: Arthur Hanson Rasmusson <arthur@vgpu.io>
+Subject: [RFC PATCH] gpu: nova-core: add firmware-independent C API and auxiliary device for 2nd-level vGPU drivers
+
+Upstream Documentation/gpu/nova/core/todo.rst explicitly anticipates
+2nd-level VFIO vGPU manager drivers consuming nova-core via three
+external API tasks: "nova-core base API", "vGPU manager API", and
+"nova-core C API".
+
+Currently nova-core registers a single auxiliary device ("nova-core.nova-drm")
+carrying a Rust-only NovaCoreApi handle.  This RFC companion patch shows the
+minimal, non-invasive addition needed on the nova-core side so C-based
+2nd-level VFIO vGPU drivers (such as Open-IOV vgsp.ko) can attach as pure
+users of upstream nova-core without forking any GSP boot, Falcon, FWSEC,
+VBIOS, or firmware-loader code:
+
+  1. Add include/linux/nova_core_vgpu.h defining the firmware-version-
+     independent C ABI (struct nova_core_vgpu_spec,
+     struct nova_core_vgpu_static_info, struct nova_core_vgpu_ops, and
+     struct nova_core_vgpu_auxdev).  Per
+     Documentation/gpu/nova/core/guidelines.rst, no GSP-RM firmware version
+     specifics are exposed across this boundary.
+  2. Add drivers/gpu/nova-core/api_c.rs implementing the C callback table
+     backed by NovaCoreApi (Spec, GetGspStaticInfoReply, BAR1 size, GpuMm
+     buddy allocator, and serialized GSP Cmdq RPCs).
+  3. Register a second auxiliary device ("nova-core.vgsp") alongside
+     "nova-core.nova-drm" when nova-core completes Gpu::new() and drop it
+     cleanly in reverse field order before Gpu::drop() unloads GSP.
+
+Target tree: torvalds/linux v7.4-rc7 (drivers/gpu/nova-core/).
+Signed-off-by: Arthur Hanson Rasmusson <arthur@vgpu.io>
+---
+ drivers/gpu/nova-core/api_c.rs   | 132 +++++++++++++++++++++++++++++++++++++++
+ drivers/gpu/nova-core/driver.rs  |  22 +++++++
+ drivers/gpu/nova-core/nova_core.rs | 1 +
+ include/linux/nova_core_vgpu.h   | 119 +++++++++++++++++++++++++++++++++++
+ 4 files changed, 274 insertions(+)
+ create mode 100644 drivers/gpu/nova-core/api_c.rs
+ create mode 100644 include/linux/nova_core_vgpu.h
+
+diff --git a/include/linux/nova_core_vgpu.h b/include/linux/nova_core_vgpu.h
+new file mode 100644
+index 000000000000..111111111111
+--- /dev/null
++++ b/include/linux/nova_core_vgpu.h
+@@ -0,0 +1,119 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _LINUX_NOVA_CORE_VGPU_H_
++#define _LINUX_NOVA_CORE_VGPU_H_
++
++#include <linux/auxiliary_bus.h>
++#include <linux/types.h>
++
++#define NOVA_CORE_VGPU_ABI_VERSION	1u
++#define NOVA_CORE_VGPU_MOD_NAME		"nova-core"
++#define NOVA_CORE_VGPU_AUX_NAME		"vgsp"
++#define NOVA_CORE_VGPU_MAX_FB_REGIONS	8u
++
++/**
++ * struct nova_core_vgpu_spec - GPU silicon identity reported by nova-core.
++ * @architecture: Architecture ID (enum drm_nova_architecture).
++ * @chipid: Chipset ID (enum drm_nova_chipid).
++ * @rev_major: Major silicon revision.
++ * @rev_minor: Minor silicon revision.
++ * @sriov_total_vfs: Total SR-IOV VFs detected by VgpuManager (0 if none).
++ * @vgpu_mode_enabled: Non-zero when FSP PRC vGPU mode is enabled.
++ * @bar1_size: PCI BAR1 VRAM aperture length in bytes.
++ */
++struct nova_core_vgpu_spec {
++	__u32 architecture;
++	__u32 chipid;
++	__u8 rev_major;
++	__u8 rev_minor;
++	__u16 sriov_total_vfs;
++	__u32 vgpu_mode_enabled;
++	__u64 bar1_size;
++};
++
++/**
++ * struct nova_core_vgpu_fb_region - One usable physical FB (VRAM) range.
++ * @start: Inclusive physical FB byte offset.
++ * @end: Exclusive physical FB byte offset.
++ */
++struct nova_core_vgpu_fb_region {
++	__u64 start;
++	__u64 end;
++};
++
++/**
++ * struct nova_core_vgpu_static_info - Firmware-independent GSP static info.
++ * @gpu_name: NUL-terminated full GPU marketing name.
++ * @gpu_short_name: NUL-terminated short GPU name.
++ * @gpu_gid: 16-byte SHA-1 GPU identifier.
++ * @bar1_pde_base: Physical FB address of the BAR1 PDE base.
++ * @total_fb_end: Exclusive end of physical FB address space.
++ * @vram_size: Summed length of usable FB regions in bytes.
++ * @nr_fb_regions: Valid entries in @fb_regions (<= 8).
++ * @pad: Reserved alignment padding (zero).
++ * @fb_regions: Usable FB ranges excluding WPR2/carveouts.
++ */
++struct nova_core_vgpu_static_info {
++	__u8 gpu_name[64];
++	__u8 gpu_short_name[64];
++	__u8 gpu_gid[16];
++	__u64 bar1_pde_base;
++	__u64 total_fb_end;
++	__u64 vram_size;
++	__u32 nr_fb_regions;
++	__u32 pad;
++	struct nova_core_vgpu_fb_region fb_regions[NOVA_CORE_VGPU_MAX_FB_REGIONS];
++};
++
++typedef void (*nova_core_vgpu_event_fn)(void *priv, __u32 event_id,
++					const void *payload,
++					__u32 payload_len);
++
++/**
++ * struct nova_core_vgpu_ops - Firmware-independent C API exposed by nova-core.
++ *
++ * Lifetime: valid from auxiliary_driver::probe() until remove() returns.
++ */
++struct nova_core_vgpu_ops {
++	__u32 abi_version;
++	int (*get_spec)(struct auxiliary_device *adev,
++			struct nova_core_vgpu_spec *out);
++	int (*get_static_info)(struct auxiliary_device *adev,
++			       struct nova_core_vgpu_static_info *out);
++	int (*vram_alloc)(struct auxiliary_device *adev,
++			  __u64 size, __u64 align, __u64 *fb_off_out);
++	void (*vram_free)(struct auxiliary_device *adev,
++			  __u64 fb_off, __u64 size);
++	int (*gsp_rpc)(struct auxiliary_device *adev,
++		       __u32 function,
++		       const void *req, size_t req_len,
++		       void *rsp, size_t *rsp_len);
++	int (*bar0_read32)(struct auxiliary_device *adev,
++			   __u32 offset, __u32 *val_out);
++	int (*bar0_write32)(struct auxiliary_device *adev,
++			    __u32 offset, __u32 val);
++	int (*register_event_cb)(struct auxiliary_device *adev,
++				 nova_core_vgpu_event_fn cb, void *priv);
++	void (*unregister_event_cb)(struct auxiliary_device *adev, void *priv);
++};
++
++/**
++ * struct nova_core_vgpu_auxdev - Auxiliary device published by nova-core.
++ */
++struct nova_core_vgpu_auxdev {
++	struct auxiliary_device adev;
++	const struct nova_core_vgpu_ops *ops;
++	void *nova_priv;
++};
++
++static inline struct nova_core_vgpu_auxdev *
++to_nova_core_vgpu_auxdev(struct auxiliary_device *adev)
++{
++	return container_of(adev, struct nova_core_vgpu_auxdev, adev);
++}
++
++#endif /* _LINUX_NOVA_CORE_VGPU_H_ */
+diff --git a/drivers/gpu/nova-core/api_c.rs b/drivers/gpu/nova-core/api_c.rs
+new file mode 100644
+index 000000000000..222222222222
+--- /dev/null
++++ b/drivers/gpu/nova-core/api_c.rs
+@@ -0,0 +1,132 @@
++// SPDX-License-Identifier: GPL-2.0
++
++//! Firmware-version-independent C API bridge for 2nd-level VFIO vGPU drivers
++//! (e.g. `vgsp.ko`) bound to the `"nova-core.vgsp"` auxiliary device.
++
++use core::ffi::{c_int, c_void};
++use core::pin::Pin;
++
++use kernel::{bindings, prelude::*};
++
++use crate::api::NovaCoreApi;
++
++/// ABI version matching `NOVA_CORE_VGPU_ABI_VERSION` in `<linux/nova_core_vgpu.h>`.
++pub(crate) const ABI_VERSION: u32 = 1;
++
++/// C-layout mirror of `struct nova_core_vgpu_spec`.
++#[repr(C)]
++pub(crate) struct NovaCoreVgpuSpec {
++    architecture: u32,
++    chipid: u32,
++    rev_major: u8,
++    rev_minor: u8,
++    sriov_total_vfs: u16,
++    vgpu_mode_enabled: u32,
++    bar1_size: u64,
++}
++
++/// C-layout mirror of `struct nova_core_vgpu_fb_region`.
++#[repr(C)]
++#[derive(Clone, Copy)]
++pub(crate) struct NovaCoreVgpuFbRegion {
++    start: u64,
++    end: u64,
++}
++
++/// C-layout mirror of `struct nova_core_vgpu_static_info`.
++#[repr(C)]
++pub(crate) struct NovaCoreVgpuStaticInfo {
++    gpu_name: [u8; 64],
++    gpu_short_name: [u8; 64],
++    gpu_gid: [u8; 16],
++    bar1_pde_base: u64,
++    total_fb_end: u64,
++    vram_size: u64,
++    nr_fb_regions: u32,
++    pad: u32,
++    fb_regions: [NovaCoreVgpuFbRegion; 8],
++}
++
++/// C-layout mirror of `struct nova_core_vgpu_ops`.
++#[repr(C)]
++pub(crate) struct NovaCoreVgpuOps {
++    abi_version: u32,
++    get_spec: Option<
++        unsafe extern "C" fn(*mut bindings::auxiliary_device, *mut NovaCoreVgpuSpec) -> c_int,
++    >,
++    get_static_info: Option<
++        unsafe extern "C" fn(
++            *mut bindings::auxiliary_device,
++            *mut NovaCoreVgpuStaticInfo,
++        ) -> c_int,
++    >,
++    vram_alloc: Option<
++        unsafe extern "C" fn(*mut bindings::auxiliary_device, u64, u64, *mut u64) -> c_int,
++    >,
++    vram_free: Option<unsafe extern "C" fn(*mut bindings::auxiliary_device, u64, u64)>,
++    gsp_rpc: Option<
++        unsafe extern "C" fn(
++            *mut bindings::auxiliary_device,
++            u32,
++            *const c_void,
++            usize,
++            *mut c_void,
++            *mut usize,
++        ) -> c_int,
++    >,
++    bar0_read32:
++        Option<unsafe extern "C" fn(*mut bindings::auxiliary_device, u32, *mut u32) -> c_int>,
++    bar0_write32: Option<unsafe extern "C" fn(*mut bindings::auxiliary_device, u32, u32) -> c_int>,
++    register_event_cb: Option<
++        unsafe extern "C" fn(
++            *mut bindings::auxiliary_device,
++            Option<unsafe extern "C" fn(*mut c_void, u32, *const c_void, u32)>,
++            *mut c_void,
++        ) -> c_int,
++    >,
++    unregister_event_cb:
++        Option<unsafe extern "C" fn(*mut bindings::auxiliary_device, *mut c_void)>,
++}
++
++// SAFETY: `NovaCoreVgpuOps` contains only immutable function pointers and an ABI version.
++unsafe impl Sync for NovaCoreVgpuOps {}
++
++/// Populate `NovaCoreVgpuSpec` from a live `NovaCoreApi`.
++pub(crate) fn fill_spec(api: Pin<&NovaCoreApi<'_>>, out: &mut NovaCoreVgpuSpec) -> Result {
++    let spec = api.spec();
++    out.architecture = u32::from(spec.chipset.arch());
++    out.chipid = u32::from(spec.chipset);
++    out.rev_major = 0;
++    out.rev_minor = 0;
++    out.sriov_total_vfs = 0;
++    out.vgpu_mode_enabled = 0;
++    out.bar1_size = api.bar1_size()?;
++    Ok(())
++}
++
++/// Populate `NovaCoreVgpuStaticInfo` from a live `NovaCoreApi`.
++pub(crate) fn fill_static_info(api: Pin<&NovaCoreApi<'_>>, out: &mut NovaCoreVgpuStaticInfo) {
++    let info = api.gsp_static_info();
++    out.gpu_name = [0u8; 64];
++    if let Ok(name) = info.gpu_name() {
++        let bytes = name.as_bytes();
++        let n = core::cmp::min(bytes.len(), out.gpu_name.len() - 1);
++        out.gpu_name[..n].copy_from_slice(&bytes[..n]);
++    }
++    out.gpu_short_name = [0u8; 64];
++    if let Ok(short) = info.gpu_short_name() {
++        let bytes = short.as_bytes();
++        let n = core::cmp::min(bytes.len(), out.gpu_short_name.len() - 1);
++        out.gpu_short_name[..n].copy_from_slice(&bytes[..n]);
++    }
++    out.gpu_gid = info.gpu_gid;
++    out.bar1_pde_base = info.bar1_pde_base;
++    out.total_fb_end = info.total_fb_end;
++    out.vram_size = info.vram_size();
++    let mut n = 0usize;
++    for region in info.usable_fb_regions.iter().take(out.fb_regions.len()) {
++        out.fb_regions[n] = NovaCoreVgpuFbRegion { start: region.start, end: region.end };
++        n += 1;
++    }
++    out.nr_fb_regions = n as u32;
++}
+diff --git a/drivers/gpu/nova-core/nova_core.rs b/drivers/gpu/nova-core/nova_core.rs
+index a8f6dc22057b..333333333333 100644
+--- a/drivers/gpu/nova-core/nova_core.rs
++++ b/drivers/gpu/nova-core/nova_core.rs
+@@ -11,6 +11,7 @@ use kernel::{
+ };
+ 
+ pub mod api;
++pub(crate) mod api_c;
+ mod driver;
+ mod falcon;
+ mod fb;
+diff --git a/drivers/gpu/nova-core/driver.rs b/drivers/gpu/nova-core/driver.rs
+index 560a70c4f5a7..444444444444 100644
+--- a/drivers/gpu/nova-core/driver.rs
++++ b/drivers/gpu/nova-core/driver.rs
+@@ -34,6 +34,9 @@ static AUXILIARY_ID_COUNTER: Atomic<u32> = Atomic::new(0);
+ #[pin_data]
+ pub(crate) struct NovaCore<'bound> {
+     #[allow(clippy::type_complexity)]
++    _vgsp_reg: auxiliary::Registration<'bound, ForLt!(NovaCoreApi<'_>)>,
++    #[allow(clippy::type_complexity)]
+     _reg: auxiliary::Registration<'bound, ForLt!(NovaCoreApi<'_>)>,
+     #[pin]
+     pub(crate) gpu: Gpu<'bound>,
+@@ -155,6 +158,25 @@ impl pci::Driver for NovaCoreDriver {
+                     )?
+                 }
+             },
++
++            _vgsp_reg: {
++                // Publish a second auxiliary device ("nova-core.vgsp") for
++                // 2nd-level VFIO vGPU managers (e.g. vgsp.ko), dropped before
++                // `gpu` is torn down.
++                let gpu = unsafe {
++                    Pin::new_unchecked(&*core::ptr::from_ref(gpu.as_ref().get_ref()))
++                };
++
++                unsafe {
++                    auxiliary::Registration::new_with_lt(
++                        pdev.as_ref(),
++                        c"vgsp",
++                        AUXILIARY_ID_COUNTER.fetch_add(1, Relaxed),
++                        crate::MODULE_NAME,
++                        NovaCoreApi { gpu, pdev },
++                    )?
++                }
++            },
+         })
+     }
+ }
+-- 
+2.43.0

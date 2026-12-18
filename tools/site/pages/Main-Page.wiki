@@ -45,6 +45,6 @@ Open-IOV is designed as an '''independent IP block'''. KVM virtualizes the machi
 '''[[System Overview|See the system map]]''' · [[GSP and GSP-RM|Follow a request]] · [[The Host Module (vgsp.ko)|Read the kernel code]] · [[Virtual Display|Follow a frame]]
 
 == Project ==
-[[Open-IOV:About|About]] · [[Project Goals]] · [[Project Plan]] · [[FAQ]] · [[Developer Onboarding and Contributing|Contribute]] · [[Community]] · [https://git.vgpu.io/open-iov.git/ Git mirror] · [https://vgpu.io/blog/open-iov-vgsp/ Launch article] · [https://discord.gg/Rb9K9DYxKK Discord]
+[[Open-IOV:About|About]] · [[Project Goals]] · [[Project Plan]] · [[Nova-Core Adoption Debate]] · [[FAQ]] · [[Developer Onboarding and Contributing|Contribute]] · [[Community]] · [https://git.vgpu.io/open-iov.git/ Git mirror] · [https://vgpu.io/blog/open-iov-vgsp/ Launch article] · [https://discord.gg/Rb9K9DYxKK Discord]
 
 Wiki: [https://creativecommons.org/licenses/by/4.0/ CC BY 4.0]. Code: BSD-3-Clause for userspace and tools, GPL-2.0 for Linux kernel modules. NVIDIA drivers and firmware are supplied separately. [[Documentation#History|Project archive]].
