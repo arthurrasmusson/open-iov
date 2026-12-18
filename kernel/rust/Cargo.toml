@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-2.0
+[package]
+name = "vgsp-isolation"
+version = "1.0.5"
+edition = "2021"
+license = "GPL-2.0-only"
+description = "Memory-safe #![no_std] isolation core for Open-IOV vgsp.ko (RPC validation, GMMU PTE checks, disjoint VRAM allocator, and nova-core ABI)"
+
+[lib]
+name = "vgsp_isolation"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[features]
+default = []
+kernel-obj = []
+
+[profile.release]
+opt-level = 2
+panic = "abort"
+lto = false
+codegen-units = 1

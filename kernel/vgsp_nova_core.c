@@ -27,6 +27,7 @@
 
 #include "gsp_phys_gpu.h"
 #include "vgsp_nova_core.h"
+#include "vgsp_rust_iso.h"
 
 static char *vgsp_phys_backend_param = "auto";
 module_param_named(vgsp_phys_backend, vgsp_phys_backend_param, charp, 0444);
@@ -328,9 +329,10 @@ void vgsp_nova_core_state_show(struct seq_file *m)
 	mutex_lock(&nova_client.lock);
 	if (nova_client.bound) {
 		seq_printf(m,
-			   "backend: mode=%s active=nova-core nova_core_bound=1 abi=%u chipid=0x%x arch=%s vram_mb=%llu bar1_mb=%llu rpcs=%llu vram_alloc=%llu/%llu\n",
+			   "backend: mode=%s active=nova-core nova_core_bound=1 abi=%u rust_iso=%u chipid=0x%x arch=%s vram_mb=%llu bar1_mb=%llu rpcs=%llu vram_alloc=%llu/%llu\n",
 			   vgsp_nova_core_mode_name(),
 			   nova_client.ops->abi_version,
+			   vgsp_rust_iso_enabled() ? 1u : 0u,
 			   nova_client.spec.chipid,
 			   vgsp_arch_name(nova_client.arch),
 			   (unsigned long long)(nova_client.static_info.vram_size >> 20),
@@ -340,11 +342,12 @@ void vgsp_nova_core_state_show(struct seq_file *m)
 			   (unsigned long long)nova_client.vram_frees);
 	} else {
 		seq_printf(m,
-			   "backend: mode=%s active=%s nova_core_bound=0 drv_registered=%u abi=%u\n",
+			   "backend: mode=%s active=%s nova_core_bound=0 drv_registered=%u abi=%u rust_iso=%u\n",
 			   vgsp_nova_core_mode_name(),
 			   gsp_phys_gpu_claimed() ? "standalone" : "none",
 			   nova_client.drv_registered ? 1u : 0u,
-			   VGSP_NOVA_CORE_ABI_VERSION);
+			   VGSP_NOVA_CORE_ABI_VERSION,
+			   vgsp_rust_iso_enabled() ? 1u : 0u);
 	}
 	mutex_unlock(&nova_client.lock);
 }
@@ -395,6 +398,17 @@ static int vgsp_nova_core_probe(struct auxiliary_device *adev,
 		dev_err(&adev->dev, "nova-core get_static_info failed: %d\n",
 			ret);
 		return ret;
+	}
+	if (vgsp_iso_nova_validate_spec(ops->abi_version, &spec, NULL)) {
+		dev_err(&adev->dev,
+			"nova-core spec rejected by isolation validator (arch=0x%x chipid=0x%x)\n",
+			spec.architecture, spec.chipid);
+		return -EINVAL;
+	}
+	if (vgsp_iso_nova_validate_static_info(&info, NULL)) {
+		dev_err(&adev->dev,
+			"nova-core static_info FB regions rejected by isolation validator\n");
+		return -EINVAL;
 	}
 	if (info.nr_fb_regions > VGSP_NOVA_CORE_MAX_FB_REGIONS)
 		info.nr_fb_regions = VGSP_NOVA_CORE_MAX_FB_REGIONS;
