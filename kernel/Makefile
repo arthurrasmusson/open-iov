@@ -34,6 +34,7 @@ KDIR ?= /lib/modules/$(KVER)/build
 
 VGSP_DEBUG ?= 0
 VGSP_EXP_HOST_VIDEO ?= 0
+VGSP_EXP_KV_ISOLATION ?= 0
 
 ifeq ($(VGSP_EXP_HOST_VIDEO),1)
 vgsp-y += vgsp_host_video.o
@@ -44,6 +45,11 @@ endif
 ifneq ($(shell grep -q "(\*map_phys)" $(KDIR)/include/linux/dma-map-ops.h 2>/dev/null && echo 1),)
 ccflags-y += -DVGSP_HAVE_DMA_MAP_PHYS=1
 endif
+endif
+
+ifeq ($(VGSP_EXP_KV_ISOLATION),1)
+vgsp-y += vgsp_kv_isolation.o
+ccflags-y += -DCONFIG_VFIO_VGSP_EXP_KV_ISOLATION=1
 endif
 
 ccflags-y += -I$(src)/include -I$(src)/architecture -I$(src)/version -DVGSP_DEBUG=$(VGSP_DEBUG) -Wall -Wextra -Wno-error -Wno-unused-parameter -Wno-unused-function

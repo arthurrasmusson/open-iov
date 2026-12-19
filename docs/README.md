@@ -121,6 +121,7 @@ Choose the track that matches what you need to understand or build:
 | 15 | [Physical Backend Guest Wiring](03-architecture/11-physical-backend-guest-wiring.md) | Connecting guest emulation to the live physical GSP-RM session |
 | 16 | [The vGSP Execution Plane (vEP)](03-architecture/13-vexecution-plane.md) | Verbatim GR0/CE lanes, pinned USERD/GPFIFO/PT fast paths, 64-deep pipelining |
 | 17 | [Multi-Tenant GMMU Protection](03-architecture/14-multi-tenant-gmmu-protection.md) | Per-VM & per-tenant isolation design, PagedAttention / KV-cache separation |
+| 17a | [Open KV Cache GPU isolation profile](03-architecture/17-vllm-fort-interface-contract.md) | Experimental direct control ABI for connector providers: host ioctl, guest PCI transport, GB10 guards and limitations |
 | 18 | [P2PDMA, DMA-BUF, and RoCE RDMA](03-architecture/15-p2pdma-and-roce-rdma.md) | Dual-rail VFIO ConnectX-7 RoCE (`216.85 Gb/s`), 2 MiB THP shared RAM, unified-memory vs. discrete `dma-buf`/P2PDMA |
 | 19 | [High-IOPS Virtual Storage (`vhost-blk-uring`)](03-architecture/16-vhost-blk-uring-storage.md) | Zero-coroutine multi-queue `io_uring` `vhost-user-blk` daemon (`tools/vhost-blk-uring`, `a224386c`) & `vgsp.ko` scheduling |
 | 20 | [Host VF Acceleration (Deferred Future Goal)](03-architecture/12-host-vf-acceleration-future-goal.md) | Deferred research record (not on active critical path) |

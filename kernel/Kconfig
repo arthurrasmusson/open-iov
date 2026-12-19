@@ -50,4 +50,16 @@ config VFIO_VGSP_EXP_HOST_VIDEO
 	  Dual-gated: requires both this compile-time option and module load
 	  parameter vgsp_exp_host_video=1. Leave disabled for production.
 
+config VFIO_VGSP_EXP_KV_ISOLATION
+	bool "Experimental: Open KV Cache GPU isolation profile"
+	default n
+	help
+	  Direct host and virtual PCI controls for trusted cache connectors.
+	  The GB10 pilot checks fixed GPU mappings and execution lanes,
+	  revokes GPU-TLB/DMA mappings and scrubs frames on STOP, and
+	  retires clean leases after VAS teardown while quarantining faults.
+
+	  Dual-gated: requires both this compile-time option and module load
+	  parameter vgsp_exp_kv_isolation=1. Leave disabled for production.
+
 endif

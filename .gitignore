@@ -46,6 +46,9 @@ userspace/lib/libvgpu.so*
 userspace/examples/example_vgpu
 userspace/tests/*_test
 userspace/tests/test_vgsp_regressions
+userspace/tests/test_vgsp_kv_isolation
+userspace/tests/test_vgsp_open_kv
+userspace/tests/test_vgsp_kv_guard
 
 # ----------------------------------------------------------------------------
 # NVIDIA open-gpu-kernel-modules (public upstream)

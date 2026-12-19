@@ -83,3 +83,24 @@ shared serving context is research, not a feature of this release. The
 [design document](../docs/03-architecture/14-multi-tenant-gmmu-protection.md)
 separates those proposals from the VM boundary. Independent review, fault
 containment and scheduling fairness remain open. See [the security policy](../SECURITY.md).
+
+## 6. Experimental connector registration
+
+![The connector describes an existing allocation; vGSP checks each hardware root and its backing frames.](diagrams/rendered/Open-IOV-Open-KV-Control.png)
+
+The [Open KV Cache GPU profile](../docs/03-architecture/17-vllm-fort-interface-contract.md)
+is a separate, default-off experiment. A trusted connector can identify the
+session and describe a cache allocation. It cannot select its own GPU root
+or physical frame. The GB10 guard checks the host frames in every installed
+leaf, including the last 4 KiB page of a 2 MiB mapping. One address space
+serving a mixed batch still has only one set of GPU translations.
+
+There are two distinct observations to make in a VM. The guest can confirm
+the command/response bytes; the host must independently observe a config
+exit for that device, a matching lease and actual submissions on the bound
+lanes. The guest writes the command word through PCI configuration space;
+the host uses a write-direction ioctl. A syscall in the guest alone would
+not exit to the host. Neither reachability nor a successful STOP proves that
+all aliases have been invalidated and the pages scrubbed. This prototype
+quarantines the reservation rather than recycling it. Offline tests exercise
+the policy, not hardware confidentiality or throughput.

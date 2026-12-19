@@ -12,6 +12,7 @@
 #include <linux/pci.h>
 #include <linux/dma-mapping.h>
 #include <linux/atomic.h>
+#include "vgsp_kv_isolation.h"
 
 struct address_space;
 struct mm_struct;
@@ -245,6 +246,9 @@ struct nv_vgpu_device {
 	/* PCI Config Space for VFIO mdev */
 	u8 pci_config[4096];
 	bool config_space_dirty;
+#ifdef CONFIG_VFIO_VGSP_EXP_KV_ISOLATION
+	struct vgsp_kv_port kv_port;
+#endif
 
 	/* VFIO device open/close tracking */
 	atomic_t vfio_dev_open_count;

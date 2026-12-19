@@ -37,6 +37,7 @@
 #include "gsp_phys_gpu.h"
 #include "gsp_phys_booter.h"
 #include "gsp_phys_verbatim.h"
+#include "vgsp_kv_isolation.h"
 
 #define NV_VERSION_STRING "550.163.01"
 
@@ -789,6 +790,9 @@ vgpu->pdev = pci_dev_get(pdev);
 		nv_vgpu_err(vgpu, "PCI config space init failed: %d", ret);
 		goto err_put;
 	}
+#ifdef CONFIG_VFIO_VGSP_EXP_KV_ISOLATION
+	vgsp_kv_pci_init(vgpu);
+#endif
 
 	mutex_lock(&nv_vgpu_driver.lock);
 	{
@@ -955,6 +959,9 @@ static void nv_vgpu_vfio_dev_close(struct vfio_device *vdev)
 	 * vfio_dma_rw() BEFORE VFIO core tears down the container/group.
 	 */
 	atomic_set(&vgpu->vfio_closing, 1);
+#ifdef CONFIG_VFIO_VGSP_EXP_KV_ISOLATION
+	vgsp_kv_pci_reset(vgpu);
+#endif
 	down_write(&vgpu->vfio_io_rwsem);
 	atomic_dec(&vgpu->vfio_dev_open_count);
 	up_write(&vgpu->vfio_io_rwsem);
@@ -1094,7 +1101,13 @@ static ssize_t nv_vgpu_vfio_dev_write(struct vfio_device *vdev, const char __use
 		loff_t cfg_pos = pos - 0x70000000000ULL;
 		ssize_t ret;
 
-		ret = nv_vgpu_config_write(vgpu, buf, count, &cfg_pos);
+#ifdef CONFIG_VFIO_VGSP_EXP_KV_ISOLATION
+		if (vgsp_exp_kv_isolation && vgpu->is_gb10b &&
+		    cfg_pos >= VGSP_OKV_CAP && cfg_pos < 256)
+			ret = vgsp_kv_pci_write(vgpu, cfg_pos, buf, count);
+		else
+#endif
+			ret = nv_vgpu_config_write(vgpu, buf, count, &cfg_pos);
 		if (ret > 0)
 			*ppos += ret;
 		return ret;
@@ -1658,6 +1671,9 @@ static long nv_vgpu_vfio_dev_ioctl(struct vfio_device *vdev, unsigned int cmd,
 	}
 
 	if (cmd == VFIO_DEVICE_RESET) {
+#ifdef CONFIG_VFIO_VGSP_EXP_KV_ISOLATION
+		vgsp_kv_pci_reset(vgpu);
+#endif
 		nv_vgpu_info(vgpu, "VFIO_DEVICE_RESET: clearing emulated GSP/WPR2 and BAR1 state");
 		if (vgpu->gsp_comm_ctx) {
 			gsp_emu_clear_boot_state(vgpu->gsp_comm_ctx, "VFIO_DEVICE_RESET");
@@ -1702,6 +1718,11 @@ static int nv_vgpu_vfio_dev_mmap(struct vfio_device *vdev, struct vm_area_struct
 	region_base = VFIO_PCI_INDEX_TO_OFFSET(VFIO_PCI_CONFIG_REGION_INDEX);
 	region_size = 4096;
 	if (offset >= region_base && offset < region_base + region_size) {
+#ifdef CONFIG_VFIO_VGSP_EXP_KV_ISOLATION
+		/* Only the VFIO config handler may consume a setup doorbell. */
+		if (vgsp_exp_kv_isolation && vgpu->is_gb10b)
+			return -ENODEV;
+#endif
 		if (offset + size > region_base + region_size)
 			return -EINVAL;
 		vaddr = vgpu->pci_config + (offset - region_base);
@@ -1922,6 +1943,11 @@ static int __init nv_vgpu_init(void)
 	}
 	pr_info("vgsp: mdev types created\n");
 
+#ifdef CONFIG_VFIO_VGSP_EXP_KV_ISOLATION
+	ret = vgsp_kv_iso_init();
+	if (ret)
+		goto err_no_kv;
+#endif
 	/* Register mdev parent */
 	ret = nv_vgpu_mdev_register_parent(pdev);
 	if (ret) {
@@ -1994,6 +2020,10 @@ err_parent:
 	if (pdev)
 		nv_vgpu_mdev_unregister_parent(pdev);
 err_types:
+#ifdef CONFIG_VFIO_VGSP_EXP_KV_ISOLATION
+	vgsp_kv_iso_exit();
+err_no_kv:
+#endif
 	nv_vgpu_free_type_info();
 err_put_pdev:
 	if (pdev)
@@ -2085,6 +2115,9 @@ static void __exit nv_vgpu_exit(void)
 		 */
 		gsp_phys_backend_end_stop();
 	}
+#ifdef CONFIG_VFIO_VGSP_EXP_KV_ISOLATION
+	vgsp_kv_iso_exit();
+#endif
 
 	/* Unregister mdev parent via nvidia.ko */
 	if (pdev) {

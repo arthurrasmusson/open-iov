@@ -1,0 +1,28 @@
+@startuml Open-IOV-Open-KV-Control
+!include theme.iuml
+top to bottom direction
+skinparam defaultFontSize 15
+skinparam ArrowFontSize 13
+skinparam ranksep 36
+title Open KV Cache  /  One control profile, two placements (experimental)
+
+rectangle "**Trusted service**\nAssign one session and generation per domain" as S #F1F5F9
+rectangle "**Host worker A**\nV1 connector + in-process SDK" as A #FFE4DA
+rectangle "**Dedicated VM B**\nV1 connector + in-process SDK" as B #DBEAFE
+rectangle "**vGSP control path**\nValidate GPU_DOMAIN and resolve live GR/CE lanes\nReserve backing frames and check aliases" as K #CCFBF1
+rectangle "**GPU context A**\nHardware page directory A" as RA #FFE4DA
+rectangle "**GPU context B**\nHardware page directory B" as RB #DBEAFE
+rectangle "**A's private pages**" as PA #FFE4DA
+rectangle "**B's private pages**" as PB #DBEAFE
+rectangle "**Stop is not release**\nFence submissions; quarantine until independent\nrevocation and scrub can be proved" as Q #F1F5F9
+S --> A
+S --> B
+A --> K : _IOW + read receipt
+B --> K : same command via trapped PCI config
+K --> RA : bind domain A
+K --> RB : bind domain B
+RA --> PA : GMMU
+RB --> PB : GMMU
+PA --> Q
+PB --> Q
+@enduml
