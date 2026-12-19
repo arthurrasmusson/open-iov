@@ -77,7 +77,7 @@ test-live:
 test-nightly:
 	$(MAKE) -C tests/acceptance nightly
 
-VERSION ?= 1.0.5
+VERSION ?= 1.0.6
 dkms-deb:
 	./packaging/dkms/build-deb.sh "$(VERSION)" dist
 

@@ -35,8 +35,21 @@
 #include "gsp_phys_fwsec.h"
 #include "gsp_phys_falcon.h"
 #include "gsp_phys_vbios.h"
-#include "gsp_phys_sec2_bl.h"
-#include "gsp_phys_booter_unload_img.h"
+#include "gsp_phys_nvfw.h"
+
+#define GSP_PHYS_SEC2_BL_IMAGE_SIZE	0x300u
+
+static const char *const gsp_phys_sec2_bl_fw_paths[] = {
+	"nvidia/gp102/acr/bl.bin",
+};
+
+static const char *const gsp_phys_booter_unload_fw_paths[] = {
+	"nvidia/tu102/gsp/booter_unload-570.144.bin",
+	"nvidia/tu104/gsp/booter_unload-570.144.bin",
+};
+
+MODULE_FIRMWARE("nvidia/gp102/acr/bl.bin");
+MODULE_FIRMWARE("nvidia/tu102/gsp/booter_unload-570.144.bin");
 
 static bool gsp_phys_fwsec_param;
 module_param_named(gsp_phys_fwsec, gsp_phys_fwsec_param, bool, 0644);
@@ -715,10 +728,9 @@ static int gsp_phys_fwsec_bl_desc_fill(const struct gsp_phys_fwsec_ucode *u,
 static void gsp_phys_fwsec_dump_kick_state(void __iomem *bar0,
 					   const struct gsp_phys_fwsec_bl_dmem_desc *bl,
 					   const struct gsp_phys_fwsec_ucode *u,
-					   u32 bl_dst)
+					   u32 bl_dst, u32 expected_bl0)
 {
 	u32 words[GSP_PHYS_VBIOS_SCRATCH_WORDS];
-	u32 expected_bl0 = get_unaligned_le32(gsp_phys_sec2_bl_image);
 	u32 expected_code0 = 0;
 	u32 i;
 	u16 pci_cmd = 0;
@@ -830,13 +842,35 @@ static int gsp_phys_fwsec_exec_with_loader(void __iomem *bar0,
 					   struct gsp_phys_fwsec_ucode *u)
 {
 	struct gsp_phys_fwsec_bl_dmem_desc bl;
-	u32 block_count, bl_dst;
+	u8 *sec2_bl;
+	u32 block_count, bl_dst, expected_bl0;
 	u32 transcfg, cpuctl;
 	int ret;
 
-	ret = gsp_phys_fwsec_bl_desc_fill(u, &bl);
-	if (ret)
+	if (!fwsec.pdev)
+		return -ENODEV;
+
+	sec2_bl = kzalloc(GSP_PHYS_SEC2_BL_IMAGE_SIZE, GFP_KERNEL);
+	if (!sec2_bl)
+		return -ENOMEM;
+
+	ret = gsp_phys_nvfw_load_raw(&fwsec.pdev->dev,
+				     gsp_phys_sec2_bl_fw_paths,
+				     ARRAY_SIZE(gsp_phys_sec2_bl_fw_paths),
+				     GSP_PHYS_SEC2_BL_IMAGE_SIZE, sec2_bl);
+	if (ret) {
+		pr_err("vgsp-fwsec: failed to load generic Falcon BL firmware (%s): %d\n",
+		       gsp_phys_sec2_bl_fw_paths[0], ret);
+		kfree(sec2_bl);
 		return ret;
+	}
+	expected_bl0 = get_unaligned_le32(sec2_bl);
+
+	ret = gsp_phys_fwsec_bl_desc_fill(u, &bl);
+	if (ret) {
+		kfree(sec2_bl);
+		return ret;
+	}
 
 	gsp_phys_falcon_disable_ctx_req(bar0, GSP_PHYS_GSP_BASE,
 					GSP_PHYS_GSP_FBIF_BASE);
@@ -866,11 +900,12 @@ static int gsp_phys_fwsec_exec_with_loader(void __iomem *bar0,
 	if (block_count * 256 < GSP_PHYS_SEC2_BL_CODE_SIZE) {
 		pr_err("vgsp-fwsec: GSP IMEM too small for the boot-loader (%u blocks)\n",
 		       block_count);
+		kfree(sec2_bl);
 		return -EINVAL;
 	}
 	bl_dst = (block_count - GSP_PHYS_SEC2_BL_CODE_SIZE / 256) << 8;
 	gsp_phys_falcon_imem_copy(bar0, GSP_PHYS_GSP_BASE, bl_dst,
-				  gsp_phys_sec2_bl_image,
+				  sec2_bl,
 				  GSP_PHYS_SEC2_BL_CODE_SIZE, false,
 				  GSP_PHYS_SEC2_BL_START_TAG << 8);
 	pr_info("vgsp-fwsec: generic SEC2 BL code 0x%x bytes at IMEM 0x%x (IMEM_SIZE=%u blocks, 256-byte blocks, tag 0x%x)\n",
@@ -891,13 +926,15 @@ static int gsp_phys_fwsec_exec_with_loader(void __iomem *bar0,
 		gsp_phys_falcon_imem_read(bar0, GSP_PHYS_GSP_BASE, bl_dst,
 					  imem_rd, 4);
 		if (memcmp(dmem_rd, &bl, sizeof(dmem_rd)) ||
-		    memcmp(imem_rd, gsp_phys_sec2_bl_image, sizeof(imem_rd))) {
+		    memcmp(imem_rd, sec2_bl, sizeof(imem_rd))) {
 			pr_err("vgsp-fwsec: staging not visible before kick (DMEM0 %08x/%08x/%08x/%08x IMEM %08x/%08x/%08x/%08x); the falcon is not accepting DMA - aborting before STARTCPU\n",
 			       dmem_rd[0], dmem_rd[1], dmem_rd[2], dmem_rd[3],
 			       imem_rd[0], imem_rd[1], imem_rd[2], imem_rd[3]);
+			kfree(sec2_bl);
 			return -EIO;
 		}
 	}
+	kfree(sec2_bl);
 
 	writel(GSP_PHYS_SEC2_BL_START_TAG << 8,
 	       bar0 + GSP_PHYS_GSP_BASE + GSP_PHYS_FALCON_BOOTVEC);
@@ -912,7 +949,8 @@ static int gsp_phys_fwsec_exec_with_loader(void __iomem *bar0,
 	pr_info("vgsp-fwsec: GSP CPUCTL after FWSEC kick=0x%08x\n",
 		readl(bar0 + GSP_PHYS_GSP_BASE + GSP_PHYS_FALCON_CPUCTL));
 	if (ret || gsp_phys_fwsec_verbose_param)
-		gsp_phys_fwsec_dump_kick_state(bar0, &bl, u, bl_dst);
+		gsp_phys_fwsec_dump_kick_state(bar0, &bl, u, bl_dst,
+					       expected_bl0);
 	return ret;
 }
 
@@ -1118,14 +1156,34 @@ static void gsp_phys_sub_wpr_invalidate(void __iomem *bar0, u32 cfga, u32 cfgb)
  */
 static int gsp_phys_booter_unload(void __iomem *bar0)
 {
-	const u8 *img = gsp_phys_booter_unload_image;
+	u8 *img;
 	u32 m0, m1, scratch;
 	int ret;
 
+	if (!fwsec.pdev)
+		return -ENODEV;
+
+	img = kvmalloc(GSP_PHYS_BOOTER_UNLOAD_IMAGE_SIZE, GFP_KERNEL);
+	if (!img)
+		return -ENOMEM;
+
+	ret = gsp_phys_nvfw_load_hs(&fwsec.pdev->dev,
+				    gsp_phys_booter_unload_fw_paths,
+				    ARRAY_SIZE(gsp_phys_booter_unload_fw_paths),
+				    GSP_PHYS_BOOTER_UNLOAD_IMAGE_SIZE, img);
+	if (ret) {
+		pr_err("vgsp-fwsec: failed to load booter unload firmware (%s): %d\n",
+		       gsp_phys_booter_unload_fw_paths[0], ret);
+		kvfree(img);
+		return ret;
+	}
+
 	pr_info("vgsp-fwsec: booter unload: resetting SEC2 falcon\n");
 	ret = gsp_phys_falcon_reset(bar0, GSP_PHYS_SEC2_BASE);
-	if (ret)
+	if (ret) {
+		kvfree(img);
 		return ret;
+	}
 
 	gsp_phys_falcon_disable_ctx_req(bar0, GSP_PHYS_SEC2_BASE,
 					GSP_PHYS_SEC2_FBIF_BASE);
@@ -1143,14 +1201,15 @@ static int gsp_phys_booter_unload(void __iomem *bar0)
 	gsp_phys_falcon_dmem_copy(bar0, GSP_PHYS_SEC2_BASE, 0,
 				  img + GSP_PHYS_BOOTER_UNLOAD_DATA_OFF,
 				  GSP_PHYS_BOOTER_UNLOAD_DATA_SIZE);
+	kvfree(img);
 	writel(0, bar0 + GSP_PHYS_SEC2_BASE + GSP_PHYS_FALCON_BOOTVEC);
 	writel(GSP_PHYS_BOOTER_UNLOAD_MBOX,
 	       bar0 + GSP_PHYS_SEC2_BASE + GSP_PHYS_FALCON_MAILBOX0);
 	writel(GSP_PHYS_BOOTER_UNLOAD_MBOX,
 	       bar0 + GSP_PHYS_SEC2_BASE + GSP_PHYS_FALCON_MAILBOX1);
 
-	pr_info("vgsp-fwsec: booter unload: image 0x%zx bytes (ns 0x%x, sec 0x%x, data 0x%x), MAILBOX0/1=0xff, BOOTVEC=0\n",
-		sizeof(gsp_phys_booter_unload_image),
+	pr_info("vgsp-fwsec: booter unload: image 0x%x bytes (ns 0x%x, sec 0x%x, data 0x%x), MAILBOX0/1=0xff, BOOTVEC=0\n",
+		GSP_PHYS_BOOTER_UNLOAD_IMAGE_SIZE,
 		GSP_PHYS_BOOTER_UNLOAD_NS_CODE_SIZE,
 		GSP_PHYS_BOOTER_UNLOAD_SEC_CODE_SIZE,
 		GSP_PHYS_BOOTER_UNLOAD_DATA_SIZE);
@@ -1677,41 +1736,57 @@ int gsp_phys_fwsec_dryrun_run(struct gsp_phys_boot *boot, struct pci_dev *pdev,
 		(u32)(boot->frts_offset >> 12),
 		(u32)((boot->frts_offset >> 12) << 4));
 
-	/* Bindata header/size/tag verification (compile-time vs image). */
-	pr_info("vgsp-fwsec-dryrun: generic SEC2 BL bindata: image=0x%zx code=0x%x at 0 data=0x100 at 0x200 blStartTag=0x%x blDmemDescLoadOff=0 -> %s\n",
-		sizeof(gsp_phys_sec2_bl_image), GSP_PHYS_SEC2_BL_CODE_SIZE,
-		GSP_PHYS_SEC2_BL_START_TAG,
-		sizeof(gsp_phys_sec2_bl_image) == 0x300 &&
-		GSP_PHYS_SEC2_BL_CODE_SIZE + 0x100 ==
-		sizeof(gsp_phys_sec2_bl_image) ? "PASS" : "FAIL");
+	/* Firmware loader verification (request_firmware() against linux-firmware). */
+	{
+		u8 *sec2_bl_buf = kzalloc(GSP_PHYS_SEC2_BL_IMAGE_SIZE, GFP_KERNEL);
+		u8 *uload_buf = kvmalloc(GSP_PHYS_BOOTER_UNLOAD_IMAGE_SIZE, GFP_KERNEL);
+		int bl_ret = sec2_bl_buf ?
+			gsp_phys_nvfw_load_raw(&pdev->dev,
+					       gsp_phys_sec2_bl_fw_paths,
+					       ARRAY_SIZE(gsp_phys_sec2_bl_fw_paths),
+					       GSP_PHYS_SEC2_BL_IMAGE_SIZE,
+					       sec2_bl_buf) : -ENOMEM;
+		int ul_ret = uload_buf ?
+			gsp_phys_nvfw_load_hs(&pdev->dev,
+					      gsp_phys_booter_unload_fw_paths,
+					      ARRAY_SIZE(gsp_phys_booter_unload_fw_paths),
+					      GSP_PHYS_BOOTER_UNLOAD_IMAGE_SIZE,
+					      uload_buf) : -ENOMEM;
 
-	uload_ok = sizeof(gsp_phys_booter_unload_image) ==
-			GSP_PHYS_BOOTER_UNLOAD_IMAGE_SIZE &&
-		   GSP_PHYS_BOOTER_UNLOAD_NS_CODE_OFF == 0 &&
-		   GSP_PHYS_BOOTER_UNLOAD_SEC_CODE_OFF ==
-			GSP_PHYS_BOOTER_UNLOAD_NS_CODE_OFF +
-			GSP_PHYS_BOOTER_UNLOAD_NS_CODE_SIZE &&
-		   GSP_PHYS_BOOTER_UNLOAD_DATA_OFF ==
-			GSP_PHYS_BOOTER_UNLOAD_SEC_CODE_OFF +
-			GSP_PHYS_BOOTER_UNLOAD_SEC_CODE_SIZE &&
-		   GSP_PHYS_BOOTER_UNLOAD_DATA_OFF +
-			GSP_PHYS_BOOTER_UNLOAD_DATA_SIZE ==
-			GSP_PHYS_BOOTER_UNLOAD_IMAGE_SIZE;
-	pr_info("vgsp-fwsec-dryrun: Booter-Unload bindata: image=0x%zx nsCode=0x%x@0x%x secCode=0x%x@0x%x codeEnd=0x%x data=0x%x@0x%x dataEnd=0x%x mailboxTag=0x%x/0x%x sig@0x4e00=%08x -> %s\n",
-		sizeof(gsp_phys_booter_unload_image),
-		GSP_PHYS_BOOTER_UNLOAD_NS_CODE_SIZE,
-		GSP_PHYS_BOOTER_UNLOAD_NS_CODE_OFF,
-		GSP_PHYS_BOOTER_UNLOAD_SEC_CODE_SIZE,
-		GSP_PHYS_BOOTER_UNLOAD_SEC_CODE_OFF,
-		GSP_PHYS_BOOTER_UNLOAD_SEC_CODE_OFF +
+		pr_info("vgsp-fwsec-dryrun: generic SEC2 BL firmware: image=0x%x code=0x%x at 0 data=0x100 at 0x200 blStartTag=0x%x -> %s (%d)\n",
+			GSP_PHYS_SEC2_BL_IMAGE_SIZE, GSP_PHYS_SEC2_BL_CODE_SIZE,
+			GSP_PHYS_SEC2_BL_START_TAG,
+			bl_ret == 0 ? "PASS" : "FAIL", bl_ret);
+
+		uload_ok = ul_ret == 0 &&
+			   GSP_PHYS_BOOTER_UNLOAD_NS_CODE_OFF == 0 &&
+			   GSP_PHYS_BOOTER_UNLOAD_SEC_CODE_OFF ==
+				GSP_PHYS_BOOTER_UNLOAD_NS_CODE_OFF +
+				GSP_PHYS_BOOTER_UNLOAD_NS_CODE_SIZE &&
+			   GSP_PHYS_BOOTER_UNLOAD_DATA_OFF ==
+				GSP_PHYS_BOOTER_UNLOAD_SEC_CODE_OFF +
+				GSP_PHYS_BOOTER_UNLOAD_SEC_CODE_SIZE &&
+			   GSP_PHYS_BOOTER_UNLOAD_DATA_OFF +
+				GSP_PHYS_BOOTER_UNLOAD_DATA_SIZE ==
+				GSP_PHYS_BOOTER_UNLOAD_IMAGE_SIZE;
+		pr_info("vgsp-fwsec-dryrun: Booter-Unload firmware: image=0x%x nsCode=0x%x@0x%x secCode=0x%x@0x%x codeEnd=0x%x data=0x%x@0x%x dataEnd=0x%x mailboxTag=0x%x/0x%x sig@0x4e00=%08x -> %s (%d)\n",
+			GSP_PHYS_BOOTER_UNLOAD_IMAGE_SIZE,
+			GSP_PHYS_BOOTER_UNLOAD_NS_CODE_SIZE,
+			GSP_PHYS_BOOTER_UNLOAD_NS_CODE_OFF,
 			GSP_PHYS_BOOTER_UNLOAD_SEC_CODE_SIZE,
-		GSP_PHYS_BOOTER_UNLOAD_DATA_SIZE,
-		GSP_PHYS_BOOTER_UNLOAD_DATA_OFF,
-		GSP_PHYS_BOOTER_UNLOAD_DATA_OFF +
+			GSP_PHYS_BOOTER_UNLOAD_SEC_CODE_OFF,
+			GSP_PHYS_BOOTER_UNLOAD_SEC_CODE_OFF +
+				GSP_PHYS_BOOTER_UNLOAD_SEC_CODE_SIZE,
 			GSP_PHYS_BOOTER_UNLOAD_DATA_SIZE,
-		GSP_PHYS_BOOTER_UNLOAD_MBOX, GSP_PHYS_BOOTER_UNLOAD_MBOX,
-		get_unaligned_le32(gsp_phys_booter_unload_image + 0x4e00),
-		uload_ok ? "PASS" : "FAIL");
+			GSP_PHYS_BOOTER_UNLOAD_DATA_OFF,
+			GSP_PHYS_BOOTER_UNLOAD_DATA_OFF +
+				GSP_PHYS_BOOTER_UNLOAD_DATA_SIZE,
+			GSP_PHYS_BOOTER_UNLOAD_MBOX, GSP_PHYS_BOOTER_UNLOAD_MBOX,
+			ul_ret == 0 ? get_unaligned_le32(uload_buf + 0x4e00) : 0u,
+			uload_ok ? "PASS" : "FAIL", ul_ret);
+		kfree(sec2_bl_buf);
+		kvfree(uload_buf);
+	}
 
 	gsp_phys_fwsec_ucode_free(pdev, &u);
 	pr_info("vgsp-fwsec-dryrun: stage 3c dry-run complete: VBIOS/BIT/FWSEC parse, capacity registers, staging and placement plan validated; no device writes (WPR2 stays down, no falcon reset, no DMA kick)\n");
@@ -2547,10 +2622,11 @@ static_assert(sizeof(struct gsp_phys_fwsec_intf_header) == 4,
 	      "FWSEC interface header must be 4 bytes (reference ABI)");
 static_assert(sizeof(struct gsp_phys_fwsec_intf_entry) == 8,
 	      "FWSEC interface entry must be 8 bytes (reference ABI)");
-static_assert(sizeof(gsp_phys_sec2_bl_image) == 0x300,
-	      "generic SEC2 BL bindata image must be 0x300 bytes");
+static_assert(GSP_PHYS_SEC2_BL_IMAGE_SIZE == 0x300,
+	      "generic SEC2 BL firmware image must be 0x300 bytes");
 static_assert(GSP_PHYS_SEC2_BL_CODE_SIZE == 0x200,
 	      "generic SEC2 BL code section must be 0x200 bytes");
-static_assert(sizeof(gsp_phys_booter_unload_image) ==
+static_assert(GSP_PHYS_BOOTER_UNLOAD_DATA_OFF +
+	      GSP_PHYS_BOOTER_UNLOAD_DATA_SIZE ==
 	      GSP_PHYS_BOOTER_UNLOAD_IMAGE_SIZE,
-	      "Booter-Unload bindata image must match its header size");
+	      "Booter-Unload sections must exactly cover the firmware image");

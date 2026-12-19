@@ -6,7 +6,8 @@
 > `nouveau@lists.freedesktop.org`, `linux-pci@vger.kernel.org`, and
 > `linux-kernel@vger.kernel.org`.
 >
-> **Updated:** 2026-12-18 (`v1.0.5` baseline on `master`; adopted Option 3 track
+> **Updated:** 2026-12-19 (`v1.0.6` baseline on `master`: all firmware loaded via
+> `request_firmware()` with zero embedded hex arrays; adopted Option 3 track
 > on `feat/nova-core-adoption` PR #12 + stacked `feat/rust-isolation-components`
 > PR #13).
 
@@ -46,7 +47,7 @@ and is open for feedback on Issue
 | 4 | Release attack surface (`VGSP_DEBUG=0` & `elf-audit`) | **`ELF AUDIT PASS`**: `0` forbidden debug/fault hooks, `61` (`master`) / `62` (`nova-core`) operational params | **READY** | **READY** | Further prune bring-up params to minimal documented sysfs/module ABI for upstream v1 |
 | 5 | `EXPORT_SYMBOL` hygiene | Pruned `206 -> 12` `EXPORT_SYMBOL_GPL` | **READY** | **READY** | Prune remaining out-of-tree test exports for upstream in-tree submission |
 | 6 | `Kconfig` / `Makefile` / `MAINTAINERS` / `Documentation/` | Modern `CONFIG_VFIO_VGSP` (`DEBUG`, `MIGRATION`, `NOVA_CORE`, `RUST`, `EXP_HOST_VIDEO`); `docs/upstream.md` + Nova-Core integration docs | **READY FOR RFC** | **READY FOR RFC** | Add in-tree `Documentation/driver-api/vfio-vgsp.rst`, `Documentation/ABI/testing/sysfs-driver-vgsp`, and `MAINTAINERS` patch in v1 series |
-| 7 | Firmware loading (`request_firmware()` only, zero embedded hex arrays) | GSP ELF uses `request_firmware()`, **but** 5 legacy Turing booter/registry hex headers (`gsp_phys_booter_*_img.h`, `gsp_phys_gsp_rm_boot_img.h`, `gsp_phys_sec2_bl.h`, `gsp_phys_registry_img.h`) still exist in-tree for standalone Turing boot | **BLOCKER FOR MERGE** (OK for initial architecture RFC) | **SOLVED on `nova-core` path** (`nova-core` loads all firmware via `request_firmware()`) | Replace remaining 5 standalone hex headers with `request_firmware()` from `linux-firmware` (`nvidia/tu102/gsp/booter_*.bin`) before non-RFC patch v1 |
+| 7 | Firmware loading (`request_firmware()` only, zero embedded hex arrays) | **100% `request_firmware()`** (`gsp_phys_nvfw.h` + `MODULE_FIRMWARE()` for `booter_load-570.144.bin`, `booter_unload-570.144.bin`, `bootloader-570.144.bin`, `gp102/acr/bl.bin`); `SET_REGISTRY` built structurally in C. Zero embedded firmware or registry hex headers in `kernel/`. | **READY** | **READY** | None |
 | 8 | Out-of-tree `LINUX_VERSION_CODE` `#ifdef`s | Isolated primarily in `include/vgsp_compat.h` & `mdev_compat.c` | **NEEDS STRIP IN UPSTREAM SERIES** | **NEEDS STRIP IN UPSTREAM SERIES** | Strip `LINUX_VERSION_CODE` and `mdev_compat.c` when formatting patches against `linux-next` (keep in out-of-tree DKMS repo) |
 | 9 | Monolith decomposition for reviewable patch series | `gsp_sema_service.c` (~68k LOC) & `gsp_phys_booter.c` (~69k LOC) exceed LKML per-patch review size | **REQUIRED FOR PATCH v1** (OK for architecture RFC) | **PARTIALLY REDUCED** (`nova-core` removes Falcon/FWSEC/VBIOS/GSP-boot from `vgsp`; Rust PR isolates RPC/GMMU/VRAM units) | Split into `<2,500`-line bisectable compilation units targeting a focused Turing v1 RFC (~15k to 25k LOC) |
 | 10 | `sparse` (`C=1`) endianness / `__iomem` / `__user` audit | `sparse` not yet run in CI | **PENDING** | **PENDING** | Install `sparse`, fix all `__le32`/`__le64`/`__iomem`/`__user` annotations |
@@ -58,11 +59,10 @@ and is open for feedback on Issue
 
 * **Ready NOW for an Upstream Architecture RFC (`[RFC]` cover letter + design questions to VFIO, DRM, and `nova-core` maintainers):** **YES (100% ready on both tracks).**
   The critical questions (subsystem placement `drivers/vfio/pci/vgsp/` vs `drivers/gpu/`, 2nd-level `nova-core` auxiliary-bus C API `include/linux/nova_core_vgpu.h` vs standalone C driver, Rust vs C boundary for isolation-critical code, and Turing-first v1 scoping) should be resolved with maintainers *before* spending weeks decomposing 140k lines into a final patchset.
-* **Ready for a final mergeable `[PATCH v1]` pull request to `linux-next`:** **NOT YET: 4 well-scoped engineering tasks remain** (tracked in section 2, rows 7 to 10):
-  1. Remove the 5 remaining embedded hex firmware headers on the standalone path in favor of `request_firmware()` (already eliminated when running over `nova-core`).
-  2. Strip `LINUX_VERSION_CODE` / `mdev_compat.c` in the upstream patch branch (kept only in the out-of-tree DKMS tree).
-  3. Run and clear `sparse` (`C=1`).
-  4. Decompose `gsp_phys_booter.c` and `gsp_sema_service.c` into reviewable `<2,500`-line patches for a focused Turing v1 series (followed by Ampere/Blackwell/GB10/migration).
+* **Ready for a final mergeable `[PATCH v1]` pull request to `linux-next`:** **NOT YET: 3 well-scoped engineering tasks remain** (tracked in section 2, rows 8 to 10):
+  1. Strip `LINUX_VERSION_CODE` / `mdev_compat.c` in the upstream patch branch (kept only in the out-of-tree DKMS tree).
+  2. Run and clear `sparse` (`C=1`).
+  3. Decompose `gsp_phys_booter.c` and `gsp_sema_service.c` into reviewable `<2,500`-line patches for a focused Turing v1 series (followed by Ampere/Blackwell/GB10/migration).
 
 ---
 

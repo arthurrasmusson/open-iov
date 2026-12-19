@@ -11,7 +11,7 @@ __NOTOC__
 
 '''[[Install and First Run|Get started]]''' · '''[[Hardware and Software Matrix|Check hardware]]''' · '''[[System Overview|How it works]]''' · '''[[Documentation|All documentation]]''' · '''[https://github.com/arthurrasmusson/open-iov Source code]'''
 
-[[File:Open-IOV-vGSP-Topology.png|center|frameless|853px|link=System Overview|alt=Open-IOV vGSP: license-free, open-source vGPU that works on hardware you own. Loads ahead of nvidia.ko on the host. The GMMU translates logical addresses to isolated physical memory alongside the GPU control processor.]]
+[[File:Open-IOV-vGSP-Topology-20261219.png|center|frameless|853px|link=System Overview|alt=Open-IOV vGSP: license-free, open-source vGPU that works on hardware you own. Loads ahead of nvidia.ko on the host. Shows supported APIs across Windows VM (Direct3D 11/12, Vulkan, OpenGL, CUDA), Linux VM (CUDA, Vulkan, OpenGL, DXVK), and Linux host (OpenGL, Vulkan, CUDA).]]
 
 <div style="border-left:3px solid #417bd6; padding:.35em 1em; margin:1em 0;">
 '''[https://github.com/arthurrasmusson/open-iov/releases/tag/1.0.5 Release 1.0.5]''' (17 December 2026) ships the Linux host module, the cross-arch Debian/Ubuntu DKMS package (<code>vgsp-dkms_1.0.5_all.deb</code>), multi-hour soak hardening, R620 driver validation, and opt-in [[Experimental Host Acceleration|Experimental Host Video Output]] (dual-gated off by default via <code>VGSP_EXP_HOST_VIDEO=1</code> + <code>vgsp_exp_host_video=1</code>). See [[Project Status]] for verified results and limits.

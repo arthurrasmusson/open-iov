@@ -12,7 +12,7 @@
 %{!?_modprobedir:%global _modprobedir %{_prefix}/lib/modprobe.d}
 
 Name:           vgsp-dkms
-Version:        1.0.5
+Version:        1.0.6
 Release:        1%{?dist}
 Summary:        Open-IOV vGSP VFIO mediated virtual GPU kernel module (DKMS)
 
@@ -138,6 +138,9 @@ dkms remove -m %{dkms_name} -v %{version} -q --all --rpm_safe_upgrade || :
 %{_modprobedir}/vgsp-dkms.conf
 
 %changelog
+* Sat Dec 19 2026 Arthur Hanson Rasmusson <arthur@vgpu.io> - 1.0.6-1
+- Remove all embedded Turing firmware/registry hex headers; load firmware via request_firmware()
+
 * Thu Dec 17 2026 Arthur Hanson Rasmusson <arthur@vgpu.io> - 1.0.5-1
 - Bump default version to 1.0.5 and exclude local golden-mme-*.h headers
 

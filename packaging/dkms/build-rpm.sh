@@ -9,7 +9,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-VERSION="${1:-${VERSION:-1.0.5}}"
+VERSION="${1:-${VERSION:-1.0.6}}"
 OUT_DIR="${2:-${REPO_ROOT}/dist}"
 
 SPEC="${SCRIPT_DIR}/vgsp-dkms.spec"

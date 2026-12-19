@@ -4,6 +4,11 @@
 physical GPU across Linux and Windows KVM guests with completely unmodified
 stock drivers and no proprietary vGPU license.
 
+> **[Join the Open-IOV Community Discord](https://discord.gg/Rb9K9DYxKK)** —
+> for users and developers: come here if you need install or setup support,
+> want to help test new hardware, are building software that uses our APIs, or
+> are a kernel developer looking to contribute.
+
 Unlike API-remoting or paravirtualized GPUs that translate graphics and
 compute calls in host software, Open-IOV uses the GPU's own **GMMU page
 tables** and hardware channel scheduling to isolate guest memory and execute
@@ -14,7 +19,7 @@ no license server and no datacenter-only card: one open-source Linux module
 
 [Quick start](#quick-start) · [Supported hardware](#supported-hardware) · [Choose where to run](#choose-where-to-run) · [Architecture](#how-it-works) · [Portability](#portability-across-gpus-and-firmware) · [Documentation](docs/README.md) · [Wiki](https://open-iov.org/) · [Contribute](#contribute)
 
-![Open-IOV vGSP. The vgsp.ko module loads first, boots the physical GSP and presents virtual GPUs to stock drivers. The GMMU separates their address spaces. One example shows Windows Direct3D and Linux CUDA in KVM guests alongside native Linux OpenGL and CUDA.](assets/readme-topology.png)
+![Open-IOV vGSP. The vgsp.ko module loads first, boots the physical GSP and presents virtual GPUs to stock drivers. The GMMU separates their address spaces. One example shows Windows VM (Direct3D 11/12, Vulkan, OpenGL, CUDA) and Linux VM (CUDA, Vulkan, OpenGL, DXVK) in KVM guests alongside native Linux host (OpenGL, Vulkan, CUDA).](assets/readme-topology.png)
 
 *One example with experimental host acceleration. The illustration includes a
 frame from the native OpenGL demo. [Looking Glass](wiki/Looking-Glass-KVMFR.md)
@@ -52,11 +57,11 @@ from `list --all` in step 4.
 
 ### 2. Install Open-IOV and initialize the GPU
 
-Build the [1.0.5 release](https://github.com/arthurrasmusson/open-iov/releases/tag/1.0.5)
+Build the [1.0.6 release](https://github.com/arthurrasmusson/open-iov/releases/tag/1.0.6)
 from source and run the rootless checks (`47/47` assertions; this does not claim the GPU yet):
 
 ```bash
-git clone --branch 1.0.5 https://github.com/arthurrasmusson/open-iov.git
+git clone --branch 1.0.6 https://github.com/arthurrasmusson/open-iov.git
 cd open-iov
 make kernel
 make test-fast
@@ -64,7 +69,7 @@ make test-fast
 
 **Prefer automatic kernel-upgrade rebuilds on Debian or Ubuntu?** Download
 the release's DKMS package and `.sha256` checksum instead, verify the digest,
-run `sudo apt install ./vgsp-dkms_1.0.5_all.deb`, and check `dkms status vgsp`.
+run `sudo apt install ./vgsp-dkms_1.0.6_all.deb`, and check `dkms status vgsp`.
 Secure Boot requires a module signed by an enrolled key.
 
 **Load `vgsp.ko` first for the shared GPU.** A running display server must

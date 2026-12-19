@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
      width="1200" height="1068" viewBox="0 0 1200 1068" role="img" aria-labelledby="title desc">
   <title id="title">Open-IOV vGSP: Share the GPU. Keep your drivers.</title>
-  <desc id="desc">License-free, open-source vGPU that works on hardware you own: Type-1 GPU virtualization for NVIDIA hardware on x86-64 and Arm64 Linux hosts. The GMMU performs logical to physical translation through isolated per-context page tables coupled to the GPU's onboard control processor. First, vgsp.ko loads first, owns the GPU and boots its control processor. Second, virtual GPUs appear with isolated GMMU tables. Third, stock drivers bind and run CUDA and shaders natively. One hybrid workstation example shows Windows Direct3D and Linux CUDA in KVM guests alongside native Linux OpenGL and CUDA.</desc>
+  <desc id="desc">License-free, open-source vGPU that works on hardware you own: Type-1 GPU virtualization for NVIDIA hardware on x86-64 and Arm64 Linux hosts. The GMMU performs logical to physical translation through isolated per-context page tables coupled to the GPU's onboard control processor. First, vgsp.ko loads first, owns the GPU and boots its control processor. Second, virtual GPUs appear with isolated GMMU tables. Third, stock drivers bind and run CUDA and shaders natively. One hybrid workstation example shows Windows VM (Direct3D 11/12, Vulkan, OpenGL, CUDA) and Linux VM (CUDA, Vulkan, OpenGL, DXVK) in KVM guests alongside native Linux host (OpenGL, Vulkan, CUDA).</desc>
   <!-- Render in assets/: rsvg-convert -w 2400 readme-topology.svg -o readme-topology.png -->
   <defs>
     <style>
@@ -20,7 +20,7 @@
       .sub-note { font-family: 'Noto Serif', P052, Georgia, serif; font-size: 17px; fill: #6b6253; text-anchor: end; }
       .os { font-family: 'Noto Serif', P052, Georgia, serif; font-size: 21px; font-weight: 700; fill: #1c1915; }
       .mode { font: 600 13px 'DejaVu Sans Mono', monospace; text-anchor: end; fill: #6b6253; letter-spacing: .7px; }
-      .api { font-family: 'Noto Serif', P052, Georgia, serif; font-size: 29px; font-weight: 700; fill: #fffbf1; letter-spacing: -.4px; }
+      .api { font-family: 'Noto Serif', P052, Georgia, serif; font-size: 22px; font-weight: 700; fill: #fffbf1; letter-spacing: -.3px; }
       .bind-top { font-size: 15.5px; font-weight: 500; fill: #4a4338; }
       .module { font: 700 16.5px 'DejaVu Sans Mono', monospace; fill: #1c1915; }
       .diag-head { font-family: 'Noto Serif', P052, Georgia, serif; font-size: 17.5px; font-weight: 700; fill: #1c1915; }
@@ -262,7 +262,7 @@
       <text class="mode" x="336" y="30">KVM</text>
     </g>
     <g id="foot">
-      <rect y="160" width="352" height="86" fill="url(#fade)"/>
+      <rect y="142" width="352" height="104" fill="url(#fade)"/>
       <path d="M24 268v30" stroke="currentColor" stroke-width="2.1"/><circle cx="24" cy="268" r="4" fill="currentColor"/>
       <path d="M18.5 292l5.5 6.5 5.5-6.5" stroke="currentColor" stroke-width="2.1" fill="none" stroke-linecap="round"/>
     </g>
@@ -430,19 +430,20 @@
     <text class="eyebrow" x="48" y="598">HYBRID WORKSTATION EXAMPLE</text>
     <text class="sub-note" x="1152" y="598">Three isolated contexts sharing one physical GPU</text>
 
-    <!-- Card 1: Windows VM (KVM · Direct3D) -->
+    <!-- Card 1: Windows VM (KVM · Direct3D 11/12 · Vulkan · OpenGL · CUDA) -->
     <g transform="translate(48 638)">
       <use xlink:href="#card"/>
       <path fill="#1f7fbf" d="M18 15l10-1v9H18zm12-1 12-2v11H30zM18 25h10v9l-10-1zm12 0h12v11l-12-2z"/>
       <text class="os" x="54" y="32">Windows VM</text><use xlink:href="#kvm"/>
       <g transform="translate(0 48)" clip-path="url(#view)"><use xlink:href="#valley"/></g>
       <use xlink:href="#foot" color="#b4211c"/>
-      <text class="api" x="19" y="224">Direct3D</text>
+      <text class="api" x="19" y="205">Direct3D 11/12 · Vulkan</text>
+      <text class="api" x="19" y="232">OpenGL · CUDA</text>
       <text class="bind-top" x="44" y="275">VFIO mdev · 4 GiB</text>
       <text class="module" x="44" y="302">nvlddmkm.sys</text>
     </g>
 
-    <!-- Card 2: Linux VM (KVM · CUDA) -->
+    <!-- Card 2: Linux VM (KVM · CUDA · Vulkan · OpenGL · DXVK) -->
     <g transform="translate(424 638)">
       <use xlink:href="#card"/>
       <rect x="17" y="13" width="27" height="23" rx="5" fill="#131b16" stroke="#387527" stroke-width="1.6"/>
@@ -455,12 +456,13 @@
         <use xlink:href="#silk" transform="translate(0 204) scale(1 -.85)" stroke-dasharray="1 4" opacity=".48"/>
       </g>
       <use xlink:href="#foot" color="#2a6a2d"/>
-      <text class="api" x="19" y="224">CUDA</text>
+      <text class="api" x="19" y="205">CUDA · Vulkan</text>
+      <text class="api" x="19" y="232">OpenGL · DXVK</text>
       <text class="bind-top" x="44" y="275">VFIO mdev · 2 GiB</text>
       <text class="module" x="44" y="302">nvidia.ko + nvidia-uvm</text>
     </g>
 
-    <!-- Card 3: Linux host (Bare metal · OpenGL · CUDA, real frame) -->
+    <!-- Card 3: Linux host (Bare metal · OpenGL · Vulkan · CUDA, real frame) -->
     <g transform="translate(800 638)">
       <use xlink:href="#card"/>
       <g transform="translate(18 13)" fill="none" stroke="#9a5119" stroke-width="2.2" stroke-linecap="round">
@@ -470,7 +472,8 @@
       <text class="mode" x="335" y="30">BARE METAL</text>
       <image y="48" width="352" height="198" xlink:href="host-opengl.png"/>
       <use xlink:href="#foot" color="#9a5119"/>
-      <text class="api" x="19" y="224">OpenGL · CUDA</text>
+      <text class="api" x="19" y="205">OpenGL · Vulkan</text>
+      <text class="api" x="19" y="232">CUDA</text>
       <text class="bind-top" x="44" y="275">Virtual PCIe · 8000:00:00.0</text>
       <text class="module" x="44" y="302">nvidia.ko + drm + uvm</text>
     </g>

@@ -59,9 +59,20 @@
 #include "gsp_phys_fwsec.h"
 #include "gsp_phys_gpu.h"
 #include "gsp_sema_service.h"
-#include "gsp_phys_booter_load_img.h"
-#include "gsp_phys_gsp_rm_boot_img.h"
-#include "gsp_phys_registry_img.h"
+#include "gsp_phys_nvfw.h"
+
+static const char *const gsp_phys_booter_load_fw_paths[] = {
+	"nvidia/tu102/gsp/booter_load-570.144.bin",
+	"nvidia/tu104/gsp/booter_load-570.144.bin",
+};
+
+static const char *const gsp_phys_fmc_fw_paths[] = {
+	"nvidia/tu102/gsp/bootloader-570.144.bin",
+	"nvidia/tu104/gsp/bootloader-570.144.bin",
+};
+
+MODULE_FIRMWARE("nvidia/tu102/gsp/booter_load-570.144.bin");
+MODULE_FIRMWARE("nvidia/tu102/gsp/bootloader-570.144.bin");
 /*
  * SESSION 153-CONTINUED-114: golden MME slot library (untracked build
  * input, .gitignore'd - see the file header for provenance). Used only
@@ -98,7 +109,6 @@ static const struct golden_mme_tu104_slot golden_mme_tu104_sa[GOLDEN_MME_TU104_S
 static const char *const golden_mme_tu104_names[GOLDEN_MME_TU104_SLOTS] = { NULL };
 #endif
 #include "gsp_rm_tu104.h"
-#include "gsp_phys_registry_img_srvctx.h"
 
 static bool gsp_phys_boot_param;
 module_param_named(gsp_phys_boot, gsp_phys_boot_param, bool, 0644);
@@ -4108,11 +4118,17 @@ int gsp_phys_boot_prime(struct gsp_phys_boot *boot, struct pci_dev *pdev,
 	ret = gsp_phys_chunk_alloc(pdev, &boot_stage.fmc, 1);
 	if (ret)
 		goto err;
-	memcpy(gsp_phys_chunk_page_va(&boot_stage.fmc, 0),
-	       gsp_phys_gsp_rm_boot_image,
-	       sizeof(gsp_phys_gsp_rm_boot_image));
-	pr_info("vgsp-boot: FMC copy 0x%zx bytes at dma=0x%llx (appVersion=%u from the v4 descriptor)\n",
-		sizeof(gsp_phys_gsp_rm_boot_image),
+	ret = gsp_phys_nvfw_load_raw(&pdev->dev, gsp_phys_fmc_fw_paths,
+				     ARRAY_SIZE(gsp_phys_fmc_fw_paths),
+				     GSP_PHYS_FMC_SIZE,
+				     gsp_phys_chunk_page_va(&boot_stage.fmc, 0));
+	if (ret) {
+		pr_err("vgsp-boot: failed to load GSP-RM FMC bootloader firmware (%s): %d\n",
+		       gsp_phys_fmc_fw_paths[0], ret);
+		goto err;
+	}
+	pr_info("vgsp-boot: FMC copy 0x%x bytes at dma=0x%llx (appVersion=%u from the v4 descriptor)\n",
+		GSP_PHYS_FMC_SIZE,
 		(u64)gsp_phys_chunk_page_dma(&boot_stage.fmc, 0),
 		GSP_PHYS_FMC_APP_VERSION);
 
@@ -4226,7 +4242,7 @@ static int gsp_phys_preinit_rpcs(void __iomem *bar0, struct pci_dev *pdev);
 int gsp_phys_boot_run(struct gsp_phys_boot *boot, struct pci_dev *pdev,
 		      void __iomem *bar0)
 {
-	const u8 *img = gsp_phys_booter_load_image;
+	u8 *img;
 	u32 m0, m1, cpuctl, riscv;
 	int ret;
 
@@ -4249,6 +4265,19 @@ int gsp_phys_boot_run(struct gsp_phys_boot *boot, struct pci_dev *pdev,
 		return -EPERM;
 	}
 
+	img = kvmalloc(GSP_PHYS_BOOTER_LOAD_IMAGE_SIZE, GFP_KERNEL);
+	if (!img)
+		return -ENOMEM;
+	ret = gsp_phys_nvfw_load_hs(&pdev->dev, gsp_phys_booter_load_fw_paths,
+				    ARRAY_SIZE(gsp_phys_booter_load_fw_paths),
+				    GSP_PHYS_BOOTER_LOAD_IMAGE_SIZE, img);
+	if (ret) {
+		pr_err("vgsp-boot: stage 3d FAILED: could not load Booter Load firmware (%s): %d\n",
+		       gsp_phys_booter_load_fw_paths[0], ret);
+		kvfree(img);
+		return ret;
+	}
+
 	/*
 	 * Queue the pre-boot async init RPCs (GSP_SET_SYSTEM_INFO 72 then
 	 * SET_REGISTRY 73) into the already-staged command queue, exactly
@@ -4264,6 +4293,7 @@ int gsp_phys_boot_run(struct gsp_phys_boot *boot, struct pci_dev *pdev,
 			pr_err("vgsp-boot: stage 3d FAILED: pre-boot async init RPCs (fn %u/%u) were not queued (%d); refusing to start GSP-RM without system info\n",
 			       GSP_PHYS_RPC_FUNC_GSP_SET_SYSTEM_INFO,
 			       GSP_PHYS_RPC_FUNC_SET_REGISTRY, ret);
+			kvfree(img);
 			return ret;
 		}
 		boot_stage.preinit_submitted = true;
@@ -4276,6 +4306,7 @@ int gsp_phys_boot_run(struct gsp_phys_boot *boot, struct pci_dev *pdev,
 	if (ret) {
 		pr_err("vgsp-boot: stage 3d FAILED: GSP falcon reset (RISC-V) error %d\n",
 		       ret);
+		kvfree(img);
 		return ret;
 	}
 	writel(lower_32_bits((u64)boot->libos_args_dma),
@@ -4299,6 +4330,7 @@ int gsp_phys_boot_run(struct gsp_phys_boot *boot, struct pci_dev *pdev,
 	if (ret) {
 		pr_err("vgsp-boot: stage 3d FAILED: SEC2 falcon reset error %d\n",
 		       ret);
+		kvfree(img);
 		return ret;
 	}
 	gsp_phys_falcon_disable_ctx_req(bar0, GSP_PHYS_SEC2_BASE,
@@ -4316,6 +4348,7 @@ int gsp_phys_boot_run(struct gsp_phys_boot *boot, struct pci_dev *pdev,
 	gsp_phys_falcon_dmem_copy(bar0, GSP_PHYS_SEC2_BASE, 0,
 				  img + GSP_PHYS_BOOTER_LOAD_DATA_OFF,
 				  GSP_PHYS_BOOTER_LOAD_DATA_SIZE);
+	kvfree(img);
 	writel(0, bar0 + GSP_PHYS_SEC2_BASE + GSP_PHYS_FALCON_BOOTVEC);
 	writel(lower_32_bits((u64)boot->wpr_meta_dma),
 	       bar0 + GSP_PHYS_SEC2_BASE + GSP_PHYS_FALCON_MAILBOX0);
@@ -8683,8 +8716,7 @@ static u64 gsp_phys_timer_set_current_time(void __iomem *bar0)
 static int gsp_phys_preinit_rpcs(void __iomem *bar0, struct pci_dev *pdev)
 {
 	struct gsp_phys_gsp_system_info *info;
-	const u8 *reg_img;
-	u32 reg_len;
+	/* Packed SET_REGISTRY payload constructed dynamically from C tables. */
 	u64 sys_timer_offset_ns;
 	int ret;
 
@@ -8905,22 +8937,99 @@ static int gsp_phys_preinit_rpcs(void __iomem *bar0, struct pci_dev *pdev)
 					       rbuf, total);
 		kfree(rbuf);
 	} else {
-		if (gsp_phys_srv_ctxbuf_value()) {
-			reg_img = gsp_phys_registry_image_srvctx;
-			reg_len = GSP_PHYS_REGISTRY_IMAGE_SRVCTX_SIZE;
-		} else {
-			reg_img = gsp_phys_registry_image;
-			reg_len = GSP_PHYS_REGISTRY_IMAGE_SIZE;
+		static const struct {
+			const char *name;
+			u32 val;
+		} turing_reg[] = {
+			{ "ResmanDebugLevel", 0xffffffffu },
+			{ "RmLogonRC", 1u },
+			{ "ModifyDeviceFiles", 1u },
+			{ "DeviceFileUID", 0u },
+			{ "DeviceFileGID", 0u },
+			{ "DeviceFileMode", 0x1b6u },
+			{ "InitializeSystemMemoryAllocations", 1u },
+			{ "UsePageAttributeTable", 0xffffffffu },
+			{ "EnableMSI", 1u },
+			{ "EnablePCIeGen3", 0u },
+			{ "MemoryPoolSize", 0u },
+			{ "KMallocHeapMaxSize", 0u },
+			{ "VMallocHeapMaxSize", 0u },
+			{ "IgnoreMMIOCheck", 0u },
+			{ "EnableStreamMemOPs", 0u },
+			{ "EnableUserNUMAManagement", 1u },
+			{ "NvLinkDisable", 0u },
+			{ "RmProfilingAdminOnly", 1u },
+			{ "PreserveVideoMemoryAllocations", 1u },
+			{ "EnableS0ixPowerManagement", 1u },
+			{ "S0ixPowerManagementVideoMemoryThreshold", 256u },
+			{ "DynamicPowerManagement", 2u },
+			{ "DynamicPowerManagementVideoMemoryThreshold", 200u },
+			{ "RegisterPCIDriver", 1u },
+			{ "EnablePCIERelaxedOrderingMode", 0u },
+			{ "EnableResizableBar", 0u },
+			{ "EnableGpuFirmware", 18u },
+			{ "EnableGpuFirmwareLogs", 2u },
+			{ "RmNvlinkBandwidthLinkCount", 0u },
+			{ "EnableDbgBreakpoint", 0u },
+			{ "OpenRmEnableUnsupportedGpus", 1u },
+			{ "DmaRemapPeerMmio", 1u },
+			{ "ImexChannelCount", 2048u },
+			{ "CreateImexChannel0", 0u },
+			{ "GrdmaPciTopoCheckOverride", 0u },
+			{ "RMDevidCheckIgnore", 1u },
+		};
+		static const struct {
+			const char *name;
+			u32 val;
+		} turing_srvctx_extra[] = {
+			{ "RMSetClientRMAllocatedCtxBuffer", 0u },
+			{ "RMSplitVasMgmtServerClientRm", 0u },
+		};
+		bool srvctx = gsp_phys_srv_ctxbuf_value();
+		u32 base_n = ARRAY_SIZE(turing_reg);
+		u32 extra_n = srvctx ? ARRAY_SIZE(turing_srvctx_extra) : 0u;
+		u32 nent = base_n + extra_n;
+		u32 off = 8u + nent * 16u;
+		u32 k, total;
+		u8 *rbuf;
+
+		for (k = 0; k < base_n; k++)
+			off += strlen(turing_reg[k].name) + 1u;
+		for (k = 0; k < extra_n; k++)
+			off += strlen(turing_srvctx_extra[k].name) + 1u;
+		total = off;
+		rbuf = kzalloc(total, GFP_KERNEL);
+		if (!rbuf)
+			return -ENOMEM;
+		put_unaligned_le32(total, rbuf + 0);
+		put_unaligned_le32(nent, rbuf + 4);
+		off = 8u + nent * 16u;
+		for (k = 0; k < nent; k++) {
+			const char *name = k < base_n ?
+				turing_reg[k].name :
+				turing_srvctx_extra[k - base_n].name;
+			u32 rval = k < base_n ?
+				turing_reg[k].val :
+				turing_srvctx_extra[k - base_n].val;
+			size_t nlen = strlen(name) + 1u;
+			u8 *e = rbuf + 8u + k * 16u;
+
+			put_unaligned_le32(off, e + 0);
+			e[4] = 1u; /* REGISTRY_TABLE_ENTRY_TYPE_DWORD */
+			put_unaligned_le32(rval, e + 8);
+			put_unaligned_le32(4u, e + 12);
+			memcpy(rbuf + off, name, nlen);
+			off += nlen;
 		}
 		pr_info("vgsp-boot: pre-boot SET_REGISTRY (fn%u) prepared: size=%u numEntries=%u (%s + RMDevidCheckIgnore=1, display enabled)\n",
-			GSP_PHYS_RPC_FUNC_SET_REGISTRY, (unsigned int)reg_len,
-			get_unaligned_le32(reg_img + 4),
-			gsp_phys_srv_ctxbuf_value() ?
+			GSP_PHYS_RPC_FUNC_SET_REGISTRY, total, nent,
+			srvctx ?
 				"server-managed ctx buffers (RMSetClientRMAllocatedCtxBuffer=0)" :
 				"host default profile");
 		ret = gsp_phys_queue_tx_submit(bar0,
 					       GSP_PHYS_RPC_FUNC_SET_REGISTRY,
-					       reg_img, reg_len);
+					       rbuf, total);
+		kfree(rbuf);
 	}
 	if (ret) {
 		pr_err("vgsp-boot: pre-boot SET_REGISTRY (fn%u) submit failed: %d\n",
@@ -65373,10 +65482,8 @@ void gsp_phys_boot_staging_free(struct pci_dev *pdev)
  * stage 3e: rpc.function (and rpc_result) must stay at the offsets the
  * reference message-queue ABI defines.
  */
-static_assert(sizeof(gsp_phys_booter_load_image) == GSP_PHYS_BOOTER_LOAD_IMAGE_SIZE,
-	      "Booter Load bindata image size must match the decoded header");
-static_assert(sizeof(gsp_phys_gsp_rm_boot_image) == GSP_PHYS_FMC_SIZE,
-	      "GSP-RM boot (FMC) bindata image size must be 4096 bytes");
+static_assert(GSP_PHYS_FMC_SIZE == 4096,
+	      "GSP-RM boot (FMC) firmware image size must be 4096 bytes");
 static_assert(GSP_PHYS_BOOTER_LOAD_SIG_OFF + 16 <=
 	      GSP_PHYS_BOOTER_LOAD_IMAGE_SIZE,
 	      "Booter Load signature patch must fit the image");
