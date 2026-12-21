@@ -4811,7 +4811,18 @@ static int gsp_phys_seq_execute_req(struct gsp_phys_boot *boot,
 			break;
 
 		case GSP_PHYS_SEQ_OP_CORE_RESET:
-			ret = gsp_phys_falcon_reset(bar0, GSP_PHYS_GSP_BASE);
+			/*
+			 * GA10x: the Turing DMACTL scrub poll reads a PRI error
+			 * while the core is still RISC-V; use the GA10x reset
+			 * (HWCFG2 scrub wait, switch core back to falcon).
+			 */
+			if (boot_stage.arch == VGSP_ARCH_GA102)
+				ret = gsp_phys_ga10x_reset_falcon(bar0,
+						GSP_PHYS_GSP_BASE, 0x111000u,
+						boot_stage.ga102_pmc_boot0);
+			else
+				ret = gsp_phys_falcon_reset(bar0,
+						GSP_PHYS_GSP_BASE);
 			if (ret)
 				return ret;
 			gsp_phys_falcon_disable_ctx_req(bar0,
