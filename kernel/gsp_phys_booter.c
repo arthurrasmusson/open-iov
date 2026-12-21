@@ -4685,10 +4685,9 @@ static int gsp_phys_seq_parse_req(const u8 *payload, u32 payload_len,
 {
 	u32 bs, ci;
 
-	if (elem_count != 1) {
-		pr_err("vgsp-boot: sequencer message spans %u elements; only single-element buffers are supported\n",
-		       elem_count);
-		return -EOPNOTSUPP;
+	if (elem_count == 0) {
+		pr_err("vgsp-boot: sequencer message has no elements\n");
+		return -EINVAL;
 	}
 	if (payload_len < GSP_PHYS_SEQ_REQUEST_SIZE) {
 		pr_err("vgsp-boot: sequencer payload too small (%u bytes, need %u)\n",
@@ -4878,7 +4877,7 @@ static int gsp_phys_seq_run_buffer(struct gsp_phys_boot *boot,
 	/* Reference semantics: rpc.length includes the 32-byte rpc header. */
 	payload = (u8 *)elem + offset;
 	payload_len = min_t(u32, rpc_len - GSP_PHYS_MSG_RPC_HEADER_SIZE,
-			    GSP_PHYS_MSG_SIZE - offset);
+			    elem_count * GSP_PHYS_MSG_SIZE - offset);
 	if (payload_len >= 4u)
 		ref_buffer_size = gsp_phys_seq_dw(payload, 0);
 	ret = gsp_phys_seq_parse_req(payload, payload_len, elem_count,
@@ -4899,7 +4898,7 @@ static int gsp_phys_seq_run_buffer(struct gsp_phys_boot *boot,
 			offset = GSP_PHYS_MSG_ELEMENT_PAYLOAD_OFF_LEGACY;
 			payload = (u8 *)elem + offset;
 			payload_len = min_t(u32, rpc_len,
-					    GSP_PHYS_MSG_SIZE - offset);
+					    elem_count * GSP_PHYS_MSG_SIZE - offset);
 			ret = gsp_phys_seq_parse_req(payload, payload_len,
 						     elem_count, &buffer_size,
 						     &cmd_index);
@@ -7925,7 +7924,7 @@ void gsp_phys_boot_rmwait(struct gsp_phys_boot *boot, void __iomem *bar0,
 						goto out;
 					}
 					if (rec.rpc_length >
-					    GSP_PHYS_MSG_SIZE -
+					    rec.elem_count * GSP_PHYS_MSG_SIZE -
 					    GSP_PHYS_MSG_RPC_HEADER_OFF) {
 						pr_err("vgsp-boot: stage 3e incomplete: sequencer 0x%x rpc.length=%u exceeds the %u-byte element (slot %u); stage 3d done, WPR2 teardown remains valid\n",
 						       rec.function,
