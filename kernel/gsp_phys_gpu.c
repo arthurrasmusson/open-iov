@@ -1578,6 +1578,8 @@ struct gsp_phys_gpu {
 	resource_size_t bar0_len;
 	resource_size_t bar1_len;
 	resource_size_t bar3_len;
+	void *flush_va;		/* GA102 sysmem flush page */
+	dma_addr_t flush_dma;
 	const struct firmware *fw;
 	u32 fw_crc32;
 	u64 fw_image_offset;
@@ -3052,8 +3054,50 @@ err:
 	return -EINVAL;
 }
 
+/*
+ * NV_PFB_NISO_FLUSH_SYSMEM_ADDR (address bits 39:8) and _HI (63:40): the GPU
+ * accesses this sysmem page on every sysmembar flush. The native driver
+ * programs it and frees the page on unload without clearing the register, so
+ * without a page of our own every flush reads memory that belongs to someone
+ * else, or faults when the IOMMU translates.
+ */
+#define GSP_PHYS_NISO_FLUSH_SYSMEM_ADDR		0x00100c10u
+#define GSP_PHYS_NISO_FLUSH_SYSMEM_ADDR_HI	0x00100c40u
+
+static void gsp_phys_sysmem_flush_program(dma_addr_t dma)
+{
+	writel((u32)((u64)dma >> 40), phys.bar0 + GSP_PHYS_NISO_FLUSH_SYSMEM_ADDR_HI);
+	writel((u32)((u64)dma >> 8), phys.bar0 + GSP_PHYS_NISO_FLUSH_SYSMEM_ADDR);
+	(void)readl(phys.bar0 + GSP_PHYS_NISO_FLUSH_SYSMEM_ADDR);
+}
+
+static int gsp_phys_sysmem_flush_init(struct pci_dev *pdev)
+{
+	phys.flush_va = dma_alloc_coherent(&pdev->dev, PAGE_SIZE,
+					   &phys.flush_dma, GFP_KERNEL);
+	if (!phys.flush_va)
+		return -ENOMEM;
+	pr_info("vgsp: sysmem flush page 0x%llx (was 0x%llx)\n",
+		(u64)phys.flush_dma,
+		((u64)readl(phys.bar0 + GSP_PHYS_NISO_FLUSH_SYSMEM_ADDR) << 8) |
+		((u64)readl(phys.bar0 + GSP_PHYS_NISO_FLUSH_SYSMEM_ADDR_HI) << 40));
+	gsp_phys_sysmem_flush_program(phys.flush_dma);
+	return 0;
+}
+
+static void gsp_phys_sysmem_flush_fini(struct pci_dev *pdev)
+{
+	if (!phys.flush_va)
+		return;
+	gsp_phys_sysmem_flush_program(0);
+	dma_free_coherent(&pdev->dev, PAGE_SIZE, phys.flush_va, phys.flush_dma);
+	phys.flush_va = NULL;
+}
+
 static void gsp_phys_unmap(struct pci_dev *pdev)
 {
+	if (phys.bar0)
+		gsp_phys_sysmem_flush_fini(pdev);
 	if (phys.bar3) {
 		pci_iounmap(pdev, phys.bar3);
 		phys.bar3 = NULL;
@@ -3240,6 +3284,11 @@ static int gsp_phys_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		vgsp_arch_name(phys.arch), phys.is_gb10b);
 	pr_info("vgsp: BOOT0=0x%08x BOOT1=0x%08x BOOT42=0x%08x\n",
 		boot0, boot1, readl(phys.bar0 + 0xa00));
+	if (phys.arch == VGSP_ARCH_GA102) {
+		ret = gsp_phys_sysmem_flush_init(pdev);
+		if (ret)
+			goto err_unmap;
+	}
 	if (phys.is_gb10b) {
 		pr_info("vgsp: GB10B SEC2 M0=0x%08x M1=0x%08x QHEAD=0x%08x QTAIL=0x%08x GSP_HWCFG2=0x%08x\n",
 			readl(phys.bar0 + 0x00840040),
