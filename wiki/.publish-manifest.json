@@ -271,11 +271,11 @@
  },
  "Main Page": {
   "file": "Main-Page.wiki",
-  "new_revid": 24575,
-  "old_revid": 24568,
-  "source_sha": "5a3d80151a55271f",
-  "summary": "Update for Open-IOV vGSP 1.0.8 (RTX 3090/4090/5090 live validation, promoted Host Video, nova-core ABI v2, opt-in Rust core)",
-  "timestamp": "2026-12-23T13:14:11Z",
+  "new_revid": 24577,
+  "old_revid": 24575,
+  "source_sha": "a0b6300e229ce518",
+  "summary": "v1.0.9 release and em-dash scrub",
+  "timestamp": "2026-12-23T21:11:40Z",
   "title": "Main Page"
  },
  "MediaWiki:Sidebar": {
