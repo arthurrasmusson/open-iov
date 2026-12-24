@@ -70633,16 +70633,24 @@ static int gsp_phys_gddr6_mig_init_locked(void)
 	cfg.user_auth = true;
 
 	{
-		static const u32 ce_try[] = {
+		static const u32 ce_try_v2[] = {
 			11u, /* COPY2 (dedicated async DMA on Turing/Ampere/Ada) */
-			13u, /* COPY4 (async DMA on Blackwell GB202) */
-			14u, /* COPY5 (async DMA on Blackwell GB202) */
+			13u, /* COPY4 */
+			14u, /* COPY5 */
 			GSP_PHYS_RMCALL_ENGINE_COPY0,
 		};
+		static const u32 ce_try_bw[] = {
+			13u, /* COPY4 (dedicated async DMA on Blackwell GB202) */
+			14u, /* COPY5 (dedicated async DMA on Blackwell GB202) */
+			15u, /* COPY6 */
+			GSP_PHYS_RMCALL_ENGINE_COPY0,
+		};
+		const u32 *ce_try = vgsp_arch_is_blackwell(boot_stage.arch) ?
+				    ce_try_bw : ce_try_v2;
 		u32 ci;
 
 		ret = -ENODEV;
-		for (ci = 0; ci < ARRAY_SIZE(ce_try); ci++) {
+		for (ci = 0; ci < ARRAY_SIZE(ce_try_v2); ci++) {
 			cfg.ce_engine_type = ce_try[ci];
 			ret = gsp_phys_hw_ce_lane_build(&cfg, &gddr6_pool.mig_ce);
 			if (!ret || gddr6_pool.mig_ce.stuck)

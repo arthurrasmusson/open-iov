@@ -41437,6 +41437,26 @@ static int svc_chan_userd(struct nv_vgpu_device *vgpu, struct svc_channel *ch,
 				  svc_ce_win_ok(ch, va) &&
 				  len >= 4 && len <= 0x10000;
 		}
+		if (!ring_ok && ch->gpfifo_entries >= 2u &&
+		    !svc_read_ap(vgpu, ring_pa + SVC_GPFIFO_ENTRY_SIZE,
+				 ring_ap, e, sizeof(e))) {
+			u32 e0_1 = 0, e1_1 = 0, len_1;
+			u64 va_1;
+
+			memcpy(&e0_1, e, 4);
+			memcpy(&e1_1, e + 4, 4);
+			va_1 = ((u64)(e1_1 & 0xff) << 32) |
+			       (u64)(e0_1 & 0xfffffffc);
+			len_1 = ((e1_1 >> 10) & 0x1fffff) << 2;
+			if (!(va_1 & 0xfffff) && svc_ce_win_ok(ch, va_1) &&
+			    len_1 >= 4 && len_1 <= 0x10000) {
+				e0 = e0_1;
+				e1 = e1_1;
+				va = va_1;
+				len = len_1;
+				ring_ok = true;
+			}
+		}
 		/*
 		 * ISSUE-0002 (r47): read only the PUT word for the CE layout
 		 * block. The GET word is GPU-owned and its initial content is

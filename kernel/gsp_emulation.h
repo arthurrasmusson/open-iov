@@ -237,6 +237,7 @@ struct gsp_emu_context {
 
 	/* Per-context adaptive polling state (isolated across concurrent VMs) */
 	int poll_count;
+	atomic_t wake_pending;
 	u64 gb10b_last_rm_ns;
 	size_t bar0_size;
 };
@@ -265,6 +266,7 @@ static inline u32 gsp_emu_shadow_read32(struct gsp_emu_context *ctx, u32 offset)
 
 int gsp_emu_init(struct nv_vgpu_device *vgpu);
 void gsp_emu_cleanup(struct nv_vgpu_device *vgpu);
+void gsp_emu_wake(struct gsp_emu_context *ctx);
 
 /*
  * Clear emulated GSP boot state (WPR2/RISCV/stages/RM queues) on

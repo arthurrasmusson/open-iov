@@ -5735,7 +5735,8 @@ static void gsp_rm_register_channel(struct gsp_emu_context *ctx, u32 h_client,
 		 * userdOffset==0, e.g. Xorg/RC watchdog) taking CONT.404.
 		 */
 		userd_already_slotted =
-			(ctx->vgpu->is_gb10b && userd_wire_base != 0) ||
+			(vgsp_arch_is_blackwell(ctx->vgpu->arch) &&
+			 userd_wire_base != 0) ||
 			(userd_wire_base != 0 &&
 			 (h_userd != 0 ||
 			  (userd_wire_base & 0xfffULL) != 0 ||
@@ -11872,7 +11873,8 @@ static u32 gsp_rm_encode_sci_nvkv(struct gsp_emu_context *ctx,
 
 	/* Engine capability masks (indexed by NVGMC_ENGINE_TYPE 0..19) */
 	eng_masks[1]  = 0x1ULL;                    /* GR0 */
-	eng_masks[2]  = is_gb10b ? 0x3ffULL : 0x1fULL; /* COPY (CE0..4 / CE0..9) */
+	eng_masks[2]  = (ctx->vgpu && vgsp_arch_is_blackwell(ctx->vgpu->arch)) ?
+			0x3ffULL : 0x1fULL;        /* COPY (CE0..4 / CE0..9) */
 	eng_masks[3]  = 0x1ULL;                    /* NVDEC0 */
 	eng_masks[4]  = 0x1ULL;                    /* NVENC0 */
 	eng_masks[9]  = 0x1ULL;                    /* SW */

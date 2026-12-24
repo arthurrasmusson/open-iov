@@ -542,14 +542,52 @@ static bool vgsp_host_mirror_fb_to_bar2(u8 *bar3_pg, u8 *shad_pg,
 	return mirrored;
 }
 
+static inline bool vgsp_host_bar2_pte_vidmem_pa(bool is_bw, u64 e, u64 fb_sz,
+						u64 *pa_out)
+{
+	u64 pa;
+
+	if ((e & 7ULL) != 1ULL)
+		return false;
+	pa = is_bw ? (e & 0x000000fffffff000ULL) :
+		     (((e >> 8) & 0x01ffffffULL) << 12);
+	if (pa + 0x1000ULL > fb_sz)
+		return false;
+	if (pa_out)
+		*pa_out = pa;
+	return true;
+}
+
+static inline bool vgsp_host_bar2_pte_legal(bool is_bw, u64 e, u64 fb_sz,
+					    u32 *valid_vid)
+{
+	if (!e)
+		return true;
+	if ((e & 7ULL) == 1ULL) {
+		if (vgsp_host_bar2_pte_vidmem_pa(is_bw, e, fb_sz, NULL)) {
+			(*valid_vid)++;
+			return true;
+		}
+		return false;
+	}
+	if ((e & 1ULL) &&
+	    (((e >> 1) & 3ULL) == 2ULL || ((e >> 1) & 3ULL) == 3ULL))
+		return true; /* Valid sysmem PTE is legal in BAR2 */
+	if ((e & 1ULL) == 0ULL &&
+	    (e & ~(is_bw ? 0xfffULL : 0xffULL)) == 0ULL)
+		return true; /* Sparse/cleared PTE slot */
+	return false;
+}
+
 void vgsp_host_sync_bar2_to_fb(struct nv_vgpu_device *vgpu)
 {
 	struct vgsp_host_video_dev *hdev;
 	unsigned long flags;
 	u8 *bar3, *fb;
-	u64 bar3_sz, fb_sz, pte_off;
+	u64 bar3_sz, fb_sz, pte_off, pt_bytes;
 	u32 n_pages, idx, synced = 0, seeded = 0, mirrored = 0;
 	bool first_pass = false;
+	bool is_bw;
 
 	if (!vgpu || !vgpu->is_host_client || vgpu->is_gb10b)
 		return;
@@ -557,6 +595,7 @@ void vgsp_host_sync_bar2_to_fb(struct nv_vgpu_device *vgpu)
 	if (!hdev || !vgpu->bars[3].vaddr || !vgpu->bars[1].vaddr)
 		return;
 
+	is_bw = vgsp_arch_is_blackwell(vgpu->arch);
 	bar3 = vgpu->bars[3].vaddr;
 	bar3_sz = vgpu->bars[3].size;
 	fb = vgpu->bars[1].vaddr;
@@ -567,6 +606,7 @@ void vgsp_host_sync_bar2_to_fb(struct nv_vgpu_device *vgpu)
 	n_pages = (u32)(bar3_sz >> 12);
 	if (hdev->bar2_n_pages && n_pages > hdev->bar2_n_pages)
 		n_pages = hdev->bar2_n_pages;
+	pt_bytes = max_t(u64, (u64)n_pages * 8ULL, 0x10000ULL);
 
 	spin_lock_irqsave(&hdev->bar2_sync_lock, flags);
 
@@ -576,54 +616,56 @@ void vgsp_host_sync_bar2_to_fb(struct nv_vgpu_device *vgpu)
 	}
 
 	if (!READ_ONCE(hdev->bar2_pte_found)) {
-		u64 scan_start = (bar3_sz >= 0x1000000ULL) ? 0xfe0000ULL : 0ULL;
+		u64 scan_start = (bar3_sz >= 0x1000000ULL) ?
+				 (bar3_sz - 0x20000ULL) : 0ULL;
 		u64 off;
 		u32 best_score = 0;
 		u64 best_off = 0;
+		bool best_self = false;
 		u32 nz_pages = 0;
 
 		/*
-		 * Locate BAR2's 16-page (64 KiB) self-mapped leaf PTE array at
-		 * the top of BAR2 (e.g. BAR3+0xfef000 in 16 MiB BAR2). Restrict
-		 * to >= 0xfe0000 when BAR3 >= 16 MiB so transient client/BAR1
-		 * page tables mapped into low BAR2 (e.g. BAR3+0x5000) can never
-		 * falsely latch as BAR2's own leaf PTE array.
-		 * Turing VER2 4-KiB VIDMEM PTEs have bit0=1 (valid), bits[2:1]=0
-		 * (VIDMEM), and PA = ((e >> 8) & 0x1ffffff) << 12 in [0..fb_sz).
+		 * Locate BAR2's self-mapped leaf PTE array at the top of BAR2
+		 * (e.g. BAR3+0xfef000 in 16 MiB BAR2 on Turing/Ampere/Ada, or
+		 * BAR3+0x1fef000 in 32 MiB BAR2 on Blackwell GB202). Restrict
+		 * to the top 128 KiB when BAR3 >= 16 MiB so transient client or
+		 * BAR1 page tables in low BAR2 never falsely latch.
+		 * VER2 4-KiB VIDMEM PTEs store PA at ((e >> 8) & 0x1ffffff) << 12;
+		 * Blackwell VER3 4-KiB VIDMEM PTEs store PA directly in bits [51:12]
+		 * (e & 0x000000fffffff000ULL). Prefer candidates whose self-map
+		 * entry pt[off >> 12] is itself a valid VIDMEM PTE so page 1 of a
+		 * multi-page leaf array can never outscore page 0.
 		 */
-		for (off = scan_start; off + 0x10000ULL <= bar3_sz; off += 0x1000ULL) {
+		for (off = scan_start; off + pt_bytes <= bar3_sz; off += 0x1000ULL) {
 			const __le64 *pt = (const __le64 *)(bar3 + off);
 			u32 valid_vid = 0, bad = 0, j;
+			bool self_ok = false;
 
 			for (j = 0; j < 512; j++) {
 				u64 e = le64_to_cpu(pt[j]);
 
-				if (!e)
-					continue;
-				if ((e & 7ULL) == 1ULL) {
-					u64 pa = ((e >> 8) & 0x01ffffffULL) << 12;
-
-					if (pa < fb_sz)
-						valid_vid++;
-					else
-						bad++;
-				} else if ((e & 1ULL) &&
-					   (((e >> 1) & 3ULL) == 2ULL ||
-					    ((e >> 1) & 3ULL) == 3ULL)) {
-					/* Valid sysmem PTE is legal in BAR2 */
-				} else if ((e & 1ULL) == 0ULL &&
-					   ((e >> 1) & 3ULL) == 0ULL &&
-					   (e & ~0xffULL) == 0ULL) {
-					/* Sparse/cleared PTE slot */
-				} else {
+				if (!vgsp_host_bar2_pte_legal(is_bw, e, fb_sz,
+							      &valid_vid))
 					bad++;
-				}
 			}
 			if (valid_vid > 0 || bad > 0)
 				nz_pages++;
-			if (valid_vid >= 4 && bad == 0 && valid_vid > best_score) {
-				best_score = valid_vid;
-				best_off = off;
+			if (valid_vid >= 4 && bad == 0) {
+				u32 self_idx = (u32)(off >> 12);
+
+				if (self_idx < n_pages) {
+					u64 se = le64_to_cpu(pt[self_idx]);
+
+					self_ok = vgsp_host_bar2_pte_vidmem_pa(is_bw, se,
+									       fb_sz, NULL);
+				}
+				if ((self_ok && !best_self) ||
+				    (self_ok == best_self &&
+				     valid_vid > best_score)) {
+					best_self = self_ok;
+					best_score = valid_vid;
+					best_off = off;
+				}
 			}
 		}
 
@@ -632,15 +674,17 @@ void vgsp_host_sync_bar2_to_fb(struct nv_vgpu_device *vgpu)
 			WRITE_ONCE(hdev->bar2_pte_found, true);
 			first_pass = !hdev->bar2_state_inited;
 			hdev->bar2_state_inited = true;
-			pr_info("latched BAR2 leaf PTE table in BAR3+0x%llx (%u valid VIDMEM PTEs)\n",
-				best_off, best_score);
+			pr_info("latched BAR2 leaf PTE table in BAR3+0x%llx (%u valid VIDMEM PTEs, %s self=%u)\n",
+				best_off, best_score,
+				is_bw ? "VER3" : "VER2", best_self ? 1u : 0u);
 		} else {
 			if (nz_pages > 0 && hdev->bar2_diag_logs < 6) {
 				u32 shown = 0;
 
 				hdev->bar2_diag_logs++;
-				pr_info("BAR2 PTE scan: not found yet (nz_pages=%u best_score=%u)\n",
-					nz_pages, best_score);
+				pr_info("BAR2 PTE scan: not found yet (nz_pages=%u best_score=%u %s)\n",
+					nz_pages, best_score,
+					is_bw ? "VER3" : "VER2");
 				for (off = 0; off < bar3_sz && shown < 24; off += 0x1000ULL) {
 					const __le64 *q = (const __le64 *)(bar3 + off);
 
@@ -665,14 +709,12 @@ void vgsp_host_sync_bar2_to_fb(struct nv_vgpu_device *vgpu)
 		for (idx = 0; idx < n_pages; idx++) {
 			u64 e = le64_to_cpu(((const __le64 *)(bar3 + pte_off))[idx]);
 			u64 bar2_va = (u64)idx << 12;
-			u64 fb_pa;
+			u64 fb_pa = 0;
 
-			if ((e & 7ULL) != 1ULL)
+			if (!vgsp_host_bar2_pte_vidmem_pa(is_bw, e, fb_sz,
+							  &fb_pa))
 				continue;
-			fb_pa = ((e >> 8) & 0x01ffffffULL) << 12;
-			if (fb_pa + 0x1000ULL > fb_sz)
-				continue;
-			if (bar2_va >= pte_off && bar2_va < pte_off + 0x10000ULL)
+			if (bar2_va >= pte_off && bar2_va < pte_off + pt_bytes)
 				continue;
 			if (memcmp(fb + fb_pa, bar3 + bar2_va, 0x1000) != 0) {
 				memcpy(fb + fb_pa, bar3 + bar2_va, 0x1000);
@@ -705,17 +747,11 @@ void vgsp_host_sync_bar2_to_fb(struct nv_vgpu_device *vgpu)
 		u8 *shad = hdev->bar2_shadow + bar2_va;
 
 		/* Do not clobber BAR2's own page-table pages if self-mapped. */
-		if (bar2_va >= pte_off && bar2_va < pte_off + 0x10000ULL)
+		if (bar2_va >= pte_off && bar2_va < pte_off + pt_bytes)
 			continue;
 
-		if ((e & 7ULL) == 1ULL) {
-			u64 pa = ((e >> 8) & 0x01ffffffULL) << 12;
-
-			if (pa + 0x1000ULL <= fb_sz) {
-				cur_valid = true;
-				cur_fb_pa = pa;
-			}
-		}
+		cur_valid = vgsp_host_bar2_pte_vidmem_pa(is_bw, e, fb_sz,
+							 &cur_fb_pa);
 
 		if (!old_valid && !cur_valid)
 			continue;
@@ -748,17 +784,11 @@ void vgsp_host_sync_bar2_to_fb(struct nv_vgpu_device *vgpu)
 		u64 old_fb_pa = hdev->bar2_last_fb_pa[idx];
 		u8 *shad = hdev->bar2_shadow + bar2_va;
 
-		if (bar2_va >= pte_off && bar2_va < pte_off + 0x10000ULL)
+		if (bar2_va >= pte_off && bar2_va < pte_off + pt_bytes)
 			continue;
 
-		if ((e & 7ULL) == 1ULL) {
-			u64 pa = ((e >> 8) & 0x01ffffffULL) << 12;
-
-			if (pa + 0x1000ULL <= fb_sz) {
-				cur_valid = true;
-				cur_fb_pa = pa;
-			}
-		}
+		cur_valid = vgsp_host_bar2_pte_vidmem_pa(is_bw, e, fb_sz,
+							 &cur_fb_pa);
 
 		if (!old_valid && !cur_valid)
 			continue;
@@ -2910,7 +2940,7 @@ static void vgsp_host_cfg_init(struct vgsp_host_video_dev *hdev)
 		vgsp_put_le16(0x0000, c + 0xb2);
 		vgsp_put_le32(msix_tbl, c + 0xb4);
 		vgsp_put_le32(msix_pba, c + 0xb8);
-		return;
+		goto sync_vgpu_cfg;
 	}
 
 	c[PCI_CAPABILITY_LIST] = 0x60;
@@ -2940,6 +2970,12 @@ static void vgsp_host_cfg_init(struct vgsp_host_video_dev *hdev)
 	vgsp_put_le16(0x0000, c + 0x92);	/* Table size = N-1 = 0 (1 vector) */
 	vgsp_put_le32(GSP_EMU_MSIX_TABLE_OFFSET, c + 0x94); /* BIR=0 */
 	vgsp_put_le32(GSP_EMU_MSIX_PBA_OFFSET, c + 0x98);   /* BIR=0 */
+
+sync_vgpu_cfg:
+	/* Mirror virtual PCI config space into vgpu->pci_config for NV_EP_PCFGM (BAR0+0x92000). */
+	if (hdev->vgpu)
+		memcpy(hdev->vgpu->pci_config, hdev->cfg,
+		       min(sizeof(hdev->vgpu->pci_config), sizeof(hdev->cfg)));
 }
 
 static struct vgsp_host_video_dev *vgsp_host_from_bus(struct pci_bus *bus)

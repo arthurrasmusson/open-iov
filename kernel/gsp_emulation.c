@@ -1235,6 +1235,34 @@ static void gsp_emu_tick_ptimer(struct gsp_emu_context *ctx)
 	}
 }
 
+static void gsp_emu_sleep_us(struct gsp_emu_context *ctx,
+			     unsigned long lo_us, unsigned long hi_us)
+{
+	ktime_t exp = ktime_set(0, (s64)lo_us * 1000LL);
+	u64 delta = (hi_us > lo_us) ? (u64)(hi_us - lo_us) * 1000ULL : 0ULL;
+
+	set_current_state(TASK_INTERRUPTIBLE);
+	if (!atomic_xchg(&ctx->wake_pending, 0) && !kthread_should_stop())
+		schedule_hrtimeout_range(&exp, delta, HRTIMER_MODE_REL);
+	__set_current_state(TASK_RUNNING);
+}
+
+void gsp_emu_wake(struct gsp_emu_context *ctx)
+{
+	unsigned long flags;
+
+	if (!ctx)
+		return;
+	spin_lock_irqsave(&ctx->lock, flags);
+	if (!ctx->stopping && ctx->thread) {
+		atomic_set(&ctx->wake_pending, 1);
+		WRITE_ONCE(ctx->poll_count, 0);
+		WRITE_ONCE(ctx->gb10b_last_rm_ns, ktime_get_ns());
+		wake_up_process(ctx->thread);
+	}
+	spin_unlock_irqrestore(&ctx->lock, flags);
+}
+
 static int gsp_emu_thread_fn(void *data)
 {
 	struct gsp_emu_context *ctx = data;
@@ -1314,12 +1342,13 @@ static int gsp_emu_thread_fn(void *data)
 				    vgsp_exact_channels(ctx->vgpu) ||
 				    vgsp_perf_defaults(ctx->vgpu) ||
 				    vgsp_is_host_client(ctx->vgpu))) {
-				if (ktime_get_ns() - ctx->gb10b_last_rm_ns < 50000000ULL)
-					usleep_range(50, 150);
+				if (ktime_get_ns() - READ_ONCE(ctx->gb10b_last_rm_ns) <
+				    50000000ULL)
+					gsp_emu_sleep_us(ctx, 50, 150);
 				else if (vgsp_is_host_client(ctx->vgpu))
-					usleep_range(150, 300);
+					gsp_emu_sleep_us(ctx, 150, 300);
 				else
-					usleep_range(500, 1000);
+					gsp_emu_sleep_us(ctx, 500, 1000);
 			} else {
 				/* Use interruptible sleep so kthread_stop can wake us */
 				schedule_timeout_interruptible(usecs_to_jiffies(GSP_EMU_POLL_SLEEP_MAX_US));
@@ -1471,25 +1500,34 @@ void gsp_emu_cleanup(struct nv_vgpu_device *vgpu)
 	nv_vgpu_info(vgpu, "Cleaning up GSP emulation engine");
 
 	/* Stop emulation thread with timeout */
-	if (ctx->thread) {
+	{
+		struct task_struct *t;
+		unsigned long flags;
+
+		spin_lock_irqsave(&ctx->lock, flags);
 		ctx->stopping = true;
-		/*
-		 * Only call kthread_stop() if the thread is still alive.
-		 * If the thread crashed (e.g. fortify_panic), the kernel already
-		 * killed it and kthread_stop() would hit a refcount saturation
-		 * warning on the dead task_struct.
-		 */
-		if (pid_alive(ctx->thread)) {
-			kthread_stop(ctx->thread);
-			/* Wait for thread to actually stop with timeout (5 seconds) */
-			if (!wait_for_completion_timeout(&ctx->thread_stopped, msecs_to_jiffies(5000))) {
-				nv_vgpu_warn(vgpu, "GSP emulation thread did not stop in time, forcing cleanup");
-			}
-		} else {
-			nv_vgpu_warn(vgpu, "GSP emulation thread already dead (crashed), skipping kthread_stop");
-		}
-		put_task_struct(ctx->thread);
+		t = ctx->thread;
 		ctx->thread = NULL;
+		spin_unlock_irqrestore(&ctx->lock, flags);
+
+		if (t) {
+			/*
+			 * Only call kthread_stop() if the thread is still alive.
+			 * If the thread crashed (e.g. fortify_panic), the kernel already
+			 * killed it and kthread_stop() would hit a refcount saturation
+			 * warning on the dead task_struct.
+			 */
+			if (pid_alive(t)) {
+				kthread_stop(t);
+				/* Wait up to 5 seconds for thread exit */
+				if (!wait_for_completion_timeout(&ctx->thread_stopped,
+								 msecs_to_jiffies(5000)))
+					nv_vgpu_warn(vgpu, "GSP emulation thread did not stop in time, forcing cleanup");
+			} else {
+				nv_vgpu_warn(vgpu, "GSP emulation thread already dead (crashed), skipping kthread_stop");
+			}
+			put_task_struct(t);
+		}
 	}
 	ctx->running = false;
 

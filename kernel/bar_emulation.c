@@ -1420,7 +1420,7 @@ int nv_vgpu_bar_emul_write(struct nv_vgpu_device *vgpu, int bar_idx,
 			u32 tail, dw0 = 0, dw1 = 0;
 			u64 fmc_args_gpa = 0;
 			u64 fb_sz = nv_vgpu_fb_emul_size(vgpu);
-			bool got_cot = false;
+			bool got_cot = false, clear_stale_wpr2 = false;
 
 			spin_lock_irqsave(&ctx->shadow_lock, flags);
 			tail = *(u32 *)((u8 *)ctx->bar0_shadow + 0x8f2c04);
@@ -1434,6 +1434,13 @@ int nv_vgpu_bar_emul_write(struct nv_vgpu_device *vgpu, int bar_idx,
 					ctx->gb10b_fmc_args_gpa = fmc_args_gpa;
 					ctx->gb10b_cot_pending = true;
 					got_cot = true;
+				} else if (dw1 == 0x1610de7eu &&
+					   (*(u32 *)((u8 *)ctx->bar0_shadow + 0x1fa824) ||
+					    *(u32 *)((u8 *)ctx->bar0_shadow + 0x1fa828))) {
+					*(u32 *)((u8 *)ctx->bar0_shadow + 0x1fa824) = 0;
+					*(u32 *)((u8 *)ctx->bar0_shadow + 0x1fa828) = 0;
+					*(u32 *)((u8 *)ctx->bar0_shadow + 0x111388) = 0x10u;
+					clear_stale_wpr2 = true;
 				}
 			}
 			ctx->sec2_resp[0] = 0xc0000000u;
@@ -1459,8 +1466,13 @@ int nv_vgpu_bar_emul_write(struct nv_vgpu_device *vgpu, int bar_idx,
 				*(u32 *)((u8 *)ctx->bar0_shadow + 0x110044) = 0x00000000u;
 			}
 			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			if (clear_stale_wpr2 && vgpu->gsp_comm_ctx)
+				gsp_emu_clear_boot_state(vgpu->gsp_comm_ctx,
+							 "GB202 pre-COT stale WPR2 clear");
 			nv_vgpu_info(vgpu, "GB202 FSP COT kick: head=0x%x tail=0x%x dw0=0x%08x dw1=0x%08x cot=%u fmc_args_gpa=0x%llx",
 				     w, tail, dw0, dw1, got_cot, fmc_args_gpa);
+			if (got_cot && vgpu->gsp_comm_ctx)
+				gsp_emu_wake(vgpu->gsp_comm_ctx);
 			return 0;
 		}
 		/* FSP MSGQ ack (0x8f2c80/0x8f2c84) */
@@ -1471,6 +1483,24 @@ int nv_vgpu_bar_emul_write(struct nv_vgpu_device *vgpu, int bar_idx,
 			    *(u32 *)((u8 *)ctx->bar0_shadow + 0x8f2c84))
 				ctx->sec2_resp_active = false;
 			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			return 0;
+		}
+		/* Wake gsp_emu immediately on MMU TLB invalidate or MSGQ kick. */
+		if ((offset == GSP_EMU_REG_MMU_INVALIDATE_WIN ||
+		     offset == GSP_EMU_REG_MMU_INVALIDATE) &&
+		    (w & GSP_EMU_MMU_INVALIDATE_TRIGGER)) {
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			*(u32 *)((u8 *)ctx->bar0_shadow + offset) = w;
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			if (vgpu->gsp_comm_ctx)
+				gsp_emu_wake(vgpu->gsp_comm_ctx);
+			return 0;
+		}
+		if (offset == 0x110c00ULL && vgpu->gsp_comm_ctx) {
+			spin_lock_irqsave(&ctx->shadow_lock, flags);
+			*(u32 *)((u8 *)ctx->bar0_shadow + offset) = w;
+			spin_unlock_irqrestore(&ctx->shadow_lock, flags);
+			gsp_emu_wake(vgpu->gsp_comm_ctx);
 			return 0;
 		}
 	}

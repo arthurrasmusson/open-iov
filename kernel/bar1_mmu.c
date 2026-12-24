@@ -62,7 +62,7 @@ enum bar1_target_kind {
 
 #define BAR1_SNAP_KIND_MASK	0x3ULL
 #define BAR1_SNAP_PA_MASK	(~0xfffULL)
-#define BAR1_BAR3_SCAN_LIMIT	(16ULL << 20)
+#define BAR1_BAR3_SCAN_LIMIT	(32ULL << 20)
 
 struct bar1_translation {
 	enum bar1_target_kind kind;
