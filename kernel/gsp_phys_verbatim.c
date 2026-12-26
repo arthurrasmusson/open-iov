@@ -5522,13 +5522,70 @@ static void verbatim_empty_audit_note(const struct gsp_verbatim_vas *vas,
 
 static const u64 verbatim_zero_pt[512];
 
-/* True when the leaf table @pa (aperture @ap), if the PDE names one, is all zero. */
+/*
+ * True when the FB-shadow table [@pa, @pa + @len) lies in blocks the GDDR6
+ * pool can never take: outside the pool range, or in blocks already pinned as
+ * page-table blocks. The merge's first read pins them (verbatim_sync_read_leaf()
+ * with pin set); a direct comparison does not, and an unpinned block can move
+ * to GDDR6 with a data page of another VAS.
+ */
+static bool verbatim_fb_pt_pinned_locked(struct gsp_verbatim_vas *vas, u64 pa,
+					 size_t len)
+{
+	struct nv_vgpu_device *vgpu = vas->vgpu;
+	u64 min_off;
+	u32 blk_cnt, b0, b1, b;
+	u8 *blk;
+
+	if (!vgpu)
+		return false;
+	if (!gsp_phys_gddr6_enabled())
+		return true;
+	min_off = gsp_phys_gddr6_min_off(vgpu);
+	if (pa + len <= min_off)
+		return true;
+	blk = READ_ONCE(vgpu->gddr6_blk);
+	blk_cnt = READ_ONCE(vgpu->gddr6_blk_count);
+	b0 = (u32)(max_t(u64, pa, min_off) >> GSP_GDDR6_BLK_SHIFT);
+	b1 = (u32)((pa + len - 1ULL) >> GSP_GDDR6_BLK_SHIFT);
+	if (!blk || !blk_cnt || b1 >= blk_cnt)
+		return false;
+	for (b = b0; b <= b1; b++) {
+		if (READ_ONCE(blk[b]) != GDDR6_BLK_PT_PIN)
+			return false;
+	}
+	return true;
+}
+
+/*
+ * True when the leaf table @pa (aperture @ap), if the PDE names one, is all
+ * zero. An FB table whose block is not pinned yet is not taken as zero: the
+ * merge reads and pins it, and later walks can then skip it.
+ */
 static bool verbatim_leaf_zero_locked(struct gsp_verbatim_vas *vas, u64 pa,
 				      int ap, size_t len)
 {
 	if (ap < 0 || !verbatim_pa_valid(pa, ap))
 		return true;
+	if (ap == (int)GSP_VERBATIM_AP_FB &&
+	    !verbatim_fb_pt_pinned_locked(vas, pa, len))
+		return false;
 	return verbatim_leaf_cmp_locked(vas, pa, ap, verbatim_zero_pt, len) == 0;
+}
+
+/* Bounded log of a WDDM PDE whose leaf tables map nothing. */
+static void verbatim_wddm_pde_skip_note(struct gsp_verbatim_vas *vas,
+					u32 pde_index, u64 big, u64 small)
+{
+	static u32 wddm_pde_skip_log;
+
+	if (!vas->vgpu || !vas->vgpu->is_wddm_guest ||
+	    !((big & ~0x20ULL) || small) || wddm_pde_skip_log >= 16u)
+		return;
+	wddm_pde_skip_log++;
+	pr_info("vgsp-verbatim: WDDM-PDE-SKIP hc=0x%x hVas=0x%x pde=%u va=0x%llx big=0x%llx small=0x%llx\n",
+		vas->h_client, vas->h_vaspace, pde_index,
+		(u64)pde_index << 21, big, small);
 }
 
 /*
@@ -6038,6 +6095,9 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 					if (verbatim_pde_empty_locked(vas, big, small,
 								      is_v3,
 								      &empty_audited)) {
+						verbatim_wddm_pde_skip_note(vas,
+									    pde_index,
+									    big, small);
 						verbatim_dual_audit_note(vas, w,
 									 dual_audited,
 									 false);
@@ -6095,21 +6155,9 @@ static int gsp_phys_verbatim_sync_vas_locked(struct gsp_verbatim_vas *vas,
 						any_valid = true;
 
 					if (!any_valid) {
-						if (vas->vgpu &&
-						    vas->vgpu->is_wddm_guest &&
-						    ((big & ~0x20ULL) || small)) {
-							static u32 wddm_pde_skip_log;
-
-							if (wddm_pde_skip_log < 16u) {
-								wddm_pde_skip_log++;
-								pr_info("vgsp-verbatim: WDDM-PDE-SKIP hc=0x%x hVas=0x%x pde=%u va=0x%llx big=0x%llx small=0x%llx\n",
-									vas->h_client,
-									vas->h_vaspace,
-									pde_index,
-									(u64)pde_index << 21,
-									big, small);
-							}
-						}
+						verbatim_wddm_pde_skip_note(vas,
+									    pde_index,
+									    big, small);
 						verbatim_empty_audit_note(vas, pde_index,
 									  empty_audited,
 									  true);
