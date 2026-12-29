@@ -482,9 +482,20 @@ int nv_vgpu_bar_emul_init(struct nv_vgpu_device *vgpu)
 		 * unlocked GSP reset PLM, discrete VRAM size registers, and
 		 * NV_EP_PCFGM Gen4 x16 link caps at 0x92000.
 		 */
-		*(u32 *)((u8 *)ctx->bar0_shadow + 0x000000) = 0x1b2000a1;
-		*(u32 *)((u8 *)ctx->bar0_shadow + 0x000004) = 0x00000000;
-		*(u32 *)((u8 *)ctx->bar0_shadow + 0x000a00) = 0x1b2a1000;
+		{
+			u32 phys_b0 = vgpu->bars[0].vaddr ?
+				readl((u8 __iomem *)vgpu->bars[0].vaddr + 0x000000) : 0x1b2000a1u;
+			u32 phys_b42 = vgpu->bars[0].vaddr ?
+				readl((u8 __iomem *)vgpu->bars[0].vaddr + 0x000a00) : 0x1b2a1000u;
+
+			if (!phys_b0 || (phys_b0 >> 16) == 0xbadfu || phys_b0 == 0xffffffffu)
+				phys_b0 = 0x1b2000a1u;
+			if (!phys_b42 || (phys_b42 >> 16) == 0xbadfu || phys_b42 == 0xffffffffu)
+				phys_b42 = 0x1b2a1000u;
+			*(u32 *)((u8 *)ctx->bar0_shadow + 0x000000) = phys_b0;
+			*(u32 *)((u8 *)ctx->bar0_shadow + 0x000004) = 0x00000000;
+			*(u32 *)((u8 *)ctx->bar0_shadow + 0x000a00) = phys_b42;
+		}
 		*(u32 *)((u8 *)ctx->bar0_shadow + 0x009430) = 0x00000010;
 		*(u32 *)((u8 *)ctx->bar0_shadow + 0x100ce0) = ((mag & 0x3f) << 4) | (scale & 0xf);
 		*(u32 *)((u8 *)ctx->bar0_shadow + 0x1100f4) = 0x80000400;

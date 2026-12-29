@@ -568,6 +568,7 @@ static struct pci_dev *nv_vgpu_find_parent_gpu(void)
 			VGSP_PCI_DEVICE_GB202_PRO6000MQ,
 			VGSP_PCI_DEVICE_GB202_PRO5000,
 			VGSP_PCI_DEVICE_GB202_PRO6000S,
+			VGSP_PCI_DEVICE_GB203_RTX5070TI,
 		};
 		unsigned int i;
 
@@ -646,6 +647,9 @@ static void nv_vgpu_create_static_types(struct pci_dev *pdev)
 		{ .name = "nvidia-vgpu-gb202-8g", .description = "NVIDIA RTX 5090 Blackwell vGPU (8 GiB)", .vdev_id = 0x10de2b85, .pdev_id = 0x10de2b85, .max_instances = 3, .vram_mb = 8192 },
 		{ .name = "nvidia-vgpu-gb202-16g", .description = "NVIDIA RTX 5090 Blackwell vGPU (16 GiB)", .vdev_id = 0x10de2b85, .pdev_id = 0x10de2b85, .max_instances = 1, .vram_mb = 16384 },
 		{ .name = "nvidia-vgpu-gb202-28g", .description = "NVIDIA RTX 5090 Blackwell vGPU (28 GiB)", .vdev_id = 0x10de2b85, .pdev_id = 0x10de2b85, .max_instances = 1, .vram_mb = 28672 },
+		{ .name = "nvidia-vgpu-gb203-4g", .description = "NVIDIA RTX 5070 Ti Blackwell vGPU (4 GiB)", .vdev_id = 0x10de2c05, .pdev_id = 0x10de2c05, .max_instances = 3, .vram_mb = 4096 },
+		{ .name = "nvidia-vgpu-gb203-8g", .description = "NVIDIA RTX 5070 Ti Blackwell vGPU (8 GiB)", .vdev_id = 0x10de2c05, .pdev_id = 0x10de2c05, .max_instances = 1, .vram_mb = 8192 },
+		{ .name = "nvidia-vgpu-gb203-12g", .description = "NVIDIA RTX 5070 Ti Blackwell vGPU (12 GiB)", .vdev_id = 0x10de2c05, .pdev_id = 0x10de2c05, .max_instances = 1, .vram_mb = 12288 },
 		{ .name = "nvidia-vgpu-pascal", .description = "NVIDIA Pascal vGPU", .vdev_id = 0x10de1db1, .pdev_id = 0x10de1db1, .max_instances = 1, .vram_mb = 512 },
 	};
 

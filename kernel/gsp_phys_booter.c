@@ -9937,13 +9937,26 @@ static int gsp_phys_preinit_rpcs(void __iomem *bar0, struct pci_dev *pdev)
 			{ "RMForcePcieConfigSave", 1u },
 			{ "RMSecBusResetEnable", 1u },
 		};
-		u32 nent = ARRAY_SIZE(gb10b_reg);
+		static const struct {
+			const char *name;
+			u32 val;
+		} gb10b_srvctx_extra[] = {
+			{ "RMSetClientRMAllocatedCtxBuffer", 0u },
+		};
+		bool srvctx = gsp_phys_srv_ctxbuf_value();
+		u32 base_n = ARRAY_SIZE(gb10b_reg);
+		u32 extra_n = srvctx ? ARRAY_SIZE(gb10b_srvctx_extra) : 0u;
+		u32 nent = base_n + extra_n;
 		u32 off = 8u + nent * 16u;
 		u32 k, total;
 		u8 *rbuf;
 
-		for (k = 0; k < nent; k++)
-			off += strlen(gb10b_reg[k].name) + 1u;
+		for (k = 0; k < nent; k++) {
+			const char *nm = (k < base_n) ? gb10b_reg[k].name :
+					 gb10b_srvctx_extra[k - base_n].name;
+
+			off += strlen(nm) + 1u;
+		}
 		total = off;
 		rbuf = kzalloc(total, GFP_KERNEL);
 		if (!rbuf)
@@ -9952,19 +9965,21 @@ static int gsp_phys_preinit_rpcs(void __iomem *bar0, struct pci_dev *pdev)
 		put_unaligned_le32(nent, rbuf + 4);
 		off = 8u + nent * 16u;
 		for (k = 0; k < nent; k++) {
-			size_t nlen = strlen(gb10b_reg[k].name) + 1u;
+			const char *nm = (k < base_n) ? gb10b_reg[k].name :
+					 gb10b_srvctx_extra[k - base_n].name;
+			size_t nlen = strlen(nm) + 1u;
 			u8 *e = rbuf + 8u + k * 16u;
-			u32 rval = gb10b_reg[k].val;
+			u32 rval = (k < base_n) ? gb10b_reg[k].val :
+				   gb10b_srvctx_extra[k - base_n].val;
 
 			if (boot_stage.arch == VGSP_ARCH_GB202 &&
-			    !strcmp(gb10b_reg[k].name,
-				    "PreserveVideoMemoryAllocations"))
+			    !strcmp(nm, "PreserveVideoMemoryAllocations"))
 				rval = 0u;
 			put_unaligned_le32(off, e + 0);
 			e[4] = 1u; /* REGISTRY_TABLE_ENTRY_TYPE_DWORD */
 			put_unaligned_le32(rval, e + 8);
 			put_unaligned_le32(4u, e + 12);
-			memcpy(rbuf + off, gb10b_reg[k].name, nlen);
+			memcpy(rbuf + off, nm, nlen);
 			off += nlen;
 		}
 		pr_info("vgsp-boot: pre-boot SET_REGISTRY (fn%u) %s profile: size=%u numEntries=%u\n",
@@ -64872,7 +64887,7 @@ static int gsp_phys_gb10b_gr_selftest(void)
 	u64 pb_va;
 	int ret;
 
-	if (!boot_stage.is_gb10b)
+	if (!vgsp_arch_is_blackwell(boot_stage.arch))
 		return -ENODEV;
 
 	vas = kzalloc(sizeof(*vas), GFP_KERNEL);
@@ -65058,7 +65073,7 @@ static int gsp_phys_gb10b_gr_selftest(void)
 			pr_info("vgsp-gb10b-gr-test: LIVE REGS wpr2_lo=0x%08x wpr2_hi=0x%08x flush_lo=0x%08x flush_hi=0x%08x\n",
 				readl(b0 + 0x001fa824u), readl(b0 + 0x001fa828u),
 				readl(b0 + 0x008a1d58u), readl(b0 + 0x008a1d5cu));
-		ret = gsp_phys_gb10b_golden_init();
+		ret = gsp_phys_srv_ctxbuf_value() ? 0 : gsp_phys_gb10b_golden_init();
 		nz1 = gsp_phys_gb10b_sysheap_nz_pages(&fp1, &lp1, bm, true);
 		kvfree(bm);
 		pr_info("vgsp-gb10b-gr-test: sysheap 4K nz_pages BEFORE=%u[%u..%u] AFTER=%u[%u..%u] delta=%d\n",
@@ -71154,7 +71169,7 @@ int gsp_phys_hw_lane_build(const struct gsp_phys_hw_lane_cfg *cfg,
 			if (ret)
 				return ret;
 			if (!gb10b_gctx.golden_done) {
-				ret = gsp_phys_gb10b_golden_init();
+				ret = gsp_phys_srv_ctxbuf_value() ? 0 : gsp_phys_gb10b_golden_init();
 				if (ret)
 					return ret;
 			}

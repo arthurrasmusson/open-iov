@@ -84,6 +84,7 @@ enum vgsp_gpu_arch {
 #define VGSP_PCI_DEVICE_GB202_PRO6000MQ	0x2bb3u
 #define VGSP_PCI_DEVICE_GB202_PRO5000	0x2bb4u
 #define VGSP_PCI_DEVICE_GB202_PRO6000S	0x2bb5u
+#define VGSP_PCI_DEVICE_GB203_RTX5070TI	0x2c05u
 
 /*
  * Chip capabilities. Each one names what a code path relies on, so a path is
@@ -688,6 +689,7 @@ static inline u32 vgsp_arch_caps(enum vgsp_gpu_arch arch, u16 dev_id)
 	case VGSP_ARCH_GB202:
 		return VGSP_CAP_EXACT_CHANNELS | VGSP_CAP_WINDOWS |
 		       VGSP_CAP_RUNLIST_TOKEN | VGSP_CAP_LANE_VA_EXT |
+		       VGSP_CAP_COHERENT_LADDER |
 		       VGSP_CAP_SCRUB_EXEC | VGSP_CAP_FB_ORIGIN_2M |
 		       VGSP_CAP_PERF_DEFAULTS | VGSP_CAP_EMU_KICK |
 		       VGSP_CAP_L2_INVAL_FAST | VGSP_CAP_FROZEN_FAULT |
@@ -800,6 +802,7 @@ static inline enum vgsp_gpu_arch vgsp_arch_from_pci_dev(u16 dev_id)
 	case VGSP_PCI_DEVICE_GB202_PRO6000MQ:
 	case VGSP_PCI_DEVICE_GB202_PRO5000:
 	case VGSP_PCI_DEVICE_GB202_PRO6000S:
+	case VGSP_PCI_DEVICE_GB203_RTX5070TI:
 		return VGSP_ARCH_GB202;
 	default:
 		return VGSP_ARCH_TU104;
@@ -862,6 +865,8 @@ static inline u64 vgsp_board_vram_budget_mb(u16 dev_id)
 	case VGSP_PCI_DEVICE_GB202_PRO6000MQ:
 	case VGSP_PCI_DEVICE_GB202_PRO6000S:
 		return 94208ULL;	/* GB202 RTX PRO 6000 96 GiB GDDR7 */
+	case VGSP_PCI_DEVICE_GB203_RTX5070TI:
+		return 14336ULL;	/* GB203 RTX 5070 Ti 16 GiB GDDR7 */
 	default:
 		return 6144ULL;		/* 8 GiB Turing discrete GDDR6 (~2 GiB GSP/WPR2) */
 	}
