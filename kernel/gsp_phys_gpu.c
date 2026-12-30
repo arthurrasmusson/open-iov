@@ -3343,6 +3343,7 @@ static struct pci_dev *gsp_phys_find_gpu(void)
 		VGSP_PCI_DEVICE_GB202_PRO6000MQ,
 		VGSP_PCI_DEVICE_GB202_PRO5000,
 		VGSP_PCI_DEVICE_GB202_PRO6000S,
+		VGSP_PCI_DEVICE_GB203_RTX5070TI,
 	};
 	const char *bdf = gsp_phys_bdf_filter();
 	struct pci_dev *pdev = NULL;
@@ -3984,6 +3985,7 @@ static const struct pci_device_id gsp_phys_ids[] = {
 	{ PCI_DEVICE(GSP_PHYS_VENDOR, VGSP_PCI_DEVICE_GB202_PRO6000MQ) },
 	{ PCI_DEVICE(GSP_PHYS_VENDOR, VGSP_PCI_DEVICE_GB202_PRO5000) },
 	{ PCI_DEVICE(GSP_PHYS_VENDOR, VGSP_PCI_DEVICE_GB202_PRO6000S) },
+	{ PCI_DEVICE(GSP_PHYS_VENDOR, VGSP_PCI_DEVICE_GB203_RTX5070TI) },
 	{ }
 };
 MODULE_DEVICE_TABLE(pci, gsp_phys_ids);
